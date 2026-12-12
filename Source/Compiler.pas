@@ -1139,6 +1139,15 @@ begin
   if (Length(line) > 0) and (Line[1] = ' ') then // they always start with a space
     Exit;
 
+  // Lapis++: diagnostics without a file prefix, e.g. Clang's "error: invalid value 'c++99' in '-std=c++99'".
+  // Without this they were filed under a file called "error" and not counted, so a failed build
+  // could be reported as successful. (Mirrored in scripts/test-toolchains.ps1, ConvertFrom-CompilerLine.)
+  if StartsStr('error: ', OMsg) or StartsStr('fatal error: ', OMsg) or StartsStr('warning: ', OMsg) then begin
+    GetMessageType;
+    DoOutput('', '', '', OMsg);
+    Exit;
+  end;
+
   GetFileName; // assume regular main.cpp:line:col: message
 
   if SameStr(OFile, 'windres.exe') then begin // resource error

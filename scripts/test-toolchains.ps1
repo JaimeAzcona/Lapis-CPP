@@ -7,12 +7,13 @@
     1. compiles and runs a C program               (tests/toolchain/c_hello)
     2. compiles and runs a C++ program             (tests/toolchain/cpp_hello)
     3. compiles, links and runs a multi-file C/C++ program (tests/toolchain/multifile)
-    4. compiles a file with deliberate errors and checks that every diagnostic line
+    4. builds with the compiler's own include folders passed as -I, as the IDE does
+    5. compiles a file with deliberate errors and checks that every diagnostic line
        has the "file:line:col: error|warning|note:" layout TCompiler.ProcessOutput
        (Source/Compiler.pas) parses, and that the expected lines are reported
-    5. builds a legacy Dev-C++ project (tests/toolchain/devproject) with make, using a
+    6. builds a legacy Dev-C++ project (tests/toolchain/devproject) with make, using a
        Makefile.win laid out like the ones TCompiler generates
-    6. probes which -std= values the compiler accepts (informational)
+    7. probes which -std= values the compiler accepts (informational)
 
   Toolchains looked for (missing ones are reported as SKIPPED, never as passed):
     - TDM-GCC 9.2 from an existing Dev-C++ 6.3 install (read-only)
@@ -66,9 +67,55 @@ function New-CleanDir([string]$Path) {
     $Path
 }
 
-# Mirrors the assumptions of TCompiler.ProcessOutput: an optional drive letter, a file name,
-# then ":line:col: <type>: message".
-$DiagRegex = '^(?<file>(?:[A-Za-z]:)?[^:]+):(?<line>\d+):(?<col>\d+): (?<type>fatal error|error|warning|note): (?<msg>.*)$'
+# Line-by-line port of TCompiler.ProcessOutput (Source/Compiler.pas), including the Lapis++ fix
+# for diagnostics without a file prefix. KEEP IN SYNC with the Pascal code. It lets this script
+# check, without a Delphi build, how the IDE would file and count real compiler output.
+# Returns $null for lines the IDE ignores, otherwise File/Line/Col/Msg/Kind (Error|Warning|$null).
+function ConvertFrom-CompilerLine([string]$Line, [string]$GccName, [string]$GppName) {
+    $msg = $Line.Trim(); $file = ''; $ln = ''; $col = ''; $kind = $null
+    if ($Line.StartsWith("$GccName ") -or $Line.StartsWith("$GppName ") -or $Line.StartsWith('mingw32-make') -or
+        $Line.StartsWith('windres.exe ')) { return $null }
+    if ($msg.StartsWith('In file included from ') -or $msg.StartsWith('from ')) {
+        return [pscustomobject]@{ File = ''; Line = ''; Col = ''; Msg = $msg; Kind = $null }
+    }
+    if ($Line.Length -gt 0 -and $Line[0] -eq ' ') { return $null }
+
+    $getType = {
+        $m = $script:pm.Trim(); $d = $m.IndexOf(':')
+        if ($d -ge 0) {
+            $t = $m.Substring(0, $d)
+            $rest = if ($m.Length -gt $d + 2) { $m.Substring($d + 2) } else { '' }
+            if ($t -ceq 'error' -or $t -ceq 'fatal error') { $script:pk = 'Error';   $m = '[Error] ' + $rest.Trim() }
+            elseif ($t -ceq 'warning')                      { $script:pk = 'Warning'; $m = '[Warning] ' + $rest.Trim() }
+            elseif ($t -ceq 'note')                         { $m = '[Note] ' + $rest.Trim() }
+        }
+        $script:pm = $m
+    }
+    $getNum = {
+        $m = $script:pm.Trim(); $d = $m.IndexOf(':'); if ($d -lt 0) { $d = $m.IndexOf(',') }
+        $v = ''
+        if ($d -ge 0) { $c = $m.Substring(0, $d); $n = 0; if ([int]::TryParse($c, [ref]$n)) { $v = $c; $m = $m.Substring($d + 1) } }
+        $script:pm = $m; $v
+    }
+    $script:pm = $msg; $script:pk = $null
+
+    # Lapis++ fix: "error: ..." / "fatal error: ..." / "warning: ..." with no file prefix
+    if ($msg.StartsWith('error: ') -or $msg.StartsWith('fatal error: ') -or $msg.StartsWith('warning: ')) {
+        & $getType
+        return [pscustomobject]@{ File = ''; Line = ''; Col = ''; Msg = $script:pm; Kind = $script:pk }
+    }
+
+    # GetFileName: skip a drive letter colon
+    $m = $msg.Trim()
+    $d = if ($m.Length -gt 2 -and $m[1] -eq ':') { $m.IndexOf(':', 2) } else { $m.IndexOf(':') }
+    if ($d -ge 0) { $file = $m.Substring(0, $d); $m = $m.Substring($d + 1) }
+    $script:pm = $m
+    if ($file -ceq 'windres.exe') { return [pscustomobject]@{ File = $file; Line = ''; Col = ''; Msg = $m; Kind = 'Error' } }
+    $ln = & $getNum
+    $col = & $getNum
+    & $getType
+    [pscustomobject]@{ File = $file; Line = $ln; Col = $col; Msg = $script:pm; Kind = $script:pk }
+}
 
 # ---------------------------------------------------------------- toolchain discovery
 
@@ -80,16 +127,20 @@ if (Test-Path (Join-Path $tdm 'gcc.exe')) {
 }
 $wl = Join-Path $TP 'winlibs-gcc\bin'
 if (Test-Path (Join-Path $wl 'gcc.exe')) {
+    # Link options are the defaults TdevCompilerSet.SetUserInput picks for each kind of toolchain.
     $Toolchains += [pscustomobject]@{ Name = 'WinLibs GCC'; Bin = $wl; CC = 'gcc.exe'; CXX = 'g++.exe'
-                                      Make = (Join-Path $wl 'mingw32-make.exe'); Libs = '-static-libgcc' }
+                                      Make = (Join-Path $wl 'mingw32-make.exe'); Libs = '-static-libstdc++ -static-libgcc' }
 }
 $lm = Join-Path $TP 'llvm-mingw\bin'
 if (Test-Path (Join-Path $lm 'clang.exe')) {
-    # llvm-mingw ships no make; borrow one from another available toolchain.
-    $make = $null
-    foreach ($t in $Toolchains) { if (Test-Path $t.Make) { $make = $t.Make } }
+    # Recent llvm-mingw releases ship mingw32-make; otherwise borrow one from another toolchain.
+    $make = Join-Path $lm 'mingw32-make.exe'
+    if (-not (Test-Path $make)) {
+        $make = $null
+        foreach ($t in $Toolchains) { if (Test-Path $t.Make) { $make = $t.Make } }
+    }
     $Toolchains += [pscustomobject]@{ Name = 'llvm-mingw Clang'; Bin = $lm; CC = 'clang.exe'; CXX = 'clang++.exe'
-                                      Make = $make; Libs = '' }
+                                      Make = $make; Libs = '-static-libstdc++ -static-libgcc' }
 }
 
 if ($Toolchains.Count -eq 0) {
@@ -97,10 +148,11 @@ if ($Toolchains.Count -eq 0) {
     exit 1
 }
 
+# Superset of the -std= choices offered by TdevCompilerSet.SetOptions, plus final spellings.
 $StdProbe = @{
-    'c'   = @('c99', 'c11', 'c17', 'c2x', 'c23', 'c2y', 'gnu11', 'gnu17', 'gnu23')
-    'c++' = @('c++11', 'c++14', 'c++17', 'c++2a', 'c++20', 'c++2b', 'c++23', 'c++2c', 'c++26',
-              'gnu++17', 'gnu++20', 'gnu++23', 'gnu++26')
+    'c'   = @('c90', 'c99', 'c11', 'c17', 'c2x', 'c23', 'c2y', 'gnu90', 'gnu99', 'gnu11', 'gnu17', 'gnu23')
+    'c++' = @('c++98', 'c++11', 'c++14', 'c++17', 'c++2a', 'c++20', 'c++2b', 'c++23', 'c++2c', 'c++26',
+              'gnu++98', 'gnu++11', 'gnu++14', 'gnu++17', 'gnu++2a', 'gnu++20', 'gnu++2b', 'gnu++23', 'gnu++2c', 'gnu++26')
 }
 
 # ---------------------------------------------------------------- run
@@ -135,7 +187,7 @@ foreach ($tc in $Toolchains) {
         Add-Result $Test (($r.Code -eq 0) -and ($got -eq $Expect)) "exit=$($r.Code) stdout='$got'"
     }
 
-    $libs = @(); if ($tc.Libs) { $libs = @($tc.Libs) }
+    $libs = @(); if ($tc.Libs) { $libs = @($tc.Libs.Split(' ')) }
 
     # 1-3: build and run
     Test-BuildRun 'c-hello' $cc @((Join-Path $Fixtures 'c_hello\main.c')) 'c-hello sum=6' $libs
@@ -150,17 +202,38 @@ foreach ($tc in $Toolchains) {
             'multifile area=12 perimeter=14 square=25' $libs
     }
 
-    # 4: diagnostics capture
+    # 4: diagnostics capture, run through the ProcessOutput port
     $e = Invoke-Tool $cxx @('-c', 'main.cpp', '-o', (Join-Path $out 'err.o'), '-fno-diagnostics-color') `
                      (Join-Path $Fixtures 'compile_error') $tc.Bin
-    $diag = @($e.Err -split "`r?`n" | Where-Object { $_ -match $DiagRegex } | ForEach-Object {
-        [pscustomobject]@{ Line = [int]$Matches['line']; Type = $Matches['type']; File = $Matches['file'] } })
-    $errLines = @($diag | Where-Object { $_.Type -match 'error' } | ForEach-Object { $_.Line } | Sort-Object -Unique)
+    $diag = @($e.Err -split "`r?`n" | ForEach-Object { ConvertFrom-CompilerLine $_ $tc.CC $tc.CXX } | Where-Object { $_ })
+    $errs = @($diag | Where-Object { $_.Kind -eq 'Error' })
+    $errLines = @($errs | ForEach-Object { $_.Line } | Sort-Object -Unique)
+    $badFile = @($errs | Where-Object { $_.File -ne 'main.cpp' })
     $nonAscii = [bool]($e.Err -match '[^\x00-\x7F]')
-    $ok = ($e.Code -ne 0) -and ($errLines -contains 4) -and ($errLines -contains 5)
-    Add-Result 'error-capture' $ok ("exit=$($e.Code) error lines=[" + ($errLines -join ',') + "] parsed=$($diag.Count)" +
+    $ok = ($e.Code -ne 0) -and ($errLines -contains '4') -and ($errLines -contains '5') -and ($badFile.Count -eq 0)
+    Add-Result 'error-capture' $ok ("exit=$($e.Code) errors=$($errs.Count) on lines [" + ($errLines -join ',') + "] file=main.cpp" +
                                     $(if ($nonAscii) { ' (non-ASCII chars in output)' } else { '' }))
     Set-Content -Path (Join-Path $out 'compile_error.stderr.txt') -Value $e.Err -Encoding utf8
+
+    # 4a: an unsupported option must be counted as an error, or the IDE treats the build as successful
+    $u = Invoke-Tool $cxx @('-std=c++99', '-c', (Join-Path $Fixtures 'cpp_hello\main.cpp'), '-o', (Join-Path $out 'bad.o')) $out $tc.Bin
+    $uErrs = @($u.Err -split "`r?`n" | ForEach-Object { ConvertFrom-CompilerLine $_ $tc.CC $tc.CXX } |
+               Where-Object { $_ -and $_.Kind -eq 'Error' })
+    Add-Result 'unsupported-option' (($u.Code -ne 0) -and ($uErrs.Count -gt 0)) `
+        ("exit=$($u.Code) counted errors=$($uErrs.Count): " + (($uErrs | Select-Object -First 1 | ForEach-Object { $_.Msg }) -join ''))
+
+    # 4b: the IDE passes the compiler's own include folders as -I flags (TdevCompilerSet.SetDirectories
+    # + TCompiler.GetIncludesParams). With libstdc++/libc++ that can break #include_next ordering,
+    # so compile a program using <cmath>/<cstdlib> with exactly those flags.
+    $folder = Split-Path -Parent $tc.Bin
+    $dm  = (Invoke-Tool $cc @('-dumpmachine') $out $tc.Bin).Out.Trim()
+    $dv  = (Invoke-Tool $cc @('-dumpversion') $out $tc.Bin).Out.Trim()
+    $inc = @()
+    foreach ($d in @("$folder\include", "$folder\$dm\include", "$folder\lib\gcc\$dm\$dv\include",
+                     "$folder\lib\gcc\$dm\$dv\include\c++")) {
+        if (Test-Path $d) { $inc += "-I$d" }
+    }
+    Test-BuildRun 'ide-include-flags' $cxx (@((Join-Path $Fixtures 'cpp_hello\main.cpp')) + $inc) 'cpp-hello sum=6' $libs
 
     # 5: legacy .dev project via Makefile.win
     if (-not $tc.Make -or -not (Test-Path $tc.Make)) {
