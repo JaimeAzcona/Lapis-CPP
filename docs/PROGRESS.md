@@ -1,10 +1,11 @@
 # Lapis++ progress
 
-Last updated: 2026-12-12 (session 1). Branch: `modernization`. Nothing has been pushed.
+Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been pushed.
 
-**IDE build status: NOT BUILT.** No Delphi compiler was available, so every Pascal change below is
-**UNVERIFIED**: it has been reviewed by diff but not compiled or run. The toolchain behaviour those
-changes rely on *is* verified by `scripts/test-toolchains.ps1` against real compilers.
+**IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
+through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
+(882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **6/6 PASS**.
 
 ## Done (verified)
 
@@ -13,6 +14,8 @@ changes rely on *is* verified by `scripts/test-toolchains.ps1` against real comp
 | Repository assessment | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
+| Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **6/6 PASS**, see below |
 
 Acceptance results (2026-12-12, from `tests/toolchain/out/results.md`):
 
@@ -31,33 +34,48 @@ Acceptance results (2026-12-12, from `tests/toolchain/out/results.md`):
 `c++2b`, `gnu++2b`, `c++2c`, `gnu++2c` (and the final names `c23`, `c++20`/`23`/`26`). With the
 parser fix, choosing one of those gives a counted compile error instead of a false success.
 
-## Written, UNVERIFIED (needs a Delphi build)
+IDE acceptance results (2026-12-12, from `tests/ide/out/results.md`; throwaway config folder,
+toolchains found on PATH):
 
-| Commit | Change | Files |
+| Case | Result | Verifies |
 |---|---|---|
-| `fcf2c69` | Count file-less `error:`/`warning:` lines (Clang) as diagnostics | `Compiler.pas` |
-| `670af50` | Detect Clang/llvm-mingw; scan `Toolchains\*`, `MinGW64` and PATH; name WinLibs GCC; probe macros with the compiler driver; quote compiler paths | `devCFG.pas`, `Version.pas` |
-| `670af50` | Append C11/C17/C23 and C++14–26 `-std` choices (indices preserved) | `devCFG.pas` |
-| `670af50` | `LoadSet` probes each compiler set at most once (was about N²×3 launches at startup) | `devCFG.pas` |
-| `670af50` | Debugger: stop cleanly when there is no bin folder; clear path in the error when a Clang set has no gdb | `Debugger.pas` |
-| `5dfbb20` | A build fails when make or the compiler exits non-zero, even with no recognised error line. `RunAndGetOutputEx` returns the exit code after the process has really exited. Output is now read 8 KB at a time instead of 3 bytes. A final line with no newline is no longer dropped | `Utils.pas`, `devRun.pas`, `Compiler.pas` |
+| detect: first run finds Clang 23.1.7 and MinGW GCC 16.2.0 (Release + Debug each, no duplicates) | PASS | `670af50` detection, naming, dedup |
+| detect-clang-exes: Clang set uses `clang.exe`/`clang++.exe`, no gdb | PASS | `670af50` |
+| gcc-build: Rebuild All of the `.dev` fixture with GCC 16.2, 0 errors, exe produced | PASS | build pipeline, `5dfbb20` output reading |
+| clang-build: same with Clang 23.1.7 | PASS | `670af50` |
+| clang-bad-std: `-std=c++99` gives 1 counted error, shown in the message list; notes not misfiled | PASS | `fcf2c69`, `d78a0f1` |
+| make-failure: a make recipe exits non-zero with no diagnostic: "Errors: 1" and "[Error] The build command failed (exit code 2)…" | PASS | `5dfbb20` |
 
-What to check once Delphi works: it compiles. Building a project with a missing source file shows
-"[Error] The build command failed (exit code 2)..." and does not run the program. Abort during a build
-still works, and Rebuild (make clean all) still succeeds. First run with a clean `%APPDATA%\Dev-Cpp` lists the TDM
-sets and also any `Toolchains\<name>` sets. Existing configs and `.dev` projects load with their
-`-std` choice unchanged. A Clang set compiles and runs `tests/toolchain/*`. Debug with a Clang set
-that has no gdb shows an error and leaves the IDE usable.
+## Verified by the IDE tests (formerly UNVERIFIED)
+
+| Commit | Change |
+|---|---|
+| `fcf2c69` | Count file-less `error:`/`warning:` lines (Clang) as diagnostics (`d78a0f1` adds `note:`/`info:`) |
+| `670af50` | Detect Clang/llvm-mingw and WinLibs GCC on PATH; name them; quote compiler paths; `LoadSet` probes once |
+| `5dfbb20` | Build fails on a non-zero exit code even with no recognised error line; output read in 8 KB blocks |
+
+## Compiled but not yet exercised
+
+- `670af50`: detection under `<exe>\Toolchains\*` and `<exe>\MinGW64` (only PATH was tested); the
+  TDM-GCC set at `<exe>\TDM-GCC-64` (no TDM-GCC next to the built exe); `-std` choices round-tripping
+  through an existing config and `.dev` files.
+- `670af50`: Debugger with a Clang set that has no gdb.
+- `5dfbb20`: Abort during a build.
 
 ## Blocked
 
-| Item | Blocker | Who |
-|---|---|---|
-| Building and running the IDE | Delphi (Community Edition 10.4+) must be installed and registered. The GetIt style Windows10 Blue Whale is needed. The vendored SynEdit and SVGIconImageList packages only target ≤ 10.4 (see [BUILDING.md](BUILDING.md)) | User |
+Nothing. Optional, user's choice: the GetIt styles Calypso, Flat UI Light, Material Patterns Blue,
+Windows10 BlackPearl and Windows10 Blue Whale were removed from `devcpp.dproj` because installing
+them needs a GetIt licence acceptance. Selecting one of those themes in the IDE keeps the current
+style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` entries to bring them back.
 
 ## Known limitations and pre-existing bugs found
 
-- Fixed, unverified: build success used to depend only on the parsed error count. A project with a
+- Rebuild All silently recreates a missing project source file as an empty file before running make
+  (upstream behaviour, seen in testing; not changed).
+- make's own `mingw32-make: *** ...` lines appear in the message list with "mingw32-make" as the
+  file name (upstream behaviour; they are not counted as errors).
+- Fixed and verified: build success used to depend only on the parsed error count. A project with a
   missing source file failed with make exit code 2 and 0 counted errors, so it was reported as a
   success. The new error message for this case is English-only; it is not yet in `Lang/*.lng`.
 - Clang sets: profiling (gprof) is unavailable; debugging needs a gdb next to the compiler (WinLibs
@@ -68,5 +86,5 @@ that has no gdb shows an error and leaves the IDE usable.
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: build the IDE (user), `compile_commands.json` export (needed by clangd and CMake), the clangd LSP client,
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: `compile_commands.json` export (needed by clangd and CMake), the clangd LSP client,
 GDB/MI.

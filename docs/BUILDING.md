@@ -10,39 +10,53 @@ There are two separate builds:
 
 ### Status
 
-> **The IDE has not yet been built in the Lapis++ fork.** No Delphi compiler was available on the
-> development machine. Every Pascal change since the fork is marked **UNVERIFIED** in
-> [PROGRESS.md](PROGRESS.md) until a build succeeds.
+Builds with **Delphi 13 Community Edition** (Studio 37.0), verified 2026-12-12. The project files
+are Delphi 10.4 format; the IDE upgrades them in memory and the build script declines to save them.
 
 ### Requirements
 
 | Item | Notes |
 |---|---|
-| Embarcadero Delphi, **10.4 Sydney or later** | The free **Community Edition** works for individuals and small organisations (see its licence terms). You need an Embarcadero account to register it. The project file is 10.4 (`ProjectVersion 19.2`); newer IDEs upgrade it when it is opened. |
-| VCL style **Windows10 Blue Whale** | From GetIt: <https://getitnow.embarcadero.com/VCLStyle-Windows10BlueWhale-1.0/>. The other styles listed in `devcpp.dproj` (`Custom_Styles`) ship with Delphi in `$(BDSCOMMONDIR)\Styles`. |
+| Embarcadero Delphi, 10.4 Sydney or later | The free **Community Edition** works for individuals and small organisations (see its licence terms). It needs an Embarcadero account. |
 | Windows 10/11 | The IDE target is Win32. |
 
-**Known risk on Delphi versions newer than 10.4:** the vendored SynEdit (`Source/VCL/SynEdit/Packages`)
-and SVGIconImageList (`Source/VCL/SVGIconImageList/Packages`) packages only provide project files up
-to 10.4 Sydney. On a newer Delphi, either open the Sydney/D10_4 package projects and let the IDE
-upgrade them, or update those libraries from upstream (TurboPack SynEdit, EtheaDev SVGIconImageList).
-Record whichever you do in [PROGRESS.md](PROGRESS.md).
+The five GetIt-only VCL styles that upstream used (Calypso, Flat UI Light, Material Patterns Blue,
+Windows10 BlackPearl, Windows10 Blue Whale) are no longer required: they were removed from
+`devcpp.dproj` because installing them needs a GetIt licence acceptance. If you install them, you
+can restore their `Custom_Styles` entries.
 
-### Steps (Delphi IDE)
+### Steps
 
-These steps come from `Source/README.txt` (upstream).
+All steps run without prompts. Close Delphi before step 2.
 
-1. Install the **Windows10 Blue Whale** style from GetIt.
-2. Compile and install these design-time packages, in this order:
-   - `Source\VCL\DevCpp.dpk`
-   - `Source\VCL\SynEdit\Packages\Sydney\Delphi\SynEditDelphi.groupproj`
-   - `Source\VCL\ClassBrowsing\ClassBrowsing.dpk`
-   - `Source\VCL\SVGIconImageList\Packages\D10_4\SVGIconImageListGroupPackages.groupproj`
-3. Compile the resources by running `Source\CompileResources.bat` (it runs `brcc32` on
-   `DefaultFiles.rc` and `Icons.rc`; `brcc32` comes with Delphi).
-4. Open `Source\devcpp.dpr` and build the **Release / Win32** configuration.
-   There should be no "Module not found" or "Resource not found" errors.
-5. `Source\CleanSource.bat` removes build output before you diff or commit.
+```powershell
+# 1. Design-time packages, in this order (each must print "Success")
+$b = 'scripts\delphi-build.ps1'
+$v = 'Source\VCL'
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\SynEdit\Packages\Sydney\Delphi\SynEditDR.dproj"
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\SynEdit\Packages\Sydney\Delphi\SynEditDD.dproj"
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\SVGIconImageList\Packages\D10_4\SVGIconPackage.dproj"
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\SVGIconImageList\Packages\D10_4\SVGIconImageList.dproj"
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\SVGIconImageList\Packages\D10_4\dclSVGIconImageList.dproj" -CancelFormReadErrors
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\ClassBrowsing\ClassBrowsing.dproj"
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project "$v\DevCpp.dproj"
+# 2. Register the design-time packages (once; from a normal PowerShell window)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\register-delphi-packages.ps1
+# 3. Resources (brcc32)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\compile-resources.ps1
+# 4. The IDE; devcpp.exe is written to the repository root
+powershell -NoProfile -ExecutionPolicy Bypass -File $b -Project Source\devcpp.dproj
+# 5. Acceptance tests of the built IDE (needs scripts\fetch-toolchains.ps1 first)
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\ide\test-ide.ps1
+```
+
+Notes:
+- `dclSVGIconImageList` needs `-CancelFormReadErrors`: its own property-editor forms use the classes it
+  registers, so the IDE cannot open them before the package is installed. Cancel opens no form and
+  changes no file.
+- `SVGIconImageList.inc` defines the version symbols for Delphi 12 and later (VER360+). Upstream
+  stopped at Delphi 11, so newer compilers dropped the `Scaled` property and `DataFrm.dfm` failed to load.
+- `Source\CleanSource.bat` removes build output before you diff or commit.
 
 ### Unattended builds (`scripts/delphi-build.ps1`)
 
