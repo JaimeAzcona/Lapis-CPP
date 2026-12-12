@@ -19,22 +19,35 @@
   Only the -Output folder (and the zip next to it) is written. An existing -Output folder is
   replaced only with -Force.
 
+.PARAMETER Lazarus
+  Stage the native Win64 migration build in a fresh dist\Lapis++-Lazarus folder.
+  This is an incomplete development package. Existing folders are never replaced.
 .PARAMETER Output
   The folder to create (default: dist\Lapis++ in the repository).
 #>
 param(
     [string]$Output,
     [switch]$IncludeVcpkg,
+    [switch]$Lazarus,
     [switch]$Zip,
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
+if ($Lazarus) {
+    if ($Output -or $Force -or $Zip) { throw 'Use a fresh, fixed Lazarus output folder without -Force, -Output or -Zip' }
+    $Output = Join-Path $Root 'dist\Lapis++-Lazarus'
+}
 if (-not $Output) { $Output = Join-Path $Root 'dist\Lapis++' }
 $Output = [IO.Path]::GetFullPath($Output)
 $tc = Join-Path $Root 'third_party\toolchains'
 $exe = Join-Path $Root 'devcpp.exe'
+if ($Lazarus) {
+    $exe = Join-Path $Root 'third_party\out\IDE\devcpp.exe'
+    $sdk = Join-Path $Root 'third_party\lazarus\sdk\{app}'
+    if (!(Test-Path "$sdk\COPYING.txt")) { throw 'Missing local SDK notices' }
+}
 
 foreach ($need in @($exe, "$tc\winlibs-gcc\bin\gcc.exe", "$tc\llvm-mingw\bin\clang.exe", "$tc\cmake\bin\cmake.exe", "$tc\ninja\ninja.exe")) {
     if (-not (Test-Path $need)) { throw "Missing: $need (build the IDE and run scripts\fetch-toolchains.ps1 first)" }
@@ -75,8 +88,10 @@ Delete this file to keep the settings in %APPDATA% instead.
 
 Write-Host 'ConsolePauser.exe (built with the bundled GCC)...'
 $pauser = Join-Path $Output 'ConsolePauser.exe'
+$originalPath = $env:PATH
 $env:PATH = "$tc\winlibs-gcc\bin;" + $env:PATH
 & "$tc\winlibs-gcc\bin\g++.exe" -O2 -s -static (Join-Path $Root 'Source\Tools\ConsolePauser\main.cpp') -o $pauser
+$env:PATH = $originalPath
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pauser)) { throw 'ConsolePauser.exe did not build' }
 
 Write-Host 'Toolchains (this copies a few GB)...'
@@ -126,6 +141,30 @@ $vcpkgRow| Artistic Style (AStyle) | 3.1, as shipped by Dev-C++ | MIT | AStyle\d
 GCC, binutils, GDB and GNU make are licensed under the GPL: their corresponding sources are
 published by their projects and by WinLibs at the addresses above.
 "@ | Set-Content (Join-Path $Output 'THIRD_PARTY_NOTICES.md') -Encoding UTF8
+
+if ($Lazarus) {
+    Copy-Item "$sdk\COPYING*.txt" $lic
+    Copy-Item "$sdk\fpc\3.2.2\source\rtl\COPYING.FPC" $lic
+    Copy-Item "$sdk\components\synedit\Contributors.txt" "$lic\SynEdit-Contributors.txt"
+    Copy-Item "$Root\docs\LAZARUS_MIGRATION.md" $Output
+    'Lapis++ Win64 migration build. See LAZARUS_MIGRATION.md for supported features.' |
+        Set-Content "$Output\lapis-portable.txt" -Encoding ASCII
+    @"
+## Windows x64 development build
+
+Built with Lazarus 4.6 and Free Pascal 3.2.2. See licenses for the SDK notices,
+LCL and LazUtils modified LGPL terms, and FPC runtime and FCL terms.
+SynEdit and SynHighlighterCpp are used under their GPL v2 or later option.
+Copyright 1998 Martin Waldenburg. Original C++ highlighter by Michael Trier.
+See SynEdit-Contributors.txt for the Lazarus contributors.
+TRegExpr copyright 1999-2004 Andrey V. Sorokin, modified LGPL option.
+Project JEDI Windows API bindings include Microsoft and Marcel van Brakel
+copyrights and are used under their LGPL option. The source headers are in
+the Win64 SDK under fpc/3.2.2/source/packages/winunits-jedi/src.
+This is a local, incomplete development build. Before redistribution supply
+the matching source code, build scripts and notices for all covered components.
+"@ | Add-Content "$Output\THIRD_PARTY_NOTICES.md" -Encoding UTF8
+}
 
 if ($Zip) {
     $zipPath = "$Output.zip"

@@ -17,7 +17,24 @@ The first command downloads Lazarus 4.6 / FPC 3.2.2 (Win64) and innounp 2.72.0
 (GPLv3 build tool), verifies both archives against pinned SHA-256 digests and extracts
 the SDK without invoking setup. No registry, Delphi or global PATH changes are required.
 The generated fpc.cfg contains an absolute local path. Rerun fetch after moving a checkout.
-The second command builds and executes the range- and overflow-checked console tests.
+The second command builds the x86_64-win64 graphical IDE using lazbuild with the
+Win32 LCL widget set (also used on Win64). Output is third_party/out/IDE/devcpp.exe.
+Use the following additional commands to verify the port and stage a development package.
+
+```powershell
+.\scripts\build-lazarus.ps1 -Target Core
+.\scripts\build-lazarus.ps1 -Target EditorTests
+.\scripts\fetch-toolchains.ps1
+.\scripts\build-lazarus.ps1 -Target Core -Toolchains
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
+.\scripts\make-portable.ps1 -Lazarus
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Exe dist\Lapis++-Lazarus\devcpp.exe
+```
+
+The package target requires a fresh dist/Lapis++-Lazarus directory name.
+For optional vcpkg use fetch-vcpkg.ps1 first and add -IncludeVcpkg.
+Keep this local until corresponding sources and all license notices are assembled.
+The new UI currently stores no persistent preferences. It leaves the Delphi profile alone.
 SDK, binaries and test scratch data stay in ignored third_party. Use separate copies
 of C++ dependencies per checkout as described in BUILDING.md.
 
@@ -64,7 +81,7 @@ of C++ dependencies per checkout as described in BUILDING.md.
   FPC via FCL JSON, UTF-8 metadata files and CompilerProfile. The latter probes
   real compiler targets and versions. It does not replace the devCFG options UI.
   With the pinned C++ tools from scripts/fetch-toolchains.ps1, run
-  `scripts/build-lazarus.ps1 -Toolchains`. 81 assertions passed, including two
+  `scripts/build-lazarus.ps1 -Target Core -Toolchains`. 81 assertions passed, including two
   Ninja builds of tests/cmake/project with GCC and Clang, File API executable and
   compile command lookup, expected runtime output, foreign database protection,
   vcpkg feature retention, marker invalidation, metadata and missing package reporting.
@@ -83,5 +100,27 @@ of C++ dependencies per checkout as described in BUILDING.md.
   callbacks. 73 core assertions passed with environment inheritance, Unicode stdout,
   a partial last line, cancellation of a waiting process and exit status 17.
 
-Next step is to connect the existing compiler paths and CMake File API to the LCL
-main form, test edits with the real SynEdit widget, and migrate LspClient.
+* Lapis.lpi builds an AMD64 PE32+ program. LclMain.lfm ports the main document
+  area, file tree, compiler selector, log and status controls from main.dfm.
+  Single C/C++ sources use the selected driver. CMake trees use the existing root
+  search, separate build directories, Ninja and File API. F9..F12 drive compile,
+  run, compile and run, and rebuild. The run log captures noninteractive output.
+  Native menu tests with a Windows-only PATH passed both compiler builds and runs
+  of a copied CMake project, original source hash and clean exit. The same checks
+  passed in the separate 1.68 GB portable build with vcpkg included.
+* EditorTests passed 14 widget checks after fixing loss of final newlines. Tested
+  UTF-8, UTF-8 BOM, Windows-1252, LF, CRLF, no final newline, undo/redo, logical
+  caret positions and light/dark editor colors. UTF-16 and binary files are refused.
+  Mixed line endings are normalized. Theme coverage outside the editor is partial.
+
+## Remaining work
+
+This is not a release. The Delphi implementation remains in Source. Outstanding
+items include .dev project and compiler options, wizard, persistent configuration,
+interactive console, debugger UI, Git, folder search, crash recovery, formatting,
+clangd integration, language features and dialogs, complete themes and adapting
+the full IDE driver to LCL. The current left tree lists open files only.
+No parity claim is made for these features or the supplied package.
+
+Next step is to port LspClient request ownership and threaded delivery using
+FCL JSON and test initialize, didOpen, diagnostics and shutdown against clangd.

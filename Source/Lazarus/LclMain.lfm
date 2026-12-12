@@ -1,0 +1,67 @@
+object MainForm: TMainForm
+  Caption = 'Lapis++'
+  ClientHeight = 689
+  ClientWidth = 1285
+  Position = poScreenCenter
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  OnCloseQuery = FormCloseQuery
+  object Statusbar: TStatusBar
+    Align = alBottom
+    SimplePanel = True
+  end
+  object MessageControl: TPageControl
+    Align = alBottom
+    Height = 176
+    TabPosition = tpBottom
+    object LogSheet: TTabSheet
+      Caption = 'Compile Log'
+      object LogOutput: TMemo
+        Align = alClient
+        ReadOnly = True
+        Font.Name = 'Consolas'
+        ScrollBars = ssAutoBoth
+        WordWrap = False
+      end
+    end
+  end
+  object LogSplitter: TSplitter
+    Align = alBottom
+    Height = 5
+    Top = 480
+  end
+  object CompilerBar: TPanel
+    Align = alTop
+    Height = 38
+    BevelOuter = bvNone
+    object cmbCompilers: TComboBox
+      Left = 382
+      Top = 6
+      Width = 264
+      Style = csDropDownList
+    end
+  end
+  object LeftPageControl: TPageControl
+    Align = alLeft
+    Width = 208
+    object LeftProjectSheet: TTabSheet
+      Caption = 'Project'
+      object ProjectView: TTreeView
+        Align = alClient
+        ReadOnly = True
+        OnDblClick = ProjectViewDblClick
+      end
+    end
+  end
+  object LeftSplitter: TSplitter
+    Align = alLeft
+    Left = 208
+    Width = 5
+  end
+  object EditorPageControlLeft: TPageControl
+    Align = alClient
+    OnChange = EditorPageChanged
+  end
+  object MainMenu: TMainMenu
+  end
+end

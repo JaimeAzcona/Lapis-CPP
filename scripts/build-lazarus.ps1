@@ -1,6 +1,9 @@
 # Build only from the local, pinned Win64 SDK. Keep compiler outputs out of Source.
-param([switch]$Toolchains)
-$Target = 'Core'
+param(
+    [ValidateSet('Core','IDE','EditorTests')][string]$Target = 'IDE',
+    [switch]$Toolchains
+)
+if ($Toolchains -and $Target -ne 'Core') { throw 'Use -Toolchains with -Target Core' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $root 'third_party\lazarus\sdk\{app}'
@@ -12,6 +15,20 @@ $oldPath = $env:Path
 Push-Location $root
 try {
     $env:Path = "$bin;$sdk;$oldPath"
+    if ($Target -ne 'Core') {
+        $project = if ($Target -eq 'IDE') { 'Source\Lazarus\Lapis.lpi' } else { 'tests\lazarus\EditorTests.lpi' }
+        New-Item -ItemType Directory -Force -Path "$out\units" | Out-Null
+        $arguments = @("--pcp=$root\third_party\lazarus\config", "--lazarusdir=$sdk",
+            "--compiler=$bin\fpc.exe", '--os=win64', '--cpu=x86_64', '--widgetset=win32',
+            '--no-write-project', $project)
+        & "$sdk\lazbuild.exe" @arguments
+        if ($LASTEXITCODE) { throw "lazbuild failed for $project" }
+        if ($Target -eq 'EditorTests') {
+            & "$out\EditorTests.exe"
+            if ($LASTEXITCODE) { throw 'Widget tests failed' }
+        }
+        return
+    }
     & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -gl -Cr -Co -Ci -FuSource -FuSource\Lazarus "-FU$out" "-FE$out" tests\lazarus\CoreTests.lpr
     if ($LASTEXITCODE) { throw 'FPC compilation failed' }
     if ($Toolchains) {
