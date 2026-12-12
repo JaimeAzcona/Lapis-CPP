@@ -52,7 +52,7 @@ of C++ dependencies per checkout as described in BUILDING.md.
 ## Verification on 2026-12-12
 
 * Fresh isolated toolchain suite passed 24/24 (TDM, WinLibs GCC, llvm-mingw).
-  Delphi baseline running from a copy of the local exe matching the portable exe
+  Delphi baseline executed from a copy of the local exe matching the portable exe
   (SHA-256 D133708F4650762D1BE434B51AB1DD5589D23E5D1BB4BA8DA3BBBCDF2D51F0F5).
   No Delphi rebuild or installation changes.
 * FPC x86_64-win64 passed 50 assertions, repeated 12 more times. Includes real
@@ -71,5 +71,17 @@ of C++ dependencies per checkout as described in BUILDING.md.
   FPC emits warnings from Generics.Collections dictionary enumerators. No Delphi
   rebuild has verified the conditional branches in this checkout.
 
-Next step is to port ProcessRun job lifetime, UTF-16 CreateProcessW and worker events,
-then integrate the compiler paths and CMake File API into an LCL editor build.
+* Original Delphi run passed 45/46. vcpkg-dev-gcc linked but Packages.exe exited
+  0xC0000135. Its imports include libwinpthread-1.dll. The same file exited 0 with
+  the matching compiler bin directory on PATH. The failure also skipped the dialog.
+  The harness now scopes the selected runtime to that child, restores PATH, checks
+  exit 0 and retains all output assertions. The focused `-Only '^packages$'` rerun
+  passed 5/5 including both compiler sets and the package dialog. All 47 distinct
+  cases passed across the two runs. Original results under third_party/baseline-full,
+  rerun in tests/ide/out. These results belong to the copied Delphi binary only.
+* ProcessRun now uses CreateProcessW, the FPC JEDI Win32 job bindings and method
+  callbacks. 73 core assertions passed with environment inheritance, Unicode stdout,
+  a partial last line, cancellation of a waiting process and exit status 17.
+
+Next step is to connect the existing compiler paths and CMake File API to the LCL
+main form, test edits with the real SynEdit widget, and migrate LspClient.

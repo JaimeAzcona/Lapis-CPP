@@ -15,6 +15,7 @@
 // Lapis++: runs a program on a worker thread and reports its output line by line on the main
 // thread (vcpkg installs, git fetch/pull/push). Stop ends it and everything it started.
 unit ProcessRun;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
@@ -22,8 +23,13 @@ uses
   Windows, SysUtils, Classes;
 
 type
+  {$IFDEF FPC}
+  TRunLineEvent = procedure(const Line: String) of object;
+  TRunDoneEvent = procedure(ExitCode: DWORD; Cancelled: Boolean) of object;
+  {$ELSE}
   TRunLineEvent = reference to procedure(const Line: String);
   TRunDoneEvent = reference to procedure(ExitCode: DWORD; Cancelled: Boolean);
+  {$ENDIF}
 
   // Runs one command on a worker thread. Output lines and the end are reported on the main
   // thread. Cancel ends the process and everything it started (a job object holds the tree).
@@ -34,7 +40,11 @@ type
     fOnLine: TRunLineEvent;
     fOnDone: TRunDoneEvent;
     fCancel: Boolean;
+    {$IFDEF FPC}
+    fExitCode: DWORD;
+    {$ENDIF}
     fJob: THandle;
+    {$IFDEF FPC}procedure DeliverDone;{$ENDIF}
     procedure Emit(const Line: String);
   protected
     procedure Execute; override;
@@ -50,7 +60,30 @@ type
 implementation
 
 uses
-  StrUtils;
+  {$IFDEF FPC}JwaWinNT, JwaWinBase,{$ENDIF} StrUtils;
+
+{$IFDEF FPC}
+type
+  TLineDispatch = class
+    Handler: TRunLineEvent;
+    Value: String;
+    procedure Deliver;
+  end;
+
+procedure TLineDispatch.Deliver;
+begin
+  try
+    Handler(Value);
+  finally
+    Free;
+  end;
+end;
+
+procedure TProcessRun.DeliverDone;
+begin
+  if Assigned(fOnDone) then fOnDone(fExitCode, fCancel);
+end;
+{$ENDIF}
 
 { TProcessRun }
 
@@ -85,6 +118,15 @@ end;
 
 procedure TProcessRun.Emit(const Line: String);
 var
+  {$IFDEF FPC}
+  Item: TLineDispatch;
+begin
+  if not Assigned(fOnLine) then Exit;
+  Item := TLineDispatch.Create;
+  Item.Handler := fOnLine;
+  Item.Value := Line;
+  Queue(Item.Deliver);
+  {$ELSE}
   Handler: TRunLineEvent;
 begin
   Handler := fOnLine;
@@ -94,23 +136,24 @@ begin
       begin
         Handler(Line);
       end);
+  {$ENDIF}
 end;
 
 function BuildEnvironment(const PathPrefix: String; const Extra: TArray<String>): String;
 var
-  P, Block: PChar;
+  P, Block: PWideChar;
   Entry, E: String;
   HavePath, Replaced: Boolean;
 begin
   // the IDE's environment with PathPrefix in front of PATH and the Extra NAME=value pairs
   Result := '';
   HavePath := False;
-  Block := GetEnvironmentStrings;
+  Block := GetEnvironmentStringsW;
   try
     P := Block;
     while P^ <> #0 do begin
-      Entry := P;
-      Inc(P, Length(Entry) + 1);
+      {$IFDEF FPC}Entry := UTF8Encode(UnicodeString(P));{$ELSE}Entry := P;{$ENDIF}
+      Inc(P, StrLen(P) + 1);
       if StartsText('PATH=', Entry) then begin
         HavePath := True;
         if PathPrefix <> '' then
@@ -124,7 +167,7 @@ begin
         Result := Result + Entry + #0;
     end;
   finally
-    FreeEnvironmentStrings(Block);
+    FreeEnvironmentStringsW(Block);
   end;
   if not HavePath then
     Result := Result + 'PATH=' + PathPrefix + #0;
@@ -137,9 +180,10 @@ procedure TProcessRun.Execute;
 var
   SA: TSecurityAttributes;
   ReadPipe, WritePipe: THandle;
-  SI: TStartupInfo;
+  SI: TStartupInfoW;
   PI: TProcessInformation;
-  Env, Cmd, Text: String;
+  Env, Cmd, WorkDir: UnicodeString;
+  Text: String;
   Buf: array[0..4095] of Byte;
   Raw: TBytes;
   Avail, Got, Code: DWORD;
@@ -147,8 +191,10 @@ var
   Started, Done, Killed: Boolean;
   I, Cut: integer;
   Lines: TArray<String>;
+  {$IFNDEF FPC}
   OnDone: TRunDoneEvent;
   WasCancelled: Boolean;
+  {$ENDIF}
 
   procedure EmitText(const T: String);
   var
@@ -182,18 +228,28 @@ begin
     SI.hStdOutput := WritePipe;
     SI.hStdError := WritePipe;
     SI.hStdInput := 0;
+    {$IFDEF FPC}
+    Env := UTF8Decode(BuildEnvironment(fPathPrefix, fEnv));
+    Cmd := UTF8Decode(fCommand);
+    WorkDir := UTF8Decode(fDir);
+    {$ELSE}
     Env := BuildEnvironment(fPathPrefix, fEnv);
     Cmd := fCommand;
+    WorkDir := fDir;
+    {$ENDIF}
     UniqueString(Cmd);
-    Started := not fCancel and CreateProcess(nil, PChar(Cmd), nil, nil, True,
-      CREATE_NO_WINDOW or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PChar(Env), PChar(fDir), SI, PI);
+    Started := not fCancel and CreateProcessW(nil, PWideChar(Cmd), nil, nil, True,
+      CREATE_NO_WINDOW or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PWideChar(Env), PWideChar(WorkDir), SI, PI);
     if not Started and not fCancel then
       Emit('Could not start: ' + fCommand + ' (' + SysErrorMessage(GetLastError) + ')');
     CloseHandle(WritePipe);
     WritePipe := 0;
     if Started then begin
-      if fJob <> 0 then
-        AssignProcessToJobObject(fJob, PI.hProcess);
+      if (fJob <> 0) and not AssignProcessToJobObject(fJob, PI.hProcess) then begin
+        Emit('Could not assign process to job: ' + SysErrorMessage(GetLastError));
+        CloseHandle(fJob);
+        fJob := 0;
+      end;
       ResumeThread(PI.hThread);
       CloseHandle(PI.hThread);
       Done := False;
@@ -209,7 +265,7 @@ begin
         if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
           Done := True // the writing ends are closed: every process holding one has ended
         else if Avail > 0 then begin
-          if ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
+          if Windows.ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
             I := Length(Raw);
             SetLength(Raw, I + integer(Got));
             Move(Buf, Raw[I], Got);
@@ -244,6 +300,11 @@ begin
     if WritePipe <> 0 then
       CloseHandle(WritePipe);
   end;
+  {$IFDEF FPC}
+  // Keep the thread alive until preceding line events have drained.
+  fExitCode := Code;
+  Synchronize(DeliverDone);
+  {$ELSE}
   OnDone := fOnDone;
   WasCancelled := fCancel;
   if Assigned(OnDone) then
@@ -252,6 +313,7 @@ begin
       begin
         OnDone(Code, WasCancelled);
       end);
+  {$ENDIF}
 end;
 
 end.

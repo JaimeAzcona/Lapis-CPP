@@ -2016,14 +2016,26 @@ function Test-DevVcpkg([string]$Case, [string]$SetName) {
         -BuildSeconds 3000 -Env @{ VCPKG_DEFAULT_BINARY_CACHE = $devVcache }
     if (-not $r) { return $null }
     $exe = Join-Path $r.Dir 'Packages.exe'
-    $run = if (Test-Path $exe) { (& $exe 2>&1) -join ' / ' } else { 'no Packages.exe' }
+    # The fixture may import libwinpthread-1.dll. Run it with its own
+    # compiler's runtime even when the parent shell has no MinGW on PATH.
+    $runtime = if ($SetName -match '^Clang') { 'llvm-mingw' } else { 'winlibs-gcc' }
+    $savedPath = $env:PATH
+    $runExit = $null
+    try {
+        $env:PATH = "$tc\$runtime\bin;$savedPath"
+        $run = if (Test-Path $exe) {
+            $text = (& $exe 2>&1) -join ' / '
+            $runExit = $LASTEXITCODE
+            $text
+        } else { 'no Packages.exe' }
+    } finally { $env:PATH = $savedPath }
     $roots = @(Get-ChildItem (Join-Path $r.Dir 'vcpkg_installed') -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
     $installed = $r.Log -match 'Installing the packages in vcpkg\.json'
     $kind = if ($SetName -match '^Clang') { '^clang-' } else { '^gcc-' }
-    $ok = $r.Errors -eq 0 -and $installed -and $run -match 'lapis: 19 \+ 23 = 42' -and
+    $ok = $r.Errors -eq 0 -and $installed -and $runExit -eq 0 -and $run -match 'lapis: 19 \+ 23 = 42' -and
         $run -match 'sha256\(abc\) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' -and
         $run -match 'openssl major = 3' -and $roots.Count -eq 1 -and $roots[0] -match $kind
-    Add-Result $Case $ok "errors=$($r.Errors); install step: $installed; install folder: $($roots -join ','); output: $run; rows: $($r.Rows -join ' / ')"
+    Add-Result $Case $ok "errors=$($r.Errors); install step: $installed; exit: $runExit; install folder: $($roots -join ','); output: $run; rows: $($r.Rows -join ' / ')"
     if ($ok) { $r } else { $null }
 }
 

@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser;
+  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun;
 
 var
   Checks: Integer;
@@ -79,6 +79,73 @@ begin
     CurrentDebugSession := -1;
     Sink.Free;
   end;
+end;
+
+type
+  TRunner = class
+    Worker: TProcessRun;
+    Output: String;
+    Code: DWORD;
+    Done, Aborted, StopAtLine: Boolean;
+    procedure Line(const S: String);
+    procedure Finish(ExitCode: DWORD; Cancelled: Boolean);
+    procedure Run(const Args: String; Stop: Boolean);
+  end;
+
+procedure TRunner.Line(const S: String);
+begin
+  Check(GetCurrentThreadId = MainThreadID, 'worker dispatch thread');
+  Output := Output + S + '|';
+  if StopAtLine then Worker.Cancel;
+end;
+
+procedure TRunner.Finish(ExitCode: DWORD; Cancelled: Boolean);
+begin
+  Code := ExitCode;
+  Aborted := Cancelled;
+  Done := True;
+end;
+
+procedure TRunner.Run(const Args: String; Stop: Boolean);
+var Deadline: QWord;
+begin
+  Done := False;
+  Output := '';
+  StopAtLine := Stop;
+  Worker := TProcessRun.Create('"' + ParamStr(0) + '" ' + Args, ExtractFileDir(ParamStr(0)),
+    '', ['LAPIS_TEST_VALUE=ok'], Line, Finish);
+  Worker.Start;
+  Deadline := GetTickCount64 + 5000;
+  while not Done and (GetTickCount64 < Deadline) do CheckSynchronize(20);
+  Check(Done and (Aborted = Stop), 'completion or timeout ' + Output);
+end;
+
+procedure Workers;
+var Sink: TRunner;
+begin
+  Sink := TRunner.Create;
+  try
+    Sink.Run('--output', False);
+    Check((Sink.Code = 17) and (Sink.Output = UTF8String('ok|café😀|last|')), 'UTF-8 output ' + Sink.Output);
+    Sink.Run('--wait', True);
+    Check((Sink.Code <> 0) and (Sink.Output = 'ready|'), 'cancel worker');
+  finally Sink.Free end;
+end;
+
+procedure Child;
+var
+  Raw: UTF8String;
+  Written: DWORD;
+begin
+  if ParamStr(1) = '--wait' then begin
+    Raw := 'ready'#10;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Raw[1], Length(Raw), Written, nil);
+    Sleep(15000);
+  end else begin
+    Raw := SysUtils.GetEnvironmentVariable('LAPIS_TEST_VALUE') + UTF8String(#13#10'café😀'#10'last');
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Raw[1], Length(Raw), Written, nil);
+  end;
+  Halt(17);
 end;
 
 procedure Database;
@@ -196,6 +263,8 @@ end;
 
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
+  if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
+  Workers;
   Check(SizeOf(Pointer) = 8, 'expected 64-bit');
   Positions;
   MI;
