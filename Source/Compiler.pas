@@ -58,6 +58,7 @@ type
     fCompilerSet: TdevCompilerSet;
     fCMakeRoot: String;
     fCMakeDbAge: TDateTime;
+    fVcpkgManifest: String; // Lapis++: the CMake project's vcpkg.json when vcpkg installs its dependencies
     procedure DoLogEntry(const msg: String);
     procedure DoOutput(const s1, s2, s3, s4: String);
     procedure DoResOutput(const s1, s2, s3, s4: String);
@@ -574,6 +575,7 @@ end;
 function TCompiler.CMakeCommand(const BuildOptions: String): String;
 var
   CMake, Ninja, BuildDir, Generator, MakeProgram, BuildType, Bin, Configure, Build: String;
+  Vcpkg, VcpkgToolchain, Triplet, VcpkgArgs, Fresh: String;
   NeedConfigure: boolean;
 
   function Fwd(const S: String): String;
@@ -583,6 +585,7 @@ var
 
 begin
   Result := '';
+  fVcpkgManifest := '';
   CMake := FindCMakeTool('cmake.exe', devData.CMakePath, fCompilerSet);
   if CMake = '' then begin
     Inc(fErrCount);
@@ -617,16 +620,48 @@ begin
   if not CMakeEnsureFileApiQuery(BuildDir) then
     NeedConfigure := True; // the IDE needs CMake's description of the targets to run them
 
-  Configure := Format('"%s" -S "%s" -B "%s" -G "%s" -DCMAKE_BUILD_TYPE=%s "-DCMAKE_MAKE_PROGRAM=%s" ' +
-    '"-DCMAKE_C_COMPILER=%s" "-DCMAKE_CXX_COMPILER=%s" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
-    [CMake, fCMakeRoot, BuildDir, Generator, BuildType, Fwd(MakeProgram), Fwd(Bin + fCompilerSet.gccName),
-     Fwd(Bin + fCompilerSet.gppName)]);
+  // vcpkg manifest mode: with a vcpkg.json next to CMakeLists.txt, CMake configures through vcpkg's
+  // toolchain file, which installs the listed dependencies (built with this compiler set: its bin
+  // folder comes first on PATH) into the build folder's vcpkg_installed.
+  VcpkgArgs := '';
+  Fresh := '';
+  if FileExists(IncludeTrailingPathDelimiter(fCMakeRoot) + 'vcpkg.json') then begin
+    fVcpkgManifest := IncludeTrailingPathDelimiter(fCMakeRoot) + 'vcpkg.json';
+    Vcpkg := FindVcpkgRoot(devData.VcpkgPath);
+    if Vcpkg = '' then begin
+      Inc(fErrCount);
+      DoOutput('', '', fVcpkgManifest, '[Error] This project lists its dependencies in vcpkg.json, but vcpkg was not ' +
+        'found: set VCPKG_ROOT, or VcpkgPath in devcpp.ini, to a vcpkg folder that has vcpkg.exe.');
+      DoLogEntry('vcpkg was not found.');
+      Exit;
+    end;
+    VcpkgToolchain := Fwd(Vcpkg + 'scripts\buildsystems\vcpkg.cmake');
+    Triplet := VcpkgTriplet(fCompilerSet);
+    VcpkgArgs := Format(' "-DCMAKE_TOOLCHAIN_FILE=%s" -DVCPKG_TARGET_TRIPLET=%s -DVCPKG_HOST_TRIPLET=%s',
+      [VcpkgToolchain, Triplet, Triplet]);
+    SetEnvironmentVariable('VCPKG_DISABLE_METRICS', '1'); // inherited by vcpkg.exe: no telemetry
+    // CMake reads the toolchain file only when a build folder is first configured: a folder set up
+    // without vcpkg (or with another one) starts afresh
+    if FileExists(IncludeTrailingPathDelimiter(BuildDir) + 'CMakeCache.txt') and
+      not SameText(Fwd(CMakeCacheValue(BuildDir, 'CMAKE_TOOLCHAIN_FILE')), VcpkgToolchain) then begin
+      NeedConfigure := True;
+      Fresh := ' --fresh';
+    end;
+  end;
+
+  Configure := Format('"%s"%s -S "%s" -B "%s" -G "%s" -DCMAKE_BUILD_TYPE=%s "-DCMAKE_MAKE_PROGRAM=%s" ' +
+    '"-DCMAKE_C_COMPILER=%s" "-DCMAKE_CXX_COMPILER=%s" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON --no-warn-unused-cli%s',
+    [CMake, Fresh, fCMakeRoot, BuildDir, Generator, BuildType, Fwd(MakeProgram), Fwd(Bin + fCompilerSet.gccName),
+     Fwd(Bin + fCompilerSet.gppName), VcpkgArgs]);
   Build := Format('"%s" --build "%s"%s', [CMake, BuildDir, BuildOptions]);
 
   DoLogEntry('- CMake: ' + CMake);
   DoLogEntry('- Generator: ' + Generator + ' (' + MakeProgram + ')');
   DoLogEntry('- Build type: ' + BuildType);
   DoLogEntry('- Build folder: ' + BuildDir);
+  if fVcpkgManifest <> '' then
+    DoLogEntry('- vcpkg: ' + Vcpkg + ' (triplet ' + Triplet + '; the dependencies in vcpkg.json are installed ' +
+      'when CMake configures, which can take minutes the first time)');
   if NeedConfigure then begin
     DoLogEntry('- Configure: ' + Configure);
     Result := 'cmd.exe /S /C "' + Configure + ' && ' + Build + '"';
@@ -646,11 +681,29 @@ var
 begin
   // CMake's and the build tool's own lines. True = handled (shown in the log only, or as a message).
   Result := True;
+  // vcpkg's own errors ("<port folder>: error: fmtx does not exist", "error: building fmt failed")
+  // belong to the project's vcpkg.json
+  if fVcpkgManifest <> '' then begin
+    M := TRegEx.Match(Line, '^(?:(.*[\\/](?:ports|vcpkg[^\\/:]*)[\\/][^:]*|.*vcpkg\.json): )?error: (.+)$');
+    if M.Success and not TRegEx.IsMatch(Line, ':\d+(:\d+)?: error: ') then begin
+      Inc(fErrCount);
+      DoOutput('', '', fVcpkgManifest, '[Error] vcpkg: ' + M.Groups[2].Value);
+      Exit;
+    end;
+    // vcpkg's notes about its own files (e.g. "loaded community triplet") stay in the log
+    if TRegEx.IsMatch(Line, '^.*[\\/](?:ports|triplets|scripts)[\\/][^:]*: (?:info|note|message): ') then
+      Exit;
+  end;
   M := TRegEx.Match(Line, '^CMake (Error|Warning)( \(dev\))? at (.+):(\d+) \((.*)\):?\s*$');
   if M.Success then begin
     F := M.Groups[3].Value;
     if not TPath.IsPathRooted(F) then
       F := TPath.Combine(fCMakeRoot, F);
+    if (fVcpkgManifest <> '') and SameText(TPath.GetFileName(F), 'vcpkg.cmake') then begin
+      Inc(fErrCount);
+      DoOutput('', '', fVcpkgManifest, '[Error] vcpkg could not install the dependencies in vcpkg.json (details in the Compile Log)');
+      Exit;
+    end;
     if M.Groups[1].Value = 'Error' then begin
       Inc(fErrCount);
       DoOutput(M.Groups[4].Value, '', F, '[Error] CMake: error in ' + M.Groups[5].Value + ' (details in the Compile Log)');

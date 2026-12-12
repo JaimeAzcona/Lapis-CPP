@@ -99,6 +99,10 @@ function Test-Blocked([Diagnostics.Process]$P, [string]$Case) {
     if (-not $u) { return $false }
     $img = Join-Path $out "$Case-dialog.png"
     Save-WindowImage ([IntPtr][long](($u -split '\|')[0])) $img
+    # and the text of each of its controls (an error dialog's report, for example)
+    $txt = foreach ($c in [LapisIde]::Children([IntPtr][long](($u -split '\|')[0]))) {
+        $parts = $c -split '\|'; "--- $($parts[1])"; [LapisIde]::Text([IntPtr][long]$parts[0]) }
+    Set-Content (Join-Path $out "$Case-dialog.txt") $txt -Encoding UTF8
     Stop-Process -Id $P.Id -Force
     Add-Result $Case $false "IDE opened an unexpected window: $(($u -split '\|', 2)[1]) (image: $img)"
     $true
@@ -147,8 +151,8 @@ function Invoke-Rebuild([IntPtr]$Main) { Invoke-ExecuteMenu $Main 3 }
 
 # Waits for the end of a build ("- Errors: N" in the compile log). Returns the log, or $null if the
 # case failed (dialog or timeout; already recorded).
-function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case) {
-    $deadline = (Get-Date).AddSeconds($CaseTimeoutSeconds)
+function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case, [int]$Seconds = $CaseTimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep 1
         if (Test-Blocked $P $Case) { return $null }
@@ -156,7 +160,7 @@ function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case) {
         if ($log -match '- Errors: \d+') { Start-Sleep 1; return (Get-IdeControlTexts $Main 'TMemo') -join "`n" }
     }
     Stop-Ide $P
-    Add-Result $Case $false "build did not finish within $CaseTimeoutSeconds s"
+    Add-Result $Case $false "build did not finish within $Seconds s"
     $null
 }
 
@@ -604,13 +608,17 @@ $cmakeFixture = Join-Path $Root 'tests\cmake\project'
 
 # Copies the CMake fixture, opens one of its files with compiler set $SetIndex as the default set,
 # runs Execute > Compile. Returns @{Log; Rows; Dir; Errors; BuildDir; StatusBefore; StatusAfter}.
-function Invoke-CMakeBuild([string]$Case, [int]$SetIndex, [string]$SetName, [scriptblock]$Prepare, [switch]$Clangd) {
+function Invoke-CMakeBuild([string]$Case, [int]$SetIndex, [string]$SetName, [scriptblock]$Prepare, [switch]$Clangd,
+    [string]$Fixture = $cmakeFixture, [int]$BuildSeconds = $CaseTimeoutSeconds) {
     Set-CurrentCompilerSet $SetIndex
     $dir = Join-Path $out "work-$Case"
-    Copy-Item $cmakeFixture $dir -Recurse
+    Copy-Item $Fixture $dir -Recurse
     if ($Prepare) { & $Prepare $dir }
     $lspLog = Join-Path $out "$Case-lsp.log"
-    $p = Start-Ide @('-c', $cfg, (Join-Path $dir 'src\main.cpp')) @{ LAPIS_LSP_LOG = $lspLog }
+    # vcpkg's binary cache in the test output (not %LOCALAPPDATA%), so every run installs from source
+    $vcache = Join-Path $out 'vcpkg-binary-cache'
+    New-Item -ItemType Directory -Force $vcache | Out-Null
+    $p = Start-Ide @('-c', $cfg, (Join-Path $dir 'src\main.cpp')) @{ LAPIS_LSP_LOG = $lspLog; VCPKG_DEFAULT_BINARY_CACHE = $vcache }
     $main = Wait-IdeReady $p $Case
     if ($main -eq [IntPtr]::Zero) { return $null }
     $before = $null
@@ -620,7 +628,7 @@ function Invoke-CMakeBuild([string]$Case, [int]$SetIndex, [string]$SetName, [scr
         if ($null -eq $before) { return $null }
     }
     Invoke-ExecuteMenu $main 0
-    $log = Wait-BuildEnd $p $main $Case
+    $log = Wait-BuildEnd $p $main $Case $BuildSeconds
     if ($null -eq $log) { return $null }
     $rows = @(Get-IdeListRows $main)
     $after = $null
@@ -671,6 +679,46 @@ if ('cmake' -match $Only) {
             $line = (Get-Content (Join-Path $cmakeFixture 'CMakeLists.txt')).Count + 1
             $hit = @($r.Rows | Where-Object { $_ -match "^$line \|.*CMakeLists\.txt \| \[Error\] CMake: error in add_executable" })
             Add-Result 'cmake-configure-error' ($r.Errors -ge 1 -and $hit.Count -ge 1) "errors=$($r.Errors); row for CMakeLists.txt line ${line}: $($hit.Count -ge 1)"
+        }
+    }
+}
+
+# ---- 5. vcpkg (manifest mode) in CMake projects ---------------------------------------------
+$vcpkgFixture = Join-Path $Root 'tests\vcpkg\project'
+$haveVcpkg = Test-Path (Join-Path $Root 'third_party\vcpkg\vcpkg.exe')
+
+# Builds the fmt fixture: vcpkg installs fmt with the set's compiler, the program runs, clangd finds
+# fmt's headers, and nothing is written next to the sources except the build folder.
+function Test-VcpkgBuild([string]$Case, [string]$SetName) {
+    $r = Invoke-CMakeBuild $Case $sets[$SetName] $SetName -Clangd -Fixture $vcpkgFixture -BuildSeconds 900
+    if (-not $r) { return }
+    $exe = Join-Path $r.BuildDir 'greet.exe'
+    $savedPath = $env:PATH; $env:PATH = $toolPath
+    try { $runOut = if (Test-Path $exe) { (& $exe) -join ' ' } else { '(no greet.exe)' } } finally { $env:PATH = $savedPath }
+    $fmtLib = @(Get-ChildItem (Join-Path $r.BuildDir 'vcpkg_installed') -Recurse -Filter 'libfmt*.a' -ErrorAction SilentlyContinue).Count
+    $top = (Get-ChildItem $r.Dir -Force | Select-Object -ExpandProperty Name | Sort-Object) -join ','
+    $triplet = [regex]::Match($r.Log, 'triplet (\S+);').Groups[1].Value
+    Add-Result $Case ($r.Errors -eq 0 -and $runOut -eq '19 + 23 =   42' -and $fmtLib -ge 1 -and $r.Rows.Count -eq 0 -and
+        $top -eq 'build,CMakeLists.txt,src,vcpkg.json' -and $r.StatusAfter -eq 'clangd: no problems') `
+        "errors=$($r.Errors); triplet=$triplet; fmt library in the build folder: $fmtLib; greet.exe printed '$runOut'; message rows: $($r.Rows.Count); source folder now: $top; clangd after the build: '$($r.StatusAfter)'"
+}
+
+if ('vcpkg' -match $Only) {
+    if (-not $haveVcpkg) {
+        Add-Result 'vcpkg' $false 'third_party\vcpkg\vcpkg.exe is missing: run scripts\fetch-vcpkg.ps1'
+    } else {
+        if ($gcc) { Test-VcpkgBuild 'vcpkg-gcc' $gcc }
+        if ($clang) { Test-VcpkgBuild 'vcpkg-clang' $clang }
+        if ($gcc) {
+            # a dependency vcpkg does not know is reported at vcpkg.json, with vcpkg's message
+            $r = Invoke-CMakeBuild 'vcpkg-unknown-port' $sets[$gcc] $gcc -Fixture $vcpkgFixture -BuildSeconds 300 -Prepare {
+                param($d) $f = Join-Path $d 'vcpkg.json'; (Get-Content $f -Raw) -replace '"fmt"', '"fmt", "lapis-no-such-port"' | Set-Content $f -Encoding Ascii }
+            if ($r) {
+                $hit = @($r.Rows | Where-Object { $_ -match 'vcpkg\.json \| \[Error\] vcpkg: lapis-no-such-port does not exist' })
+                $other = @($r.Rows | Where-Object { $_ -notmatch 'vcpkg\.json \| \[Error\]' })
+                Add-Result 'vcpkg-unknown-port' ($r.Errors -ge 1 -and $hit.Count -ge 1 -and $other.Count -eq 0) `
+                    "errors=$($r.Errors); row at vcpkg.json naming the port: $($hit.Count -ge 1); other rows: $($other.Count) $($r.Rows -join ' / ')"
+            }
         }
     }
 }

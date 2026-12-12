@@ -128,6 +128,23 @@ present (default: `C:\Program Files (x86)\Embarcadero\Dev-Cpp`; change it with `
 writes `tests\toolchain\out\results.md` and exits non-zero if any test fails. The test list is at
 the top of the script.
 
+### vcpkg (optional; for the `vcpkg-*` IDE tests and for trying vcpkg projects)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\fetch-vcpkg.ps1
+```
+
+This clones vcpkg release 2026.10.16 (MIT) into `third_party\vcpkg` (git-ignored), checks the
+commit, and downloads `vcpkg.exe` 2026-09-26 itself. vcpkg's own Windows bootstrap checks no hash,
+so the script does not use it: `vcpkg.exe` must match the SHA-256 GitHub publishes for the release
+asset and carry a valid Microsoft Authenticode signature. Telemetry is off (`vcpkg.disable-metrics`;
+the IDE also sets `VCPKG_DISABLE_METRICS=1` for the processes it starts).
+
+The IDE looks for vcpkg in `VcpkgPath` (`devcpp.ini`, `[Options]`), then `%VCPKG_ROOT%`, then
+`<IDE folder>\vcpkg` and `<IDE folder>\third_party\vcpkg`. vcpkg keeps its binary cache in
+`%LOCALAPPDATA%\vcpkg\archives` unless `VCPKG_DEFAULT_BINARY_CACHE` says otherwise; the tests point
+it at `tests\ide\out`.
+
 To update a toolchain, change its URL and SHA-256 in `fetch-toolchains.ps1`. Take the hash from the
 `digest` field of the GitHub release asset, or compute it with `Get-FileHash` on a download you
 trust. Then rerun both scripts.

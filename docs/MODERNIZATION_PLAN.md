@@ -94,6 +94,11 @@ user's profile (no admin rights), add a search and install dialog, and for `.dev
 installed include/lib folders and link flags from vcpkg's output. Test with fmt, nlohmann/json and
 OpenSSL. Do not report a library as installed until a fixture builds against it.
 
+Status (2026-12-12): CMake projects in manifest mode are done (vcpkg found in `VcpkgPath`,
+`VCPKG_ROOT` or next to the IDE; triplet from the compiler set; errors listed at `vcpkg.json`;
+telemetry off), tested with fmt for GCC and Clang. Not done: `.dev` projects, the search and install
+dialog, nlohmann/json and OpenSSL fixtures, Conan.
+
 ## Phase 5: Editor
 
 Keep SynEdit. Candidates: clang-format on save or on demand (already bundled), saving unsaved

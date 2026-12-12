@@ -39,6 +39,17 @@ function FindCMakeRoot(const FileName: String): String;
 // folders, else PATH. '' if not found.
 function FindCMakeTool(const ExeName, Configured: String; ASet: TdevCompilerSet): String;
 
+// Lapis++ vcpkg (manifest mode): the vcpkg root folder (has vcpkg.exe and
+// scripts\buildsystems\vcpkg.cmake), with a trailing backslash. Looked for in Configured, then
+// %VCPKG_ROOT%, then <IDE folder>\vcpkg and <IDE folder>\third_party\vcpkg. '' if none.
+function FindVcpkgRoot(const Configured: String): String;
+
+// The vcpkg triplet matching a compiler set: x64-mingw-static, or x86-mingw-static for 32-bit sets.
+function VcpkgTriplet(ASet: TdevCompilerSet): String;
+
+// A value from BuildDir\CMakeCache.txt, e.g. CMAKE_TOOLCHAIN_FILE; '' if absent.
+function CMakeCacheValue(const BuildDir, Name: String): String;
+
 // <Root>\build\lapis-<set name>: one build folder per compiler set, so switching sets never mixes
 // object files or confuses CMake's cache.
 function CMakeBuildDir(const Root: String; ASet: TdevCompilerSet): String;
@@ -62,7 +73,7 @@ implementation
 
 uses
   Winapi.Windows, System.Classes, System.IOUtils, System.JSON, System.RegularExpressions,
-  System.Generics.Collections, CompileCommands;
+  System.Generics.Collections, System.StrUtils, CompileCommands;
 
 const
   QueryClient = 'client-lapis';
@@ -139,6 +150,63 @@ begin
   if SearchPath(nil, PChar(ExeName), nil, MAX_PATH, Buf, FilePart) > 0 then
     Exit(Buf);
   Result := '';
+end;
+
+function FindVcpkgRoot(const Configured: String): String;
+
+  function IsRoot(const Dir: String): Boolean;
+  begin
+    Result := (Dir <> '') and FileExists(IncludeTrailingPathDelimiter(Dir) + 'vcpkg.exe') and
+      FileExists(IncludeTrailingPathDelimiter(Dir) + 'scripts\buildsystems\vcpkg.cmake');
+  end;
+
+var
+  Candidates: array[0..3] of String;
+  C: String;
+begin
+  Candidates[0] := Configured;
+  Candidates[1] := GetEnvironmentVariable('VCPKG_ROOT');
+  Candidates[2] := ExtractFilePath(ParamStr(0)) + 'vcpkg';
+  Candidates[3] := ExtractFilePath(ParamStr(0)) + 'third_party\vcpkg';
+  for C in Candidates do
+    if IsRoot(C) then
+      Exit(IncludeTrailingPathDelimiter(ExpandFileName(C)));
+  Result := '';
+end;
+
+function VcpkgTriplet(ASet: TdevCompilerSet): String;
+begin
+  if StartsText('i686', ASet.DumpMachine) or StartsText('i386', ASet.DumpMachine) or SameText('mingw32', ASet.DumpMachine) then
+    Result := 'x86-mingw-static'
+  else
+    Result := 'x64-mingw-static';
+end;
+
+function CMakeCacheValue(const BuildDir, Name: String): String;
+var
+  Lines: TStringList;
+  L: String;
+  P: integer;
+begin
+  Result := '';
+  if not FileExists(IncludeTrailingPathDelimiter(BuildDir) + 'CMakeCache.txt') then
+    Exit;
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.LoadFromFile(IncludeTrailingPathDelimiter(BuildDir) + 'CMakeCache.txt');
+    except
+      Exit;
+    end;
+    for L in Lines do
+      if StartsText(Name + ':', L) then begin
+        P := Pos('=', L);
+        if P > 0 then
+          Exit(Copy(L, P + 1, MaxInt));
+      end;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function CMakeBuildDir(const Root: String; ASet: TdevCompilerSet): String;

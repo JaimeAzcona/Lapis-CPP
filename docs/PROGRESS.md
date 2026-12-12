@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **25/25 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **28/28 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,8 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **25/25 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **28/28 PASS**, see below |
+| vcpkg in manifest mode (Phase 4, first version): a CMake project with `vcpkg.json` is configured through vcpkg's toolchain file; vcpkg builds the dependencies with the project's compiler set (triplet `x64-mingw-static`, or `x86-` for 32-bit sets) into the build folder; vcpkg errors are listed at `vcpkg.json`; telemetry off; `scripts/fetch-vcpkg.ps1` | IDE tests `vcpkg-*` with GCC 16.2 and Clang 23.1 sets |
 | Code completion through clangd: the existing completion list shows clangd's proposals, in clangd's order, and filters them as you type; the old parser is used when clangd does not have the file open | IDE test `clangd-complete` |
 | Go to definition through clangd (Ctrl+Click, Goto Implementation `Shift+F12`, Goto Declaration `Ctrl+Shift+F12`), with the old parser as fallback | IDE test `clangd-goto` |
 | Abort ends the whole build: make, the shells and compilers under it, at once, even while the build is silent (job object, `RunAndGetOutputEx`) | IDE test `abort` |
@@ -61,6 +62,8 @@ toolchains found on PATH):
 | abort: a make recipe runs a 60 s `ping` below make; clicking "Abort compilation" ends it within 0.2 s, and the build ends | PASS | job object in `RunAndGetOutputEx` |
 | cmake-{gcc,clang}: Execute > Compile on `src/main.cpp` of the CMake fixture (`tests/cmake/project`: static library, `include/` folder, C and C++20 sources) configures with Ninja and builds; `shapes.exe` prints the expected line; no rows in the message list; only `build/` is added to the source folder | PASS | CMake support |
 | cmake-{gcc,clang}-clangd: before the first build clangd reports 5 errors (it cannot find `geometry.h`); after the build, with CMake's compile commands, it reports no problems | PASS | CMake + clangd |
+| vcpkg-{gcc,clang}: Execute > Compile on the fmt fixture (`tests/vcpkg/project`, `vcpkg.json` lists `fmt`) installs fmt 12.2.0 with that set's compiler, builds, and `greet.exe` prints `19 + 23 =   42`; no rows in the message list; only `build/` is added to the source folder; clangd reports no problems (it finds fmt's headers through CMake's compile commands). Checked by hand: the GCC build's `libfmt.a` uses libstdc++ (`std::__cxx11`), the Clang build's uses libc++ (`std::__1`) | PASS | `CMakeCommand`, `FindVcpkgRoot`, `VcpkgTriplet` |
+| vcpkg-unknown-port: a dependency vcpkg does not know is listed at `vcpkg.json` with vcpkg's message ("lapis-no-such-port does not exist"), and nothing else is listed | PASS | `ProcessCMakeLine` |
 | cmake-compile-error: a C++ error is listed at `main.cpp` line 7, and nothing else is listed | PASS | `ProcessCMakeLine` filter |
 | cmake-configure-error: `add_executable` with a missing source is listed at its `CMakeLists.txt` line | PASS | `ProcessCMakeLine` |
 | clangd-{gcc,clang}-shutdown: one clangd per IDE, gone after the IDE closes; no files written next to the source | PASS | `TLspClient.Stop` |
@@ -109,11 +112,17 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   starts was checked by the tests running it directly. Programs built by Clang need llvm-mingw's
   `bin` folder on PATH for `libc++`/`libunwind` DLLs; the IDE adds the set's bin folder when it
   builds. Debug and Profile on a CMake file still compile that file alone (as before). Settings
-  `UseCMake=1` and `CMakePath=` exist only in `devcpp.ini` `[Options]`. Log texts for CMake are
+  `UseCMake=1`, `CMakePath=` and `VcpkgPath=` exist only in `devcpp.ini` `[Options]`. Log texts for CMake are
   English-only.
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
+- vcpkg: only CMake projects (a `vcpkg.json` next to the top `CMakeLists.txt`). `.dev` projects,
+  a search/install dialog and Conan are not done. The MinGW triplets are vcpkg community triplets;
+  only fmt was tested (nlohmann-json and OpenSSL, named in the plan, were not). The first
+  configure of a project runs vcpkg's install and can take minutes; the IDE shows the output in the
+  Compile Log as it comes. Not tested: changing `vcpkg.json` in an existing build folder (CMake
+  reruns the install then), and the `--fresh` path for a build folder configured without vcpkg.
 - clangd completion: clangd returns at most 100 proposals (its default); typing narrows that first
   list and does not ask clangd again, so a proposal beyond the first 100 is not offered. Function
   argument tips still come from the old parser. Not tested: `->` and `::` triggers (same code path
@@ -121,4 +130,5 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: vcpkg (Phase 4), editor (Phase 5), GDB/MI (Phase 6).
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: editor (Phase 5), GDB/MI (Phase 6), interface (Phase 7), Git (Phase 8).
+Phase 4 leftovers: vcpkg for `.dev` projects, a package search/install dialog, Conan.

@@ -1,0 +1,7 @@
+{
+  "name": "lapis-vcpkg-fixture",
+  "version": "1.0.0",
+  "dependencies": [
+    "fmt"
+  ]
+}

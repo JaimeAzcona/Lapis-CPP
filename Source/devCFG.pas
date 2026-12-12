@@ -129,6 +129,7 @@ type
 
     // Properties
     property Name: String read fName write fName;
+    property DumpMachine: String read fDumpMachine; // Lapis++: target, e.g. "x86_64-w64-mingw32"
     property DefInclude: TStringList read fDefInclude;
     property Defines: TStringList read fDefines;
     property IsClang: boolean read fIsClang;
@@ -547,6 +548,7 @@ type
     fClangdPath: String; // Lapis++: clangd.exe to use; '' = find it (compiler sets, then PATH)
     fUseCMake: boolean; // Lapis++: build files in a CMake project tree with CMake
     fCMakePath: String; // Lapis++: cmake.exe to use; '' = find it (compiler sets, then PATH)
+    fVcpkgPath: String; // Lapis++: vcpkg root folder; '' = VCPKG_ROOT, then vcpkg next to the IDE
     fLang: String; // Language file
     fTheme: String; // Theme file
     fFindCols: String; // Find Column widths (comma sep)
@@ -674,6 +676,7 @@ type
     property ClangdPath: String read fClangdPath write fClangdPath;
     property UseCMake: boolean read fUseCMake write fUseCMake;
     property CMakePath: String read fCMakePath write fCMakePath;
+    property VcpkgPath: String read fVcpkgPath write fVcpkgPath;
 
     //Execution
     property MinOnRun: boolean read fMinOnRun write fMinOnRun;
