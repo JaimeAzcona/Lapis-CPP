@@ -912,6 +912,84 @@ if ('format' -match $Only) {
     }
 }
 
+# ---- 8. Debugger ----------------------------------------------------------------------------
+# Single file, GCC Debug set (-g3): breakpoint on line 7; Debug stops at the start of main (line 6,
+# the IDE's own temporary breakpoint), Continue stops at the breakpoint, evaluating x gives 20, Stop
+# ends gdb and the program.
+function Test-Debug([string]$Case, [string]$SetName) {
+    Set-CurrentCompilerSet $sets[$SetName]
+    $dir = Join-Path $out "work-$Case"; New-Item -ItemType Directory $dir | Out-Null
+    $file = Join-Path $dir 'dbg.cpp'
+    $lines = @('#include <cstdio>', 'int twice(int v) {', '    return v * 2;', '}', 'int main() {', '    int x = 20;',
+        '    int y = twice(x) + 2;', '    std::printf("%d\n", y);', '    return 0;', '}')
+    [IO.File]::WriteAllText($file, ($lines -join "`r`n") + "`r`n")
+    $p = Start-Ide @('-c', $cfg, $file)
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return }
+    Invoke-ExecuteMenu $main 0
+    $log = Wait-BuildEnd $p $main $Case
+    if ($null -eq $log) { return }
+    $exe = [IO.Path]::ChangeExtension($file, '.exe')
+    if (-not (Test-Path $exe)) { Stop-Ide $p; Add-Result $Case $false "no dbg.exe after Compile: $log"; return }
+    $editor = Get-IdeEditorWindow $main
+    $g = Measure-EditorGrid $main $editor
+    if (-not $g) { Stop-Ide $p; Add-Result $Case $false 'could not map editor pixels to lines/columns'; return }
+    [LapisWin]::ClickAt($editor, [int]($g.X0 + 3 * $g.W), [int]($g.Y0 + (7 - 2) * $g.H + $g.H / 2))
+    Start-Sleep -Milliseconds 200
+    Invoke-ExecuteMenu $main 18            # Toggle Breakpoint
+    Start-Sleep -Milliseconds 300
+    [LapisWin]::ClickAt($editor, [int]($g.X0 + 3 * $g.W), [int]($g.Y0 + (2 - 2) * $g.H + $g.H / 2))   # caret away
+    Invoke-ExecuteMenu $main 19            # Debug
+    $waitLine = {
+        param([int]$Line)
+        $deadline = (Get-Date).AddSeconds(40)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 400
+            if (Test-Blocked $p $Case) { return $null }
+            $c = Get-Caret $main
+            if ($c -and $c[0] -eq $Line) { return $c }
+        }
+        Get-Caret $main
+    }
+    $first = & $waitLine 6
+    if ($null -eq $first) { return }
+    $atMain = $first[0] -eq 6
+    $cont = [LapisIde]::Children($main) | Where-Object { $_ -match '\|TButton\|&Continue$' } | Select-Object -First 1
+    if ($cont) { [void][LapisIde]::SendMessage([IntPtr][long](($cont -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    $caret = & $waitLine 7
+    if ($null -eq $caret) { return }
+    $stopped = $caret[0] -eq 7
+    # GDB command box (a combo box; its edit child takes the keys)
+    $combo = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TComboBox' } |
+        ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) }
+    $printed = $false; $debugOut = ''
+    foreach ($c in $combo) {
+        $edit = [LapisIde]::Children($c) | Where-Object { ($_ -split '\|')[1] -eq 'Edit' } | Select-Object -First 1
+        if (-not $edit) { continue }
+        $eh = [IntPtr][long](($edit -split '\|')[0])
+        [LapisIde]::SetText($eh, 'x')   # the Evaluate box adds "print"; in the GDB box "x" is harmless
+        [void][LapisIde]::SendMessage($eh, 0x0102, [IntPtr]13, [IntPtr]1)
+        Start-Sleep -Milliseconds 1500
+        $debugOut = (Get-IdeControlTexts $main 'TMemo') -join "`n"
+        if ($debugOut -match '->->value-history-value\s+20\b') { $printed = $true; break }
+    }
+    Invoke-ExecuteMenu $main 21            # Stop Execution
+    Start-Sleep 2
+    $gdbLeft = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }).Count
+    $dbgLeft = @(Get-Process -Name 'dbg' -ErrorAction SilentlyContinue).Count
+    Set-Content (Join-Path $out "$Case-output.txt") $debugOut -Encoding UTF8
+    if (Test-Blocked $p $Case) { return }
+    Stop-Ide $p
+    $where = if ($caret) { "line $($caret[0])" } else { 'unknown' }
+    Add-Result $Case ($atMain -and $stopped -and $printed -and $gdbLeft -eq 0 -and $dbgLeft -eq 0) `
+        "stopped at main (line 6): $atMain; Continue stopped at the breakpoint (line 7): $stopped (caret $where); evaluating x gave 20: $printed; after Stop: gdb processes $gdbLeft, dbg.exe $dbgLeft (debug output in $Case-output.txt)"
+}
+
+if ('debug' -match $Only) {
+    $gccDebug = $sets.Keys | Where-Object { $_ -match '^MinGW GCC 16\..* Debug$' } | Select-Object -First 1
+    if ($gccDebug) { Test-Debug 'debug-gcc' $gccDebug }
+}
+
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
 $md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }
