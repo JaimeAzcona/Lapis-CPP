@@ -474,7 +474,73 @@ function Test-Clangd([string]$Case, [int]$SetIndex) {
         "clangd processes: $($kids.Count), still running after exit: $($alive.Count); file untouched: $unchanged; other files in folder: $($extra.Name -join ',')"
 }
 
+# Caret of the active editor from the status bar ("Line: 5 Col: 20 ..."): @(line, col) or $null
+function Get-Caret([IntPtr]$Main) {
+    $t = Get-IdeStatusText $Main 0
+    if ($t -match '(\d+)\D+(\d+)') { @([int]$Matches[1], [int]$Matches[2]) } else { $null }
+}
+
+# Maps editor pixels to line/column by clicking (plain clicks only move the caret) and reading the
+# status bar. Returns @{X0; W; Y0; H}: column c starts at X0 + (c-2)*W, line l at Y0 + (l-2)*H.
+# Needs a first line of at least 10 characters and at least 6 lines.
+function Measure-EditorGrid([IntPtr]$Main, [IntPtr]$Editor) {
+    $click = { param($x, $y) [LapisWin]::ClickAt($Editor, $x, $y); Start-Sleep -Milliseconds 100; Get-Caret $Main }
+    # smallest coordinate in [0, 600) where the caret's line (Index 0) or column (1) reaches Target
+    $first = {
+        param([int]$Index, [int]$Target, [int]$Fixed)
+        $lo = 0; $hi = 600
+        while ($lo -lt $hi) {
+            $mid = [int][Math]::Floor(($lo + $hi) / 2)
+            $c = if ($Index -eq 1) { & $click $mid $Fixed } else { & $click $Fixed $mid }
+            if ($c -and $c[$Index] -ge $Target) { $hi = $mid } else { $lo = $mid + 1 }
+        }
+        $lo
+    }
+    $x2 = & $first 1 2 3; $x10 = & $first 1 10 3
+    $y2 = & $first 0 2 ($x2 + 4); $y6 = & $first 0 6 ($x2 + 4)
+    if ($x10 -le $x2 -or $y6 -le $y2 -or $x10 -ge 600 -or $y6 -ge 600) { return $null }
+    @{ X0 = $x2; W = ($x10 - $x2) / 8.0; Y0 = $y2; H = ($y6 - $y2) / 4.0 }
+}
+
+function Test-ClangdGoto([string]$Case, [int]$SetIndex) {
+    Set-CurrentCompilerSet $SetIndex
+    $dir = Join-Path $out "work-$Case"
+    New-Item -ItemType Directory $dir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dir 'shapes.h'), "#pragma once`r`nstruct Shape {`r`n    int w, h;`r`n    int area() const { return w * h; }`r`n};`r`n")
+    $file = Join-Path $dir 'main.cpp'
+    [IO.File]::WriteAllText($file, "#include ""shapes.h""`r`n`r`nint main() {`r`n    Shape s{2, 3};`r`n    auto total = s.area();`r`n    return total;`r`n}`r`n")
+    $log = Join-Path $out "$Case-lsp.log"
+    $p = Start-Ide @('-c', $cfg, $file) @{ LAPIS_LSP_LOG = $log }
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return }
+    $st = Wait-StatusText $p $main $Case '^clangd: no problems' 90
+    if ($null -eq $st) { return }
+    $editor = Get-IdeEditorWindow $main
+    $g = Measure-EditorGrid $main $editor
+    if (-not $g) { Stop-Ide $p; Add-Result $Case $false 'could not map editor pixels to lines/columns'; return }
+    # Ctrl+Click on "area" in line 5 ("    auto total = s.area();", columns 20-23)
+    $x = [int]($g.X0 + (21 - 2) * $g.W + $g.W / 2); $y = [int]($g.Y0 + (5 - 2) * $g.H + $g.H / 2)
+    $lp = [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF))
+    [void][LapisWin]::SendMessage($editor, 0x0200, [IntPtr]8, $lp)     # WM_MOUSEMOVE, Ctrl held
+    [void][LapisWin]::SendMessage($editor, 0x0201, [IntPtr]9, $lp)     # WM_LBUTTONDOWN, Ctrl held
+    [void][LapisWin]::SendMessage($editor, 0x0202, [IntPtr]8, $lp)     # WM_LBUTTONUP
+    $deadline = (Get-Date).AddSeconds(20); $title = ''; $caret = $null
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        if (Test-Blocked $p $Case) { return }
+        $title = (Get-Process -Id $p.Id).MainWindowTitle
+        $caret = Get-Caret $main
+        if ($title -match 'shapes\.h') { Start-Sleep -Milliseconds 300; $caret = Get-Caret $main; break }
+    }
+    Stop-Ide $p
+    $lsp = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    $where = if ($caret) { "line $($caret[0]), column $($caret[1])" } else { 'unknown' }
+    Add-Result $Case ($title -match 'shapes\.h' -and $caret -and $caret[0] -eq 4 -and $caret[1] -eq 9 -and $lsp -match 'textDocument/definition') `
+        "Ctrl+Click on s.area(): active file '$title', caret at $where (expected shapes.h line 4, column 9); asked clangd: $($lsp -match 'textDocument/definition')"
+}
+
 if ('clangd' -match $Only) {
+    if ($gcc) { Test-ClangdGoto 'clangd-goto' $sets[$gcc] }
     if ($gcc) { Test-Clangd 'clangd-gcc' $sets[$gcc] }
     if ($clang) { Test-Clangd 'clangd-clang' $sets[$clang] }
 }

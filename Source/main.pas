@@ -991,6 +991,7 @@ type
     // modified files of that tree first; False if one could not be saved.
     function SelectCMakeTarget(ForcedCompileTarget: TTarget; SaveFiles: boolean): boolean;
     procedure ClangdChanged(Sender: TObject);
+    procedure GotoWithParser(Sender: TObject); // the built-in parser's Goto Declaration/Implementation
 
     // Hide variables
     property AutoSaveTimer: TTimer read fAutoSaveTimer write fAutoSaveTimer;
@@ -6082,6 +6083,41 @@ end;
 
 procedure TMainForm.actGotoImplDeclEditorExecute(Sender: TObject);
 var
+  e: TEditor;
+  Declaration: boolean;
+  Source: String;
+begin
+  e := fEditorList.GetEditor;
+  if not Assigned(e) then
+    Exit;
+
+  // Lapis++: clangd when it knows this file. Ctrl+Click and Goto Implementation ask for the
+  // definition (clangd answers with the declaration when the caret is on the definition already);
+  // Goto Declaration asks for the declaration. If clangd finds nothing, the built-in parser tries.
+  Declaration := (Sender <> e) and (Sender is TCustomAction) and (Pos('Decl', TCustomAction(Sender).Name) > 0);
+  Source := e.FileName;
+  if (Clangd <> nil) and Clangd.FindDefinition(Source, e.Text.CaretY, e.Text.CaretX, Declaration,
+    procedure(const FileName: String; Line, Char: integer)
+    var
+      Target: TEditor;
+    begin
+      if FileName <> '' then begin
+        Target := fEditorList.GetEditorFromFileName(FileName);
+        if Assigned(Target) then
+          Target.SetCaretPosAndActivate(Line, Char);
+        SetStatusbarMessage('');
+      end else begin
+        Target := fEditorList.GetEditor;
+        if Assigned(Target) and SameFileName(Target.FileName, Source) then
+          GotoWithParser(Sender);
+      end;
+    end) then
+    Exit;
+  GotoWithParser(Sender);
+end;
+
+procedure TMainForm.GotoWithParser(Sender: TObject);
+var
   statement: PStatement;
   filename, phrase: String;
   line: integer;
@@ -6362,6 +6398,13 @@ begin
   // Create critical section to support a single instance
   fCriticalSection := TCriticalSection.Create;
   fFilesToOpen := TStringList.Create;
+
+  // Lapis++: keys for Goto Implementation/Declaration (F12 and Ctrl+F12 are taken by Rebuild All and
+  // Show Toolbars). Set before the shortcut file is applied, so users can still change them.
+  if actGotoImplEditor.ShortCut = 0 then
+    actGotoImplEditor.ShortCut := ShortCut(VK_F12, [ssShift]);
+  if actGotoDeclEditor.ShortCut = 0 then
+    actGotoDeclEditor.ShortCut := ShortCut(VK_F12, [ssShift, ssCtrl]);
 
   // Apply shortcuts BEFORE TRANSLATING!!!
   with Shortcuts do begin

@@ -60,10 +60,11 @@ clangd 23.1.7 is in the llvm-mingw toolchain. Plan:
 
 Status (2026-12-12): the client (1) and the compile flags (2) are done. Each open file's flags go to
 clangd through `workspace/didChangeConfiguration` (`compilationDatabaseChanges`), so no file is
-written into the user's folder for a single file. Of step 3, only diagnostics are done: wavy
-underlines, a hover message, and a status bar summary. Not done yet: `$/cancelRequest` (nothing
-sends requests apart from `initialize` yet), backoff between restarts (now at most 3 restarts in a
-row), diagnostics in the messages list, completion, hover info, go to definition, references,
+written into the user's folder for a single file. Of step 3, diagnostics are done (wavy
+underlines, a hover message, a status bar summary) and go to definition/declaration (Ctrl+Click,
+`Shift+F12`, `Ctrl+Shift+F12`, with the old parser as fallback). Not done yet: `$/cancelRequest` (a go-to request
+whose answer comes late is not cancelled), backoff between restarts (now at most 3 restarts in a
+row), diagnostics in the messages list, completion, hover info, references,
 rename, and symbols.
 
 ## Phase 3: Build systems

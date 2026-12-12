@@ -39,6 +39,9 @@ type
 
   TClangdState = (csIdle, csNotFound, csStarting, csReady, csStopped);
 
+  // A location from clangd (1-based line and character); FileName '' if clangd found none
+  TClangdLocationProc = reference to procedure(const FileName: String; Line, Char: integer);
+
   TClangd = class
   private
     fClient: TLspClient;
@@ -74,6 +77,11 @@ type
     procedure SettingsChanged;
     procedure Shutdown;
     function Diagnostics(const FileName: String): TClangdDiagnostics;
+    // Asks clangd where the symbol at Line/Char (1-based buffer coordinates) of an open file is
+    // defined (or, with Declaration, declared). False if clangd cannot answer for this file now;
+    // otherwise OnResult is called later, on the UI thread.
+    function FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
+      const OnResult: TClangdLocationProc): boolean;
     // Short text for the status bar, e.g. "clangd: 1 error, 2 warnings"; '' when not applicable
     function StatusText(const FileName: String): String;
     property State: TClangdState read fState;
@@ -535,6 +543,66 @@ function TClangd.Diagnostics(const FileName: String): TClangdDiagnostics;
 begin
   if not fDiags.TryGetValue(Key(FileName), Result) then
     Result := nil;
+end;
+
+function TClangd.FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
+  const OnResult: TClangdLocationProc): boolean;
+var
+  K, Method: String;
+  Params, Doc, P: TJSONObject;
+begin
+  Result := False;
+  K := Key(FileName);
+  if (fState <> csReady) or not fVersions.ContainsKey(K) then
+    Exit;
+  // Edits not sent yet go first, so the position refers to the text clangd has
+  if fDirty.Contains(K) then begin
+    fDirty.Remove(K);
+    SendChange(K);
+  end;
+
+  Doc := TJSONObject.Create;
+  Doc.AddPair('uri', PathToUri(FileName));
+  P := TJSONObject.Create;
+  P.AddPair('line', TJSONNumber.Create(Line - 1));
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // SynEdit and LSP both count UTF-16 units
+  Params := TJSONObject.Create;
+  Params.AddPair('textDocument', Doc);
+  Params.AddPair('position', P);
+  if Declaration then
+    Method := 'textDocument/declaration'
+  else
+    Method := 'textDocument/definition';
+
+  fClient.Request(Method, Params,
+    procedure(Res: TJSONValue; const Error: String)
+    var
+      Loc, Start: TJSONValue;
+      Uri: String;
+    begin
+      // Location, Location[] or LocationLink[] (or null)
+      Loc := nil;
+      if (Error = '') and Assigned(Res) then begin
+        if Res is TJSONArray then begin
+          if TJSONArray(Res).Count > 0 then
+            Loc := TJSONArray(Res).Items[0];
+        end else if Res is TJSONObject then
+          Loc := Res;
+      end;
+      Start := nil;
+      Uri := '';
+      if Assigned(Loc) then begin
+        if not Loc.TryGetValue<String>('targetUri', Uri) then
+          Loc.TryGetValue<String>('uri', Uri);
+        if not Loc.TryGetValue<TJSONValue>('targetSelectionRange.start', Start) then
+          Loc.TryGetValue<TJSONValue>('range.start', Start);
+      end;
+      if (Uri <> '') and Assigned(Start) then
+        OnResult(UriToPath(Uri), Start.GetValue<integer>('line', 0) + 1, Start.GetValue<integer>('character', 0) + 1)
+      else
+        OnResult('', 0, 0);
+    end);
+  Result := True;
 end;
 
 function TClangd.StatusText(const FileName: String): String;
