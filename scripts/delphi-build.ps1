@@ -18,7 +18,10 @@
     instance while the main IDE window is disabled or not shown yet. Rules:
     * The Community Edition "EULA Reminder" (informational, reviewed by the user) is dismissed, but
       only in its known shape (one OK/Close button, no accept wording, no checkbox). An image is kept
-      as <project>.eula-reminder-<time>-0.png.
+      as <project>.eula-reminder-<time>-0.png. The same reminder also comes as a notification window
+      (TCENotificationDialog, empty title, painted text): its text is read with Windows' built-in OCR,
+      and it is dismissed only if it reads "Community Edition EULA Reminder", has one OK button and
+      nothing else, and asks nothing to be accepted (otherwise exit 3).
     * Any other dialog whose title mentions a licence/EULA/agreement/terms, or that asks to
       accept/agree/decline: never answered.
       The instance is closed and the script exits with code 3 so a person can handle it.
@@ -102,6 +105,28 @@ public static class LapisDialogProbe {
         }
         return clicked;
     }
+    // Clicks the button with this text in dialog 'index' of the last Dialogs() call only
+    public static bool ClickButtonIn(int index, string buttonText) {
+        bool clicked = false;
+        if (index < 0 || index >= handles.Count) return false;
+        EnumChildWindows(handles[index], (ch, l) => {
+            if (!clicked && Text(ch) == buttonText) { SendMessage(ch, 0x00F5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero); clicked = true; }
+            return true;
+        }, IntPtr.Zero);
+        return clicked;
+    }
+    // Saves an image of dialog 'index' of the last Dialogs() call
+    public static bool CaptureOne(int index, string path) {
+        if (index < 0 || index >= handles.Count) return false;
+        RECT r; if (!GetWindowRect(handles[index], out r)) return false;
+        int w = r.R - r.L, ht = r.B - r.T; if (w <= 0 || ht <= 0) return false;
+        using (var bmp = new System.Drawing.Bitmap(w, ht))
+        using (var g = System.Drawing.Graphics.FromImage(bmp)) {
+            IntPtr dc = g.GetHdc(); PrintWindow(handles[index], dc, 2); g.ReleaseHdc(dc);
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        return true;
+    }
     // Saves an image of each dialog found by the last Dialogs() call (the question text of VCL
     // message boxes is painted, not a child window, so it can only be read from an image).
     public static void Capture(string pathPrefix) {
@@ -151,6 +176,26 @@ public static class LapisDialogProbe {
 '@ -ReferencedAssemblies System.Drawing
 }
 
+# Text in an image, read with the OCR built into Windows (Windows.Media.Ocr; nothing is installed).
+# Used for dialogs whose text is painted rather than held by child windows.
+function Get-ImageText([string]$Path) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+    $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    function Wait-Op($Op, [Type]$T) { $task = $asTask.MakeGenericMethod($T).Invoke($null, @($Op)); [void]$task.Wait(-1); $task.Result }
+    $file = Wait-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+    $stream = Wait-Op ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+        $decoder = Wait-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bitmap = Wait-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+        (Wait-Op ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])).Text
+    } finally { $stream.Dispose() }
+}
+
 Write-Host "Delphi $($studio.Name): building $Project"
 $p = Start-Process $bds -ArgumentList '-pDelphi', '-ns', '-b', "`"$Project`"" -PassThru
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -159,6 +204,37 @@ $formErrorAnswered = $false
 while (-not $p.WaitForExit(2000)) {
     $dlgs = [LapisDialogProbe]::Dialogs([uint32]$p.Id)
     $buildDone = (Test-Path $err) -and [bool](Get-Content $err | Where-Object { $_ -match '^\s*(Success|Failed)\s*$' })
+
+    # 0. The same EULA reminder also comes as a TCENotificationDialog with an empty title, whose text
+    #    is painted (no child window holds it), possibly while other windows are open. Its text is read
+    #    from an image with OCR; it is dismissed only if it is that reminder, with one OK button and no
+    #    other control, and nothing in it asks to accept or agree.
+    $handled = $false
+    for ($i = 0; $i -lt $dlgs.Count; $i++) {
+        $dparts = $dlgs[$i] -split ' \| '
+        if ($dparts[0] -notmatch '^\[TCENotificationDialog\]') { continue }
+        $shot = [IO.Path]::ChangeExtension($Project, ".eula-reminder-$(Get-Date -Format 'yyyyMMdd-HHmmss').png")
+        $text = ''
+        try { if ([LapisDialogProbe]::CaptureOne($i, $shot)) { $text = Get-ImageText $shot } } catch { $text = '' }
+        $others = @($dparts | Select-Object -Skip 1 | Where-Object { $_ -ne 'TButton=OK' })
+        if ($text -match '(?i)\b(accept|agree|decline)\b|i have read') { # whole words: 'Agreement' is in the reminder
+            Stop-Process -Id $p.Id -Force
+            Write-Host 'NEEDS YOUR ACTION: a Community Edition notification asks to accept or agree. It was not'
+            Write-Host 'answered, and the build instance was closed. Handle it yourself in Delphi, then build again.'
+            Write-Host "  Text (OCR): $text"
+            Write-Host "  Image: $shot"
+            exit 3
+        }
+        if ($text -match 'Community Edition EULA Reminder' -and $dparts.Count -eq 2 -and $others.Count -eq 0 -and
+            [LapisDialogProbe]::ClickButtonIn($i, 'OK')) {
+            Write-Host "Dismissed the Community Edition EULA reminder (notification window; image: $shot)"
+            $dialogSince = $null
+            $handled = $true
+            break
+        }
+        Remove-Item $shot -ErrorAction SilentlyContinue # not the reminder: left to the rules below
+    }
+    if ($handled) { continue }
 
     if ($dlgs.Count -eq 1) {
         $parts = $dlgs[0] -split ' \| '
