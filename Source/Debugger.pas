@@ -84,7 +84,42 @@ type
 implementation
 
 uses
-  System.UItypes, main, devcfg, utils, cpufrm;
+  System.UItypes, StrUtils, main, devcfg, utils, cpufrm;
+
+// Lapis++: a gdb.exe for a compiler set that has none (llvm-mingw ships LLDB, not GDB): the gdb of
+// another detected set for the same target architecture, else gdb.exe on PATH. '' if none.
+function FallbackGdb(ASet: TdevCompilerSet; out Source: String): String;
+
+  function ArchOf(S: TdevCompilerSet): String;
+  begin
+    if StartsText('i686', S.DumpMachine) or StartsText('i386', S.DumpMachine) or SameText('mingw32', S.DumpMachine) then
+      Result := 'x86'
+    else
+      Result := 'x64';
+  end;
+
+var
+  I: integer;
+  S: TdevCompilerSet;
+  Buf: array[0..MAX_PATH] of Char;
+  FilePart: PChar;
+begin
+  Result := '';
+  Source := '';
+  for I := 0 to devCompilerSets.Count - 1 do begin
+    S := devCompilerSets[I];
+    if (S = ASet) or (S.gdbName = '') or (S.BinDir.Count = 0) or (ArchOf(S) <> ArchOf(ASet)) then
+      Continue;
+    if FileExists(S.BinDir[0] + pd + S.gdbName) then begin
+      Source := 'compiler set "' + S.Name + '"';
+      Exit(S.BinDir[0] + pd + S.gdbName);
+    end;
+  end;
+  if SearchPath(nil, 'gdb.exe', nil, MAX_PATH, Buf, FilePart) > 0 then begin
+    Source := 'PATH';
+    Result := Buf;
+  end;
+end;
 
 constructor TDebugger.Create;
 begin
@@ -117,7 +152,7 @@ var
   pi: TProcessInformation;
   si: TStartupInfo;
   sa: TSecurityAttributes;
-  GDBFile, GDBCommand: String;
+  GDBFile, GDBCommand, GDBSource: String;
   CompilerSet: TdevCompilerSet;
 begin
   Executing := true;
@@ -153,11 +188,22 @@ begin
 
   // Assume it's present in the first bin dir
   if CompilerSet.BinDir.Count > 0 then begin
-    // Lapis++: Clang compiler sets may have no debugger configured; report the expected gdb.exe path
-    if CompilerSet.gdbName <> '' then
+    // Lapis++: Clang compiler sets may have no debugger: borrow another set's gdb (GDB debugs
+    // Clang's DWARF output); if there is none, report the expected gdb.exe path
+    GDBSource := '';
+    if (CompilerSet.gdbName <> '') and FileExists(CompilerSet.BinDir[0] + pd + CompilerSet.gdbName) then
       GDBFile := CompilerSet.BinDir[0] + pd + CompilerSet.gdbName
-    else
-      GDBFile := CompilerSet.BinDir[0] + pd + GDB_PROGRAM;
+    else begin
+      GDBFile := FallbackGdb(CompilerSet, GDBSource);
+      if GDBFile = '' then begin
+        if CompilerSet.gdbName <> '' then
+          GDBFile := CompilerSet.BinDir[0] + pd + CompilerSet.gdbName
+        else
+          GDBFile := CompilerSet.BinDir[0] + pd + GDB_PROGRAM;
+      end else
+        MainForm.DebugOutput.Lines.Add(Format('Lapis++: compiler set "%s" has no gdb.exe; using %s (from %s)',
+          [CompilerSet.Name, GDBFile, GDBSource]));
+    end;
     GDBCommand := '"' + GDBFile + '"' + ' --annotate=2 --silent';
     if not CreateProcess(nil, PChar(GDBCommand), nil, nil, true, CREATE_NEW_CONSOLE, nil, nil, si, pi) then begin
       MessageDlg(Format(Lang[ID_ERR_ERRORLAUNCHINGGDB], [GDBFile, SysErrorMessage(GetLastError)]), mtError,

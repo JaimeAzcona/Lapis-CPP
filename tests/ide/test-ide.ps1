@@ -916,7 +916,7 @@ if ('format' -match $Only) {
 # Single file, GCC Debug set (-g3): breakpoint on line 7; Debug stops at the start of main (line 6,
 # the IDE's own temporary breakpoint), Continue stops at the breakpoint, evaluating x gives 20, Stop
 # ends gdb and the program.
-function Test-Debug([string]$Case, [string]$SetName) {
+function Test-Debug([string]$Case, [string]$SetName, [string]$MustSay = '') {
     Set-CurrentCompilerSet $sets[$SetName]
     $dir = Join-Path $out "work-$Case"; New-Item -ItemType Directory $dir | Out-Null
     $file = Join-Path $dir 'dbg.cpp'
@@ -981,13 +981,17 @@ function Test-Debug([string]$Case, [string]$SetName) {
     if (Test-Blocked $p $Case) { return }
     Stop-Ide $p
     $where = if ($caret) { "line $($caret[0])" } else { 'unknown' }
-    Add-Result $Case ($atMain -and $stopped -and $printed -and $gdbLeft -eq 0 -and $dbgLeft -eq 0) `
-        "stopped at main (line 6): $atMain; Continue stopped at the breakpoint (line 7): $stopped (caret $where); evaluating x gave 20: $printed; after Stop: gdb processes $gdbLeft, dbg.exe $dbgLeft (debug output in $Case-output.txt)"
+    $said = ($MustSay -eq '') -or ($debugOut -match $MustSay)
+    Add-Result $Case ($atMain -and $stopped -and $printed -and $gdbLeft -eq 0 -and $dbgLeft -eq 0 -and $said) `
+        "stopped at main (line 6): $atMain; Continue stopped at the breakpoint (line 7): $stopped (caret $where); evaluating x gave 20: $printed; after Stop: gdb processes $gdbLeft, dbg.exe $dbgLeft; expected note in the output: $said (debug output in $Case-output.txt)"
 }
 
 if ('debug' -match $Only) {
     $gccDebug = $sets.Keys | Where-Object { $_ -match '^MinGW GCC 16\..* Debug$' } | Select-Object -First 1
     if ($gccDebug) { Test-Debug 'debug-gcc' $gccDebug }
+    # llvm-mingw has no gdb: the Clang set borrows the GCC set's gdb, which debugs Clang's DWARF output
+    $clangDebug = $sets.Keys | Where-Object { $_ -match '^Clang \d+.* Debug$' } | Select-Object -First 1
+    if ($clangDebug) { Test-Debug 'debug-clang' $clangDebug 'has no gdb\.exe; using .*winlibs-gcc.*gdb\.exe' }
 }
 
 # ---- Report ---------------------------------------------------------------------------------

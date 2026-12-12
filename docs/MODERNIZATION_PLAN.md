@@ -111,6 +111,10 @@ project-wide search off the UI thread.
 
 ## Phase 6: Debugger
 
+Status (2026-12-12): IDE tests `debug-gcc` and `debug-clang` cover the existing annotation-based
+debugger with GCC 16.2/GDB 18.1 (breakpoint, continue, evaluate, stop); Clang sets borrow another
+set's GDB. GDB/MI is not started; these tests are its safety net.
+
 Replace `--annotate=2` (deprecated) with **GDB/MI** (`--interpreter=mi3`): structured breakpoints,
 conditions, stack, threads, and variables with `-var-create`. llvm-mingw ships `lldb-dap` and
 `lldb-mi`. lldb-mi speaks MI, so one MI client could drive both GDB and LLDB. The reader thread

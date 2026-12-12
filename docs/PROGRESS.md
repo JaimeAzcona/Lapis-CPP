@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **33/33 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **34/34 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,8 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **33/33 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **34/34 PASS**, see below |
+| Debugging with Clang sets: a set without gdb.exe (llvm-mingw) uses the gdb of another detected set for the same architecture, else gdb.exe on PATH, and says so in the debug output | IDE test `debug-clang` |
 | clang-format (Phase 5): a project's `.clang-format`/`_clang-format` is used; the buffer goes on stdin as UTF-8 with `--assume-filename`; stdout and stderr are kept apart, so a failure leaves the buffer as it is and shows the error (before, clang-format's error text replaced the code, and `.clang-format` files were never read); the caret stays on the same code (`--cursor`); the compiler set's clang-format is preferred (llvm-mingw: 23.1), else the bundled 12.0; optional format on save (`FormatOnSave=1` in `[FormatterClang]`) | IDE tests `format-*` |
 | Crash recovery (Phase 5): every 15 s (`RecoveryInterval` in `devcpp.ini`, 0 = off) copies of unsaved buffers, untitled ones included, go to `<config>\recovery\session-<id>`; never to the user's files. Copies are dropped on save, close and normal exit; after a crash the next start offers to restore them (Yes restores, No deletes the copies, Cancel keeps them). A running instance's copies are never offered to another (lock file) | IDE test `recovery` |
 | Fix: clangd messages that arrived faster than the UI handled them could be dispatched and freed twice (access violation in `TObject.Free`, seen twice in full test runs during the long vcpkg build). The queued procedure captured the reader loop's variable instead of its value | Full IDE suite twice after the fix, see below |
@@ -67,6 +68,7 @@ toolchains found on PATH):
 | cmake-{gcc,clang}-clangd: before the first build clangd reports 5 errors (it cannot find `geometry.h`); after the build, with CMake's compile commands, it reports no problems | PASS | CMake + clangd |
 | vcpkg-{gcc,clang}: Execute > Compile on the fmt fixture (`tests/vcpkg/project`, `vcpkg.json` lists `fmt`) installs fmt 12.2.0 with that set's compiler, builds, and `greet.exe` prints `19 + 23 =   42`; no rows in the message list; only `build/` is added to the source folder; clangd reports no problems (it finds fmt's headers through CMake's compile commands). Checked by hand: the GCC build's `libfmt.a` uses libstdc++ (`std::__cxx11`), the Clang build's uses libc++ (`std::__1`) | PASS | `CMakeCommand`, `FindVcpkgRoot`, `VcpkgTriplet` |
 | debug-gcc: the existing debugger (GDB with `--annotate=2`) with GCC 16.2 and GDB 18.1: Debug stops at the start of `main`, Continue stops at a breakpoint set with Toggle Breakpoint, evaluating `x` gives 20, Stop leaves no gdb or program process | PASS | baseline before GDB/MI |
+| debug-clang: the same with the Clang 23.1 Debug set; the debug output names the borrowed gdb (WinLibs GDB 18.1) | PASS | `FallbackGdb` |
 | format-project-style: with the Clang set, Format > clang-format > Format Current File applies `IndentWidth: 8` from the folder's `.clang-format`; a UTF-8 comment (`café —`) survives; the file on disk is unchanged | PASS | `ClangFormatEditor` |
 | format-error-safe: with an invalid `.clang-format`, the buffer is unchanged and a warning is shown | PASS | `ClangFormatEditor` |
 | format-on-save: with `FormatOnSave=1` and no `.clang-format`, File > Save writes the file formatted in the configured style (LLVM, indent 2) | PASS | `TEditor.Save` |
@@ -128,7 +130,8 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - Debugger: still GDB annotations (`--annotate=2`), which GDB 18 still supports; GDB/MI is not
   started. WinLibs' GDB 18.1 embeds Python 3.9 without its standard library, so its `gdbinit`
   fails at start-up (an error in the debug output, and no libstdc++ pretty printers). The Clang
-  sets have no debugger (llvm-mingw ships LLDB, not GDB).
+  sets borrow another set's GDB (llvm-mingw ships LLDB, not GDB); with no GCC set installed they
+  find gdb.exe only on PATH.
 - clang-format: `FormatOnSave` exists only in `devcpp.ini`; the Format options dialog still
   previews with the bundled 12.0, while formatting prefers the compiler set's clang-format. Runs on
   the UI thread (15 s limit). Not tested: the caret position after formatting, untitled buffers,
