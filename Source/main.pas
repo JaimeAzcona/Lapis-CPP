@@ -986,6 +986,8 @@ type
     procedure OnInputEvalReady(const evalvalue: String);
     procedure SetStatusbarLineCol;
     procedure SetStatusbarMessage(const msg: String);
+    procedure UpdateClangdStatus; // Lapis++: clangd summary for the active file (status bar panel 3)
+    procedure ClangdChanged(Sender: TObject);
 
     // Hide variables
     property AutoSaveTimer: TTimer read fAutoSaveTimer write fAutoSaveTimer;
@@ -1002,7 +1004,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -1134,6 +1136,7 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  DestroyClangd; // Lapis++: stops the clangd process
   FreeAndNil(fFilesToOpen);
   FreeAndNil(fCriticalSection);
   FreeAndNil(fLogOutputRawData);
@@ -1556,11 +1559,32 @@ begin
       StatusBar.Panels.EndUpdate; // redraw once
     end;
   end;
+  UpdateClangdStatus;
 end;
 
 procedure TMainForm.SetStatusbarMessage(const msg: String);
 begin
   Statusbar.Panels[2].Text := msg;
+end;
+
+procedure TMainForm.UpdateClangdStatus;
+var
+  e: TEditor;
+  s: String;
+begin
+  if Statusbar.Panels.Count < 4 then
+    Exit;
+  s := '';
+  e := fEditorList.GetEditor;
+  if Assigned(e) and (Clangd <> nil) then
+    s := Clangd.StatusText(e.FileName);
+  if Statusbar.Panels[3].Text <> s then
+    Statusbar.Panels[3].Text := s;
+end;
+
+procedure TMainForm.ClangdChanged(Sender: TObject);
+begin
+  UpdateClangdStatus;
 end;
 
 procedure TMainForm.ToggleBookmarkClick(Sender: TObject);
@@ -6454,6 +6478,12 @@ begin
 
   GetProjectHistory;
 
+  // Lapis++: clangd diagnostics while editing (started when the first C/C++ file opens)
+  Statusbar.Panels.Add.Width := 260;
+  CreateClangd;
+  if (Clangd <> nil) then
+    Clangd.OnChange := ClangdChanged;
+
   //EditorPageControlLeft.TabWidth := 175;
   EditorPageControlLeft.OwnerDraw := True;
   //EditorPageControlRight.TabWidth := 175;
@@ -6883,6 +6913,10 @@ begin
   //  devCompilerSets[index]);
 
   fOldCompilerToolbarIndex := index;
+
+  // Lapis++: clangd must use the new compiler's flags and headers
+  if (Clangd <> nil) then
+    Clangd.SettingsChanged;
 end;
 
 procedure TMainForm.actDuplicateLineExecute(Sender: TObject);

@@ -115,6 +115,11 @@ type
     procedure WriteMakeClean(var F: TextFile); // append cleaning rules
     procedure WriteMakeObjFilesRules(var F: TextFile); // append linkage rules
     procedure WriteCompilationDatabase; // Lapis++: compile_commands.json next to the project
+    function CompileArguments(const FileName, ObjFileName: String; IsCpp: boolean): TArray<String>;
+  public
+    // Lapis++: the compiler command line (executable first) the IDE would use to compile FileName with
+    // ASet, within AProject (or as a single file when AProject is nil). Used by the clangd client.
+    class function CompileArgumentsFor(const FileName: String; ASet: TdevCompilerSet; AProject: TProject): TArray<String>;
   end;
 
 implementation
@@ -451,17 +456,73 @@ begin
   end;
 end;
 
+function TCompiler.CompileArguments(const FileName, ObjFileName: String; IsCpp: boolean): TArray<String>;
+var
+  Compiler, Flags: String;
+begin
+  // Uses the flags computed by GetCompileParams/GetIncludesParams
+  if IsCpp then begin
+    Compiler := fCompilerSet.gppName;
+    Flags := StringReplace(fCppIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCppCompileParams;
+  end else begin
+    Compiler := fCompilerSet.gccName;
+    Flags := StringReplace(fIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCompileParams;
+  end;
+  // Full compiler path, so tools such as clangd (--query-driver) can find its system headers
+  if (fCompilerSet.BinDir.Count > 0) and FileExists(IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler) then
+    Compiler := IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler;
+
+  Result := [Compiler];
+  if (Pos(' -g3', fCompileParams) > 0) or (Pos('-g3', fCompileParams) = 1) then
+    Result := Result + ['-D__DEBUG__'];
+  Result := Result + ['-c', FileName];
+  if ObjFileName <> '' then
+    Result := Result + ['-o', ObjFileName];
+  Result := Result + SplitCommandLine(Flags);
+end;
+
+class function TCompiler.CompileArgumentsFor(const FileName: String; ASet: TdevCompilerSet; AProject: TProject): TArray<String>;
+var
+  C: TCompiler;
+  I: integer;
+  IsCpp: boolean;
+begin
+  Result := nil;
+  if not Assigned(ASet) then
+    Exit;
+  C := TCompiler.Create;
+  try
+    C.fCompilerSet := ASet;
+    C.fProject := AProject;
+    if Assigned(AProject) then
+      C.fTarget := ctProject
+    else
+      C.fTarget := ctFile;
+    C.fCheckSyntax := False;
+    C.GetCompileParams;
+    C.GetIncludesParams;
+
+    IsCpp := not SameText(ExtractFileExt(FileName), '.c');
+    if Assigned(AProject) then begin
+      for I := 0 to AProject.Units.Count - 1 do
+        if SameText(ExpandFileName(AProject.Units[I].FileName), ExpandFileName(FileName)) then begin
+          IsCpp := AProject.Units[I].CompileCpp;
+          Break;
+        end;
+    end;
+    Result := C.CompileArguments(FileName, '', IsCpp);
+  finally
+    C.Free;
+  end;
+end;
+
 procedure TCompiler.WriteCompilationDatabase;
 var
   I: integer;
   Commands: TArray<TCompileCommand>;
   Cmd: TCompileCommand;
-  FileName, Compiler, ObjFileName, Flags, DbFile, Err: String;
-  Args: TArray<String>;
-  Debug: boolean;
+  FileName, ObjFileName, DbFile, Err: String;
 begin
-  // Uses the flags computed by GetCompileParams/GetIncludesParams while the makefile was written
-  Debug := (Pos(' -g3', fCompileParams) > 0) or (Pos('-g3', fCompileParams) = 1);
   Commands := nil;
   for I := 0 to Pred(fProject.Units.Count) do begin
     if not fProject.Units[I].Compile then
@@ -473,32 +534,16 @@ begin
     if not (GetFileTyp(FileName) in [utcSrc, utcppSrc]) then
       Continue;
 
-    if fProject.Units[I].CompileCpp then begin
-      Compiler := fCompilerSet.gppName;
-      Flags := StringReplace(fCppIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCppCompileParams;
-    end else begin
-      Compiler := fCompilerSet.gccName;
-      Flags := StringReplace(fIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCompileParams;
-    end;
-    // Full compiler path, so tools such as clangd (--query-driver) can find its system headers
-    if (fCompilerSet.BinDir.Count > 0) and FileExists(IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler) then
-      Compiler := IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler;
-
     if fProject.Options.ObjectOutput <> '' then
       ObjFileName := IncludeTrailingPathDelimiter(fProject.Options.ObjectOutput) + ExtractFileName(FileName)
     else
       ObjFileName := ExtractRelativePath(IncludeTrailingPathDelimiter(fProject.Directory), FileName);
     ObjFileName := ChangeFileExt(ObjFileName, OBJ_EXT);
 
-    Args := [Compiler];
-    if Debug then
-      Args := Args + ['-D__DEBUG__'];
-    Args := Args + ['-c', FileName, '-o', ObjFileName] + SplitCommandLine(Flags);
-
     Cmd.Directory := ExcludeTrailingPathDelimiter(fProject.Directory);
     Cmd.FileName := FileName;
     Cmd.Output := ObjFileName;
-    Cmd.Arguments := Args;
+    Cmd.Arguments := CompileArguments(FileName, ObjFileName, fProject.Units[I].CompileCpp);
     Commands := Commands + [Cmd];
   end;
 

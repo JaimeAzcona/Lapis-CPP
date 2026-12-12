@@ -160,6 +160,8 @@
         </DCCReference>
         <DCCReference Include="Compiler.pas"/>
         <DCCReference Include="CompileCommands.pas"/>
+        <DCCReference Include="LspClient.pas"/>
+        <DCCReference Include="ClangdSupport.pas"/>
         <DCCReference Include="devrun.pas"/>
         <DCCReference Include="ProjectOptionsFrm.pas">
             <Form>ProjectOptionsForm</Form>

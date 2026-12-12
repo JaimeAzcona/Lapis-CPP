@@ -64,6 +64,24 @@ public static class LapisIde {
         } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
         return rows;
     }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageStr(IntPtr hWnd, uint msg, IntPtr w, string l);
+    // Replaces the whole text of a window (WM_SETTEXT; Windows marshals the string across processes)
+    public static void SetText(IntPtr h, string text) { SendMessageStr(h, 0x000C, IntPtr.Zero, text); }
+    // Text of status bar part 'index' of a msctls_statusbar32 in another process (SB_GETTEXTW)
+    public static string StatusBarText(IntPtr sb, int index) {
+        uint pid; GetWindowThreadProcessId(sb, out pid);
+        IntPtr proc = OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, false, pid);
+        if (proc == IntPtr.Zero) return null;
+        IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)4096, 0x1000 | 0x2000, 0x04);
+        try {
+            int len = (int)SendMessage(sb, 0x040C, (IntPtr)index, IntPtr.Zero) & 0xFFFF; // SB_GETTEXTLENGTHW
+            if (len > 2000) len = 2000;
+            SendMessage(sb, 0x040D, (IntPtr)index, mem); // SB_GETTEXTW
+            byte[] buf = new byte[(len + 1) * 2]; UIntPtr n;
+            ReadProcessMemory(proc, mem, buf, (UIntPtr)buf.Length, out n);
+            string t = Encoding.Unicode.GetString(buf); int z = t.IndexOf('\0'); return z >= 0 ? t.Substring(0, z) : t;
+        } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+    }
     public static string Cls(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
     public static string Title(IntPtr h) { var sb = new StringBuilder(1024); GetWindowText(h, sb, 1024); return sb.ToString(); }
     // Full text of an edit/memo control (WM_GETTEXTLENGTH + WM_GETTEXT)
@@ -134,4 +152,20 @@ function Get-IdeListRows([IntPtr]$Main, [int]$Columns = 4) {
         ForEach-Object { [LapisIde]::ListViewRows([IntPtr][long](($_ -split '\|')[0]), $Columns) }
 }
 
-Export-ModuleMember -Function Get-IdeMainWindow, Get-IdeMenuItems, Invoke-IdeMenu, Get-IdeControlTexts, Get-IdeListRows
+# Text of a status bar panel of the main window
+function Get-IdeStatusText([IntPtr]$Main, [int]$Panel) {
+    if ($Main -eq [IntPtr]::Zero) { throw 'No IDE main window' }
+    $sb = [LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq 'TStatusBar' } | Select-Object -First 1
+    if (-not $sb) { return $null }
+    [LapisIde]::StatusBarText([IntPtr][long](($sb -split '\|')[0]), $Panel)
+}
+
+# The editor control (SynEdit) of the active file
+function Get-IdeEditorWindow([IntPtr]$Main) {
+    if ($Main -eq [IntPtr]::Zero) { throw 'No IDE main window' }
+    $all = [LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -like 'TSynEdit*' }
+    $vis = $all | Where-Object { [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) } | Select-Object -First 1
+    if ($vis) { [IntPtr][long](($vis -split '\|')[0]) } else { [IntPtr]::Zero }
+}
+
+Export-ModuleMember -Function Get-IdeStatusText, Get-IdeEditorWindow, Get-IdeMainWindow, Get-IdeMenuItems, Invoke-IdeMenu, Get-IdeControlTexts, Get-IdeListRows

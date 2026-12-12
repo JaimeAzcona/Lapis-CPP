@@ -16,9 +16,13 @@
 
 .PARAMETER Exe
   devcpp.exe to test (default: the repository root's).
+
+.PARAMETER Only
+  Run only the case groups whose name matches this regex (build, clangd); detection always runs.
 #>
 param(
     [string]$Exe,
+    [string]$Only = '.',
     [int]$CaseTimeoutSeconds = 120
 )
 
@@ -100,10 +104,11 @@ function Test-Blocked([Diagnostics.Process]$P, [string]$Case) {
     $true
 }
 
-function Start-Ide([string[]]$IdeArgs) {
+function Start-Ide([string[]]$IdeArgs, [hashtable]$Env = @{}) {
     $psi = New-Object Diagnostics.ProcessStartInfo $Exe, (($IdeArgs | ForEach-Object { "`"$_`"" }) -join ' ')
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['PATH'] = $toolPath
+    foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
     [Diagnostics.Process]::Start($psi)
 }
 
@@ -200,11 +205,12 @@ if ($main -ne [IntPtr]::Zero) {
 } else { $clang = $null; $gcc = $null }
 
 # ---- 2. Project builds ----------------------------------------------------------------------
-if ($gcc) {
+if ('build' -notmatch $Only) { $buildGcc = $null; $buildClang = $null } else { $buildGcc = $gcc; $buildClang = $clang }
+if ($buildGcc) {
     $r = Invoke-ProjectBuild 'gcc-build' $sets[$gcc]
     if ($r) { Add-Result 'gcc-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe")) "errors=$($r.Errors)" }
 }
-if ($r -and $gcc) {
+if ($r -and $buildGcc) {
     # compile_commands.json export: one entry per source, full compiler path, accepted by clangd
     $db = Join-Path $r.Dir 'compile_commands.json'
     $ok = $false; $detail = 'compile_commands.json missing'
@@ -223,7 +229,7 @@ if ($r -and $gcc) {
     }
     Add-Result 'compile-commands' $ok $detail
 }
-if ($clang) {
+if ($buildClang) {
     # A compilation database from another tool (here: a CMake-style build folder) is never overwritten
     $foreign = "[`n  {`n    ""directory"": ""C:/elsewhere/build"",`n    ""file"": ""C:/elsewhere/main.cpp"",`n    ""command"": ""c++ -c C:/elsewhere/main.cpp""`n  }`n]`n"
     $r = Invoke-ProjectBuild 'clang-build' $sets[$clang] -Prepare { param($d) [IO.File]::WriteAllText((Join-Path $d 'compile_commands.json'), $foreign) }
@@ -242,7 +248,7 @@ if ($clang) {
         Add-Result 'clang-bad-std' ($r.Errors -ge 1 -and [bool]$row -and -not $badNote) "errors=$($r.Errors); message row: $([bool]$row); notes misfiled: $(@($badNote).Count)"
     }
 }
-if ($gcc) {
+if ($buildGcc) {
     # make fails with no compiler diagnostic (a recipe exits non-zero; make's own "***" lines are
     # ignored by the output parser). Before 5dfbb20 the IDE reported "Errors: 0" here.
     $mak = "all:`r`n`tcmd /c exit 3`r`n`r`nclean:`r`n`tcmd /c exit 0`r`n"
@@ -251,6 +257,146 @@ if ($gcc) {
         $msg = $r.Rows | Where-Object { $_ -match 'build command failed \(exit code 2\)' }
         Add-Result 'make-failure' ($r.Errors -eq 1 -and [bool]$msg) "errors=$($r.Errors); exit-code message row: $([bool]$msg)"
     }
+}
+
+# ---- 3. clangd diagnostics while editing ---------------------------------------------------
+function Set-CurrentCompilerSet([int]$Index) {
+    $iniPath = Join-Path $cfg 'devcpp.ini'
+    $in = $false
+    $lines = foreach ($l in [IO.File]::ReadAllLines($iniPath)) {
+        if ($l -match '^\[') { $in = ($l -eq '[CompilerSets]') }
+        if ($in -and $l -match '^Current=') { "Current=$Index" } else { $l }
+    }
+    [IO.File]::WriteAllLines($iniPath, [string[]]$lines)
+}
+
+# Red pixels inside the editor control, from an image of the whole IDE window (works when covered)
+function Get-EditorRedPixels([IntPtr]$Main, [IntPtr]$Editor, [string]$SaveAs) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class LapisRect {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+}
+public static class LapisPixels {
+    static bool Red(byte[] b, int stride, int x, int y) {
+        int i = y * stride + x * 4;
+        return b[i + 2] >= 200 && b[i + 1] <= 60 && b[i] <= 60;
+    }
+    // BGRA pixels in [x0,x1) x [y0,y1). A wavy underline is an unbroken horizontal run of red
+    // within a band 3 pixels high; red text is broken up by spaces and other colours. Returns
+    // the longest such run in pixels.
+    public static int LongestRedRun(byte[] b, int stride, int x0, int y0, int x1, int y1) {
+        int best = 0;
+        for (int y = y0 + 2; y < y1; y++) {
+            int run = 0;
+            for (int x = x0; x < x1; x++) {
+                if (Red(b, stride, x, y) || Red(b, stride, x, y - 1) || Red(b, stride, x, y - 2)) { run++; if (run > best) best = run; }
+                else run = 0;
+            }
+        }
+        return best;
+    }
+}
+'@ -ErrorAction SilentlyContinue
+    $m = New-Object LapisRect+RECT; $e = New-Object LapisRect+RECT
+    [void][LapisRect]::GetWindowRect($Main, [ref]$m); [void][LapisRect]::GetWindowRect($Editor, [ref]$e)
+    $bmp = New-Object Drawing.Bitmap ($m.R - $m.L), ($m.B - $m.T)
+    $g = [Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+    [void][LapisRect]::PrintWindow($Main, $dc, 2); $g.ReleaseHdc($dc); $g.Dispose()
+    $rect = New-Object Drawing.Rectangle 0, 0, $bmp.Width, $bmp.Height
+    $data = $bmp.LockBits($rect, [Drawing.Imaging.ImageLockMode]::ReadOnly, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bytes = New-Object byte[] ($data.Stride * $bmp.Height)
+    [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+    $bmp.UnlockBits($data)
+    if ($SaveAs) {
+        $crop = $bmp.Clone((New-Object Drawing.Rectangle ([Math]::Max(0, $e.L - $m.L)), ([Math]::Max(0, $e.T - $m.T)),
+            ([Math]::Min($bmp.Width, $e.R - $m.L) - [Math]::Max(0, $e.L - $m.L)), ([Math]::Min($bmp.Height, $e.B - $m.T) - [Math]::Max(0, $e.T - $m.T))), $bmp.PixelFormat)
+        $crop.Save($SaveAs, [Drawing.Imaging.ImageFormat]::Png); $crop.Dispose()
+    }
+    $count = [LapisPixels]::LongestRedRun($bytes, $data.Stride, [Math]::Max(0, $e.L - $m.L), [Math]::Max(0, $e.T - $m.T),
+        [Math]::Min($bmp.Width, $e.R - $m.L), [Math]::Min($bmp.Height, $e.B - $m.T))
+    $bmp.Dispose()
+    $count
+}
+
+function Wait-StatusText([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case, [string]$Pattern, [int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $t = ''
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Blocked $P $Case) { return $null }
+        $t = Get-IdeStatusText $Main 3
+        if ($t -match $Pattern) { return $t }
+        Start-Sleep -Milliseconds 500
+    }
+    "timeout; last status: '$t'"
+}
+
+$badSource = "#include <vector>`r`n#include <string>`r`n`r`nint main() {`r`n    std::vector<std::string> names = {""a"", ""b""};`r`n    undeclared_function(names);`r`n    return (int)names.size()`r`n}`r`n"
+$goodSource = "#include <vector>`r`n#include <string>`r`n`r`nint main() {`r`n    std::vector<std::string> names = {""a"", ""b""};`r`n    return (int)names.size();`r`n}`r`n"
+
+function Test-Clangd([string]$Case, [int]$SetIndex) {
+    Set-CurrentCompilerSet $SetIndex
+    $dir = Join-Path $out "work-$Case"
+    New-Item -ItemType Directory $dir | Out-Null
+    $file = Join-Path $dir 'diag.cpp'
+    [IO.File]::WriteAllText($file, $badSource)
+    $log = Join-Path $out "$Case-lsp.log"
+    $p = Start-Ide @('-c', $cfg, $file) @{ LAPIS_LSP_LOG = $log }
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return }
+
+    # 1. diagnostics for the file as opened
+    $st = Wait-StatusText $p $main $Case '^clangd: \d+ errors?' 90
+    if ($null -eq $st) { return }
+    $editor = Get-IdeEditorWindow $main
+    Start-Sleep 1
+    $red1 = Get-EditorRedPixels $main $editor (Join-Path $out "$Case-errors.png")
+    $errs = if ($st -match '^clangd: (\d+) error') { [int]$Matches[1] } else { 0 }
+    $lsp = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    $headersOk = $lsp -notmatch "file not found"
+    Add-Result "$Case-diagnostics" ($errs -eq 2 -and $headersOk -and $lsp -match 'compilationDatabaseChanges') "status: '$st'; system headers found: $headersOk"
+
+    # 2. edit the text (as typing would): the diagnostics must follow
+    [LapisIde]::SetText($editor, $goodSource)
+    $st2 = Wait-StatusText $p $main $Case '^clangd: no problems' 60
+    if ($null -eq $st2) { return }
+    Start-Sleep 1
+    $red2 = Get-EditorRedPixels $main $editor (Join-Path $out "$Case-fixed.png")
+    $lsp = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    Add-Result "$Case-live-update" ($st2 -eq 'clangd: no problems' -and $lsp -match 'textDocument/didChange') "status after edit: '$st2'"
+    # 'undeclared_function' is 19 characters wide; no red text run in either version is that long
+    Add-Result "$Case-squiggles" ($red1 -ge 100 -and $red2 -lt 40) "longest red underline run with errors: $red1 px, after fix: $red2 px"
+
+    # 3. closing the IDE stops clangd; nothing is written into the source folder
+    $kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Where-Object Name -eq 'clangd.exe')
+    [void][LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    $deadline = (Get-Date).AddSeconds(20)
+    while (-not $p.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        # The edited file is unsaved: answer the IDE's "save changes?" with No
+        foreach ($w in [LapisIde]::TopWindows([uint32]$p.Id)) {
+            $f = $w -split '\|', 3
+            if ($f[1] -eq 'TMessageForm') {
+                $no = [LapisIde]::Children([IntPtr][long]$f[0]) | Where-Object { ($_ -split '\|', 3)[2] -match '^&?No$' } | Select-Object -First 1
+                if ($no) { [void][LapisIde]::PostMessage([IntPtr][long](($no -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+            }
+        }
+    }
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    Start-Sleep 2
+    $alive = @($kids | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+    $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $unchanged = [IO.File]::ReadAllText($file) -eq $badSource
+    $extra = @(Get-ChildItem $dir -Force | Where-Object Name -ne 'diag.cpp')
+    Add-Result "$Case-shutdown" ($kids.Count -eq 1 -and $alive.Count -eq 0 -and $unchanged -and $extra.Count -eq 0) `
+        "clangd processes: $($kids.Count), still running after exit: $($alive.Count); file untouched: $unchanged; other files in folder: $($extra.Name -join ',')"
+}
+
+if ('clangd' -match $Only) {
+    if ($gcc) { Test-Clangd 'clangd-gcc' $sets[$gcc] }
+    if ($clang) { Test-Clangd 'clangd-clang' $sets[$clang] }
 }
 
 # ---- Report ---------------------------------------------------------------------------------

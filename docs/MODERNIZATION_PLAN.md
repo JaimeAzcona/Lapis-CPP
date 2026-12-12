@@ -58,9 +58,17 @@ clangd 23.1.7 is in the llvm-mingw toolchain. Plan:
 4. If clangd is missing, fall back to the existing `CppParser`. Keep that parser until clangd has
    been proven.
 
+Status (2026-12-12): the client (1) and the compile flags (2) are done. Each open file's flags go to
+clangd through `workspace/didChangeConfiguration` (`compilationDatabaseChanges`), so no file is
+written into the user's folder for a single file. Of step 3, only diagnostics are done: wavy
+underlines, a hover message, and a status bar summary. Not done yet: `$/cancelRequest` (nothing
+sends requests apart from `initialize` yet), backoff between restarts (now at most 3 restarts in a
+row), diagnostics in the messages list, completion, hover info, go to definition, references,
+rename, and symbols.
+
 ## Phase 3: Build systems
 
-- Write `compile_commands.json` from `.dev` projects (also needed by Phase 2).
+- Write `compile_commands.json` from `.dev` projects (also needed by Phase 2). **Done** (`89de580`).
 - CMake projects: open a `CMakeLists.txt` folder, configure out-of-source
   (`build/<config>`) with Ninja, build Debug and Release, parse diagnostics with the existing
   parser. CMake 4.5.1 and Ninja 1.13.2 are already fetched for testing.

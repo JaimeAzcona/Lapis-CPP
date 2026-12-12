@@ -78,6 +78,9 @@ needed. See [BUILDING.md](BUILDING.md).
 - The GDB reader is `TDebugReader` (a `TThread` that uses `Synchronize`).
 - C++ parsing, class browser updates, and code completion run on the UI thread, which is why
   large projects feel slow.
+- clangd (Lapis++) runs as a separate process. `TLspClient` has a reader thread and a writer thread
+  on its pipes. Every message is handled on the UI thread (`TThread.Queue`), so `TClangd` and the
+  editors need no locks. Typing only restarts a 400 ms timer, and the full text is sent when it fires.
 
 ## Lapis++ additions (this fork)
 
@@ -86,4 +89,11 @@ needed. See [BUILDING.md](BUILDING.md).
 | `scripts/fetch-toolchains.ps1` | Downloads pinned, SHA-256-verified, project-local GCC, Clang, CMake, and Ninja into `third_party/toolchains/` |
 | `scripts/test-toolchains.ps1` | Toolchain acceptance tests (no Delphi needed) |
 | `tests/toolchain/` | Fixtures: C, C++, multi-file, compile error, legacy `.dev` project |
+| `scripts/delphi-build.ps1` | Unattended Delphi CE batch build with dialog handling and a timeout |
+| `tests/ide/` | Acceptance tests that drive the built `devcpp.exe` through window messages |
+| `Source/CompileCommands.pas` | Builds and writes `compile_commands.json` (overwrites only a file this IDE wrote) |
+| `Source/LspClient.pas` | Language Server Protocol client: JSON-RPC over the server's stdin/stdout; reader and writer threads; replies and notifications handled on the UI thread |
+| `Source/ClangdSupport.pas` | One clangd per IDE: finds and starts it, syncs open editors (open/change/save/close), keeps diagnostics per file, provides status text |
+| `TCompiler.CompileArgumentsFor` (`Compiler.pas`) | The exact compiler command line for one file; used by both `compile_commands.json` and clangd |
+| `TEditor` (`Editor.pas`) | Lapis++ hooks: `TDiagnosticsPainter` draws wavy underlines, a hover shows the message, and every text change goes to clangd |
 | `docs/` | These documents |

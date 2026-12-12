@@ -543,6 +543,8 @@ type
   // master option object -- contains program globals
   TdevData = class(TConfigData)
   private
+    fUseClangd: boolean; // Lapis++: run clangd for diagnostics while editing
+    fClangdPath: String; // Lapis++: clangd.exe to use; '' = find it (compiler sets, then PATH)
     fLang: String; // Language file
     fTheme: String; // Theme file
     fFindCols: String; // Find Column widths (comma sep)
@@ -666,6 +668,8 @@ type
     property MRUMax: integer read fMRUMax write fMRUMax;
     property ShortenCompPaths: boolean read fShortenCompPaths write fShortenCompPaths;
     property Style: integer read FStyle write FStyle;
+    property UseClangd: boolean read fUseClangd write fUseClangd;
+    property ClangdPath: String read fClangdPath write fClangdPath;
 
     //Execution
     property MinOnRun: boolean read fMinOnRun write fMinOnRun;
@@ -961,6 +965,8 @@ var
 
 begin
   fFirst := TRUE;
+  fUseClangd := TRUE;
+  fClangdPath := '';
   fLang := 'English.lng';
   fFindCols := '75, 75, 120, 150';
   fCompCols := '75, 75, 120, 150';

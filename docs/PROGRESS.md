@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **6/6 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **16/16 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,9 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **6/6 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **16/16 PASS**, see below |
+| `compile_commands.json` written for `.dev` projects on every build (`89de580`); a file this IDE did not write is never overwritten | IDE tests `compile-commands`, `compile-commands-foreign-kept`; `clangd --check` loads it with 0 errors |
+| clangd diagnostics while editing (Phase 2, first feature): wavy underlines, hover message, status bar summary, live update as you type, clean shutdown | IDE tests `clangd-*` with GCC 16.2 and Clang 23.1 sets |
 
 Acceptance results (2026-12-12, from `tests/toolchain/out/results.md`):
 
@@ -45,6 +47,12 @@ toolchains found on PATH):
 | clang-build: same with Clang 23.1.7 | PASS | `670af50` |
 | clang-bad-std: `-std=c++99` gives 1 counted error, shown in the message list; notes not misfiled | PASS | `fcf2c69`, `d78a0f1` |
 | make-failure: a make recipe exits non-zero with no diagnostic: "Errors: 1" and "[Error] The build command failed (exit code 2)…" | PASS | `5dfbb20` |
+| compile-commands: GCC build writes one entry per source (`geometry.cpp`, `main.cpp`, `util.c`), each with a full compiler path that exists; `clangd --check` reports 0 errors | PASS | `89de580` |
+| compile-commands-foreign-kept: an existing `compile_commands.json` pointing elsewhere stays byte-identical | PASS | `89de580` |
+| clangd-{gcc,clang}-diagnostics: opening a file with 2 errors gives "clangd: 2 errors, 0 warnings" in the status bar; standard headers found through `--query-driver` | PASS | clangd integration |
+| clangd-{gcc,clang}-live-update: replacing the editor text with a fixed version gives "clangd: no problems" (`didChange`) | PASS | clangd integration |
+| clangd-{gcc,clang}-squiggles: the editor image shows a red wavy underline of 171 px under `undeclared_function`, and none (longest red run 7 px) after the fix | PASS | `TDiagnosticsPainter` |
+| clangd-{gcc,clang}-shutdown: one clangd per IDE, gone after the IDE closes; no files written next to the source | PASS | `TLspClient.Stop` |
 
 ## Verified by the IDE tests (formerly UNVERIFIED)
 
@@ -61,6 +69,9 @@ toolchains found on PATH):
   through an existing config and `.dev` files.
 - `670af50`: Debugger with a Clang set that has no gdb.
 - `5dfbb20`: Abort during a build.
+- clangd: the diagnostic hover hint (built, not driven by the tests: it needs a real mouse move);
+  the restart after a clangd crash; switching compiler set while files are open (`SettingsChanged`);
+  `ClangdPath` set in `devcpp.ini`; behaviour when no clangd is found (status shows "clangd: not found").
 
 ## Blocked
 
@@ -83,8 +94,12 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - Macros for the class browser are still probed with `-std=gnu++11`, whatever standard is selected.
 - Code completion and parsing run on the UI thread. The debugger uses the deprecated GDB annotation protocol.
 - `AbortThread` only sets a flag; it does not kill the compiler process tree.
+- clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
+  dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
+  are sent to clangd only after they are first saved. Completion, go to definition and the class
+  browser still use the old parser.
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: `compile_commands.json` export (needed by clangd and CMake), the clangd LSP client,
-GDB/MI.
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: CMake/Ninja projects (Phase 3),
+then the rest of Phase 2 (clangd completion, go to definition), vcpkg, GDB/MI.

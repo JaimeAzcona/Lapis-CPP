@@ -1,0 +1,566 @@
+{
+    This file is part of Lapis++ (a fork of Embarcadero Dev-C++).
+
+    Lapis++ is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    Lapis++ is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+}
+
+{ clangd integration: keeps clangd informed about the C/C++ files open in the editor and collects
+  the diagnostics it publishes. One clangd process serves the whole IDE; it is started when the
+  first C/C++ file is opened. Every file gets the compile command the IDE itself would use (same
+  compiler set, options and include folders), sent as a clangd "compilationDatabaseChanges"
+  setting, so no file is written for it. The background index is off, so clangd writes nothing
+  into project folders.
+
+  All methods run on the UI thread. }
+
+unit ClangdSupport;
+
+interface
+
+uses
+  SysUtils, Classes, ExtCtrls, System.JSON, System.Generics.Collections, LspClient;
+
+type
+  TClangdDiagnostic = record
+    // SynEdit buffer coordinates (1-based line and character)
+    StartLine, StartChar, EndLine, EndChar: integer;
+    Severity: integer; // 1 error, 2 warning, 3 information, 4 hint (LSP DiagnosticSeverity)
+    Message: String;
+  end;
+  TClangdDiagnostics = TArray<TClangdDiagnostic>;
+
+  TClangdState = (csIdle, csNotFound, csStarting, csReady, csStopped);
+
+  TClangd = class
+  private
+    fClient: TLspClient;
+    fState: TClangdState;
+    fExe: String;
+    fRestarts: integer;
+    fPaths: TDictionary<String, String>; // key -> file name, for every open C/C++ document
+    fVersions: TDictionary<String, integer>; // key -> version sent (documents opened in clangd)
+    fDiags: TDictionary<String, TClangdDiagnostics>;
+    fDirty: TList<String>;
+    fTimer: TTimer;
+    fOnChange: TNotifyEvent;
+    class function Key(const FileName: String): String; static;
+    class function IsCSource(const FileName: String): boolean; static;
+    function FindClangd: String;
+    function QueryDriverArg: String;
+    procedure EnsureStarted;
+    procedure Initialized;
+    procedure SendOpen(const K: String);
+    procedure SendChange(const K: String);
+    procedure FlushChanges(Sender: TObject);
+    procedure HandleNotification(const Method: String; Params: TJSONValue);
+    procedure HandleExit(Sender: TObject);
+    procedure Changed(const FileName: String);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure DocumentOpened(const FileName: String);
+    procedure DocumentChanged(const FileName: String);
+    procedure DocumentSaved(const FileName: String);
+    procedure DocumentClosed(const FileName: String);
+    // Re-sends the compile command of every open document (compiler set or options changed)
+    procedure SettingsChanged;
+    procedure Shutdown;
+    function Diagnostics(const FileName: String): TClangdDiagnostics;
+    // Short text for the status bar, e.g. "clangd: 1 error, 2 warnings"; '' when not applicable
+    function StatusText(const FileName: String): String;
+    property State: TClangdState read fState;
+    property ExePath: String read fExe;
+    // Fired when diagnostics or the state change (FileName '' for all files)
+    property OnChange: TNotifyEvent read fOnChange write fOnChange;
+  end;
+
+// The IDE-wide instance (nil when clangd support is switched off)
+function Clangd: TClangd;
+procedure CreateClangd;
+procedure DestroyClangd;
+
+implementation
+
+uses
+  Windows, StrUtils, devCFG, Compiler, main, Editor, project, utils;
+
+var
+  Instance: TClangd = nil;
+
+function Clangd: TClangd;
+begin
+  Result := Instance;
+end;
+
+procedure CreateClangd;
+begin
+  if not Assigned(Instance) and devData.UseClangd then
+    Instance := TClangd.Create;
+end;
+
+procedure DestroyClangd;
+begin
+  if Assigned(Instance) then
+    Instance.Shutdown;
+  FreeAndNil(Instance);
+end;
+
+{ TClangd }
+
+constructor TClangd.Create;
+begin
+  inherited Create;
+  fPaths := TDictionary<String, String>.Create;
+  fVersions := TDictionary<String, integer>.Create;
+  fDiags := TDictionary<String, TClangdDiagnostics>.Create;
+  fDirty := TList<String>.Create;
+  fTimer := TTimer.Create(nil);
+  fTimer.Enabled := False;
+  fTimer.Interval := 400; // debounce typing
+  fTimer.OnTimer := FlushChanges;
+  fState := csIdle;
+end;
+
+destructor TClangd.Destroy;
+begin
+  Shutdown;
+  FreeAndNil(fTimer);
+  FreeAndNil(fDirty);
+  FreeAndNil(fDiags);
+  FreeAndNil(fVersions);
+  FreeAndNil(fPaths);
+  inherited;
+end;
+
+class function TClangd.Key(const FileName: String): String;
+begin
+  Result := AnsiLowerCase(ExpandFileName(FileName));
+end;
+
+class function TClangd.IsCSource(const FileName: String): boolean;
+begin
+  Result := (FileName <> '') and (GetFileTyp(FileName) in [utcSrc, utcppSrc, utcHead, utcppHead]);
+end;
+
+function TClangd.FindClangd: String;
+var
+  I: integer;
+  S: TdevCompilerSet;
+  Buf: array[0..MAX_PATH] of Char;
+  FilePart: PChar;
+
+  function InSet(ASet: TdevCompilerSet): String;
+  var
+    J: integer;
+  begin
+    Result := '';
+    if not Assigned(ASet) then
+      Exit;
+    for J := 0 to ASet.BinDir.Count - 1 do
+      if FileExists(IncludeTrailingPathDelimiter(ASet.BinDir[J]) + 'clangd.exe') then
+        Exit(IncludeTrailingPathDelimiter(ASet.BinDir[J]) + 'clangd.exe');
+  end;
+
+begin
+  // 1. configured path, 2. current compiler set, 3. any compiler set, 4. PATH
+  if (devData.ClangdPath <> '') and FileExists(devData.ClangdPath) then
+    Exit(devData.ClangdPath);
+  Result := InSet(devCompilerSets.CompilationSet);
+  if Result <> '' then
+    Exit;
+  for I := 0 to devCompilerSets.Count - 1 do begin
+    S := devCompilerSets[I];
+    Result := InSet(S);
+    if Result <> '' then
+      Exit;
+  end;
+  if SearchPath(nil, 'clangd.exe', nil, MAX_PATH, Buf, FilePart) > 0 then
+    Exit(Buf);
+  Result := '';
+end;
+
+function TClangd.QueryDriverArg: String;
+var
+  I, J: integer;
+  Globs: TStringList;
+begin
+  // clangd may run these compilers to learn their system include folders
+  Globs := TStringList.Create;
+  try
+    Globs.Duplicates := dupIgnore;
+    Globs.Sorted := True;
+    for I := 0 to devCompilerSets.Count - 1 do
+      for J := 0 to devCompilerSets[I].BinDir.Count - 1 do
+        Globs.Add(StringReplace(IncludeTrailingPathDelimiter(devCompilerSets[I].BinDir[J]), '\', '/', [rfReplaceAll]) + '*');
+    Globs.Delimiter := ',';
+    Globs.StrictDelimiter := True;
+    if Globs.Count > 0 then
+      Result := '"--query-driver=' + Globs.DelimitedText + '"'
+    else
+      Result := '';
+  finally
+    Globs.Free;
+  end;
+end;
+
+procedure TClangd.EnsureStarted;
+var
+  Err: String;
+  Params, Caps, TextDoc: TJSONObject;
+begin
+  if fState in [csStarting, csReady] then
+    Exit;
+  if (fState = csStopped) and (fRestarts >= 3) then
+    Exit; // it keeps failing: do not loop
+  if fState = csStopped then
+    Inc(fRestarts);
+
+  fExe := FindClangd;
+  if fExe = '' then begin
+    fState := csNotFound;
+    Changed('');
+    Exit;
+  end;
+
+  if not Assigned(fClient) then begin
+    fClient := TLspClient.Create;
+    fClient.OnNotification := HandleNotification;
+    fClient.OnExit := HandleExit;
+  end;
+  if not fClient.Start(fExe, '--background-index=false --header-insertion=never --pch-storage=memory --log=error ' +
+    QueryDriverArg, ExtractFilePath(fExe), Err) then begin
+    fState := csStopped;
+    Changed('');
+    Exit;
+  end;
+  fState := csStarting;
+  fVersions.Clear;
+
+  TextDoc := TJSONObject.Create;
+  TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
+  TextDoc.AddPair('publishDiagnostics', TJSONObject.Create);
+  Caps := TJSONObject.Create;
+  Caps.AddPair('textDocument', TextDoc);
+  Params := TJSONObject.Create;
+  Params.AddPair('processId', TJSONNumber.Create(GetCurrentProcessId));
+  Params.AddPair('clientInfo', TJSONObject.Create.AddPair('name', 'Lapis++'));
+  Params.AddPair('rootUri', TJSONNull.Create);
+  Params.AddPair('capabilities', Caps);
+  fClient.Request('initialize', Params,
+    procedure(Result: TJSONValue; const Error: String)
+    begin
+      if Error <> '' then begin
+        fState := csStopped;
+        Changed('');
+      end else
+        Initialized;
+    end);
+  Changed('');
+end;
+
+procedure TClangd.Initialized;
+var
+  K: String;
+begin
+  fClient.Notify('initialized', TJSONObject.Create);
+  fState := csReady;
+  // Open everything that was opened while clangd was starting
+  for K in fPaths.Keys do
+    SendOpen(K);
+  Changed('');
+end;
+
+procedure TClangd.SendOpen(const K: String);
+var
+  FileName, LangId, Dir: String;
+  E: TEditor;
+  Args: TArray<String>;
+  Cmd: TJSONArray;
+  A: String;
+  Entry, Changes, Settings, Doc: TJSONObject;
+  Proj: TProject;
+begin
+  if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) then
+    Exit;
+  E := MainForm.EditorList.FileIsOpen(FileName);
+  if not Assigned(E) then
+    Exit;
+
+  // The compile command the IDE would use for this file
+  Proj := nil;
+  if E.InProject then
+    Proj := MainForm.Project;
+  Args := TCompiler.CompileArgumentsFor(FileName, devCompilerSets.CompilationSet, Proj);
+  if Length(Args) > 0 then begin
+    Dir := ExtractFileDir(FileName);
+    if Assigned(Proj) then
+      Dir := ExcludeTrailingPathDelimiter(Proj.Directory);
+    Cmd := TJSONArray.Create;
+    for A in Args do
+      Cmd.Add(A);
+    Entry := TJSONObject.Create;
+    Entry.AddPair('workingDirectory', Dir);
+    Entry.AddPair('compilationCommand', Cmd);
+    Changes := TJSONObject.Create;
+    Changes.AddPair(FileName, Entry);
+    Settings := TJSONObject.Create;
+    Settings.AddPair('compilationDatabaseChanges', Changes);
+    fClient.Notify('workspace/didChangeConfiguration', TJSONObject.Create.AddPair('settings', Settings));
+  end;
+
+  if MatchText(ExtractFileExt(FileName), ['.c']) then
+    LangId := 'c'
+  else
+    LangId := 'cpp';
+  Doc := TJSONObject.Create;
+  Doc.AddPair('uri', PathToUri(FileName));
+  Doc.AddPair('languageId', LangId);
+  Doc.AddPair('version', TJSONNumber.Create(1));
+  Doc.AddPair('text', E.Text.Lines.Text);
+  fClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
+  fVersions.AddOrSetValue(K, 1);
+end;
+
+procedure TClangd.SendChange(const K: String);
+var
+  FileName: String;
+  E: TEditor;
+  V: integer;
+  Doc: TJSONObject;
+  Params: TJSONObject;
+begin
+  if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) or not fVersions.TryGetValue(K, V) then
+    Exit;
+  E := MainForm.EditorList.FileIsOpen(FileName);
+  if not Assigned(E) then
+    Exit;
+  Inc(V);
+  fVersions[K] := V;
+  Doc := TJSONObject.Create;
+  Doc.AddPair('uri', PathToUri(FileName));
+  Doc.AddPair('version', TJSONNumber.Create(V));
+  Params := TJSONObject.Create;
+  Params.AddPair('textDocument', Doc);
+  Params.AddPair('contentChanges', TJSONArray.Create.Add(TJSONObject.Create.AddPair('text', E.Text.Lines.Text)));
+  fClient.Notify('textDocument/didChange', Params);
+end;
+
+procedure TClangd.FlushChanges(Sender: TObject);
+var
+  K: String;
+begin
+  fTimer.Enabled := False;
+  for K in fDirty do
+    SendChange(K);
+  fDirty.Clear;
+end;
+
+procedure TClangd.DocumentOpened(const FileName: String);
+var
+  K: String;
+begin
+  if not IsCSource(FileName) then
+    Exit;
+  K := Key(FileName);
+  fPaths.AddOrSetValue(K, FileName);
+  EnsureStarted;
+  if fState = csReady then
+    SendOpen(K);
+end;
+
+procedure TClangd.DocumentChanged(const FileName: String);
+var
+  K: String;
+begin
+  K := Key(FileName);
+  if not fPaths.ContainsKey(K) then
+    Exit;
+  if not fDirty.Contains(K) then
+    fDirty.Add(K);
+  fTimer.Enabled := False;
+  fTimer.Enabled := True;
+end;
+
+procedure TClangd.DocumentSaved(const FileName: String);
+var
+  K: String;
+begin
+  K := Key(FileName);
+  if not fPaths.ContainsKey(K) then begin
+    DocumentOpened(FileName); // e.g. a new file saved for the first time
+    Exit;
+  end;
+  if fDirty.Contains(K) then begin
+    fDirty.Remove(K);
+    SendChange(K);
+  end;
+  if (fState = csReady) and fVersions.ContainsKey(K) then
+    fClient.Notify('textDocument/didSave',
+      TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName))));
+end;
+
+procedure TClangd.DocumentClosed(const FileName: String);
+var
+  K: String;
+begin
+  K := Key(FileName);
+  if not fPaths.ContainsKey(K) then
+    Exit;
+  fDirty.Remove(K);
+  if (fState = csReady) and fVersions.ContainsKey(K) then
+    fClient.Notify('textDocument/didClose',
+      TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName))));
+  fPaths.Remove(K);
+  fVersions.Remove(K);
+  fDiags.Remove(K);
+end;
+
+procedure TClangd.SettingsChanged;
+var
+  K: String;
+  Keys: TArray<String>;
+begin
+  if fState <> csReady then
+    Exit;
+  // Close and reopen, so every file gets its new compile command
+  Keys := fPaths.Keys.ToArray;
+  for K in Keys do
+    if fVersions.ContainsKey(K) then begin
+      fClient.Notify('textDocument/didClose',
+        TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(fPaths[K]))));
+      fVersions.Remove(K);
+      SendOpen(K);
+    end;
+end;
+
+procedure TClangd.HandleNotification(const Method: String; Params: TJSONValue);
+var
+  Uri, K, FileName: String;
+  Arr: TJSONArray;
+  Item: TJSONValue;
+  D: TClangdDiagnostic;
+  List: TList<TClangdDiagnostic>;
+  L, C: integer;
+begin
+  if Method <> 'textDocument/publishDiagnostics' then
+    Exit;
+  if not Params.TryGetValue<String>('uri', Uri) then
+    Exit;
+  FileName := UriToPath(Uri);
+  K := Key(FileName);
+  if not fPaths.ContainsKey(K) then
+    Exit; // closed in the meantime
+  List := TList<TClangdDiagnostic>.Create;
+  try
+    if Params.TryGetValue<TJSONArray>('diagnostics', Arr) then
+      for Item in Arr do begin
+        D := Default(TClangdDiagnostic);
+        if Item.TryGetValue<integer>('range.start.line', L) and Item.TryGetValue<integer>('range.start.character', C) then begin
+          D.StartLine := L + 1;
+          D.StartChar := C + 1;
+        end;
+        if Item.TryGetValue<integer>('range.end.line', L) and Item.TryGetValue<integer>('range.end.character', C) then begin
+          D.EndLine := L + 1;
+          D.EndChar := C + 1;
+        end;
+        if not Item.TryGetValue<integer>('severity', D.Severity) then
+          D.Severity := 1;
+        Item.TryGetValue<String>('message', D.Message);
+        List.Add(D);
+      end;
+    fDiags.AddOrSetValue(K, List.ToArray);
+  finally
+    List.Free;
+  end;
+  Changed(fPaths[K]);
+end;
+
+procedure TClangd.HandleExit(Sender: TObject);
+begin
+  // clangd ended (crash, or killed): forget its state; the next opened file restarts it
+  fState := csStopped;
+  fVersions.Clear;
+  fDiags.Clear;
+  Changed('');
+end;
+
+procedure TClangd.Changed(const FileName: String);
+var
+  E: TEditor;
+  I: integer;
+begin
+  // Repaint the affected editors
+  for I := 0 to MainForm.EditorList.PageCount - 1 do begin
+    E := MainForm.EditorList.Editors[I];
+    if Assigned(E) and ((FileName = '') or SameText(Key(E.FileName), Key(FileName))) then
+      E.Text.Invalidate;
+  end;
+  if Assigned(fOnChange) then
+    fOnChange(Self);
+end;
+
+procedure TClangd.Shutdown;
+begin
+  if Assigned(fTimer) then
+    fTimer.Enabled := False;
+  if Assigned(fClient) then begin
+    fClient.OnExit := nil;
+    fClient.OnNotification := nil;
+    fClient.Stop(2000);
+    FreeAndNil(fClient);
+  end;
+  fState := csIdle;
+end;
+
+function TClangd.Diagnostics(const FileName: String): TClangdDiagnostics;
+begin
+  if not fDiags.TryGetValue(Key(FileName), Result) then
+    Result := nil;
+end;
+
+function TClangd.StatusText(const FileName: String): String;
+var
+  D: TClangdDiagnostic;
+  Errors, Warnings: integer;
+
+  function Plural(N: integer; const Word: String): String;
+  begin
+    Result := IntToStr(N) + ' ' + Word;
+    if N <> 1 then
+      Result := Result + 's';
+  end;
+
+begin
+  Result := '';
+  if not IsCSource(FileName) then
+    Exit;
+  case fState of
+    csNotFound: Exit('clangd: not found');
+    csStarting: Exit('clangd: starting');
+    csStopped: Exit('clangd: stopped');
+    csIdle: Exit('');
+  end;
+  if not fDiags.ContainsKey(Key(FileName)) then
+    Exit('clangd: checking');
+  Errors := 0;
+  Warnings := 0;
+  for D in Diagnostics(FileName) do
+    if D.Severity = 1 then
+      Inc(Errors)
+    else if D.Severity = 2 then
+      Inc(Warnings);
+  if (Errors = 0) and (Warnings = 0) then
+    Result := 'clangd: no problems'
+  else
+    Result := 'clangd: ' + Plural(Errors, 'error') + ', ' + Plural(Warnings, 'warning');
+end;
+
+end.

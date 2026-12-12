@@ -111,6 +111,15 @@ type
     constructor Create(editor: TEditor);
   end;
 
+  // Lapis++: draws clangd diagnostics as wavy underlines
+  TDiagnosticsPainter = class(TSynEditPlugin)
+  protected
+    e: TEditor;
+    procedure AfterPaint(ACanvas: TCanvas; const AClip: TRect; FirstLine, LastLine: integer); override;
+  public
+    constructor Create(editor: TEditor);
+  end;
+
   // Define what we want to see of the word at any position
   TWordPurpose = (
     wpCompletion, // walk backwards over words, array, functions, parents, no forward movement
@@ -151,6 +160,8 @@ type
     fErrorLine: integer;
     fActiveLine: integer;
     fDebugGutter: TDebugGutter;
+    fDiagnosticsPainter: TDiagnosticsPainter;
+    fOldLinesChange: TNotifyEvent;
     fCurrentWord: String;
     fCurrentEvalWord: String;
     fIgnoreCaretChange: boolean;
@@ -192,6 +203,9 @@ type
     procedure OnMouseOverEvalReady(const evalvalue: String);
     function HasBreakPoint(Line: integer): integer;
     procedure DebugAfterPaint(ACanvas: TCanvas; AClip: TRect; FirstLine, LastLine: integer);
+    procedure DiagnosticsAfterPaint(ACanvas: TCanvas; AClip: TRect);
+    function DiagnosticAt(const P: TBufferCoord; out Msg: String): boolean;
+    procedure EditorChange(Sender: TObject);
     function GetPageControl: TPageControl;
     procedure SetPageControl(Value: TPageControl);
     function UpdateEncoding(const FileName: string; AEncoding: TEncoding = nil): TEncoding;
@@ -239,7 +253,7 @@ implementation
 uses
   main, project, MultiLangSupport, devcfg, utils, Vcl.Themes,
   DataFrm, GotoLineFrm, Macros, debugreader, IncrementalFrm,
-  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes;
+  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport;
 
 { TCloseTabSheet }
 constructor TCloseTabSheet.Create(AOwner:TComponent);
@@ -257,6 +271,19 @@ procedure TCloseTabSheet.DoClose;
 begin
   if Assigned(FOnClose) then FOnClose(Self);
   Free;
+end;
+
+{ TDiagnosticsPainter }
+
+constructor TDiagnosticsPainter.Create(editor: TEditor);
+begin
+  inherited Create(editor.Text);
+  e := editor;
+end;
+
+procedure TDiagnosticsPainter.AfterPaint(ACanvas: TCanvas; const AClip: TRect; FirstLine, LastLine: integer);
+begin
+  e.DiagnosticsAfterPaint(ACanvas, AClip);
 end;
 
 { TDebugGutter }
@@ -549,6 +576,11 @@ begin
 
   // Create a gutter
   fDebugGutter := TDebugGutter.Create(self);
+  fDiagnosticsPainter := TDiagnosticsPainter.Create(self);
+  // Every text change, also programmatic ones (reload after an outside change, replace all, ...),
+  // reaches the line list's OnChange; SynEdit's own handler is called first.
+  fOldLinesChange := TSynEditStringList(fText.Lines).OnChange;
+  TSynEditStringList(fText.Lines).OnChange := EditorChange;
 
   // Function parameter tips
   fFunctionTip := TCodeToolTip.Create(Application);
@@ -561,6 +593,10 @@ begin
   // Setup a monitor which keeps track of outside-of-editor changes
   MainForm.FileMonitor.Monitor(fFileName);
 
+  // Lapis++: diagnostics while editing (new, unsaved files are opened in clangd when first saved)
+  if (Clangd <> nil) and not fNew then
+    Clangd.DocumentOpened(fFileName);
+
   // Set status bar for the first time
   EditorStatusChange(Self, [scInsertMode]);
 end;
@@ -569,6 +605,10 @@ destructor TEditor.Destroy;
 begin
   // Deactivate the file change monitor
   MainForm.FileMonitor.UnMonitor(fFileName);
+
+  // Lapis++
+  if (Clangd <> nil) then
+    Clangd.DocumentClosed(fFileName);
 
   // Delete breakpoints in this editor
   MainForm.Debugger.DeleteBreakPointsOf(self);
@@ -1117,8 +1157,114 @@ end;
 procedure TEditor.SetFileName(const value: String);
 begin
   if value <> fFileName then begin
+    if (Clangd <> nil) then
+      Clangd.DocumentClosed(fFileName);
     fFileName := value;
     UpdateCaption(ExtractFileName(fFileName));
+    if (Clangd <> nil) and not fNew then
+      Clangd.DocumentOpened(fFileName);
+  end;
+end;
+
+procedure TEditor.EditorChange(Sender: TObject);
+begin
+  if Assigned(fOldLinesChange) then
+    fOldLinesChange(Sender);
+  if (Clangd <> nil) and not fNew then
+    Clangd.DocumentChanged(fFileName);
+end;
+
+function TEditor.DiagnosticAt(const P: TBufferCoord; out Msg: String): boolean;
+var
+  D: TClangdDiagnostic;
+  EndLine, EndChar: integer;
+begin
+  Result := False;
+  Msg := '';
+  if not (Clangd <> nil) then
+    Exit;
+  for D in Clangd.Diagnostics(fFileName) do begin
+    EndLine := Max(D.EndLine, D.StartLine);
+    EndChar := D.EndChar;
+    if (EndLine = D.StartLine) and (EndChar <= D.StartChar) then
+      EndChar := D.StartChar + 1; // zero-width range
+    if ((P.Line > D.StartLine) or ((P.Line = D.StartLine) and (P.Char >= D.StartChar))) and
+       ((P.Line < EndLine) or ((P.Line = EndLine) and (P.Char < EndChar))) then begin
+      if Msg <> '' then
+        Msg := Msg + #13#10;
+      case D.Severity of
+        1: Msg := Msg + 'error: ';
+        2: Msg := Msg + 'warning: ';
+        3: Msg := Msg + 'note: ';
+      else
+        Msg := Msg + 'hint: ';
+      end;
+      Msg := Msg + D.Message;
+      Result := True;
+    end;
+  end;
+end;
+
+procedure TEditor.DiagnosticsAfterPaint(ACanvas: TCanvas; AClip: TRect);
+var
+  D: TClangdDiagnostic;
+  L, C1, C2, LineLen, X, X1, X2, Y, TextLeft, EndLine: integer;
+  P1, P2: TPoint;
+  Up: boolean;
+begin
+  if not (Clangd <> nil) then
+    Exit;
+  // Left edge of the text area (right of the gutter)
+  TextLeft := fText.RowColumnToPixels(DisplayCoord(fText.LeftChar, fText.TopLine)).X;
+  for D in Clangd.Diagnostics(fFileName) do begin
+    if (D.StartLine < 1) or (D.StartLine > fText.Lines.Count) then
+      Continue;
+    EndLine := Min(Max(D.EndLine, D.StartLine), fText.Lines.Count);
+    case D.Severity of
+      1: ACanvas.Pen.Color := clRed;
+      2: ACanvas.Pen.Color := $0000A5FF; // orange
+    else
+      ACanvas.Pen.Color := clGray;
+    end;
+    ACanvas.Pen.Width := 1;
+    ACanvas.Pen.Style := psSolid;
+    for L := D.StartLine to EndLine do begin
+      LineLen := Length(fText.Lines[L - 1]);
+      if L = D.StartLine then
+        C1 := D.StartChar
+      else
+        C1 := 1;
+      if L = EndLine then
+        C2 := D.EndChar
+      else
+        C2 := LineLen + 1;
+      if C2 <= C1 then begin // zero-width range: mark one character
+        if C1 > LineLen then
+          C1 := Max(1, LineLen);
+        C2 := C1 + 1;
+      end;
+      P1 := fText.RowColumnToPixels(fText.BufferToDisplayPos(BufferCoord(C1, L)));
+      P2 := fText.RowColumnToPixels(fText.BufferToDisplayPos(BufferCoord(C2, L)));
+      Y := P1.Y + fText.LineHeight - 2;
+      if (Y < AClip.Top) or (P1.Y > AClip.Bottom) then
+        Continue;
+      X1 := Max(P1.X, TextLeft);
+      X2 := P2.X;
+      if X2 <= X1 then
+        Continue;
+      // wavy line
+      X := X1;
+      Up := False;
+      ACanvas.MoveTo(X, Y);
+      while X < X2 do begin
+        Inc(X, 2);
+        if Up then
+          ACanvas.LineTo(Min(X, X2), Y)
+        else
+          ACanvas.LineTo(Min(X, X2), Y - 2);
+        Up := not Up;
+      end;
+    end;
   end;
 end;
 
@@ -1755,6 +1901,7 @@ end;
 
 procedure TEditor.EditorMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
 var
+  DiagMsg: String;
   s: String;
   p: TBufferCoord;
   st: PStatement;
@@ -1818,6 +1965,17 @@ var
     fTabSheet.PageControl.Hint := '';
   end;
 begin
+  // Lapis++: a clangd diagnostic under the mouse takes precedence over other hints
+  if not (ssCtrl in Shift) and DiagnosticAt(fText.DisplayToBufferPos(fText.PixelsToRowColumn(X, Y)), DiagMsg) then begin
+    DiagMsg := StringReplace(DiagMsg, '|', #5, [rfReplaceAll]); // '|' splits short/long hints
+    if fCurrentWord <> #1 + DiagMsg then begin
+      Application.CancelHint;
+      fCurrentWord := #1 + DiagMsg;
+      fText.Hint := DiagMsg;
+    end;
+    Exit;
+  end;
+
   // Leverage Ctrl-Clickability to determine if we can show any information
   Reason := HandpointAllowed(p, Shift);
 
@@ -2084,6 +2242,8 @@ begin
         UpdateEncoding(fFileName);
         fText.Lines.SaveToFile(fFileName);
         fText.Modified := false;
+        if (Clangd <> nil) then
+          Clangd.DocumentSaved(fFileName);
       except
         MessageDlg(Format(Lang[ID_ERR_SAVEFILE], [fFileName]), mtError, [mbOk], 0);
         Result := False;
