@@ -40,7 +40,7 @@ parser fix, choosing one of those gives a counted compile error instead of a fal
 | `670af50` | Append C11/C17/C23 and C++14–26 `-std` choices (indices preserved) | `devCFG.pas` |
 | `670af50` | `LoadSet` probes each compiler set at most once (was about N²×3 launches at startup) | `devCFG.pas` |
 | `670af50` | Debugger: stop cleanly when there is no bin folder; clear path in the error when a Clang set has no gdb | `Debugger.pas` |
-| (next commit) | A build fails when make or the compiler exits non-zero, even with no recognised error line. `RunAndGetOutputEx` returns the exit code after the process has really exited. Output is now read 8 KB at a time instead of 3 bytes. A final line with no newline is no longer dropped | `Utils.pas`, `devRun.pas`, `Compiler.pas` |
+| `5dfbb20` | A build fails when make or the compiler exits non-zero, even with no recognised error line. `RunAndGetOutputEx` returns the exit code after the process has really exited. Output is now read 8 KB at a time instead of 3 bytes. A final line with no newline is no longer dropped | `Utils.pas`, `devRun.pas`, `Compiler.pas` |
 
 What to check once Delphi works: it compiles. Building a project with a missing source file shows
 "[Error] The build command failed (exit code 2)..." and does not run the program. Abort during a build
