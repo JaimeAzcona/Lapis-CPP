@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **16/16 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **22/22 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,8 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **16/16 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **22/22 PASS**, see below |
+| CMake projects (Phase 3, first version): Compile/Rebuild/Clean/Run of files in a CMake tree; Ninja; CMake errors shown at their `CMakeLists.txt` line; clangd uses CMake's compile commands | IDE tests `cmake-*` with GCC 16.2 and Clang 23.1 sets |
 | `compile_commands.json` written for `.dev` projects on every build (`89de580`); a file this IDE did not write is never overwritten | IDE tests `compile-commands`, `compile-commands-foreign-kept`; `clangd --check` loads it with 0 errors |
 | clangd diagnostics while editing (Phase 2, first feature): wavy underlines, hover message, status bar summary, live update as you type, clean shutdown | IDE tests `clangd-*` with GCC 16.2 and Clang 23.1 sets |
 
@@ -52,6 +53,10 @@ toolchains found on PATH):
 | clangd-{gcc,clang}-diagnostics: opening a file with 2 errors gives "clangd: 2 errors, 0 warnings" in the status bar; standard headers found through `--query-driver` | PASS | clangd integration |
 | clangd-{gcc,clang}-live-update: replacing the editor text with a fixed version gives "clangd: no problems" (`didChange`) | PASS | clangd integration |
 | clangd-{gcc,clang}-squiggles: the editor image shows a red wavy underline of 171 px under `undeclared_function`, and none (longest red run 7 px) after the fix | PASS | `TDiagnosticsPainter` |
+| cmake-{gcc,clang}: Execute > Compile on `src/main.cpp` of the CMake fixture (`tests/cmake/project`: static library, `include/` folder, C and C++20 sources) configures with Ninja and builds; `shapes.exe` prints the expected line; no rows in the message list; only `build/` is added to the source folder | PASS | CMake support |
+| cmake-{gcc,clang}-clangd: before the first build clangd reports 5 errors (it cannot find `geometry.h`); after the build, with CMake's compile commands, it reports no problems | PASS | CMake + clangd |
+| cmake-compile-error: a C++ error is listed at `main.cpp` line 7, and nothing else is listed | PASS | `ProcessCMakeLine` filter |
+| cmake-configure-error: `add_executable` with a missing source is listed at its `CMakeLists.txt` line | PASS | `ProcessCMakeLine` |
 | clangd-{gcc,clang}-shutdown: one clangd per IDE, gone after the IDE closes; no files written next to the source | PASS | `TLspClient.Stop` |
 
 ## Verified by the IDE tests (formerly UNVERIFIED)
@@ -94,6 +99,12 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - Macros for the class browser are still probed with `-std=gnu++11`, whatever standard is selected.
 - Code completion and parsing run on the UI thread. The debugger uses the deprecated GDB annotation protocol.
 - `AbortThread` only sets a flag; it does not kill the compiler process tree.
+- CMake: Run is not tested by the suite, because it would open a console window. The executable it
+  starts was checked by the tests running it directly. Programs built by Clang need llvm-mingw's
+  `bin` folder on PATH for `libc++`/`libunwind` DLLs; the IDE adds the set's bin folder when it
+  builds. Debug and Profile on a CMake file still compile that file alone (as before). Settings
+  `UseCMake=1` and `CMakePath=` exist only in `devcpp.ini` `[Options]`. Log texts for CMake are
+  English-only.
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. Completion, go to definition and the class
@@ -101,5 +112,5 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: CMake/Ninja projects (Phase 3),
-then the rest of Phase 2 (clangd completion, go to definition), vcpkg, GDB/MI.
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: the rest of Phase 2 (clangd completion, go
+to definition), process-tree abort for builds (Phase 3), vcpkg, GDB/MI.

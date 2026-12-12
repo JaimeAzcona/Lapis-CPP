@@ -33,7 +33,9 @@ type
   TCompSuccessEvent = procedure of object;
   TRunEndEvent = procedure of object;
 
-  TTarget = (ctInvalid, ctNone, ctFile, ctProject);
+  // ctCMake (Lapis++): a file outside .dev projects in a CMake source tree. Only TMainForm.PrepareFor*
+  // sets it, never GetCompileTarget, so code that switches on GetCompileTarget is unaffected.
+  TTarget = (ctInvalid, ctNone, ctFile, ctProject, ctCMake);
 
   TCompiler = class
   private
@@ -54,6 +56,8 @@ type
     fStartTime: cardinal;
     fShowOutputInfo: boolean;
     fCompilerSet: TdevCompilerSet;
+    fCMakeRoot: String;
+    fCMakeDbAge: TDateTime;
     procedure DoLogEntry(const msg: String);
     procedure DoOutput(const s1, s2, s3, s4: String);
     procedure DoResOutput(const s1, s2, s3, s4: String);
@@ -83,6 +87,7 @@ type
     property RunParams: String read fRunParams write fRunParams; // only for nonproject compilations
     property MakeFile: String read GetMakeFile;
     property Target: TTarget read fTarget write fTarget;
+    property CMakeRoot: String read fCMakeRoot write fCMakeRoot; // for ctCMake
     property WarningCount: integer read fWarnCount;
     property ErrorCount: integer read fErrCount;
     procedure AbortThread;
@@ -116,6 +121,9 @@ type
     procedure WriteMakeObjFilesRules(var F: TextFile); // append linkage rules
     procedure WriteCompilationDatabase; // Lapis++: compile_commands.json next to the project
     function CompileArguments(const FileName, ObjFileName: String; IsCpp: boolean): TArray<String>;
+    function CMakeCommand(const BuildOptions: String): String;
+    function CMakeDbFile: String;
+    function ProcessCMakeLine(const Line: String): boolean;
   public
     // Lapis++: the compiler command line (executable first) the IDE would use to compile FileName with
     // ASet, within AProject (or as a single file when AProject is nil). Used by the clangd client.
@@ -125,7 +133,8 @@ type
 implementation
 
 uses
-  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils, CompileCommands;
+  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils, CompileCommands,
+  CMakeSupport, ClangdSupport, System.RegularExpressions;
 
 procedure TCompiler.DoLogEntry(const msg: String);
 begin
@@ -557,6 +566,116 @@ begin
   end;
 end;
 
+function TCompiler.CMakeDbFile: String;
+begin
+  Result := IncludeTrailingPathDelimiter(CMakeBuildDir(fCMakeRoot, fCompilerSet)) + 'compile_commands.json';
+end;
+
+function TCompiler.CMakeCommand(const BuildOptions: String): String;
+var
+  CMake, Ninja, BuildDir, Generator, MakeProgram, BuildType, Bin, Configure, Build: String;
+  NeedConfigure: boolean;
+
+  function Fwd(const S: String): String;
+  begin
+    Result := StringReplace(S, '\', '/', [rfReplaceAll]);
+  end;
+
+begin
+  Result := '';
+  CMake := FindCMakeTool('cmake.exe', devData.CMakePath, fCompilerSet);
+  if CMake = '' then begin
+    Inc(fErrCount);
+    DoOutput('', '', IncludeTrailingPathDelimiter(fCMakeRoot) + 'CMakeLists.txt',
+      '[Error] CMake (cmake.exe) was not found: put it on PATH, in the compiler''s bin folder, or set CMakePath in devcpp.ini.');
+    DoLogEntry('CMake (cmake.exe) was not found.');
+    Exit;
+  end;
+  if fCompilerSet.BinDir.Count = 0 then
+    Exit;
+  Bin := IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]);
+
+  // Ninja if there is one, otherwise make from the compiler set
+  Ninja := FindCMakeTool('ninja.exe', '', fCompilerSet);
+  if Ninja <> '' then begin
+    Generator := 'Ninja';
+    MakeProgram := Ninja;
+  end else begin
+    Generator := 'MinGW Makefiles';
+    MakeProgram := Bin + fCompilerSet.makeName;
+  end;
+
+  // Debug when the compiler set generates debug info (-g3), as for .dev projects
+  GetCompileParams;
+  if (Pos(' -g3', fCompileParams) > 0) or (Pos('-g3', fCompileParams) = 1) then
+    BuildType := 'Debug'
+  else
+    BuildType := 'Release';
+
+  BuildDir := CMakeBuildDir(fCMakeRoot, fCompilerSet);
+  NeedConfigure := not FileExists(IncludeTrailingPathDelimiter(BuildDir) + 'CMakeCache.txt');
+  if not CMakeEnsureFileApiQuery(BuildDir) then
+    NeedConfigure := True; // the IDE needs CMake's description of the targets to run them
+
+  Configure := Format('"%s" -S "%s" -B "%s" -G "%s" -DCMAKE_BUILD_TYPE=%s "-DCMAKE_MAKE_PROGRAM=%s" ' +
+    '"-DCMAKE_C_COMPILER=%s" "-DCMAKE_CXX_COMPILER=%s" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+    [CMake, fCMakeRoot, BuildDir, Generator, BuildType, Fwd(MakeProgram), Fwd(Bin + fCompilerSet.gccName),
+     Fwd(Bin + fCompilerSet.gppName)]);
+  Build := Format('"%s" --build "%s"%s', [CMake, BuildDir, BuildOptions]);
+
+  DoLogEntry('- CMake: ' + CMake);
+  DoLogEntry('- Generator: ' + Generator + ' (' + MakeProgram + ')');
+  DoLogEntry('- Build type: ' + BuildType);
+  DoLogEntry('- Build folder: ' + BuildDir);
+  if NeedConfigure then begin
+    DoLogEntry('- Configure: ' + Configure);
+    Result := 'cmd.exe /S /C "' + Configure + ' && ' + Build + '"';
+  end else
+    Result := Build;
+  DoLogEntry('- Build: ' + Build);
+  DoLogEntry('');
+
+  if not FileAge(CMakeDbFile, fCMakeDbAge) then
+    fCMakeDbAge := 0;
+end;
+
+function TCompiler.ProcessCMakeLine(const Line: String): boolean;
+var
+  M: TMatch;
+  F: String;
+begin
+  // CMake's and the build tool's own lines. True = handled (shown in the log only, or as a message).
+  Result := True;
+  M := TRegEx.Match(Line, '^CMake (Error|Warning)( \(dev\))? at (.+):(\d+) \((.*)\):?\s*$');
+  if M.Success then begin
+    F := M.Groups[3].Value;
+    if not TPath.IsPathRooted(F) then
+      F := TPath.Combine(fCMakeRoot, F);
+    if M.Groups[1].Value = 'Error' then begin
+      Inc(fErrCount);
+      DoOutput(M.Groups[4].Value, '', F, '[Error] CMake: error in ' + M.Groups[5].Value + ' (details in the Compile Log)');
+    end else begin
+      Inc(fWarnCount);
+      DoOutput(M.Groups[4].Value, '', F, '[Warning] CMake: warning in ' + M.Groups[5].Value + ' (details in the Compile Log)');
+    end;
+    Exit;
+  end;
+  if StartsStr('CMake Error', Line) then begin
+    Inc(fErrCount);
+    DoOutput('', '', '', '[Error] ' + Trim(Line));
+    Exit;
+  end;
+  if StartsStr('CMake Warning', Line) then begin
+    Inc(fWarnCount);
+    DoOutput('', '', '', '[Warning] ' + Trim(Line));
+    Exit;
+  end;
+  if TRegEx.IsMatch(Line, '^\s*\[\s*\d+(/\d+\]|%\])') or StartsStr('-- ', Line) or StartsStr('FAILED: ', Line) or
+     StartsStr('ninja: ', Line) or StartsStr('Change Dir: ', Line) or (Trim(Line) = '') then
+    Exit;
+  Result := False; // a compiler or linker line: parsed as usual
+end;
+
 procedure TCompiler.WriteMakeClean(var F: TextFile);
 begin
   Writeln(F, 'clean: clean-custom');
@@ -857,6 +976,17 @@ begin
         // Execute it
         LaunchThread(cmdline, ExtractFilePath(Project.FileName));
       end;
+    ctCMake: begin
+        DoLogEntry('Building CMake project');
+        DoLogEntry('--------');
+        DoLogEntry('- Source folder: ' + fCMakeRoot);
+        DoLogEntry(Format(Lang[ID_LOG_COMPILERNAME], [fCompilerSet.Name]));
+        cmdline := CMakeCommand('');
+        if cmdline = '' then
+          Exit;
+        InitProgressForm;
+        LaunchThread(cmdline, fCMakeRoot);
+      end;
   end;
 end;
 
@@ -873,6 +1003,9 @@ procedure TCompiler.Run;
 var
   FileToRun: String;
   Parameters: String;
+  Exes: TArray<TCMakeExecutable>;
+  I: integer;
+  S: String;
 begin
   case fTarget of
     ctNone:
@@ -913,6 +1046,39 @@ begin
             RunTerminate);
           MainForm.UpdateAppTitle;
         end;
+      end;
+    ctCMake: begin
+        Exes := nil;
+        if not CMakeReadExecutables(CMakeBuildDir(fCMakeRoot, fCompilerSet), Exes) then
+          FileToRun := '' // not configured yet
+        else if Length(Exes) = 0 then begin
+          MessageDlg('This CMake project has no executable target.', mtWarning, [mbOK], 0);
+          Exit;
+        end else begin
+          // the executable built from the active file, else the only one, else the first
+          FileToRun := Exes[0].Path;
+          for I := 0 to High(Exes) do
+            for S in Exes[I].Sources do
+              if SameFilePath(S, fSourceFile) then
+                FileToRun := Exes[I].Path;
+        end;
+        if (FileToRun = '') or not FileExists(FileToRun) then begin
+          if MainForm.actCompRun.Enabled then begin
+            if MessageDlg(Lang[ID_ERR_PROJECTNOTCOMPILEDSUGGEST], mtConfirmation, [mbYes, mbNo], 0) = mrYes then
+              MainForm.actCompRunExecute(nil);
+          end else
+            MessageDlg(Lang[ID_ERR_SRCNOTCOMPILED], mtWarning, [mbOK], 0);
+          Exit;
+        end;
+        if devData.ConsolePause and ProgramHasConsole(FileToRun) then begin
+          Parameters := '"' + FileToRun + '" ' + fRunParams;
+          FileToRun := devDirs.Exec + 'ConsolePauser.exe';
+        end else
+          Parameters := fRunParams;
+        if devData.MinOnRun then
+          Application.Minimize;
+        devExecutor.ExecuteAndWatch(FileToRun, Parameters, fCMakeRoot, True, INFINITE, RunTerminate);
+        MainForm.UpdateAppTitle;
       end;
     ctProject: begin
         if fProject.Options.typ = dptStat then
@@ -1025,6 +1191,23 @@ begin
         // Let make parse the makefile
         LaunchThread(cmdLine, fProject.Directory);
       end;
+    ctCMake: begin
+        DoLogEntry('Cleaning CMake project');
+        DoLogEntry('--------');
+        DoLogEntry('- Source folder: ' + fCMakeRoot);
+        FileName := CMakeBuildDir(fCMakeRoot, fCompilerSet);
+        cmdLine := FindCMakeTool('cmake.exe', devData.CMakePath, fCompilerSet);
+        if not FileExists(IncludeTrailingPathDelimiter(FileName) + 'CMakeCache.txt') then
+          DoLogEntry(Lang[ID_LOG_NOCLEANFILE])
+        else if cmdLine = '' then
+          DoLogEntry('CMake (cmake.exe) was not found.')
+        else begin
+          cmdLine := Format('"%s" --build "%s" --target clean', [cmdLine, FileName]);
+          DoLogEntry('- Command: ' + cmdLine);
+          InitProgressForm;
+          LaunchThread(cmdLine, fCMakeRoot);
+        end;
+      end;
   end;
 end;
 
@@ -1069,6 +1252,17 @@ begin
         // Let make parse the makefile
         LaunchThread(cmdLine, fProject.Directory);
       end;
+    ctCMake: begin
+        DoLogEntry('Rebuilding CMake project');
+        DoLogEntry('--------');
+        DoLogEntry('- Source folder: ' + fCMakeRoot);
+        DoLogEntry(Format(Lang[ID_LOG_COMPILERNAME], [fCompilerSet.Name]));
+        cmdLine := CMakeCommand(' --clean-first');
+        if cmdLine = '' then
+          Exit;
+        InitProgressForm;
+        LaunchThread(cmdLine, fCMakeRoot);
+      end;
   end;
 end;
 
@@ -1106,6 +1300,7 @@ end;
 procedure TCompiler.OnCompilationTerminated(Sender: TObject);
 var
   ExitCode: DWORD;
+  NewDbAge: TDateTime;
 begin
   // Lapis++: a build also fails when make or the compiler exits with a non-zero code, even if the
   // output contained nothing the parser counts as an error (e.g. a crashed compiler, a missing tool,
@@ -1123,6 +1318,10 @@ begin
   OnCompEnd;
 
   fDevRun := nil;
+
+  // Lapis++: CMake (re)configured: clangd must use the new compile commands
+  if (fTarget = ctCMake) and (Clangd <> nil) and FileAge(CMakeDbFile, NewDbAge) and (NewDbAge <> fCMakeDbAge) then
+    Clangd.SettingsChanged;
 
   MainForm.UpdateAppTitle;
 
@@ -1237,6 +1436,10 @@ begin
     (Pos(CLEAN_PROGRAM + ' ', Line) = 1) then
     Exit;
 
+  // Lapis++: CMake's and Ninja's own lines
+  if (fTarget = ctCMake) and ProcessCMakeLine(Line) then
+    Exit;
+
   // Direction strings
   if StartsStr('In file included from ', OMsg) then begin
     Delete(OMsg, 1, Length('In file included from '));
@@ -1286,6 +1489,10 @@ begin
     GetLineNumber;
     GetColNumber;
     GetMessageType;
+
+    // Lapis++: in CMake builds only recognised diagnostics are listed; the rest is in the log
+    if (fTarget = ctCMake) and not StartsStr('[', OMsg) then
+      Exit;
 
     DoOutput(OLine, OCol, OFile, OMsg);
   end;

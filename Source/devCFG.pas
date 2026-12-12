@@ -545,6 +545,8 @@ type
   private
     fUseClangd: boolean; // Lapis++: run clangd for diagnostics while editing
     fClangdPath: String; // Lapis++: clangd.exe to use; '' = find it (compiler sets, then PATH)
+    fUseCMake: boolean; // Lapis++: build files in a CMake project tree with CMake
+    fCMakePath: String; // Lapis++: cmake.exe to use; '' = find it (compiler sets, then PATH)
     fLang: String; // Language file
     fTheme: String; // Theme file
     fFindCols: String; // Find Column widths (comma sep)
@@ -670,6 +672,8 @@ type
     property Style: integer read FStyle write FStyle;
     property UseClangd: boolean read fUseClangd write fUseClangd;
     property ClangdPath: String read fClangdPath write fClangdPath;
+    property UseCMake: boolean read fUseCMake write fUseCMake;
+    property CMakePath: String read fCMakePath write fCMakePath;
 
     //Execution
     property MinOnRun: boolean read fMinOnRun write fMinOnRun;
@@ -966,6 +970,7 @@ var
 begin
   fFirst := TRUE;
   fUseClangd := TRUE;
+  fUseCMake := TRUE;
   fClangdPath := '';
   fLang := 'English.lng';
   fFindCols := '75, 75, 120, 150';

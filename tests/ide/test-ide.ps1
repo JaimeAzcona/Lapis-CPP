@@ -138,10 +138,26 @@ function Wait-IdeReady([Diagnostics.Process]$P, [string]$Case, [switch]$AllowWiz
 }
 
 # Execute menu, by position in main.dfm: 0 Compile, 1 Run, 2 Compile & Run, 3 Rebuild All
-function Invoke-Rebuild([IntPtr]$Main) {
+function Invoke-ExecuteMenu([IntPtr]$Main, [int]$Index) {
     $exec = @(Get-IdeMenuItems $Main | Where-Object { $_ -like 'Execute > *' })
     if ($exec.Count -ne 22) { throw "Execute menu has $($exec.Count) items, expected 22: main.dfm changed, update tests/ide/test-ide.ps1" }
-    [void][LapisIde]::PostMessage($Main, 0x0111, [IntPtr][int](($exec[3]) -replace '^.*=', ''), [IntPtr]::Zero)
+    [void][LapisIde]::PostMessage($Main, 0x0111, [IntPtr][int](($exec[$Index]) -replace '^.*=', ''), [IntPtr]::Zero)
+}
+function Invoke-Rebuild([IntPtr]$Main) { Invoke-ExecuteMenu $Main 3 }
+
+# Waits for the end of a build ("- Errors: N" in the compile log). Returns the log, or $null if the
+# case failed (dialog or timeout; already recorded).
+function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case) {
+    $deadline = (Get-Date).AddSeconds($CaseTimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep 1
+        if (Test-Blocked $P $Case) { return $null }
+        $log = (Get-IdeControlTexts $Main 'TMemo') -join "`n"
+        if ($log -match '- Errors: \d+') { Start-Sleep 1; return (Get-IdeControlTexts $Main 'TMemo') -join "`n" }
+    }
+    Stop-Ide $P
+    Add-Result $Case $false "build did not finish within $CaseTimeoutSeconds s"
+    $null
 }
 
 # Opens a copy of the fixture project with compiler set $SetIndex, rebuilds it, returns @{Log; Rows; Dir}
@@ -397,6 +413,82 @@ function Test-Clangd([string]$Case, [int]$SetIndex) {
 if ('clangd' -match $Only) {
     if ($gcc) { Test-Clangd 'clangd-gcc' $sets[$gcc] }
     if ($clang) { Test-Clangd 'clangd-clang' $sets[$clang] }
+}
+
+# ---- 4. CMake projects ----------------------------------------------------------------------
+$cmakeFixture = Join-Path $Root 'tests\cmake\project'
+
+# Copies the CMake fixture, opens one of its files with compiler set $SetIndex as the default set,
+# runs Execute > Compile. Returns @{Log; Rows; Dir; Errors; BuildDir; StatusBefore; StatusAfter}.
+function Invoke-CMakeBuild([string]$Case, [int]$SetIndex, [string]$SetName, [scriptblock]$Prepare, [switch]$Clangd) {
+    Set-CurrentCompilerSet $SetIndex
+    $dir = Join-Path $out "work-$Case"
+    Copy-Item $cmakeFixture $dir -Recurse
+    if ($Prepare) { & $Prepare $dir }
+    $lspLog = Join-Path $out "$Case-lsp.log"
+    $p = Start-Ide @('-c', $cfg, (Join-Path $dir 'src\main.cpp')) @{ LAPIS_LSP_LOG = $lspLog }
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return $null }
+    $before = $null
+    if ($Clangd) {
+        # before any build there is no CMake database: geometry.h (in include/) cannot be found
+        $before = Wait-StatusText $p $main $Case '^clangd: (\d+ errors?|no problems)' 90
+        if ($null -eq $before) { return $null }
+    }
+    Invoke-ExecuteMenu $main 0
+    $log = Wait-BuildEnd $p $main $Case
+    if ($null -eq $log) { return $null }
+    $rows = @(Get-IdeListRows $main)
+    $after = $null
+    if ($Clangd) {
+        $after = Wait-StatusText $p $main $Case '^clangd: no problems' 60
+        if ($null -eq $after) { return $null }
+    }
+    Set-Content (Join-Path $out "$Case-log.txt") ($log + "`n--- messages`n" + ($rows -join "`n")) -Encoding UTF8
+    Stop-Ide $p
+    $buildDir = Join-Path $dir ('build\lapis-' + ($SetName -replace '[^A-Za-z0-9._-]', '-'))
+    @{ Log = $log; Rows = $rows; Dir = $dir; BuildDir = $buildDir; StatusBefore = $before; StatusAfter = $after; LspLog = $lspLog
+       Errors = [int]([regex]::Match($log, '- Errors: (\d+)').Groups[1].Value) }
+}
+
+function Test-CMakeBuild([string]$Case, [string]$SetName) {
+    $r = Invoke-CMakeBuild $Case $sets[$SetName] $SetName -Clangd
+    if (-not $r) { return }
+    $exe = Join-Path $r.BuildDir 'shapes.exe'
+    # with the IDE's PATH: Clang-built programs need llvm-mingw's libc++/libunwind DLLs
+    $savedPath = $env:PATH; $env:PATH = $toolPath
+    try { $runOut = if (Test-Path $exe) { (& $exe) -join ' ' } else { '(no shapes.exe)' } } finally { $env:PATH = $savedPath }
+    $gen = [regex]::Match($r.Log, '- Generator: (\S+)').Groups[1].Value
+    $top = (Get-ChildItem $r.Dir -Force | Select-Object -ExpandProperty Name | Sort-Object) -join ','
+    Add-Result $Case ($r.Errors -eq 0 -and $runOut -eq '3x4 area=12 checksum=102740997' -and $r.Rows.Count -eq 0 -and $top -eq 'build,CMakeLists.txt,include,src') `
+        "errors=$($r.Errors); generator=$gen; shapes.exe printed '$runOut'; message rows: $($r.Rows.Count); source folder now: $top"
+    $lsp = if (Test-Path $r.LspLog) { Get-Content $r.LspLog -Raw } else { '' }
+    Add-Result "$Case-clangd" ($r.StatusBefore -match '^clangd: \d+ error' -and $r.StatusAfter -eq 'clangd: no problems' -and $lsp -match 'build\\\\lapis-') `
+        "before the first build: '$($r.StatusBefore)'; after: '$($r.StatusAfter)'; flags taken from the CMake build folder: $($lsp -match 'build\\\\lapis-')"
+}
+
+if ('cmake' -match $Only) {
+    if ($gcc) { Test-CMakeBuild 'cmake-gcc' $gcc }
+    if ($clang) { Test-CMakeBuild 'cmake-clang' $clang }
+    if ($gcc) {
+        # a compile error is listed with its file and line, and nothing else is listed
+        $r = Invoke-CMakeBuild 'cmake-compile-error' $sets[$gcc] $gcc -Prepare {
+            param($d) $f = Join-Path $d 'src\main.cpp'; (Get-Content $f) -replace 'geometry::area\(r\)', 'geometry::volume(r)' | Set-Content $f -Encoding Ascii }
+        if ($r) {
+            $hit = @($r.Rows | Where-Object { $_ -match '^7 \|.*main\.cpp \| \[Error\].*volume' })
+            $other = @($r.Rows | Where-Object { $_ -notmatch '\[(Error|Warning|Note|Info)\]|In file included|^\s*\|?\s*from ' })
+            Add-Result 'cmake-compile-error' ($r.Errors -ge 1 -and $hit.Count -ge 1 -and $other.Count -eq 0) `
+                "errors=$($r.Errors); row for main.cpp line 7: $($hit.Count -ge 1); unrelated rows: $($other.Count)"
+        }
+        # a CMake configure error points at CMakeLists.txt and its line
+        $r = Invoke-CMakeBuild 'cmake-configure-error' $sets[$gcc] $gcc -Prepare {
+            param($d) Add-Content (Join-Path $d 'CMakeLists.txt') 'add_executable(broken src/missing.cpp)' -Encoding Ascii }
+        if ($r) {
+            $line = (Get-Content (Join-Path $cmakeFixture 'CMakeLists.txt')).Count + 1
+            $hit = @($r.Rows | Where-Object { $_ -match "^$line \|.*CMakeLists\.txt \| \[Error\] CMake: error in add_executable" })
+            Add-Result 'cmake-configure-error' ($r.Errors -ge 1 -and $hit.Count -ge 1) "errors=$($r.Errors); row for CMakeLists.txt line ${line}: $($hit.Count -ge 1)"
+        }
+    }
 }
 
 # ---- Report ---------------------------------------------------------------------------------

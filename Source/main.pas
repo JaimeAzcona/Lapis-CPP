@@ -987,6 +987,9 @@ type
     procedure SetStatusbarLineCol;
     procedure SetStatusbarMessage(const msg: String);
     procedure UpdateClangdStatus; // Lapis++: clangd summary for the active file (status bar panel 3)
+    // Lapis++: a single-file target in a CMake source tree becomes ctCMake. SaveFiles: save the
+    // modified files of that tree first; False if one could not be saved.
+    function SelectCMakeTarget(ForcedCompileTarget: TTarget; SaveFiles: boolean): boolean;
     procedure ClangdChanged(Sender: TObject);
 
     // Hide variables
@@ -1004,7 +1007,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -3102,8 +3105,32 @@ begin
         fCompiler.Project := fProject;
       end;
   end;
+  SelectCMakeTarget(ForcedCompileTarget, False);
 
   Result := True;
+end;
+
+function TMainForm.SelectCMakeTarget(ForcedCompileTarget: TTarget; SaveFiles: boolean): boolean;
+var
+  Root: String;
+  i: integer;
+  e: TEditor;
+begin
+  Result := True;
+  if (ForcedCompileTarget <> ctInvalid) or (fCompiler.Target <> ctFile) or not devData.UseCMake then
+    Exit;
+  Root := FindCMakeRoot(fCompiler.SourceFile);
+  if Root = '' then
+    Exit;
+  fCompiler.Target := ctCMake;
+  fCompiler.CMakeRoot := Root;
+  if SaveFiles then
+    for i := 0 to fEditorList.PageCount - 1 do begin
+      e := fEditorList.Editors[i];
+      if e.Text.Modified and StartsText(IncludeTrailingPathDelimiter(Root), e.FileName) then
+        if not e.Save then
+          Exit(False);
+    end;
 end;
 
 function TMainForm.PrepareForCompile(ForcedCompileTarget: TTarget = ctInvalid): Boolean;
@@ -3159,6 +3186,8 @@ begin
           Exit;
 
         fCompiler.SourceFile := e.FileName;
+        if not SelectCMakeTarget(ForcedCompileTarget, True) then
+          Exit;
       end;
     ctProject: begin
         fCompiler.Project := fProject;
@@ -3230,6 +3259,7 @@ begin
     ctFile: begin
         e := fEditorList.GetEditor; // always succeeds if ctFile is returned
         fCompiler.SourceFile := e.FileName;
+        SelectCMakeTarget(ForcedCompileTarget, False);
       end;
     ctProject: begin
         fCompiler.Project := fProject;

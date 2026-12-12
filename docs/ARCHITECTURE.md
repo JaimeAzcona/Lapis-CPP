@@ -95,5 +95,7 @@ needed. See [BUILDING.md](BUILDING.md).
 | `Source/LspClient.pas` | Language Server Protocol client: JSON-RPC over the server's stdin/stdout; reader and writer threads; replies and notifications handled on the UI thread |
 | `Source/ClangdSupport.pas` | One clangd per IDE: finds and starts it, syncs open editors (open/change/save/close), keeps diagnostics per file, provides status text |
 | `TCompiler.CompileArgumentsFor` (`Compiler.pas`) | The exact compiler command line for one file; used by both `compile_commands.json` and clangd |
+| `Source/CMakeSupport.pas` | CMake projects: finds the source root, the tools and the build folder; reads the File API reply (executables) and CMake's `compile_commands.json` (for clangd) |
+| `TCompiler` target `ctCMake` | Compile, Rebuild, Clean and Run of a file in a CMake tree. `TMainForm.SelectCMakeTarget` switches to it in `PrepareFor*`, and `GetCompileTarget` never returns it, so Debug and Profile still treat the file on its own |
 | `TEditor` (`Editor.pas`) | Lapis++ hooks: `TDiagnosticsPainter` draws wavy underlines, a hover shows the message, and every text change goes to clangd |
 | `docs/` | These documents |

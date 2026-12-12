@@ -90,7 +90,7 @@ procedure DestroyClangd;
 implementation
 
 uses
-  Windows, StrUtils, devCFG, Compiler, main, Editor, project, utils;
+  Windows, StrUtils, devCFG, Compiler, main, Editor, project, utils, CMakeSupport;
 
 var
   Instance: TClangd = nil;
@@ -287,6 +287,7 @@ var
   A: String;
   Entry, Changes, Settings, Doc: TJSONObject;
   Proj: TProject;
+  Root: String;
 begin
   if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) then
     Exit;
@@ -298,11 +299,21 @@ begin
   Proj := nil;
   if E.InProject then
     Proj := MainForm.Project;
-  Args := TCompiler.CompileArgumentsFor(FileName, devCompilerSets.CompilationSet, Proj);
-  if Length(Args) > 0 then begin
+  Args := nil;
+  Dir := '';
+  // A CMake project (once configured): the command CMake itself uses for this file
+  if not Assigned(Proj) and devData.UseCMake then begin
+    Root := FindCMakeRoot(FileName);
+    if Root <> '' then
+      CMakeCompileCommandFor(CMakeBuildDir(Root, devCompilerSets.CompilationSet), FileName, Dir, Args);
+  end;
+  if Length(Args) = 0 then begin
+    Args := TCompiler.CompileArgumentsFor(FileName, devCompilerSets.CompilationSet, Proj);
     Dir := ExtractFileDir(FileName);
     if Assigned(Proj) then
       Dir := ExcludeTrailingPathDelimiter(Proj.Directory);
+  end;
+  if Length(Args) > 0 then begin
     Cmd := TJSONArray.Create;
     for A in Args do
       Cmd.Add(A);

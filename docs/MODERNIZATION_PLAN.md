@@ -72,6 +72,13 @@ rename, and symbols.
 - CMake projects: open a `CMakeLists.txt` folder, configure out-of-source
   (`build/<config>`) with Ninja, build Debug and Release, parse diagnostics with the existing
   parser. CMake 4.5.1 and Ninja 1.13.2 are already fetched for testing.
+  **Done, first version (2026-12-12):** no "open folder" command is needed. Any file outside a `.dev`
+  project whose folder tree has a `CMakeLists.txt` with `project()` is built with CMake when you use
+  Compile, Rebuild or Clean. The build folder is `build/lapis-<compiler set>`, with Ninja when found,
+  else MinGW Makefiles. The set's C and C++ compilers are used, and the build is Debug when the set
+  has `-g3`. Run starts the executable target that contains the active file, found through the CMake
+  File API. clangd gets CMake's compile commands. Not done yet: choosing a target or build type in
+  the UI, CMake presets, a project tree view for CMake folders, debugging CMake targets.
 - Plain Makefiles: run `make` in the folder.
 - Cancelling builds: kill the whole process tree (a Job Object). Today `AbortThread` only sets a flag.
 
