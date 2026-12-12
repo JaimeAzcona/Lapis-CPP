@@ -161,7 +161,7 @@ function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case) {
 }
 
 # Opens a copy of the fixture project with compiler set $SetIndex, rebuilds it, returns @{Log; Rows; Dir}
-function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '', [scriptblock]$Prepare) {
+function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '', [scriptblock]$Prepare, [scriptblock]$During) {
     $dir = Join-Path $out "work-$Case"
     Copy-Item $fixture $dir -Recurse
     Remove-Item (Join-Path $dir 'Makefile.win') -ErrorAction SilentlyContinue
@@ -177,6 +177,7 @@ function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = 
     $main = Wait-IdeReady $p $Case
     if ($main -eq [IntPtr]::Zero) { return $null }
     Invoke-Rebuild $main
+    if ($During) { & $During $p $main }   # e.g. abort while the build runs
     $deadline = (Get-Date).AddSeconds($CaseTimeoutSeconds)
     $log = ''
     while ((Get-Date) -lt $deadline) {
@@ -272,6 +273,69 @@ if ($buildGcc) {
     if ($r) {
         $msg = $r.Rows | Where-Object { $_ -match 'build command failed \(exit code 2\)' }
         Add-Result 'make-failure' ($r.Errors -eq 1 -and [bool]$msg) "errors=$($r.Errors); exit-code message row: $([bool]$msg)"
+    }
+}
+
+# ---- 2b. Abort ends the whole build process tree ------------------------------------------
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class LapisWin {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    // Clicks at client point (x, y) of a window, like a mouse click (for VCL controls without a window)
+    public static void ClickAt(IntPtr h, int x, int y) {
+        IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
+        SendMessage(h, 0x0200, IntPtr.Zero, lp);           // WM_MOUSEMOVE
+        SendMessage(h, 0x0201, (IntPtr)1, lp);             // WM_LBUTTONDOWN
+        SendMessage(h, 0x0202, IntPtr.Zero, lp);           // WM_LBUTTONUP
+    }
+}
+'@
+
+# The "Abort compilation" speed button sits above the compile progress bar in the same panel
+function Invoke-AbortButton([IntPtr]$Main) {
+    $pb = [LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq 'TProgressBar' } | Select-Object -First 1
+    if (-not $pb) { return $false }
+    $pbH = [IntPtr][long](($pb -split '\|')[0])
+    $panel = [LapisWin]::GetParent($pbH)
+    $rp = New-Object LapisWin+RECT; $rb = New-Object LapisWin+RECT
+    [void][LapisWin]::GetWindowRect($panel, [ref]$rp); [void][LapisWin]::GetWindowRect($pbH, [ref]$rb)
+    $x = ($rb.L - $rp.L) + 20
+    $y = [int](($rb.T - $rp.T) * 0.45)   # the button spans 4..34 above the bar at 40 (main.dfm, 96 dpi)
+    [LapisWin]::ClickAt($panel, $x, $y)
+    $true
+}
+
+function Get-MarkerPing { @(Get-CimInstance Win32_Process -Filter "Name='PING.EXE' or Name='ping.exe'" | Where-Object { $_.CommandLine -match '-n 61 127\.0\.0\.1' }) }
+
+if ($gcc -and ('abort' -match $Only -or 'build' -match $Only)) {
+    # all: a 60 s job below make (make -> ping, or make -> sh -> ping when an MSYS sh is on PATH).
+    # No "cmd /c": an MSYS sh would rewrite "/c" as a path. No redirection: sh would create a file "nul".
+    $mak = "all:`n`tping -n 61 127.0.0.1`n`nclean:`n`t-ping -n 1 127.0.0.1`n"
+    $script:abortInfo = $null
+    $r = Invoke-ProjectBuild 'abort' $sets[$gcc] '' $mak -During {
+        param($p, $main)
+        $t00 = Get-Date
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and @(Get-MarkerPing).Count -eq 0) { Start-Sleep -Milliseconds 300 }
+        $seenAt = Get-Date
+        Start-Sleep 3   # the job must still be running: it ends only through abort
+        $running = @(Get-MarkerPing).Count
+        $script:abortTrace = "ping seen after $([Math]::Round(($seenAt - $t00).TotalSeconds,1)) s; running 3 s later: $running"
+        $clicked = Invoke-AbortButton $main
+        $t0 = Get-Date
+        while (((Get-Date) - $t0).TotalSeconds -lt 10 -and @(Get-MarkerPing).Count -gt 0) { Start-Sleep -Milliseconds 200 }
+        $script:abortInfo = @{ Running = $running; Clicked = $clicked; Left = @(Get-MarkerPing).Count; Seconds = [Math]::Round(((Get-Date) - $t0).TotalSeconds, 1) }
+    }
+    Get-MarkerPing | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $a = $script:abortInfo
+    if ($r -and $a) {
+        Add-Result 'abort' ($a.Running -ge 1 -and $a.Clicked -and $a.Left -eq 0 -and $a.Seconds -lt 10) `
+            "$script:abortTrace; job running before abort: $($a.Running -ge 1); still running after abort: $($a.Left) (waited $($a.Seconds) s); build ended: True"
+    } elseif ($a) {
+        Add-Result 'abort' $false "build did not end after abort; still running: $($a.Left)"
     }
 }
 

@@ -80,7 +80,9 @@ rename, and symbols.
   File API. clangd gets CMake's compile commands. Not done yet: choosing a target or build type in
   the UI, CMake presets, a project tree view for CMake folders, debugging CMake targets.
 - Plain Makefiles: run `make` in the folder.
-- Cancelling builds: kill the whole process tree (a Job Object). Today `AbortThread` only sets a flag.
+- Cancelling builds: kill the whole process tree (a Job Object). **Done** (2026-12-12): every tool the
+  IDE runs is in a job object. Abort ends the whole tree at once, even while the build prints
+  nothing, and leftovers are ended when the IDE stops waiting.
 
 ## Phase 4: Dependencies (vcpkg first)
 

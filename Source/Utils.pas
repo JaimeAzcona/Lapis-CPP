@@ -516,8 +516,23 @@ var
   FOutput: String;
   CurrentLine: String;
   bAbort: boolean;
+  Job: THandle;
+  JobInfo: TJobObjectExtendedLimitInformation;
+  Avail, ToRead: DWORD;
+
+  // Lapis++: ends the whole process tree (make, the compilers it started, cmd /C chains), not only
+  // the direct child
+  procedure KillTree;
+  begin
+    if Job <> 0 then
+      TerminateJobObject(Job, 1)
+    else
+      TerminateProcess(pi.hProcess, 1);
+  end;
+
 begin
   ExitCode := $FFFFFFFF;
+  Job := 0;
   FOutput := '';
   CurrentLine := '';
 
@@ -586,10 +601,25 @@ begin
   si.hStdError := hErrorWrite;
 
   // Launch the process that we want to redirect.
-  if not CreateProcess(nil, PChar(Cmd), nil, nil, true, 0, nil, PChar(WorkDir), si, pi) then begin
+  // Lapis++: suspended, so it is in the job object before it can start children of its own
+  if not CreateProcess(nil, PChar(Cmd), nil, nil, true, CREATE_SUSPENDED, nil, PChar(WorkDir), si, pi) then begin
     Result := 'CreateProcess error: ' + SysErrorMessage(GetLastError);
     Exit;
   end;
+
+  // Lapis++: a job object holds the process and everything it starts. Abort ends all of them, and
+  // so does closing the job (kill on close), e.g. if the IDE itself ends during a build.
+  Job := CreateJobObject(nil, nil);
+  if Job <> 0 then begin
+    FillChar(JobInfo, SizeOf(JobInfo), 0);
+    JobInfo.BasicLimitInformation.LimitFlags := JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if not SetInformationJobObject(Job, JobObjectExtendedLimitInformation, @JobInfo, SizeOf(JobInfo)) or
+       not AssignProcessToJobObject(Job, pi.hProcess) then begin
+      CloseHandle(Job); // run without it, as before
+      Job := 0;
+    end;
+  end;
+  ResumeThread(pi.hThread);
 
   // Close any unnecessary handles.
   if not CloseHandle(pi.hThread) then begin
@@ -622,11 +652,22 @@ begin
     if Assigned(CheckAbortFunc) then
       CheckAbortFunc(bAbort);
     if bAbort then begin
-      TerminateProcess(pi.hProcess, 1);
+      KillTree;
       Break;
     end;
+    // Lapis++: only read what is there, so a build that is silent for a long time (a big link)
+    // can still be aborted at once; ReadFile would block until the next output.
+    if not PeekNamedPipe(hOutputRead, nil, 0, nil, @Avail, nil) then
+      Break; // broken pipe: the process tree closed its output (normal exit path)
+    if Avail = 0 then begin
+      Sleep(15);
+      Continue;
+    end;
+    ToRead := Length(aBuf) - 1;
+    if Avail < ToRead then
+      ToRead := Avail;
     // Lapis++: was SizeOf(aBuf) - 1, which is the size of the array *pointer* (3 bytes per read)
-    if (not ReadFile(hOutputRead, (@aBuf[0])^, Length(aBuf) - 1, nRead, nil)) or (nRead = 0) then begin
+    if (not ReadFile(hOutputRead, (@aBuf[0])^, ToRead, nRead, nil)) or (nRead = 0) then begin
       if GetLastError = ERROR_BROKEN_PIPE then
         Break; // pipe done - normal exit path
     end;
@@ -654,7 +695,7 @@ begin
     if Assigned(CheckAbortFunc) then
       CheckAbortFunc(bAbort);
     if bAbort then begin
-      TerminateProcess(pi.hProcess, 1);
+      KillTree;
       WaitForSingleObject(pi.hProcess, 5000);
       Break;
     end;
@@ -662,6 +703,8 @@ begin
   if not GetExitCodeProcess(pi.hProcess, ExitCode) then
     ExitCode := $FFFFFFFF;
   Result := FOutput;
+  if Job <> 0 then
+    CloseHandle(Job); // ends anything the process left running
 
   // Close handles we don't need anymore.
   if not CloseHandle(hOutputRead) then begin
