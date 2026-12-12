@@ -70,3 +70,4 @@ devcpp.exe
 *.eula-reminder-*.png
 *.licence*.png
 *.form-error-*.png
+/tests/ide/out/

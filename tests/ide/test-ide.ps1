@@ -1,0 +1,236 @@
+<#
+.SYNOPSIS
+  End-to-end checks of a built devcpp.exe with the project-local toolchains: compiler detection,
+  project builds with GCC and Clang, error counting, and build-failure detection.
+
+.DESCRIPTION
+  Runs unattended. Every IDE instance runs with a throwaway configuration folder (-c), so the
+  user's own %APPDATA% settings are never read or changed, and works on a copy of
+  tests/toolchain/devproject in a throwaway folder (the fixture itself is never modified).
+  The IDE is driven by window messages (tests/ide/IdeDriver.psm1); it needs no keyboard focus.
+
+  If the IDE opens any unexpected window (an error box, a prompt), the case fails at once: the
+  window's text and an image are recorded and that IDE instance is closed. No dialog is left open.
+
+  Results: tests/ide/out/results.md. Exit code = number of failed cases.
+
+.PARAMETER Exe
+  devcpp.exe to test (default: the repository root's).
+#>
+param(
+    [string]$Exe,
+    [int]$CaseTimeoutSeconds = 120
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $Exe) { $Exe = Join-Path $Root 'devcpp.exe' }
+Import-Module (Join-Path $PSScriptRoot 'IdeDriver.psm1') -Force
+Add-Type -AssemblyName System.Drawing
+
+$out = Join-Path $PSScriptRoot 'out'
+if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+New-Item -ItemType Directory $out | Out-Null
+$cfg = Join-Path $out 'config'
+$fixture = Join-Path $Root 'tests\toolchain\devproject'
+$tc = Join-Path $Root 'third_party\toolchains'
+foreach ($d in "$tc\llvm-mingw\bin", "$tc\winlibs-gcc\bin") {
+    if (-not (Test-Path $d)) { throw "Toolchain missing: $d (run scripts\fetch-toolchains.ps1)" }
+}
+$toolPath = "$tc\llvm-mingw\bin;$tc\winlibs-gcc\bin;" + $env:PATH
+
+# Window classes of the IDE that are not dialogs
+$benign = @('TMainForm', 'TApplication', 'TCodeComplForm', 'TPUtilWindow', 'tooltips_class32', 'THintWindow', 'ComboLBox')
+
+$results = New-Object System.Collections.Generic.List[object]
+function Add-Result($Case, [bool]$Pass, $Detail) {
+    $results.Add([pscustomobject]@{ Case = $Case; Pass = $Pass; Detail = $Detail })
+    Write-Host ("[{0}] {1}: {2}" -f $(if ($Pass) { 'PASS' } else { 'FAIL' }), $Case, $Detail)
+}
+
+function Save-WindowImage([IntPtr]$Hwnd, [string]$Path) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class LapisShot {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+}
+'@ -ErrorAction SilentlyContinue
+    $r = New-Object LapisShot+RECT
+    if (-not [LapisShot]::GetWindowRect($Hwnd, [ref]$r)) { return }
+    $w = $r.R - $r.L; $h = $r.B - $r.T
+    if ($w -le 0 -or $h -le 0) { return }
+    $bmp = New-Object Drawing.Bitmap $w, $h
+    $g = [Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+    [void][LapisShot]::PrintWindow($Hwnd, $dc, 2); $g.ReleaseHdc($dc); $g.Dispose()
+    $bmp.Save($Path, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
+
+# Returns the first unexpected visible window of the process as "hwnd|class|title | child texts", or $null
+function Get-UnexpectedWindow([Diagnostics.Process]$P) {
+    foreach ($w in [LapisIde]::TopWindows([uint32]$P.Id)) {
+        $f = $w -split '\|', 3
+        if ($benign -notcontains $f[1]) {
+            $texts = [LapisIde]::Children([IntPtr][long]$f[0]) | ForEach-Object { ($_ -split '\|', 3)[2] } | Where-Object { $_ }
+            return "$w | $($texts -join ' | ')"
+        }
+    }
+    $null
+}
+
+function Stop-Ide([Diagnostics.Process]$P) {
+    if ($P.HasExited) { return }
+    $main = Get-IdeMainWindow $P
+    if ($main -ne [IntPtr]::Zero) { [void][LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+    if (-not $P.WaitForExit(15000)) { Stop-Process -Id $P.Id -Force; [void]$P.WaitForExit(5000) }
+}
+
+# Fails the case if an unexpected window is open: records it, closes the instance, returns $true
+function Test-Blocked([Diagnostics.Process]$P, [string]$Case) {
+    $u = Get-UnexpectedWindow $P
+    if (-not $u) { return $false }
+    Start-Sleep -Milliseconds 500
+    $u = Get-UnexpectedWindow $P       # ignore windows that close by themselves
+    if (-not $u) { return $false }
+    $img = Join-Path $out "$Case-dialog.png"
+    Save-WindowImage ([IntPtr][long](($u -split '\|')[0])) $img
+    Stop-Process -Id $P.Id -Force
+    Add-Result $Case $false "IDE opened an unexpected window: $(($u -split '\|', 2)[1]) (image: $img)"
+    $true
+}
+
+function Start-Ide([string[]]$IdeArgs) {
+    $psi = New-Object Diagnostics.ProcessStartInfo $Exe, (($IdeArgs | ForEach-Object { "`"$_`"" }) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.EnvironmentVariables['PATH'] = $toolPath
+    [Diagnostics.Process]::Start($psi)
+}
+
+# Waits until the IDE main window exists and no other window is open. Returns the handle or Zero.
+function Wait-IdeReady([Diagnostics.Process]$P, [string]$Case, [switch]$AllowWizard) {
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        if ($P.HasExited) { Add-Result $Case $false "IDE exited early (code $($P.ExitCode))"; return [IntPtr]::Zero }
+        if ($AllowWizard) {
+            $wiz = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TLangForm' } | Select-Object -First 1
+            if ($wiz) {
+                # First-run wizard: press its only button (Next, Next, OK)
+                $btn = [LapisIde]::Children([IntPtr][long](($wiz -split '\|')[0])) | Where-Object { ($_ -split '\|')[1] -eq 'TBitBtn' } | Select-Object -First 1
+                if ($btn) { [void][LapisIde]::PostMessage([IntPtr][long](($btn -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+                Start-Sleep 1
+                continue
+            }
+        }
+        if (Test-Blocked $P $Case) { return [IntPtr]::Zero }
+        $main = Get-IdeMainWindow $P
+        if ($main -ne [IntPtr]::Zero -and (Get-Process -Id $P.Id).MainWindowTitle) { Start-Sleep 2; return $main }
+    }
+    Stop-Ide $P
+    Add-Result $Case $false 'IDE main window did not appear within 60 s'
+    [IntPtr]::Zero
+}
+
+# Execute menu, by position in main.dfm: 0 Compile, 1 Run, 2 Compile & Run, 3 Rebuild All
+function Invoke-Rebuild([IntPtr]$Main) {
+    $exec = @(Get-IdeMenuItems $Main | Where-Object { $_ -like 'Execute > *' })
+    if ($exec.Count -ne 22) { throw "Execute menu has $($exec.Count) items, expected 22: main.dfm changed, update tests/ide/test-ide.ps1" }
+    [void][LapisIde]::PostMessage($Main, 0x0111, [IntPtr][int](($exec[3]) -replace '^.*=', ''), [IntPtr]::Zero)
+}
+
+# Opens a copy of the fixture project with compiler set $SetIndex, rebuilds it, returns @{Log; Rows; Dir}
+function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '') {
+    $dir = Join-Path $out "work-$Case"
+    Copy-Item $fixture $dir -Recurse
+    Remove-Item (Join-Path $dir 'Makefile.win') -ErrorAction SilentlyContinue
+    $devFile = Join-Path $dir 'LegacyProject.dev'
+    $lines = (Get-Content $devFile) -replace '^CompilerSet=.*', "CompilerSet=$SetIndex" -replace '^CppCompiler=.*', "CppCompiler=$CppFlags"
+    if ($CustomMakefile) {
+        Set-Content (Join-Path $dir 'Custom.mak') $CustomMakefile -Encoding Ascii
+        $lines = $lines -replace '^UseCustomMakefile=.*', 'UseCustomMakefile=1' -replace '^CustomMakefile=.*', "CustomMakefile=$(Join-Path $dir 'Custom.mak')"
+    }
+    $lines | Set-Content $devFile -Encoding Ascii
+    $p = Start-Ide @('-c', $cfg, $devFile)
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return $null }
+    Invoke-Rebuild $main
+    $deadline = (Get-Date).AddSeconds($CaseTimeoutSeconds)
+    $log = ''
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep 1
+        if (Test-Blocked $p $Case) { return $null }
+        $log = (Get-IdeControlTexts $main 'TMemo') -join "`n"
+        if ($log -match '- Errors: \d+') { break }
+    }
+    Start-Sleep 1
+    $log = (Get-IdeControlTexts $main 'TMemo') -join "`n"
+    $rows = @(Get-IdeListRows $main)
+    Set-Content (Join-Path $out "$Case-log.txt") ($log + "`n--- messages`n" + ($rows -join "`n")) -Encoding UTF8
+    Stop-Ide $p
+    if ($log -notmatch '- Errors: \d+') { Add-Result $Case $false "build did not finish within $CaseTimeoutSeconds s"; return $null }
+    @{ Log = $log; Rows = $rows; Dir = $dir; Errors = [int]([regex]::Match($log, '- Errors: (\d+)').Groups[1].Value) }
+}
+
+if (Get-Process devcpp -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path }) {
+    throw "Close the running $Exe first."
+}
+
+# ---- 1. First run: compiler detection ------------------------------------------------------
+$p = Start-Ide @('-c', $cfg)
+$main = Wait-IdeReady $p 'detect' -AllowWizard
+$sets = @{}
+if ($main -ne [IntPtr]::Zero) {
+    Stop-Ide $p
+    $ini = Get-Content (Join-Path $cfg 'devcpp.ini')
+    $in = $false
+    foreach ($l in $ini) {
+        if ($l -match '^\[CompilerSets\]') { $in = $true; continue }
+        if ($l -match '^\[') { $in = $false }
+        if ($in -and $l -match '^(\d+)=(.+)$') { $sets[$Matches[2]] = [int]$Matches[1] }
+    }
+    $names = $sets.Keys -join ', '
+    $clang = $sets.Keys | Where-Object { $_ -match '^Clang \d+.* Release$' } | Select-Object -First 1
+    $gcc = $sets.Keys | Where-Object { $_ -match '^MinGW GCC 16\..* Release$' } | Select-Object -First 1
+    Add-Result 'detect' ([bool]$clang -and [bool]$gcc -and $sets.Count -eq 4) "sets: $names"
+    $sec = ($ini -join "`n") -split '\n(?=\[)' | Where-Object { $_ -match "^\[CompilerSets_$($sets[$clang])\]" }
+    Add-Result 'detect-clang-exes' ($sec -match 'gcc\.exe=clang\.exe' -and $sec -match 'g\+\+\.exe=clang\+\+\.exe' -and $sec -match 'gdb\.exe=\r?\n') `
+        'Clang set uses clang.exe/clang++.exe and has no gdb'
+} else { $clang = $null; $gcc = $null }
+
+# ---- 2. Project builds ----------------------------------------------------------------------
+if ($gcc) {
+    $r = Invoke-ProjectBuild 'gcc-build' $sets[$gcc]
+    if ($r) { Add-Result 'gcc-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe")) "errors=$($r.Errors)" }
+}
+if ($clang) {
+    $r = Invoke-ProjectBuild 'clang-build' $sets[$clang]
+    if ($r) { Add-Result 'clang-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe") -and $r.Log -match 'clang\+\+\.exe') "errors=$($r.Errors)" }
+
+    # Clang reports an unsupported -std value as "error: ..." without a file prefix (fixed in fcf2c69)
+    $r = Invoke-ProjectBuild 'clang-bad-std' $sets[$clang] '-std=c++99'
+    if ($r) {
+        $row = $r.Rows | Where-Object { $_ -match "\[Error\] invalid value 'c\+\+99'" }
+        # File-less "note: ..." lines must not be filed under a file called "note"
+        $badNote = $r.Rows | Where-Object { $_ -match '\\note \|' }
+        Add-Result 'clang-bad-std' ($r.Errors -ge 1 -and [bool]$row -and -not $badNote) "errors=$($r.Errors); message row: $([bool]$row); notes misfiled: $(@($badNote).Count)"
+    }
+}
+if ($gcc) {
+    # make fails with no compiler diagnostic (a recipe exits non-zero; make's own "***" lines are
+    # ignored by the output parser). Before 5dfbb20 the IDE reported "Errors: 0" here.
+    $mak = "all:`r`n`tcmd /c exit 3`r`n`r`nclean:`r`n`tcmd /c exit 0`r`n"
+    $r = Invoke-ProjectBuild 'make-failure' $sets[$gcc] '' $mak
+    if ($r) {
+        $msg = $r.Rows | Where-Object { $_ -match 'build command failed \(exit code 2\)' }
+        Add-Result 'make-failure' ($r.Errors -eq 1 -and [bool]$msg) "errors=$($r.Errors); exit-code message row: $([bool]$msg)"
+    }
+}
+
+# ---- Report ---------------------------------------------------------------------------------
+$md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
+$md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }
+Set-Content (Join-Path $out 'results.md') $md -Encoding UTF8
+$failed = @($results | Where-Object { -not $_.Pass }).Count
+Write-Host "$($results.Count - $failed)/$($results.Count) passed. Report: $(Join-Path $out 'results.md')"
+exit $failed
