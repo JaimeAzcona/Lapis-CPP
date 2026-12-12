@@ -17,6 +17,7 @@ type
     FCpp: TSynCppSyn;
     procedure Changed(Sender: TObject);
   public
+    OnEdit: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
     procedure Save(const Path: String);
@@ -50,6 +51,7 @@ procedure TEditor.Changed(Sender: TObject);
 begin
   if FName = '' then Caption := 'Untitled.cpp' else Caption := ExtractFileName(FName);
   if FText.Modified then Caption := Caption + ' *';
+  if Assigned(OnEdit) and (FName <> '') then OnEdit(Self);
 end;
 
 procedure TEditor.OpenFile(const Path: String);

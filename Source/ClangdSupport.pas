@@ -22,11 +22,14 @@
   All methods run on the UI thread. }
 
 unit ClangdSupport;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  SysUtils, Classes, ExtCtrls, System.JSON, System.Generics.Collections, LspClient;
+  SysUtils, Classes, ExtCtrls, LspClient,
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile;
+  {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
   TClangdDiagnostic = record
@@ -40,7 +43,7 @@ type
   TClangdState = (csIdle, csNotFound, csStarting, csReady, csStopped);
 
   // A location from clangd (1-based line and character); FileName '' if clangd found none
-  TClangdLocationProc = reference to procedure(const FileName: String; Line, Char: integer);
+  TClangdLocationProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const FileName: String; Line, Char: integer){$IFDEF FPC} of object{$ENDIF};
 
   // One completion proposal from clangd
   TClangdCompletionItem = record
@@ -52,7 +55,7 @@ type
   end;
   TClangdCompletionItems = TArray<TClangdCompletionItem>;
   // Incomplete: clangd sent only its best matches (it may send others once more text is typed)
-  TClangdCompletionProc = reference to procedure(const Items: TClangdCompletionItems; Incomplete: boolean);
+  TClangdCompletionProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Items: TClangdCompletionItems; Incomplete: boolean){$IFDEF FPC} of object{$ENDIF};
 
   // A range in a file (1-based lines and characters, like SynEdit's buffer coordinates)
   TClangdLocation = record
@@ -60,7 +63,7 @@ type
     Line, Char, EndLine, EndChar: integer;
   end;
   TClangdLocations = TArray<TClangdLocation>;
-  TClangdLocationsProc = reference to procedure(const Locations: TClangdLocations; const Error: String);
+  TClangdLocationsProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Locations: TClangdLocations; const Error: String){$IFDEF FPC} of object{$ENDIF};
 
   TClangdTextEdit = record
     StartLine, StartChar, EndLine, EndChar: integer; // 1-based
@@ -71,10 +74,15 @@ type
     Edits: TArray<TClangdTextEdit>;
   end;
   TClangdWorkspaceEdit = TArray<TClangdFileEdits>;
-  TClangdRenameProc = reference to procedure(const Changes: TClangdWorkspaceEdit; const Error: String);
+  TClangdRenameProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Changes: TClangdWorkspaceEdit; const Error: String){$IFDEF FPC} of object{$ENDIF};
 
   // The signatures of the function being called, e.g. "max(int a, int b) -> int" (overloads too)
-  TClangdSignaturesProc = reference to procedure(const Labels: TArray<String>);
+  TClangdSignaturesProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Labels: TArray<String>){$IFDEF FPC} of object{$ENDIF};
+
+  {$IFDEF FPC}
+  // The LCL document adapter supplies snapshots on the main thread.
+  TBufferReader = function(const FileName: String; out Text: String): Boolean of object;
+  {$ENDIF}
 
   TClangd = class
   private
@@ -102,6 +110,12 @@ type
     procedure Changed(const FileName: String);
     function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
   public
+    {$IFDEF FPC}
+    ReadBuffer: TBufferReader;
+    Profile: TdevCompilerSet;
+    ServerPath, DriverPaths: String;
+    procedure InitializeReply(Value: TJSONValue; const Error: String);
+    {$ENDIF}
     constructor Create;
     destructor Destroy; override;
     procedure DocumentOpened(const FileName: String);
@@ -149,7 +163,26 @@ function LocateClangd(const Configured: String): String;
 implementation
 
 uses
-  Windows, StrUtils, System.Generics.Defaults, devCFG, Compiler, main, Editor, project, utils, CMakeSupport;
+  Windows, StrUtils, CMakeSupport
+  {$IFNDEF FPC}, System.Generics.Defaults, devCFG, Compiler, main, Editor, project, utils{$ENDIF};
+
+{$IFDEF FPC}
+type
+  TJSONBool = TJSONBoolean;
+  TJSONNumber = TJSONIntegerNumber;
+  TClangdReply = class
+    Location: TClangdLocationProc;
+    Completion: TClangdCompletionProc;
+    Signatures: TClangdSignaturesProc;
+    Locations: TClangdLocationsProc;
+    Rename: TClangdRenameProc;
+    procedure DefinitionResult(Res: TJSONValue; const Error: String);
+    procedure CompletionResult(Res: TJSONValue; const Error: String);
+    procedure SignatureResult(Res: TJSONValue; const Error: String);
+    procedure ReferencesResult(Res: TJSONValue; const Error: String);
+    procedure RenameResult(Res: TJSONValue; const Error: String);
+  end;
+{$ENDIF}
 
 var
   Instance: TClangd = nil;
@@ -161,7 +194,7 @@ end;
 
 procedure CreateClangd;
 begin
-  if not Assigned(Instance) and devData.UseClangd then
+  if not Assigned(Instance) {$IFNDEF FPC}and devData.UseClangd{$ENDIF} then
     Instance := TClangd.Create;
 end;
 
@@ -206,9 +239,30 @@ end;
 
 class function TClangd.IsCSource(const FileName: String): boolean;
 begin
+  {$IFDEF FPC}
+  Result := MatchText(ExtractFileExt(FileName), ['.c','.cpp','.h','.hpp','.cxx','.cc','.hxx']);
+  {$ELSE}
   Result := (FileName <> '') and (GetFileTyp(FileName) in [utcSrc, utcppSrc, utcHead, utcppHead]);
+  {$ENDIF}
 end;
 
+{$IFDEF FPC}
+function LocateClangd(const Configured: String): String;
+begin
+  if FileExists(Configured) then Result := Configured else Result := '';
+end;
+
+function TClangd.FindClangd: String;
+begin
+  Result := LocateClangd(ServerPath);
+end;
+
+function TClangd.QueryDriverArg: String;
+begin
+  Result := '';
+  if DriverPaths <> '' then Result := '"--query-driver=' + DriverPaths + '"';
+end;
+{$ELSE}
 function LocateClangd(const Configured: String): String;
 var
   I: integer;
@@ -275,6 +329,8 @@ begin
   end;
 end;
 
+{$ENDIF}
+
 procedure TClangd.EnsureStarted;
 var
   Err: String;
@@ -324,15 +380,23 @@ begin
   Params.AddPair('clientInfo', TJSONObject.Create.AddPair('name', 'Lapis++'));
   Params.AddPair('rootUri', TJSONNull.Create);
   Params.AddPair('capabilities', Caps);
+  {$IFDEF FPC}
+  fClient.Request('initialize', Params, InitializeReply);
+  Changed('');
+end;
+
+procedure TClangd.InitializeReply(Value: TJSONValue; const Error: String);
+  {$ELSE}
   fClient.Request('initialize', Params,
     procedure(Result: TJSONValue; const Error: String)
+  {$ENDIF}
     begin
       if Error <> '' then begin
         fState := csStopped;
         Changed('');
       end else
         Initialized;
-    end);
+    {$IFNDEF FPC}end);{$ENDIF}
   Changed('');
 end;
 
@@ -351,16 +415,28 @@ end;
 procedure TClangd.SendOpen(const K: String);
 var
   FileName, LangId, Dir: String;
-  E: TEditor;
+  {$IFDEF FPC}Buffer: String;{$ELSE}E: TEditor;{$ENDIF}
   Args: TArray<String>;
   Cmd: TJSONArray;
   A: String;
   Entry, Changes, Settings, Doc: TJSONObject;
-  Proj: TProject;
+  {$IFNDEF FPC}Proj: TProject;{$ENDIF}
   Root: String;
 begin
   if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) then
     Exit;
+  {$IFDEF FPC}
+  if not ReadBuffer(FileName, Buffer) then Exit;
+  Root := FindCMakeRoot(FileName);
+  Args := nil;
+  if Root <> '' then
+    CMakeCompileCommandFor(CMakeBuildDir(Root, Profile), FileName, Dir, Args);
+  if (Length(Args) = 0) and Assigned(Profile) then begin
+    Dir := ExtractFileDir(FileName);
+    if ExtractFileExt(FileName) = '.c' then Args := [Profile.CC, '-c', FileName]
+    else Args := [Profile.CXX, '-c', FileName];
+  end;
+  {$ELSE}
   E := MainForm.EditorList.FileIsOpen(FileName);
   if not Assigned(E) then
     Exit;
@@ -383,6 +459,7 @@ begin
     if Assigned(Proj) then
       Dir := ExcludeTrailingPathDelimiter(Proj.Directory);
   end;
+  {$ENDIF}
   if Length(Args) > 0 then begin
     Cmd := TJSONArray.Create;
     for A in Args do
@@ -405,7 +482,7 @@ begin
   Doc.AddPair('uri', PathToUri(FileName));
   Doc.AddPair('languageId', LangId);
   Doc.AddPair('version', TJSONNumber.Create(1));
-  Doc.AddPair('text', E.Text.Lines.Text);
+  Doc.AddPair('text', {$IFDEF FPC}Buffer{$ELSE}E.Text.Lines.Text{$ENDIF});
   fClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
   fVersions.AddOrSetValue(K, 1);
 end;
@@ -413,16 +490,19 @@ end;
 procedure TClangd.SendChange(const K: String);
 var
   FileName: String;
-  E: TEditor;
+  {$IFDEF FPC}Buffer: String;{$ELSE}E: TEditor;{$ENDIF}
   V: integer;
   Doc: TJSONObject;
   Params: TJSONObject;
 begin
   if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) or not fVersions.TryGetValue(K, V) then
     Exit;
+  {$IFDEF FPC}
+  if not ReadBuffer(FileName, Buffer) then Exit;
+  {$ELSE}
   E := MainForm.EditorList.FileIsOpen(FileName);
-  if not Assigned(E) then
-    Exit;
+  if not Assigned(E) then Exit;
+  {$ENDIF}
   Inc(V);
   fVersions[K] := V;
   Doc := TJSONObject.Create;
@@ -430,7 +510,11 @@ begin
   Doc.AddPair('version', TJSONNumber.Create(V));
   Params := TJSONObject.Create;
   Params.AddPair('textDocument', Doc);
+  {$IFDEF FPC}
+  Params.AddPair('contentChanges', TJSONArray.Create([TJSONObject.Create(['text', Buffer])]));
+  {$ELSE}
   Params.AddPair('contentChanges', TJSONArray.Create.Add(TJSONObject.Create.AddPair('text', E.Text.Lines.Text)));
+  {$ENDIF}
   fClient.Notify('textDocument/didChange', Params);
 end;
 
@@ -529,11 +613,11 @@ var
   Item: TJSONValue;
   D: TClangdDiagnostic;
   List: TList<TClangdDiagnostic>;
-  L, C: integer;
+  L, C, I: integer;
 begin
   if Method <> 'textDocument/publishDiagnostics' then
     Exit;
-  if not Params.TryGetValue<String>('uri', Uri) then
+  if not (Params.TryGetValue<String>('uri', Uri)) then
     Exit;
   FileName := UriToPath(Uri);
   K := Key(FileName);
@@ -541,18 +625,19 @@ begin
     Exit; // closed in the meantime
   List := TList<TClangdDiagnostic>.Create;
   try
-    if Params.TryGetValue<TJSONArray>('diagnostics', Arr) then
-      for Item in Arr do begin
+    if (Params.TryGetValue<TJSONArray>('diagnostics', Arr)) then
+      for I := 0 to Arr.Count - 1 do begin
+        Item := Arr.Items[I];
         D := Default(TClangdDiagnostic);
-        if Item.TryGetValue<integer>('range.start.line', L) and Item.TryGetValue<integer>('range.start.character', C) then begin
+        if (Item.TryGetValue<integer>('range.start.line', L)) and (Item.TryGetValue<integer>('range.start.character', C)) then begin
           D.StartLine := L + 1;
           D.StartChar := C + 1;
         end;
-        if Item.TryGetValue<integer>('range.end.line', L) and Item.TryGetValue<integer>('range.end.character', C) then begin
+        if (Item.TryGetValue<integer>('range.end.line', L)) and (Item.TryGetValue<integer>('range.end.character', C)) then begin
           D.EndLine := L + 1;
           D.EndChar := C + 1;
         end;
-        if not Item.TryGetValue<integer>('severity', D.Severity) then
+        if not (Item.TryGetValue<integer>('severity', D.Severity)) then
           D.Severity := 1;
         Item.TryGetValue<String>('message', D.Message);
         List.Add(D);
@@ -574,6 +659,9 @@ begin
 end;
 
 procedure TClangd.Changed(const FileName: String);
+{$IFDEF FPC}
+begin
+{$ELSE}
 var
   E: TEditor;
   I: integer;
@@ -584,6 +672,7 @@ begin
     if Assigned(E) and ((FileName = '') or SameText(Key(E.FileName), Key(FileName))) then
       E.Text.Invalidate;
   end;
+  {$ENDIF}
   if Assigned(fOnChange) then
     fOnChange(Self);
 end;
@@ -607,9 +696,45 @@ begin
     Result := nil;
 end;
 
+procedure ReadDefinitionReply(Res: TJSONValue; const Error: String; const OnResult: TClangdLocationProc);
+var
+  Loc, Start: TJSONValue;
+  Uri: String;
+begin
+  // Location, Location[] or LocationLink[] (or null)
+  Loc := nil;
+  if (Error = '') and Assigned(Res) then begin
+    if Res is TJSONArray then begin
+      if TJSONArray(Res).Count > 0 then
+        Loc := TJSONArray(Res).Items[0];
+    end else if Res is TJSONObject then
+      Loc := Res;
+  end;
+  Start := nil;
+  Uri := '';
+  if Assigned(Loc) then begin
+    if not (Loc.TryGetValue<String>('targetUri', Uri)) then
+      Loc.TryGetValue<String>('uri', Uri);
+    if not (Loc.TryGetValue<TJSONValue>('targetSelectionRange.start', Start)) then
+      Loc.TryGetValue<TJSONValue>('range.start', Start);
+  end;
+  if (Uri <> '') and Assigned(Start) then
+    OnResult(UriToPath(Uri), (Start.GetValue<integer>('line', 0)) + 1, (Start.GetValue<integer>('character', 0)) + 1)
+  else
+    OnResult('', 0, 0);
+end;
+
+{$IFDEF FPC}
+procedure TClangdReply.DefinitionResult(Res: TJSONValue; const Error: String);
+begin
+  ReadDefinitionReply(Res, Error, Location);
+end;
+{$ENDIF}
+
 function TClangd.FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
   const OnResult: TClangdLocationProc): boolean;
 var
+  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   K, Method: String;
   Params, Doc, P: TJSONObject;
 begin
@@ -627,7 +752,7 @@ begin
   Doc.AddPair('uri', PathToUri(FileName));
   P := TJSONObject.Create;
   P.AddPair('line', TJSONNumber.Create(Line - 1));
-  P.AddPair('character', TJSONNumber.Create(Char - 1)); // SynEdit and LSP both count UTF-16 units
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies UTF-16 units
   Params := TJSONObject.Create;
   Params.AddPair('textDocument', Doc);
   Params.AddPair('position', P);
@@ -636,39 +761,101 @@ begin
   else
     Method := 'textDocument/definition';
 
+  {$IFDEF FPC}
+  Reply := TClangdReply.Create;
+  Reply.Location := OnResult;
+  fClient.Request(Method, Params, Reply.DefinitionResult, Reply);
+  {$ELSE}
   fClient.Request(Method, Params,
     procedure(Res: TJSONValue; const Error: String)
-    var
-      Loc, Start: TJSONValue;
-      Uri: String;
     begin
-      // Location, Location[] or LocationLink[] (or null)
-      Loc := nil;
-      if (Error = '') and Assigned(Res) then begin
-        if Res is TJSONArray then begin
-          if TJSONArray(Res).Count > 0 then
-            Loc := TJSONArray(Res).Items[0];
-        end else if Res is TJSONObject then
-          Loc := Res;
-      end;
-      Start := nil;
-      Uri := '';
-      if Assigned(Loc) then begin
-        if not Loc.TryGetValue<String>('targetUri', Uri) then
-          Loc.TryGetValue<String>('uri', Uri);
-        if not Loc.TryGetValue<TJSONValue>('targetSelectionRange.start', Start) then
-          Loc.TryGetValue<TJSONValue>('range.start', Start);
-      end;
-      if (Uri <> '') and Assigned(Start) then
-        OnResult(UriToPath(Uri), Start.GetValue<integer>('line', 0) + 1, Start.GetValue<integer>('character', 0) + 1)
-      else
-        OnResult('', 0, 0);
+      ReadDefinitionReply(Res, Error, OnResult);
     end);
+  {$ENDIF}
   Result := True;
 end;
 
+{$IFDEF FPC}
+function CompareItems(constref A, B: TClangdCompletionItem): Integer;
+begin
+  Result := CompareStr(A.SortText, B.SortText);
+end;
+
+function CompareLocs(constref A, B: TClangdLocation): Integer;
+begin
+  Result := CompareText(A.FileName, B.FileName);
+  if Result = 0 then Result := A.Line - B.Line;
+  if Result = 0 then Result := A.Char - B.Char;
+end;
+{$ENDIF}
+
+procedure ReadCompletionReply(Res: TJSONValue; const Error: String; const OnResult: TClangdCompletionProc);
+var
+  Arr: TJSONArray;
+  V: TJSONValue;
+  Items: TClangdCompletionItems;
+  Item: TClangdCompletionItem;
+  L: String;
+  I: integer;
+  Incomplete: boolean;
+begin
+  Items := nil;
+  Arr := nil;
+  Incomplete := False;
+  if (Error = '') and Assigned(Res) then begin
+    if Res is TJSONArray then
+      Arr := TJSONArray(Res)
+    else if Res is TJSONObject then begin
+      Res.TryGetValue<TJSONArray>('items', Arr); // CompletionList
+      Res.TryGetValue<boolean>('isIncomplete', Incomplete);
+    end;
+  end;
+  if Assigned(Arr) then
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[I];
+      Item := Default(TClangdCompletionItem);
+      L := Trim((V.GetValue<String>('label', '')));
+      {$IFDEF FPC}
+      if StartsStr(#$E2#$80#$A2, L) then L := Trim(Copy(L, 4, MaxInt));
+      {$ELSE}
+      if StartsStr(#$2022, L) then // clangd marks items that would need an #include with a bullet
+        L := Trim(Copy(L, 2, MaxInt));
+      {$ENDIF}
+      if not (V.TryGetValue<String>('filterText', Item.Name)) then
+        if not (V.TryGetValue<String>('insertText', Item.Name)) then
+          Item.Name := L;
+      Item.Name := Trim(Item.Name);
+      if Item.Name = '' then
+        Continue;
+      if StartsStr(Item.Name, L) then
+        Item.Signature := Copy(L, Length(Item.Name) + 1, MaxInt);
+      Item.Detail := (V.GetValue<String>('detail', ''));
+      Item.Kind := (V.GetValue<integer>('kind', 1));
+      Item.SortText := (V.GetValue<String>('sortText', ''));
+      Items := Items + [Item];
+    end;
+  {$IFDEF FPC}
+  TArrayHelper<TClangdCompletionItem>.Sort(Items, TComparer<TClangdCompletionItem>.Construct(CompareItems));
+  {$ELSE}
+  TArray.Sort<TClangdCompletionItem>(Items, TComparer<TClangdCompletionItem>.Construct(
+    function(const A, B: TClangdCompletionItem): integer
+    begin
+      Result := CompareStr(A.SortText, B.SortText);
+    end));
+  {$ENDIF}
+  OnResult(Items, Incomplete);
+end;
+
+{$IFDEF FPC}
+procedure TClangdReply.CompletionResult(Res: TJSONValue; const Error: String);
+begin
+  ReadCompletionReply(Res, Error, Completion);
+end;
+{$ENDIF}
+
 function TClangd.Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
 var
+  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   K: String;
   Params, Doc, P: TJSONObject;
 begin
@@ -690,55 +877,17 @@ begin
   Params.AddPair('textDocument', Doc);
   Params.AddPair('position', P);
 
+  {$IFDEF FPC}
+  Reply := TClangdReply.Create;
+  Reply.Completion := OnResult;
+  fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
+  {$ELSE}
   fClient.Request('textDocument/completion', Params,
     procedure(Res: TJSONValue; const Error: String)
-    var
-      Arr: TJSONArray;
-      V: TJSONValue;
-      Items: TClangdCompletionItems;
-      Item: TClangdCompletionItem;
-      L: String;
-      I: integer;
-      Incomplete: boolean;
     begin
-      Items := nil;
-      Arr := nil;
-      Incomplete := False;
-      if (Error = '') and Assigned(Res) then begin
-        if Res is TJSONArray then
-          Arr := TJSONArray(Res)
-        else if Res is TJSONObject then begin
-          Res.TryGetValue<TJSONArray>('items', Arr); // CompletionList
-          Res.TryGetValue<boolean>('isIncomplete', Incomplete);
-        end;
-      end;
-      if Assigned(Arr) then
-        for I := 0 to Arr.Count - 1 do begin
-          V := Arr.Items[I];
-          Item := Default(TClangdCompletionItem);
-          L := Trim(V.GetValue<String>('label', ''));
-          if StartsStr(#$2022, L) then // clangd marks items that would need an #include with a bullet
-            L := Trim(Copy(L, 2, MaxInt));
-          if not V.TryGetValue<String>('filterText', Item.Name) then
-            if not V.TryGetValue<String>('insertText', Item.Name) then
-              Item.Name := L;
-          Item.Name := Trim(Item.Name);
-          if Item.Name = '' then
-            Continue;
-          if StartsStr(Item.Name, L) then
-            Item.Signature := Copy(L, Length(Item.Name) + 1, MaxInt);
-          Item.Detail := V.GetValue<String>('detail', '');
-          Item.Kind := V.GetValue<integer>('kind', 1);
-          Item.SortText := V.GetValue<String>('sortText', '');
-          Items := Items + [Item];
-        end;
-      TArray.Sort<TClangdCompletionItem>(Items, TComparer<TClangdCompletionItem>.Construct(
-        function(const A, B: TClangdCompletionItem): integer
-        begin
-          Result := CompareStr(A.SortText, B.SortText);
-        end));
-      OnResult(Items, Incomplete);
+      ReadCompletionReply(Res, Error, OnResult);
     end);
+  {$ENDIF}
   Result := True;
 end;
 
@@ -758,7 +907,7 @@ begin
   end;
   P := TJSONObject.Create;
   P.AddPair('line', TJSONNumber.Create(Line - 1));
-  P.AddPair('character', TJSONNumber.Create(Char - 1)); // SynEdit and LSP both count UTF-16 units
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies UTF-16 units
   Result := TJSONObject.Create;
   Result.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
   Result.AddPair('position', P);
@@ -767,9 +916,9 @@ end;
 // LSP range (0-based) -> 1-based coordinates; False if V has none
 function ReadRange(V: TJSONValue; out StartLine, StartChar, EndLine, EndChar: integer): boolean;
 begin
-  Result := Assigned(V) and V.TryGetValue<integer>('range.start.line', StartLine) and
-    V.TryGetValue<integer>('range.start.character', StartChar) and
-    V.TryGetValue<integer>('range.end.line', EndLine) and V.TryGetValue<integer>('range.end.character', EndChar);
+  Result := Assigned(V) and (V.TryGetValue<integer>('range.start.line', StartLine)) and
+    (V.TryGetValue<integer>('range.start.character', StartChar)) and
+    (V.TryGetValue<integer>('range.end.line', EndLine)) and (V.TryGetValue<integer>('range.end.character', EndChar));
   if Result then begin
     Inc(StartLine);
     Inc(StartChar);
@@ -778,35 +927,99 @@ begin
   end;
 end;
 
+procedure ReadSignatureReply(Res: TJSONValue; const Error: String; const OnResult: TClangdSignaturesProc);
+var
+  Arr: TJSONArray;
+  V: TJSONValue;
+  Labels: TArray<String>;
+  I: Integer;
+  L: String;
+begin
+  Labels := nil;
+  if (Error = '') and Assigned(Res) and (Res.TryGetValue<TJSONArray>('signatures', Arr)) then
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[I];
+      L := Trim((V.GetValue<String>('label', '')));
+      if L <> '' then
+        Labels := Labels + [L];
+    end;
+  OnResult(Labels);
+end;
+
+{$IFDEF FPC}
+procedure TClangdReply.SignatureResult(Res: TJSONValue; const Error: String);
+begin
+  ReadSignatureReply(Res, Error, Signatures);
+end;
+{$ENDIF}
+
 function TClangd.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc): boolean;
 var
+  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   Params: TJSONObject;
 begin
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);
   if not Result then
     Exit;
+  {$IFDEF FPC}
+  Reply := TClangdReply.Create;
+  Reply.Signatures := OnResult;
+  fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
+  {$ELSE}
   fClient.Request('textDocument/signatureHelp', Params,
     procedure(Res: TJSONValue; const Error: String)
-    var
-      Arr: TJSONArray;
-      V: TJSONValue;
-      Labels: TArray<String>;
-      L: String;
     begin
-      Labels := nil;
-      if (Error = '') and Assigned(Res) and Res.TryGetValue<TJSONArray>('signatures', Arr) then
-        for V in Arr do begin
-          L := Trim(V.GetValue<String>('label', ''));
-          if L <> '' then
-            Labels := Labels + [L];
-        end;
-      OnResult(Labels);
+      ReadSignatureReply(Res, Error, OnResult);
     end);
+  {$ENDIF}
 end;
+
+procedure ReadReferencesReply(Res: TJSONValue; const Error: String; const OnResult: TClangdLocationsProc);
+var
+  V: TJSONValue;
+  I: Integer;
+  Locs: TClangdLocations;
+  Loc: TClangdLocation;
+  Uri: String;
+begin
+  Locs := nil;
+  if (Error = '') and (Res is TJSONArray) then
+    for I := 0 to TJSONArray(Res).Count - 1 do begin
+      V := TJSONArray(Res).Items[I];
+      Loc := Default(TClangdLocation);
+      if (V.TryGetValue<String>('uri', Uri)) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
+        Loc.FileName := UriToPath(Uri);
+        Locs := Locs + [Loc];
+      end;
+    end;
+  // In file order, then by position
+  {$IFDEF FPC}
+  TArrayHelper<TClangdLocation>.Sort(Locs, TComparer<TClangdLocation>.Construct(CompareLocs));
+  {$ELSE}
+  TArray.Sort<TClangdLocation>(Locs, TComparer<TClangdLocation>.Construct(
+    function(const A, B: TClangdLocation): integer
+    begin
+      Result := CompareText(A.FileName, B.FileName);
+      if Result = 0 then
+        Result := A.Line - B.Line;
+      if Result = 0 then
+        Result := A.Char - B.Char;
+    end));
+  {$ENDIF}
+  OnResult(Locs, Error);
+end;
+
+{$IFDEF FPC}
+procedure TClangdReply.ReferencesResult(Res: TJSONValue; const Error: String);
+begin
+  ReadReferencesReply(Res, Error, Locations);
+end;
+{$ENDIF}
 
 function TClangd.References(const FileName: String; Line, Char: integer; const OnResult: TClangdLocationsProc): boolean;
 var
+  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   Params: TJSONObject;
 begin
   Params := PositionParams(FileName, Line, Char);
@@ -814,50 +1027,34 @@ begin
   if not Result then
     Exit;
   Params.AddPair('context', TJSONObject.Create.AddPair('includeDeclaration', TJSONBool.Create(True)));
+  {$IFDEF FPC}
+  Reply := TClangdReply.Create;
+  Reply.Locations := OnResult;
+  fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
+  {$ELSE}
   fClient.Request('textDocument/references', Params,
     procedure(Res: TJSONValue; const Error: String)
-    var
-      V: TJSONValue;
-      Locs: TClangdLocations;
-      Loc: TClangdLocation;
-      Uri: String;
     begin
-      Locs := nil;
-      if (Error = '') and (Res is TJSONArray) then
-        for V in TJSONArray(Res) do begin
-          Loc := Default(TClangdLocation);
-          if V.TryGetValue<String>('uri', Uri) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
-            Loc.FileName := UriToPath(Uri);
-            Locs := Locs + [Loc];
-          end;
-        end;
-      // In file order, then by position
-      TArray.Sort<TClangdLocation>(Locs, TComparer<TClangdLocation>.Construct(
-        function(const A, B: TClangdLocation): integer
-        begin
-          Result := CompareText(A.FileName, B.FileName);
-          if Result = 0 then
-            Result := A.Line - B.Line;
-          if Result = 0 then
-            Result := A.Char - B.Char;
-        end));
-      OnResult(Locs, Error);
+      ReadReferencesReply(Res, Error, OnResult);
     end);
+  {$ENDIF}
 end;
 
 // Adds the TextEdits of one file of a WorkspaceEdit to Changes
 procedure AddFileEdits(var Changes: TClangdWorkspaceEdit; const Uri: String; Edits: TJSONArray);
 var
+  I: Integer;
   F: TClangdFileEdits;
   E: TClangdTextEdit;
   V: TJSONValue;
 begin
   F := Default(TClangdFileEdits);
   F.FileName := UriToPath(Uri);
-  for V in Edits do begin
+  for I := 0 to Edits.Count - 1 do begin
+    V := Edits.Items[I];
     E := Default(TClangdTextEdit);
     if ReadRange(V, E.StartLine, E.StartChar, E.EndLine, E.EndChar) then begin
-      E.NewText := V.GetValue<String>('newText', '');
+      E.NewText := (V.GetValue<String>('newText', ''));
       F.Edits := F.Edits + [E];
     end;
   end;
@@ -865,9 +1062,50 @@ begin
     Changes := Changes + [F];
 end;
 
+procedure ReadRenameReply(Res: TJSONValue; const Error: String; const OnResult: TClangdRenameProc);
+var
+  Changes: TClangdWorkspaceEdit;
+  Obj: TJSONObject;
+  I: Integer;
+  {$IFNDEF FPC}Pair: TJSONPair;{$ENDIF}
+  Arr, Edits: TJSONArray;
+  V: TJSONValue;
+  Uri: String;
+begin
+  Changes := nil;
+  if (Error = '') and (Res is TJSONObject) then begin
+    // WorkspaceEdit: "changes" {uri: TextEdit[]} or "documentChanges" [{textDocument, edits}]
+    if (Res.TryGetValue<TJSONObject>('changes', Obj)) then begin
+      {$IFDEF FPC}
+      for I := 0 to Obj.Count - 1 do
+        if Obj.Items[I] is TJSONArray then
+          AddFileEdits(Changes, Obj.Names[I], TJSONArray(Obj.Items[I]));
+      {$ELSE}
+      for Pair in Obj do
+        if Pair.JsonValue is TJSONArray then
+          AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue));
+      {$ENDIF}
+    end else if (Res.TryGetValue<TJSONArray>('documentChanges', Arr)) then
+      for I := 0 to Arr.Count - 1 do begin
+        V := Arr.Items[I];
+        if (V.TryGetValue<String>('textDocument.uri', Uri)) and (V.TryGetValue<TJSONArray>('edits', Edits)) then
+          AddFileEdits(Changes, Uri, Edits);
+      end;
+  end;
+  OnResult(Changes, Error);
+end;
+
+{$IFDEF FPC}
+procedure TClangdReply.RenameResult(Res: TJSONValue; const Error: String);
+begin
+  ReadRenameReply(Res, Error, Rename);
+end;
+{$ENDIF}
+
 function TClangd.Rename(const FileName: String; Line, Char: integer; const NewName: String;
   const OnResult: TClangdRenameProc): boolean;
 var
+  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   Params: TJSONObject;
 begin
   Params := PositionParams(FileName, Line, Char);
@@ -875,30 +1113,17 @@ begin
   if not Result then
     Exit;
   Params.AddPair('newName', NewName);
+  {$IFDEF FPC}
+  Reply := TClangdReply.Create;
+  Reply.Rename := OnResult;
+  fClient.Request('textDocument/rename', Params, Reply.RenameResult, Reply);
+  {$ELSE}
   fClient.Request('textDocument/rename', Params,
     procedure(Res: TJSONValue; const Error: String)
-    var
-      Changes: TClangdWorkspaceEdit;
-      Obj: TJSONObject;
-      Pair: TJSONPair;
-      Arr, Edits: TJSONArray;
-      V: TJSONValue;
-      Uri: String;
     begin
-      Changes := nil;
-      if (Error = '') and (Res is TJSONObject) then begin
-        // WorkspaceEdit: "changes" {uri: TextEdit[]} or "documentChanges" [{textDocument, edits}]
-        if Res.TryGetValue<TJSONObject>('changes', Obj) then begin
-          for Pair in Obj do
-            if Pair.JsonValue is TJSONArray then
-              AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue));
-        end else if Res.TryGetValue<TJSONArray>('documentChanges', Arr) then
-          for V in Arr do
-            if V.TryGetValue<String>('textDocument.uri', Uri) and V.TryGetValue<TJSONArray>('edits', Edits) then
-              AddFileEdits(Changes, Uri, Edits);
-      end;
-      OnResult(Changes, Error);
+      ReadRenameReply(Res, Error, OnResult);
     end);
+  {$ENDIF}
 end;
 
 function TClangd.StatusText(const FileName: String): String;

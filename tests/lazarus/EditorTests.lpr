@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport;
 
 var
   Host: TForm;
@@ -64,8 +64,100 @@ begin
   finally E.Free end;
 end;
 
+type
+  TClangdTests = class
+    Name, Buffer: String;
+    Answers: Integer;
+    function Read(const FileName: String; out Text: String): Boolean;
+    procedure Location(const FileName: String; Line, Col: Integer);
+    procedure Completion(const Items: TClangdCompletionItems; Incomplete: Boolean);
+    procedure Signature(const Labels: TArray<String>);
+    procedure References(const Items: TClangdLocations; const Error: String);
+    procedure Rename(const Changes: TClangdWorkspaceEdit; const Error: String);
+    procedure Run;
+  end;
+
+function TClangdTests.Read(const FileName: String; out Text: String): Boolean;
+begin
+  Result := SameText(FileName, Name);
+  Text := Buffer;
+end;
+
+procedure TClangdTests.Location(const FileName: String; Line, Col: Integer);
+begin
+  Check(SameText(FileName, Name) and (Line = 2) and (Col = 5), 'definition');
+  Inc(Answers);
+end;
+
+procedure TClangdTests.Completion(const Items: TClangdCompletionItems; Incomplete: Boolean);
+var Item: TClangdCompletionItem; Found: Boolean;
+begin
+  Found := False;
+  for Item in Items do if Item.Name = 'height' then Found := True;
+  Check(Found, 'member completion');
+  Inc(Answers);
+end;
+
+procedure TClangdTests.Signature(const Labels: TArray<String>);
+begin
+  Check((Length(Labels) > 0) and (Pos('scale(int x)', Labels[0]) > 0), 'signature help');
+  Inc(Answers);
+end;
+
+procedure TClangdTests.References(const Items: TClangdLocations; const Error: String);
+begin
+  Check((Error = '') and (Length(Items) = 2) and (Items[0].Line = 2) and
+    (Items[1].Line = 3), 'references in source order');
+  Inc(Answers);
+end;
+
+procedure TClangdTests.Rename(const Changes: TClangdWorkspaceEdit; const Error: String);
+begin
+  Check((Error = '') and (Length(Changes) = 1) and (Length(Changes[0].Edits) = 2)
+    and (Changes[0].Edits[0].NewText = 'doubleValue'), 'workspace edit');
+  Inc(Answers);
+end;
+
+procedure TClangdTests.Run;
+var
+  Server: TClangd;
+  Deadline: QWord;
+  Call: String;
+begin
+  Name := ExtractFilePath(ParamStr(0)) + 'language.cpp';
+  Call := 'int main(){ Shape s; return scale(s.height); }';
+  Buffer := 'struct Shape { int height; };'#10'int scale(int x){ return x*2; }'#10 + Call;
+  Server := TClangd.Create;
+  try
+    Server.ServerPath := ExpandFileName('third_party\toolchains\llvm-mingw\bin\clangd.exe');
+    Server.ReadBuffer := Read;
+    Server.DocumentOpened(Name);
+    Deadline := GetTickCount64 + 15000;
+    while (Server.StatusText(Name) <> 'clangd: no problems') and (GetTickCount64 < Deadline) do begin
+      Application.ProcessMessages;
+      Sleep(10);
+    end;
+    Check(Server.StatusText(Name) = 'clangd: no problems', 'initial diagnostics');
+    Check(Server.FindDefinition(Name, 3, Pos('scale', Call), False, Location), 'definition request');
+    Check(Server.Complete(Name, 3, Pos('height', Call), Completion), 'completion request');
+    Check(Server.SignatureHelp(Name, 3, Pos('s.height', Call), Signature), 'signature request');
+    Check(Server.References(Name, 3, Pos('scale', Call), References), 'references request');
+    Check(Server.Rename(Name, 3, Pos('scale', Call), 'doubleValue', Rename), 'rename request');
+    Deadline := GetTickCount64 + 10000;
+    while (Answers < 5) and (GetTickCount64 < Deadline) do begin
+      Application.ProcessMessages;
+      Sleep(10);
+    end;
+    Check(Answers = 5, 'all five callbacks exactly once');
+    Server.DocumentClosed(Name);
+  finally Server.Free end;
+end;
+
 begin
   Application.Initialize;
+  if ParamStr(1) = '--toolchains' then
+    with TClangdTests.Create do
+      try Run finally Free end;
   Path := ExtractFilePath(ParamStr(0)) + 'roundtrip.cpp';
   Host := TForm.CreateNew(nil);
   try

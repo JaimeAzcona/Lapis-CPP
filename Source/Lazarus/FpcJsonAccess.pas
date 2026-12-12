@@ -44,6 +44,8 @@ begin
     PInteger(@Value)^ := V.AsInteger
   else if (TypeInfo(T) = TypeInfo(Boolean)) and (V is TJSONBoolean) then
     PBoolean(@Value)^ := V.AsBoolean
+  else if (TypeInfo(T) = TypeInfo(TJSONData)) then
+    PPointer(@Value)^ := V
   else if ((TypeInfo(T) = TypeInfo(TJSONArray)) and (V is TJSONArray)) or
           ((TypeInfo(T) = TypeInfo(TJSONObject)) and (V is TJSONObject)) then
     PPointer(@Value)^ := V

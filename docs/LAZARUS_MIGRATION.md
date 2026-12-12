@@ -25,6 +25,7 @@ Use the following additional commands to verify the port and stage a development
 .\scripts\build-lazarus.ps1 -Target Core
 .\scripts\build-lazarus.ps1 -Target EditorTests
 .\scripts\fetch-toolchains.ps1
+.\scripts\build-lazarus.ps1 -Target EditorTests -Toolchains
 .\scripts\build-lazarus.ps1 -Target Core -Toolchains
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 .\scripts\make-portable.ps1 -Lazarus
@@ -63,7 +64,7 @@ of C++ dependencies per checkout as described in BUILDING.md.
   and GetWindowLongPtr. Check node index casts in main/ProjectOptionsFrm and remote
   control structures in IdeDriver.psm1 before using them across process bitness.
 * The VCL forms, compiler/project model, LSP, Git panel, search, recovery, themes,
-  debugger UI and portable packaging still need integration and end-to-end parity
+  debugger UI and portable packaging need complete end-to-end parity
   testing. Keep configuration outside the Delphi profile. Do not ship the test runner.
 
 ## Verification on 2026-12-12
@@ -113,14 +114,26 @@ of C++ dependencies per checkout as described in BUILDING.md.
   caret positions and light/dark editor colors. UTF-16 and binary files are refused.
   Mixed line endings are normalized. Theme coverage outside the editor is partial.
 
+* Shared LspClient and ClangdSupport run against clangd 23.1.7. FPC method
+  callbacks have per-request ownership and a locked inbound queue. Both the core
+  suite (99 checks with -Toolchains) and editor suite (26 checks with -Toolchains)
+  passed. Real clangd reported an error at the expected UTF-16 offset after emoji,
+  cleared it after a buffer edit and returned all five concurrently requested
+  responses (definition, completion, signature, references, workspace edit).
+  LCL Search actions use these responses. The menu test now checks clean clangd
+  diagnostics after each build, one server per session and shutdown.
+  GUI-level completion filtering, triggers, tooltip behavior, rename undo and
+  squiggle rendering still need parity tests. Completion currently uses a menu,
+  and signature help appears in the status bar.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
 interactive console, debugger UI, Git, folder search, crash recovery, formatting,
-clangd integration, language features and dialogs, complete themes and adapting
+automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL. The current left tree lists open files only.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port LspClient request ownership and threaded delivery using
-FCL JSON and test initialize, didOpen, diagnostics and shutdown against clangd.
+Next step is to port FormatSupport and test an undoable formatting operation,
+unchanged buffers on invalid style, and automatic formatting on save.

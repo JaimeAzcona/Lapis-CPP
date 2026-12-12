@@ -8,10 +8,13 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage;
 
 type
   TMainForm = class(TForm)
+    LanguageStatus: TLabel;
+    FindSheet: TTabSheet;
+    FindOutput: TListBox;
     Statusbar: TStatusBar;
     MessageControl, LeftPageControl, EditorPageControlLeft: TPageControl;
     LeftProjectSheet, LogSheet: TTabSheet;
@@ -28,7 +31,9 @@ type
     procedure ProjectViewDblClick(Sender: TObject);
   private
     FBuild: TBuild;
+    FLanguage: TLanguageActions;
     FDark: Boolean;
+    procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
     procedure FileAction(Sender: TObject);
     procedure EditAction(Sender: TObject);
@@ -40,6 +45,7 @@ type
     function ConfirmClose(E: TEditor): Boolean;
   public
     function Editor: TEditor;
+    function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
   end;
 
@@ -96,6 +102,14 @@ begin
   Item('&Copy', 'Ctrl+C', 3, EditAction);
   Item('&Paste', 'Ctrl+V', 4, EditAction);
   Item('Select &All', 'Ctrl+A', 5, EditAction);
+  Category('&Search');
+  Item('Goto Implementation', 'Shift+F12', 0, FLanguage.Execute);
+  Item('Goto Declaration', 'Ctrl+Shift+F12', 1, FLanguage.Execute);
+  Item('Code Completion', 'Ctrl+Space', 2, FLanguage.Execute);
+  Item('Signature Help', 'Ctrl+Shift+Space', 3, FLanguage.Execute);
+  Item('Find References', 'Shift+F6', 4, FLanguage.Execute);
+  Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
+  Item('Diagnostics', '', 6, FLanguage.Execute);
   Category('&View');
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);
@@ -128,13 +142,16 @@ var
   end;
 begin
   Caption := LAPIS + ' ' + LAPIS_VERSION;
-  CreateMenus;
   Tools := ExtractFilePath(ParamStr(0)) + 'Toolchains\';
   if not DirectoryExists(Tools) then Tools := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\toolchains\');
   FBuild := TBuild.Create(Tools, LogLine, Finished);
   Detect('winlibs-gcc', False);
   Detect('llvm-mingw', True);
   if cmbCompilers.Items.Count > 0 then cmbCompilers.ItemIndex := 0;
+  FLanguage := TLanguageActions.Create(Tools, nil);
+  ProfileChanged(Self);
+  cmbCompilers.OnChange := ProfileChanged;
+  CreateMenus;
   I := 1;
   while I <= ParamCount do begin
     if ParamStr(I) = '-c' then Inc(I)
@@ -147,6 +164,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  FreeAndNil(FLanguage);
   FBuild.Free;
   for I := 0 to cmbCompilers.Items.Count - 1 do cmbCompilers.Items.Objects[I].Free;
 end;
@@ -156,24 +174,40 @@ begin
   Result := TEditor(EditorPageControlLeft.ActivePage);
 end;
 
-procedure TMainForm.OpenFile(const Path: String);
-var E: TEditor; I: Integer;
+procedure TMainForm.ProfileChanged(Sender: TObject);
 begin
-  if Path <> '' then
-    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
-      E := TEditor(EditorPageControlLeft.Pages[I]);
-      if (E.FileName <> '') and SameFilePath(E.FileName, Path) then begin
-        EditorPageControlLeft.ActivePage := E;
-        EditorPageChanged(Self);
-        Exit;
-      end;
-    end;
+  if cmbCompilers.ItemIndex < 0 then Exit;
+  FLanguage.Server.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
+  FLanguage.Server.SettingsChanged;
+end;
+
+function TMainForm.FindEditor(const Path: String): TEditor;
+var I: Integer; E: TEditor;
+begin
+  Result := nil;
+  if Path = '' then Exit;
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if (E.FileName <> '') and SameFilePath(E.FileName, Path) then Exit(E);
+  end;
+end;
+
+procedure TMainForm.OpenFile(const Path: String);
+var E: TEditor;
+begin
+  E := FindEditor(Path);
+  if Assigned(E) then begin
+    EditorPageControlLeft.ActivePage := E;
+    EditorPageChanged(Self);
+    Exit;
+  end;
   E := TEditor.Create(EditorPageControlLeft);
   try
     if Path <> '' then E.OpenFile(Path);
     E.SetTheme(FDark);
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
+    FLanguage.Attach(E);
     ProjectView.Items.AddObject(nil, E.Caption, E);
   except
     E.Free;
@@ -184,6 +218,7 @@ end;
 
 procedure TMainForm.EditorPageChanged(Sender: TObject);
 begin
+  if Assigned(FLanguage) then FLanguage.Refresh;
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   if Editor = nil then Exit;
   if Editor.FileName <> '' then Caption := Editor.FileName + ' - ' + Caption;
@@ -198,7 +233,7 @@ begin
 end;
 
 function TMainForm.SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
-var Path: String; D: TSaveDialog; N: TTreeNode;
+var Path, OldPath: String; D: TSaveDialog; N: TTreeNode;
 begin
   Result := False;
   Path := E.FileName;
@@ -212,7 +247,12 @@ begin
       Path := D.FileName;
     finally D.Free end;
   end;
+  OldPath := E.FileName;
+  if Assigned(FindEditor(Path)) and (FindEditor(Path) <> E) then
+    raise Exception.Create('This file is already open in another tab.');
   E.Save(Path);
+  if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
+  FLanguage.Server.DocumentSaved(E.FileName);
   N := ProjectView.Items.FindNodeWithData(E);
   if Assigned(N) then N.Text := E.Caption;
   EditorPageChanged(Self);
@@ -263,6 +303,7 @@ begin
     2, 3: if E <> nil then SaveEditor(E, TComponent(Sender).Tag = 3);
     4: if (E <> nil) and ConfirmClose(E) then begin
       N := ProjectView.Items.FindNodeWithData(E);
+      FLanguage.Server.DocumentClosed(E.FileName);
       N.Free;
       E.Free;
       EditorPageChanged(Self);
@@ -315,6 +356,7 @@ begin
   E := Editor;
   if (E.FileName = '') or E.Text.Modified then
     if not SaveEditor(E, False) then Exit;
+  MessageControl.ActivePage := LogSheet;
   LogOutput.Clear;
   try
     FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1));
@@ -337,6 +379,7 @@ begin
   if Cancelled then Statusbar.SimpleText := 'Stopped'
   else Statusbar.SimpleText := 'Exit code ' + IntToStr(Code);
   LogLine(Statusbar.SimpleText);
+  if (Code = 0) and not Cancelled then FLanguage.Server.SettingsChanged;
 end;
 
 end.

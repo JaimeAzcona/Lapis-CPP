@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun;
+  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess;
 
 var
   Checks: Integer;
@@ -211,6 +211,79 @@ begin
   finally Issues.Free end;
 end;
 
+type
+  TLanguageProbe = class
+    Ready, Changed: Boolean;
+    Diagnostics, Offset: Integer;
+    procedure Initialized(Value: TJSONValue; const Error: String);
+    procedure Notify(const Method: String; Params: TJSONValue);
+  end;
+
+procedure TLanguageProbe.Initialized(Value: TJSONValue; const Error: String);
+begin
+  Check((Error = '') and Assigned(Value.FindPath('capabilities')), 'clangd initialize ' + Error);
+  Ready := True;
+end;
+
+procedure TLanguageProbe.Notify(const Method: String; Params: TJSONValue);
+var Items: TJSONArray;
+begin
+  if Method <> 'textDocument/publishDiagnostics' then Exit;
+  Items := Params.FindPath('diagnostics') as TJSONArray;
+  Diagnostics := Items.Count;
+  if Diagnostics > 0 then Offset := Items.Items[0].GetPath('range.start.character').AsInteger;
+  Changed := True;
+end;
+
+procedure Await(var Flag: Boolean; const Name: String);
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 15000;
+  while not Flag and (GetTickCount64 < Deadline) do CheckSynchronize(20);
+  Check(Flag, Name);
+end;
+
+procedure LanguageServer;
+var
+  Client: TLspClient;
+  Probe: TLanguageProbe;
+  Exe, Path, Uri, Err, Prefix: String;
+  Expected: Integer;
+begin
+  Exe := ExpandFileName('third_party\toolchains\llvm-mingw\bin\clangd.exe');
+  Path := ExtractFilePath(ParamStr(0)) + UTF8String('probe café😀.cpp');
+  Uri := PathToUri(Path);
+  Check((UriToPath(Uri) = Path) and (Pos('%F0%9F%98%80', Uri) > 0), 'UTF-8 file URI ' + Uri);
+  Prefix := UTF8String('int main(){ /* é中😀 */ return ');
+  Check(TryLspOffset(Prefix, Length(Prefix) + 1, Expected), 'expected LSP position');
+  Client := TLspClient.Create;
+  Probe := TLanguageProbe.Create;
+  try
+    Client.OnNotification := Probe.Notify;
+    Check(Client.Start(Exe, '--background-index=false --pch-storage=memory --log=error',
+      ExtractFileDir(Exe), Err), 'clangd startup ' + Err);
+    Client.Request('initialize', TJSONObject.Create(['capabilities', TJSONObject.Create]), Probe.Initialized);
+    Await(Probe.Ready, 'initialize response');
+    Client.Notify('initialized', TJSONObject.Create);
+    Client.Notify('textDocument/didOpen', TJSONObject.Create(['textDocument',
+      TJSONObject.Create(['uri', Uri, 'languageId', 'cpp', 'version', 1, 'text', Prefix + 'missing; }'])]));
+    Await(Probe.Changed, 'diagnostics');
+    Check((Probe.Diagnostics = 1) and (Probe.Offset = Expected), 'clangd UTF-16 range');
+    Probe.Changed := False;
+    Client.Notify('textDocument/didChange', TJSONObject.Create(['textDocument',
+      TJSONObject.Create(['uri', Uri, 'version', 2]), 'contentChanges',
+      TJSONArray.Create([TJSONObject.Create(['text', Prefix + '42; }'])])]));
+    Await(Probe.Changed, 'updated diagnostics');
+    Check(Probe.Diagnostics = 0, 'fixed buffer');
+    Client.Notify('textDocument/didClose', TJSONObject.Create(['textDocument', TJSONObject.Create(['uri', Uri])]));
+    Client.Stop;
+    Check(not Client.Running and not FileExists(Path), 'clangd shutdown');
+  finally
+    Client.Free;
+    Probe.Free;
+  end;
+end;
+
 procedure BuildFixture(Clang: Boolean);
 var
   Compiler: TdevCompilerSet;
@@ -263,6 +336,8 @@ end;
 
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteFileSystemCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   Workers;
   Check(SizeOf(Pointer) = 8, 'expected 64-bit');
@@ -271,6 +346,7 @@ begin
   Reader;
   Database;
   Packages;
+  if (ParamStr(1) = '--lsp') or (ParamStr(1) = '--toolchains') then LanguageServer;
   if ParamStr(1) = '--toolchains' then begin
     BuildFixture(False);
     BuildFixture(True);

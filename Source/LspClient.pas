@@ -22,17 +22,25 @@
   Set the environment variable LAPIS_LSP_LOG to a file name to log every message (for tests). }
 
 unit LspClient;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  Windows, SysUtils, Classes, System.JSON, System.SyncObjs, System.Generics.Collections;
+  Windows, SysUtils, Classes,
+  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox;
+  {$ELSE}System.JSON, System.SyncObjs, System.Generics.Collections;{$ENDIF}
 
 type
   // Params belongs to the client and is freed after the call
   TLspNotificationEvent = procedure(const Method: String; Params: TJSONValue) of object;
   // Result is nil on error; it is freed after the call
+  {$IFDEF FPC}
+  TLspResponseProc = procedure(Result: TJSONValue; const Error: String) of object;
+  {$ELSE}
   TLspResponseProc = reference to procedure(Result: TJSONValue; const Error: String);
+  TLspOutbox = TThreadedQueue<TBytes>;
+  {$ENDIF}
 
   TLspClient = class
   private
@@ -41,9 +49,10 @@ type
     fStdoutRead: THandle;
     fReader: TThread;
     fWriter: TThread;
-    fOutQueue: TThreadedQueue<TBytes>;
+    fOutQueue: TLspOutbox;
     fNextId: integer;
     fPending: TDictionary<integer, TLspResponseProc>;
+    {$IFDEF FPC}fReplyOwners: TObjectDictionary<Integer, TObject>;{$ENDIF}
     fRunning: boolean;
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
@@ -60,7 +69,8 @@ type
     // still running after TimeoutMs. Safe to call more than once.
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
-    procedure Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc);
+    procedure Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
+      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF});
     property Running: boolean read fRunning;
     property OnNotification: TLspNotificationEvent read fOnNotification write fOnNotification;
     property OnExit: TNotifyEvent read fOnExit write fOnExit;
@@ -78,16 +88,26 @@ var
 
 procedure LogMessage(const Direction, Text: String);
 var
-  S: TStreamWriter;
+  {$IFDEF FPC}S: TFileStream;
+  Row: String;{$ELSE}S: TStreamWriter;{$ENDIF}
 begin
   if LogFile = '' then
     Exit;
   LogLock.Enter;
   try
     try
+      {$IFDEF FPC}
+      if FileExists(LogFile) then S := TFileStream.Create(LogFile, fmOpenWrite or fmShareDenyNone)
+      else S := TFileStream.Create(LogFile, fmCreate);
+      try
+        S.Seek(0, soEnd);
+        Row := FormatDateTime('hh:nn:ss.zzz', Now) + ' ' + Direction + ' ' + Text + LineEnding;
+        S.WriteBuffer(Row[1], Length(Row));
+      {$ELSE}
       S := TStreamWriter.Create(LogFile, True, TEncoding.UTF8);
       try
         S.WriteLine(FormatDateTime('hh:nn:ss.zzz', Now) + ' ' + Direction + ' ' + Text);
+      {$ENDIF}
       finally
         S.Free;
       end;
@@ -108,7 +128,7 @@ var
   P: String;
 begin
   P := StringReplace(ExpandFileName(Path), '\', '/', [rfReplaceAll]);
-  Bytes := TEncoding.UTF8.GetBytes(P);
+  {$IFDEF FPC}Bytes := BytesOf(P);{$ELSE}Bytes := TEncoding.UTF8.GetBytes(P);{$ENDIF}
   Result := 'file:///';
   for B in Bytes do
     if (B < 128) and CharInSet(Char(B), Unreserved) then
@@ -139,13 +159,23 @@ begin
       Inc(I, 3);
     end else begin
       // ASCII expected in URIs; encode anything else as UTF-8 to be safe
+      {$IFDEF FPC}
+      Bytes[N] := Ord(S[I]);
+      Inc(N);
+      {$ELSE}
       var Chunk := TEncoding.UTF8.GetBytes(String(S[I]));
       Move(Chunk[0], Bytes[N], Length(Chunk));
       Inc(N, Length(Chunk));
+      {$ENDIF}
       Inc(I);
     end;
   end;
+  {$IFDEF FPC}
+  SetLength(Result, N);
+  if N > 0 then Move(Bytes[0], Result[1], N);
+  {$ELSE}
   Result := TEncoding.UTF8.GetString(Bytes, 0, N);
+  {$ENDIF}
   Result := StringReplace(Result, '/', '\', [rfReplaceAll]);
 end;
 
@@ -154,13 +184,19 @@ type
   private
     fClient: TLspClient;
     fHandle: THandle;
+    {$IFDEF FPC}
+    fInbox: TThreadList;
+    procedure Deliver;
+  public
+    destructor Destroy; override;
+    {$ENDIF}
   protected
     procedure Execute; override;
   end;
 
   TWriterThread = class(TThread)
   private
-    fQueue: TThreadedQueue<TBytes>;
+    fQueue: TLspOutbox;
     fHandle: THandle;
   protected
     procedure Execute; override;
@@ -168,6 +204,33 @@ type
 
 { TReaderThread }
 
+{$IFDEF FPC}
+// The reader owns all parsed values until delivery or shutdown. Removing
+// callbacks alone would leak their payloads when closing a busy server.
+destructor TReaderThread.Destroy;
+var I: Integer;
+begin
+  inherited;
+  with fInbox.LockList do
+  try
+    for I := 0 to Count - 1 do TObject(Items[I]).Free;
+  finally fInbox.UnlockList end;
+  fInbox.Free;
+end;
+
+procedure TReaderThread.Deliver;
+var Value: TJSONValue;
+begin
+  with fInbox.LockList do
+  try
+    Value := TJSONValue(Items[0]);
+    Delete(0);
+  finally fInbox.UnlockList end;
+  try
+    if fClient.Running then fClient.DispatchMessage(Value);
+  finally Value.Free end;
+end;
+{$ELSE}
 // The procedure that hands one message to the UI thread. It must be made here, not inline in the
 // reader's loop: an anonymous method captures variables, not values, so procedures queued from the
 // loop would all share its last message (one dispatched twice and freed twice, another leaked) as
@@ -185,13 +248,15 @@ begin
     end;
 end;
 
+{$ENDIF}
+
 procedure TReaderThread.Execute;
 var
   Buf: TBytes;
   Chunk: array[0..8191] of Byte;
   Got: DWORD;
   HeaderEnd, ContentLength, I: integer;
-  Header, Body: String;
+  Header, Body, Line: String;
   Value: TJSONValue;
   Client: TLspClient;
 
@@ -220,9 +285,14 @@ begin
       HeaderEnd := FindHeaderEnd;
       if HeaderEnd < 0 then
         Break;
+      {$IFDEF FPC}
+      SetLength(Header, HeaderEnd);
+      if HeaderEnd > 0 then Move(Buf[0], Header[1], HeaderEnd);
+      {$ELSE}
       Header := TEncoding.ASCII.GetString(Buf, 0, HeaderEnd);
+      {$ENDIF}
       ContentLength := -1;
-      for var Line in Header.Split([#13#10]) do
+      for Line in Header.Split([#13, #10]) do
         if SameText(Copy(Line, 1, 15), 'Content-Length:') then
           ContentLength := StrToIntDef(Trim(Copy(Line, 16, MaxInt)), -1);
       if ContentLength < 0 then begin
@@ -232,9 +302,31 @@ begin
       end;
       if Length(Buf) < HeaderEnd + 4 + ContentLength then
         Break; // body not complete yet
+      {$IFDEF FPC}
+      SetLength(Body, ContentLength);
+      if ContentLength > 0 then Move(Buf[HeaderEnd + 4], Body[1], ContentLength);
+      {$ELSE}
       Body := TEncoding.UTF8.GetString(Buf, HeaderEnd + 4, ContentLength);
+      {$ENDIF}
       Buf := Copy(Buf, HeaderEnd + 4 + ContentLength, MaxInt);
       LogMessage('<-', Body);
+      {$IFDEF FPC}
+      try
+        Value := TJSONObject.ParseJSONValue(Body);
+      except
+        on E: Exception do begin
+          LogMessage('invalid', E.Message);
+          Continue;
+        end;
+      end;
+      if Assigned(Value) then begin
+        fInbox.Add(Value);
+        Queue(Deliver);
+      end;
+    end;
+  end;
+  Queue(Client.ReaderDone);
+  {$ELSE}
       Value := TJSONObject.ParseJSONValue(Body);
       if Assigned(Value) then
         TThread.Queue(Self, MakeDispatch(Client, Value));
@@ -245,6 +337,7 @@ begin
     begin
       Client.ReaderDone;
     end);
+  {$ENDIF}
 end;
 
 { TWriterThread }
@@ -272,7 +365,9 @@ constructor TLspClient.Create;
 begin
   inherited Create;
   fPending := TDictionary<integer, TLspResponseProc>.Create;
-  fOutQueue := TThreadedQueue<TBytes>.Create(1024, INFINITE, INFINITE);
+  {$IFDEF FPC}fOutQueue := TLspOutbox.Create;
+  {$ELSE}fOutQueue := TLspOutbox.Create(1024, INFINITE, INFINITE);{$ENDIF}
+  {$IFDEF FPC}fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);{$ENDIF}
   fNextId := 1;
   fStdinWrite := 0;
   fStdoutRead := 0;
@@ -283,6 +378,7 @@ begin
   Stop(0);
   FreeAndNil(fOutQueue);
   FreeAndNil(fPending);
+  {$IFDEF FPC}FreeAndNil(fReplyOwners);{$ENDIF}
   inherited;
 end;
 
@@ -290,14 +386,15 @@ function TLspClient.Start(const Exe, CommandLineArgs, WorkDir: String; out Error
 var
   SA: TSecurityAttributes;
   StdinRead, StdoutWrite, NulHandle: THandle;
-  SI: TStartupInfo;
-  Cmd: String;
+  SI: TStartupInfoW;
+  Cmd, Dir: UnicodeString;
 begin
   Result := False;
   Error := '';
   if fRunning then
     Exit(True);
 
+  if Assigned(fReader) then Stop(0);
   SA.nLength := SizeOf(SA);
   SA.bInheritHandle := True;
   SA.lpSecurityDescriptor := nil;
@@ -325,11 +422,17 @@ begin
   SI.hStdOutput := StdoutWrite;
   SI.hStdError := NulHandle;
 
+  {$IFDEF FPC}
+  Cmd := UTF8Decode('"' + Exe + '" ' + CommandLineArgs);
+  Dir := UTF8Decode(WorkDir);
+  {$ELSE}
   Cmd := '"' + Exe + '" ' + CommandLineArgs;
+  Dir := WorkDir;
+  {$ENDIF}
   UniqueString(Cmd);
-  LogMessage('start', Cmd);
-  if not CreateProcess(nil, PChar(Cmd), nil, nil, True, CREATE_NO_WINDOW, nil,
-    PChar(WorkDir), SI, fProcess) then begin
+  LogMessage('start', {$IFDEF FPC}UTF8Encode(Cmd){$ELSE}Cmd{$ENDIF});
+  if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, True, CREATE_NO_WINDOW, nil,
+    PWideChar(Dir), SI, fProcess) then begin
     Error := SysErrorMessage(GetLastError);
     CloseHandle(StdinRead);
     CloseHandle(StdoutWrite);
@@ -343,6 +446,7 @@ begin
   CloseHandle(NulHandle);
 
   fReader := TReaderThread.Create(True);
+  {$IFDEF FPC}TReaderThread(fReader).fInbox := TThreadList.Create;{$ENDIF}
   TReaderThread(fReader).fClient := Self;
   TReaderThread(fReader).fHandle := fStdoutRead;
   fWriter := TWriterThread.Create(True);
@@ -373,18 +477,20 @@ begin
       // shutdown request (its answer is not awaited) and exit notification
       Shutdown := TJSONObject.Create;
       Shutdown.AddPair('jsonrpc', '2.0');
-      Shutdown.AddPair('id', TJSONNumber.Create(fNextId));
+      Shutdown.AddPair('id', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(fNextId));
       Inc(fNextId);
       Shutdown.AddPair('method', 'shutdown');
       Send(Shutdown);
       Notify('exit', nil);
     end;
+    fRunning := False;
     fOutQueue.PushItem(nil); // stop marker for the writer
     if WaitForSingleObject(fProcess.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then
       TerminateProcess(fProcess.hProcess, 1);
     WaitForSingleObject(fProcess.hProcess, 5000);
     fWriter.WaitFor;
     FreeAndNil(fWriter);
+    {$IFDEF FPC}fOutQueue.Clear;{$ENDIF}
   end;
   // The pipe is closed once the process is gone, so the reader finishes
   if Assigned(fReader) then begin
@@ -399,6 +505,7 @@ begin
   end;
   CloseHandles;
   fPending.Clear;
+  {$IFDEF FPC}fReplyOwners.Clear;{$ENDIF}
   fRunning := False;
 end;
 
@@ -412,11 +519,16 @@ begin
   finally
     Msg.Free;
   end;
-  if not fRunning and not Assigned(fWriter) then
+  if not fRunning then
     Exit;
   LogMessage('->', Body);
+  {$IFDEF FPC}
+  BodyBytes := BytesOf(Body);
+  Header := BytesOf('Content-Length: ' + IntToStr(Length(BodyBytes)) + #13#10#13#10);
+  {$ELSE}
   BodyBytes := TEncoding.UTF8.GetBytes(Body);
   Header := TEncoding.ASCII.GetBytes('Content-Length: ' + IntToStr(Length(BodyBytes)) + #13#10#13#10);
+  {$ENDIF}
   Data := Header + BodyBytes;
   fOutQueue.PushItem(Data);
 end;
@@ -433,16 +545,20 @@ begin
   Send(Msg);
 end;
 
-procedure TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc);
+procedure TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
+      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF});
 var
   Msg: TJSONObject;
 begin
   Msg := TJSONObject.Create;
   Msg.AddPair('jsonrpc', '2.0');
-  Msg.AddPair('id', TJSONNumber.Create(fNextId));
+  Msg.AddPair('id', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(fNextId));
   Msg.AddPair('method', Method);
   if Assigned(Params) then
     Msg.AddPair('params', Params);
+  {$IFDEF FPC}
+  if Assigned(Owner) then fReplyOwners.Add(fNextId, Owner);
+  {$ENDIF}
   if Assigned(OnResponse) then
     fPending.Add(fNextId, OnResponse);
   Inc(fNextId);
@@ -482,24 +598,27 @@ begin
 
   // A response to one of our requests
   if Assigned(IdValue) and (IdValue is TJSONNumber) then begin
-    Id := TJSONNumber(IdValue).AsInt;
+    {$IFDEF FPC}Id := IdValue.AsInteger;{$ELSE}Id := TJSONNumber(IdValue).AsInt;{$ENDIF}
     if fPending.TryGetValue(Id, Handler) then begin
       fPending.Remove(Id);
+      {$IFDEF FPC}try{$ENDIF}
       Res := Obj.GetValue('result');
       Err := Obj.GetValue('error');
       ErrText := '';
       if Assigned(Err) then begin
-        if not Err.TryGetValue<String>('message', ErrText) then
+        if not (Err.TryGetValue<String>('message', ErrText)) then
           ErrText := Err.ToJSON;
         Handler(nil, ErrText);
       end else
         Handler(Res, '');
+      {$IFDEF FPC}finally fReplyOwners.Remove(Id) end;{$ENDIF}
     end;
   end;
 end;
 
 procedure TLspClient.ReaderDone;
 begin
+  if not fRunning then Exit;
   fRunning := False;
   if Assigned(fOnExit) then
     fOnExit(Self);

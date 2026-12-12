@@ -3,7 +3,7 @@ param(
     [ValidateSet('Core','IDE','EditorTests')][string]$Target = 'IDE',
     [switch]$Toolchains
 )
-if ($Toolchains -and $Target -ne 'Core') { throw 'Use -Toolchains with -Target Core' }
+if ($Toolchains -and $Target -eq 'IDE') { throw 'Use -Toolchains with a test target' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $root 'third_party\lazarus\sdk\{app}'
@@ -24,7 +24,8 @@ try {
         & "$sdk\lazbuild.exe" @arguments
         if ($LASTEXITCODE) { throw "lazbuild failed for $project" }
         if ($Target -eq 'EditorTests') {
-            & "$out\EditorTests.exe"
+            if ($Toolchains) { & "$out\EditorTests.exe" --toolchains }
+            else { & "$out\EditorTests.exe" }
             if ($LASTEXITCODE) { throw 'Widget tests failed' }
         }
         return

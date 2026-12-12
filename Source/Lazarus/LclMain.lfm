@@ -24,6 +24,12 @@ object MainForm: TMainForm
         WordWrap = False
       end
     end
+    object FindSheet: TTabSheet
+      Caption = 'Find results'
+      object FindOutput: TListBox
+        Align = alClient
+      end
+    end
   end
   object LogSplitter: TSplitter
     Align = alBottom
@@ -34,6 +40,10 @@ object MainForm: TMainForm
     Align = alTop
     Height = 38
     BevelOuter = bvNone
+    object LanguageStatus: TLabel
+      Left = 662
+      Top = 11
+    end
     object cmbCompilers: TComboBox
       Left = 382
       Top = 6
