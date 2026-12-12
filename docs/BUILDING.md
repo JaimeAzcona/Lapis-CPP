@@ -44,14 +44,38 @@ These steps come from `Source/README.txt` (upstream).
    There should be no "Module not found" or "Resource not found" errors.
 5. `Source\CleanSource.bat` removes build output before you diff or commit.
 
-### Steps (command line, after the packages are installed once)
+### Unattended builds (`scripts/delphi-build.ps1`)
+
+**The Community Edition has no command-line compiler.** `dcc32.exe` prints "This version of the
+product does not support command line compiling", and `msbuild devcpp.dproj` finishes without
+compiling anything (tested with Delphi 13 CE, Studio 37.0). The IDE can still build without a
+person, in batch mode:
 
 ```powershell
-cmd /c '"C:\Program Files (x86)\Embarcadero\Studio\<version>\bin\rsvars.bat" && msbuild Source\devcpp.dproj /t:Build /p:Config=Release /p:Platform=Win32'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\delphi-build.ps1 -Project Source\devcpp.dproj
 ```
 
-Replace `<version>` with your Studio folder (for example `21.0` for 10.4). Not yet tested: whether
-the Community Edition licence allows command-line `msbuild`/`dcc32` builds. If it does not, use the IDE.
+The script runs `bds.exe -pDelphi -ns -b <project>`, which compiles the project, writes
+`<project>.err` and exits. Exit codes: 0 = log ends in `Success`; 1 = build failed or timed out;
+2 = an unknown dialog blocked the build; 3 = a licence dialog needs a person.
+
+The IDE can show dialogs in batch mode. The script watches only the IDE instance it started:
+
+| Dialog | What the script does |
+|---|---|
+| Community Edition **EULA Reminder** (informational; reviewed by the maintainer) | Dismissed, but only in its known shape: one OK/Close button, no accept wording, no checkbox. An image is kept as `<project>.eula-reminder-<time>-0.png`. |
+| Any other dialog whose title mentions a licence, EULA, agreement or terms, or that asks to accept, agree or decline (a checkbox alone does not count: the build progress window has one) | **Never answered.** The instance is closed; exit code 3. A person must handle it in Delphi. |
+| "Save changes to project …?" (old-format `.dproj` upgraded in memory) | Answered **No** once the log is complete, so no project file changes. `-SaveProject` answers Yes (to store the project in the current format once). |
+| "Error Reading Form" (a component class is not registered) | Build stops (exit 2), unless `-CancelFormReadErrors`: then Cancel, never Ignore (Ignore can drop properties from a form). The IDE's follow-up "Error creating form in X.dfm" (OK only) is then acknowledged. Use the switch only for a design-time package whose own editor forms need the classes it is about to register. |
+| Build progress window with an OK button (the compile failed) | Closed, so the IDE writes the log and exits; exit 1. |
+| Anything else open for 10 s | Image saved as `<project>.dialog<n>.png`, instance closed, exit 2. |
+
+`-TimeoutSeconds` (default 900) limits the whole build; the instance is then closed (exit 1).
+
+Design-time packages must be registered before `devcpp.dproj` can be built, because its forms use
+their components. After building them, close every Delphi window and run
+`scripts\register-delphi-packages.ps1` from a normal PowerShell window. It backs up and then adds to
+`HKCU\Software\Embarcadero\BDS\<ver>\Known Packages`, the list Component → Install Packages uses.
 
 ### Running the IDE
 

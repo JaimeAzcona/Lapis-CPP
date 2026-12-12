@@ -62,3 +62,11 @@ devcpp.exe
 !/third_party/README.md
 # Lapis++: toolchain test harness output
 /tests/toolchain/out/
+
+# Delphi batch-build logs and dialog images (scripts/delphi-build.ps1)
+*.err
+*.dialog*.png
+*.notice-*.png
+*.eula-reminder-*.png
+*.licence*.png
+*.form-error-*.png
