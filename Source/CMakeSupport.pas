@@ -17,11 +17,12 @@
 // no state: finding the project, the tools and the build folder, and reading what CMake wrote
 // (the File API reply and compile_commands.json).
 unit CMakeSupport;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  System.SysUtils, devCFG;
+  {$IFDEF FPC}SysUtils, CompilerProfile;{$ELSE}System.SysUtils, devCFG;{$ENDIF}
 
 type
   TCMakeExecutable = record
@@ -78,8 +79,12 @@ function SameFilePath(const A, B: String): Boolean;
 implementation
 
 uses
+  {$IFDEF FPC}
+  Windows, Classes, StrUtils, RegExpr, fpjson, FpcFiles, FpcJsonAccess, CompileCommands;
+  {$ELSE}
   Winapi.Windows, System.Classes, System.IOUtils, System.JSON, System.RegularExpressions,
   System.Generics.Collections, System.StrUtils, CompileCommands;
+  {$ENDIF}
 
 const
   QueryClient = 'client-lapis';
@@ -107,7 +112,11 @@ begin
     Exit;
   end;
   // project( at the start of a line, ignoring case and spaces; comments are not parsed
+  {$IFDEF FPC}
+  Result := ExecRegExpr('(?im)^\s*project\s*\(', Text);
+  {$ELSE}
   Result := TRegEx.IsMatch(Text, '^\s*project\s*\(', [roIgnoreCase, roMultiLine]);
+  {$ENDIF}
 end;
 
 function FindCMakeRoot(const FileName: String): String;
@@ -145,6 +154,7 @@ function FindCMakeTool(const ExeName, Configured: String; ASet: TdevCompilerSet)
 var
   I: integer;
   Dir: String;
+  PortableDirs: array[0..1] of String;
   Buf: array[0..MAX_PATH] of Char;
   FilePart: PChar;
 begin
@@ -155,10 +165,12 @@ begin
       if FileExists(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + ExeName) then
         Exit(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + ExeName);
   // the portable package: <IDE folder>\Tools\cmake\bin and <IDE folder>\Tools\ninja
-  for Dir in ['Tools\cmake\bin\', 'Tools\ninja\'] do
+  PortableDirs[0] := 'Tools\cmake\bin\';
+  PortableDirs[1] := 'Tools\ninja\';
+  for Dir in PortableDirs do
     if FileExists(ExtractFilePath(ParamStr(0)) + Dir + ExeName) then
       Exit(ExtractFilePath(ParamStr(0)) + Dir + ExeName);
-  if SearchPath(nil, PChar(ExeName), nil, MAX_PATH, Buf, FilePart) > 0 then
+  if SearchPath(nil, PChar(ExeName), nil, MAX_PATH, Buf, {$IFDEF FPC}@{$ENDIF}FilePart) > 0 then
     Exit(Buf);
   Result := '';
 end;
@@ -175,7 +187,7 @@ var
   C: String;
 begin
   Candidates[0] := Configured;
-  Candidates[1] := GetEnvironmentVariable('VCPKG_ROOT');
+  Candidates[1] := SysUtils.GetEnvironmentVariable('VCPKG_ROOT');
   Candidates[2] := ExtractFilePath(ParamStr(0)) + 'vcpkg';
   Candidates[3] := ExtractFilePath(ParamStr(0)) + 'third_party\vcpkg';
   for C in Candidates do
@@ -286,16 +298,17 @@ var
   Configs, Targets, Artifacts, Sources: TJSONArray;
   T, A, S, V: TJSONValue;
   Exe: TCMakeExecutable;
+  I, J: Integer;
 begin
   Result := False;
   Exes := nil;
   ReplyDir := IncludeTrailingPathDelimiter(BuildDir) + '.cmake\api\v1\reply\';
-  if not TDirectory.Exists(ReplyDir) then
+  if not DirectoryExists(ReplyDir) then
     Exit;
   Indexes := TDirectory.GetFiles(ReplyDir, 'index-*.json');
   if Length(Indexes) = 0 then
     Exit;
-  TArray.Sort<String>(Indexes); // names hold a timestamp: the last one is the newest
+  {$IFNDEF FPC}TArray.Sort<String>(Indexes);{$ENDIF} // names hold a timestamp: the last one is the newest
   Index := ReadJson(Indexes[High(Indexes)]);
   if not (Index is TJSONObject) then begin
     Index.Free;
@@ -306,7 +319,7 @@ begin
     V := (Index as TJSONObject).GetValue('reply');
     if V is TJSONObject then V := TJSONObject(V).GetValue(QueryClient) else V := nil;
     if V is TJSONObject then V := TJSONObject(V).GetValue('codemodel-v2') else V := nil;
-    if not (V is TJSONObject) or not V.TryGetValue<String>('jsonFile', CodeModelFile) then
+    if not (V is TJSONObject) or not (V.TryGetValue<String>('jsonFile', CodeModelFile)) then
       Exit;
   finally
     Index.Free;
@@ -316,15 +329,16 @@ begin
   if not Assigned(CodeModel) then
     Exit;
   try
-    if not CodeModel.TryGetValue<String>('paths.source', SourceDir) then
+    if not (CodeModel.TryGetValue<String>('paths.source', SourceDir)) then
       Exit;
-    if not CodeModel.TryGetValue<TJSONArray>('configurations', Configs) or (Configs.Count = 0) then
+    if not (CodeModel.TryGetValue<TJSONArray>('configurations', Configs)) or (Configs.Count = 0) then
       Exit;
-    if not Configs.Items[0].TryGetValue<TJSONArray>('targets', Targets) then
+    if not (Configs.Items[0].TryGetValue<TJSONArray>('targets', Targets)) then
       Exit;
     Result := True;
-    for T in Targets do begin
-      Target := ReadJson(ReplyDir + T.GetValue<String>('jsonFile', ''));
+    for I := 0 to Targets.Count - 1 do begin
+      T := Targets.Items[I];
+      Target := ReadJson(ReplyDir + (T.GetValue<String>('jsonFile', '')));
       if not Assigned(Target) then
         Continue;
       try
@@ -334,7 +348,8 @@ begin
         Exe.Path := '';
         Exe.Sources := nil;
         if Target.TryGetValue<TJSONArray>('artifacts', Artifacts) then
-          for A in Artifacts do begin
+          for J := 0 to Artifacts.Count - 1 do begin
+            A := Artifacts.Items[J];
             P := A.GetValue<String>('path', '');
             if SameText(ExtractFileExt(P), '.exe') then begin
               if not TPath.IsPathRooted(P) then
@@ -344,7 +359,8 @@ begin
             end;
           end;
         if Target.TryGetValue<TJSONArray>('sources', Sources) then
-          for S in Sources do begin
+          for J := 0 to Sources.Count - 1 do begin
+            S := Sources.Items[J];
             P := S.GetValue<String>('path', '');
             if not TPath.IsPathRooted(P) then
               P := TPath.Combine(SourceDir, P);
@@ -364,13 +380,13 @@ end;
 function EntryArguments(Entry: TJSONValue): TArray<String>;
 var
   Args: TJSONArray;
-  A: TJSONValue;
+  I: Integer;
   Command: String;
 begin
   Result := nil;
   if Entry.TryGetValue<TJSONArray>('arguments', Args) then begin
-    for A in Args do
-      Result := Result + [A.Value];
+    for I := 0 to Args.Count - 1 do
+      Result := Result + [{$IFDEF FPC}String(Args.Items[I].AsString){$ELSE}Args.Items[I].Value{$ENDIF}];
   end else if Entry.TryGetValue<String>('command', Command) then
     Result := SplitCommandLine(Command);
 end;
@@ -397,7 +413,8 @@ begin
     if Entries.Count = 0 then
       Exit;
     Best := nil;
-    for E in Entries do begin
+    for I := 0 to Entries.Count - 1 do begin
+      E := Entries.Items[I];
       EntryDir := E.GetValue<String>('directory', '');
       EntryFile := E.GetValue<String>('file', '');
       if not TPath.IsPathRooted(EntryFile) then

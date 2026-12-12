@@ -20,11 +20,14 @@
 // The triplet is x64-mingw-static (x86-mingw-static for 32-bit sets). Compile and link flags come
 // from the installed packages' pkg-config (.pc) files; release libraries only.
 unit VcpkgSupport;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  Windows, SysUtils, Classes, System.Generics.Collections, devCFG;
+  Windows, SysUtils, Classes,
+  {$IFDEF FPC}Generics.Collections, CompilerProfile;
+  {$ELSE}System.Generics.Collections, devCFG;{$ENDIF}
 
 type
   TVcpkgPort = record
@@ -67,9 +70,23 @@ function VcpkgProjectIncludeDir(const ProjectDir: String; ASet: TdevCompilerSet)
 implementation
 
 uses
-  StrUtils, System.IOUtils, System.JSON, System.Hash, System.Generics.Defaults, CMakeSupport;
+  StrUtils, CMakeSupport,
+  {$IFDEF FPC}fpjson, FpcFiles, FpcJsonAccess, MD5, Generics.Defaults;
+  {$ELSE}System.IOUtils, System.JSON, System.Hash, System.Generics.Defaults;{$ENDIF}
 
 { ports }
+
+{$IFDEF FPC}
+function ComparePorts(constref A, B: TVcpkgPort): Integer;
+begin
+  Result := CompareText(A.Name, B.Name);
+end;
+{$ENDIF}
+
+function JsonScalar(V: TJSONValue): String;
+begin
+  {$IFDEF FPC}Result := V.AsString;{$ELSE}Result := V.Value;{$ENDIF}
+end;
 
 function JsonStr(Obj: TJSONObject; const Name: String): String;
 var
@@ -80,14 +97,14 @@ begin
   Result := '';
   V := Obj.GetValue(Name);
   if V is TJSONString then
-    Result := TJSONString(V).Value
+    Result := JsonScalar(V)
   else if V is TJSONArray then begin
     A := TJSONArray(V);
     for I := 0 to A.Count - 1 do
       if A.Items[I] is TJSONString then
-        Result := Trim(Result + ' ' + TJSONString(A.Items[I]).Value);
+        Result := Trim(Result + ' ' + JsonScalar(A.Items[I]));
   end else if V is TJSONNumber then
-    Result := V.Value;
+    Result := JsonScalar(V);
 end;
 
 function PortVersionText(Obj: TJSONObject): String;
@@ -137,11 +154,15 @@ begin
           V.Free;
         end;
       end;
+    {$IFDEF FPC}
+    List.Sort(TComparer<TVcpkgPort>.Construct(ComparePorts));
+    {$ELSE}
     List.Sort(TComparer<TVcpkgPort>.Construct(
       function(const A, B: TVcpkgPort): integer
       begin
         Result := CompareText(A.Name, B.Name);
       end));
+    {$ENDIF}
     Result := List.ToArray;
   finally
     List.Free;
@@ -254,7 +275,7 @@ function DepName(V: TJSONValue): String;
 begin
   Result := '';
   if V is TJSONString then
-    Result := TJSONString(V).Value
+    Result := JsonScalar(V)
   else if V is TJSONObject then
     Result := JsonStr(TJSONObject(V), 'name');
 end;
@@ -351,7 +372,11 @@ begin
     Result := 'clang-' + Ver
   else
     Result := 'gcc-' + Ver;
+  {$IFDEF FPC}
+  Result := Result + '-' + Copy(MD5Print(MD5String(Bin + '|' + VcpkgTriplet(ASet))), 1, 8);
+  {$ELSE}
   Result := Result + '-' + LowerCase(Copy(THashMD5.GetHashString(Bin + '|' + VcpkgTriplet(ASet)), 1, 8));
+  {$ENDIF}
 end;
 
 function VcpkgInstallRoot(const ProjectDir: String; ASet: TdevCompilerSet): String;

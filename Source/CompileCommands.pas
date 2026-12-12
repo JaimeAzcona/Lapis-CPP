@@ -18,6 +18,8 @@
 
 unit CompileCommands;
 
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
+
 interface
 
 type
@@ -49,7 +51,9 @@ function WriteCompileCommands(const Directory: String; const Commands: TArray<TC
 implementation
 
 uses
-  SysUtils, Classes, System.JSON, System.IOUtils;
+  SysUtils, Classes,
+  {$IFDEF FPC} Windows, fpjson, FpcJsonAccess, FpcFiles;
+  {$ELSE} System.JSON, System.IOUtils; {$ENDIF}
 
 const
   DatabaseName = 'compile_commands.json';
@@ -82,7 +86,7 @@ begin
     end;
     if HasArg then
       List.Add(Current);
-    Result := List.ToStringArray;
+    {$IFDEF FPC}Result := StringArray(List);{$ELSE}Result := List.ToStringArray;{$ENDIF}
   finally
     List.Free;
   end;
@@ -125,6 +129,7 @@ function CompileCommandsReplaceable(const FileName, Directory: String; const Sou
 var
   Value: TJSONValue;
   Item: TJSONValue;
+  I: Integer;
   Dir, Src, F: String;
   Known: Boolean;
 begin
@@ -141,12 +146,13 @@ begin
   try
     if not (Value is TJSONArray) then
       Exit;
-    for Item in TJSONArray(Value) do begin
+    for I := 0 to TJSONArray(Value).Count - 1 do begin
+      Item := TJSONArray(Value).Items[I];
       if not (Item is TJSONObject) then
         Exit;
-      if not TJSONObject(Item).TryGetValue<String>('directory', Dir) then
+      if not (Item.TryGetValue<String>('directory', Dir)) then
         Exit;
-      if not TJSONObject(Item).TryGetValue<String>('file', Src) then
+      if not (Item.TryGetValue<String>('file', Src)) then
         Exit;
       if not SamePath(Dir, Directory) then
         Exit;
@@ -184,7 +190,7 @@ begin
     if not CompileCommandsReplaceable(FileName, Directory, Sources) then
       Exit(ccrForeignFileKept);
     Json := CompileCommandsToJson(Commands) + sLineBreak;
-    Bytes := TEncoding.UTF8.GetBytes(Json); // no byte order mark
+    {$IFDEF FPC}Bytes := BytesOf(Json);{$ELSE}Bytes := TEncoding.UTF8.GetBytes(Json);{$ENDIF} // no byte order mark
     if FileExists(FileName) then begin
       Old := TFile.ReadAllBytes(FileName);
       if (Length(Old) = Length(Bytes)) and CompareMem(Pointer(Old), Pointer(Bytes), Length(Bytes)) then
@@ -192,9 +198,14 @@ begin
     end;
     // Write to a temporary file first so a reader never sees half a file
     TFile.WriteAllBytes(FileName + '.tmp', Bytes);
+    {$IFDEF FPC}
+    if not MoveFileExW(PWideChar(UTF8Decode(FileName + '.tmp')), PWideChar(UTF8Decode(FileName)),
+        MOVEFILE_REPLACE_EXISTING) then RaiseLastOSError;
+    {$ELSE}
     if FileExists(FileName) then
       TFile.Delete(FileName);
     TFile.Move(FileName + '.tmp', FileName);
+    {$ENDIF}
     Result := ccrWritten;
   except
     on E: Exception do begin

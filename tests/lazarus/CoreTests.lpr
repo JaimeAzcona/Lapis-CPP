@@ -3,7 +3,8 @@ program CoreTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses SysUtils, Classes, Windows, DebugReader, EditorPositions;
+uses SysUtils, Classes, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
+  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser;
 
 var
   Checks: Integer;
@@ -80,6 +81,102 @@ begin
   end;
 end;
 
+procedure Database;
+var
+  Root, DB, Err: String;
+  Commands: TArray<TCompileCommand>;
+begin
+  Root := ExtractFilePath(ParamStr(0)) + 'database';
+  ForceDirectories(Root);
+  DB := Root + '\compile_commands.json';
+  if FileExists(DB) then SysUtils.DeleteFile(DB);
+  SetLength(Commands, 1);
+  Commands[0].Directory := Root;
+  Commands[0].FileName := Root + UTF8String('\café😀.cpp');
+  Commands[0].Arguments := SplitCommandLine('g++ "-Ia b" "" -c "café😀.cpp"');
+  Check((Length(Commands[0].Arguments) = 5) and (Commands[0].Arguments[1] = '-Ia b')
+    and (Commands[0].Arguments[2] = ''), 'quoted arguments');
+  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrWritten, 'write ' + Err);
+  Check(Pos('café😀', TFile.ReadAllText(DB)) > 0, 'UTF-8 source name');
+  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrUnchanged, 'timestamp');
+  Commands[0].Output := 'main.o';
+  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrWritten, 'replace own');
+  Commands[0].FileName := Root + '\other.cpp';
+  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrForeignFileKept, 'foreign');
+  TFile.WriteAllText(DB, '{bad');
+  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrForeignFileKept, 'invalid');
+  Check(TFile.ReadAllText(DB) = '{bad', 'foreign bytes');
+end;
+
+procedure Packages;
+var
+  Root, Manifest, Flags, Libs: String;
+  Names: TArray<String>;
+  Ports: TArray<TVcpkgPort>;
+  Obj: TJSONData;
+  Issues: TStringList;
+begin
+  Root := ExtractFilePath(ParamStr(0)) + 'packages';
+  ForceDirectories(Root + '\ports\fmt');
+  Manifest := Root + '\vcpkg.json';
+  TFile.WriteAllText(Manifest, '{"name":"test","dependencies":[{"name":"fmt","features":["a"]},"drop"]}');
+  WriteManifestDeps(Manifest, ['fmt', 'zlib']);
+  Names := ReadManifestDeps(Manifest);
+  Check((Length(Names) = 2) and (Names[0] = 'fmt') and (Names[1] = 'zlib'), 'dependencies');
+  Obj := GetJSON(TFile.ReadAllText(Manifest));
+  try
+    Check(Obj.GetPath('dependencies[0].features[0]').AsString = 'a', 'retain features');
+    Check(Obj.GetPath('name').AsString = 'test', 'retain manifest name');
+  finally Obj.Free end;
+  TFile.WriteAllText(Root + '\ports\fmt\vcpkg.json',
+    '{"name":"fmt","version":"12.2","port-version":3,"description":["one","two"]}');
+  Ports := LoadVcpkgPorts(Root);
+  Check((Length(Ports) = 1) and (Ports[0].Version = '12.2#3') and
+    (Ports[0].Description = 'one two'), 'port metadata');
+  VcpkgMarkInstalled(Manifest, Root, Root);
+  Check(not VcpkgNeedsInstall(Manifest, Root, Root), 'install marker');
+  WriteManifestDeps(Manifest, ['fmt']);
+  Check(VcpkgNeedsInstall(Manifest, Root, Root), 'changed dependencies');
+  Issues := TStringList.Create;
+  try
+    VcpkgBuildFlags(Manifest, Root, 'x64-mingw-static', Flags, Libs, Issues);
+    Check((Issues.Count = 1) and (Pos('fmt', Issues[0]) > 0), 'missing dependency');
+  finally Issues.Free end;
+end;
+
+procedure BuildFixture(Clang: Boolean);
+var
+  Compiler: TdevCompilerSet;
+  Root, Bin, Build, Source, Output, Target, Working: String;
+  Args: TArray<String>;
+begin
+  Root := ExpandFileName('third_party\toolchains\');
+  if Clang then Bin := 'llvm-mingw' else Bin := 'winlibs-gcc';
+  Compiler := TdevCompilerSet.Create(Root + Bin + '\bin', Clang);
+  try
+    Check(VcpkgTriplet(Compiler) = 'x64-mingw-static', 'target architecture');
+    Check(Pos(Compiler.Version, VcpkgCompilerKey(Compiler)) > 0, 'compiler key');
+    Source := ExpandFileName('tests\cmake\project\src\main.cpp');
+    Check(FindCMakeRoot(Source) = ExpandFileName('tests\cmake\project'), 'CMake root');
+    Build := CMakeBuildDir(ExtractFilePath(ParamStr(0)), Compiler);
+    CMakeEnsureFileApiQuery(Build);
+    Check(RunCommand(Root + 'cmake\bin\cmake.exe',
+      ['-S', FindCMakeRoot(Source), '-B', Build, '-G', 'Ninja',
+       '-DCMAKE_MAKE_PROGRAM=' + Root + 'ninja\ninja.exe',
+       '-DCMAKE_C_COMPILER=' + Compiler.CC, '-DCMAKE_CXX_COMPILER=' + Compiler.CXX,
+       '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'], Output, [poNoConsole,poStderrToOutput]),
+      'configure failed ' + Output);
+    Target := CMakeExecutableFor(Build, Source);
+    Check(ExtractFileName(Target) = 'shapes.exe', 'File API executable ' + Target);
+    Check(CMakeCompileCommandFor(Build, Source, Working, Args) and
+      (Length(Args) > 1) and SameFilePath(Working, Build), 'CMake command');
+    Check(RunCommand(Root + 'cmake\bin\cmake.exe', ['--build', Build], Output,
+      [poNoConsole,poStderrToOutput]), 'build failed ' + Output);
+    Check(RunCommand(Target, [], Output, [poNoConsole]) and
+      (Trim(Output) = '3x4 area=12 checksum=102740997'), 'fixture output ' + Output);
+  finally Compiler.Free end;
+end;
+
 procedure MI;
 var
   R: TMIRecord;
@@ -103,5 +200,11 @@ begin
   Positions;
   MI;
   Reader;
+  Database;
+  Packages;
+  if ParamStr(1) = '--toolchains' then begin
+    BuildFixture(False);
+    BuildFixture(True);
+  end;
   WriteLn(Checks, ' checks passed');
 end.

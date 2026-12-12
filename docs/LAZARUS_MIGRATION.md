@@ -60,5 +60,16 @@ of C++ dependencies per checkout as described in BUILDING.md.
   tab, accented, CJK, combining and supplementary text, split and malformed sequences.
   The original pipe test failed with missing EOF before the lifetime fix.
 
-Next step is to compile CompileCommands with FCL JSON, exercise ownership checks for
-existing databases, then use it in CMake and vcpkg tests.
+* CompileCommands, CMakeSupport and VcpkgSupport share their Delphi logic with
+  FPC via FCL JSON, UTF-8 metadata files and CompilerProfile. The latter probes
+  real compiler targets and versions. It does not replace the devCFG options UI.
+  With the pinned C++ tools from scripts/fetch-toolchains.ps1, run
+  `scripts/build-lazarus.ps1 -Toolchains`. 81 assertions passed, including two
+  Ninja builds of tests/cmake/project with GCC and Clang, File API executable and
+  compile command lookup, expected runtime output, foreign database protection,
+  vcpkg feature retention, marker invalidation, metadata and missing package reporting.
+  FPC emits warnings from Generics.Collections dictionary enumerators. No Delphi
+  rebuild has verified the conditional branches in this checkout.
+
+Next step is to port ProcessRun job lifetime, UTF-16 CreateProcessW and worker events,
+then integrate the compiler paths and CMake File API into an LCL editor build.

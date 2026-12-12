@@ -1,4 +1,5 @@
 # Build only from the local, pinned Win64 SDK. Keep compiler outputs out of Source.
+param([switch]$Toolchains)
 $Target = 'Core'
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -13,7 +14,12 @@ try {
     $env:Path = "$bin;$sdk;$oldPath"
     & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -gl -Cr -Co -Ci -FuSource -FuSource\Lazarus "-FU$out" "-FE$out" tests\lazarus\CoreTests.lpr
     if ($LASTEXITCODE) { throw 'FPC compilation failed' }
-    & "$out\CoreTests.exe"
+    if ($Toolchains) {
+        $env:Path = "$root\third_party\toolchains\winlibs-gcc\bin;$root\third_party\toolchains\llvm-mingw\bin;$env:Path"
+        & "$out\CoreTests.exe" --toolchains
+    } else {
+        & "$out\CoreTests.exe"
+    }
     if ($LASTEXITCODE) { throw 'Core tests failed' }
 } finally {
     Pop-Location
