@@ -19,6 +19,8 @@
 
 unit DebugReader;
 
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
+
 // Lapis++: GDB/MI. This unit was the parser for GDB's annotation output (--annotate=2). It now reads
 // GDB's machine interface (--interpreter=mi2): a reader thread splits GDB's output into lines,
 // parses each into a TMIRecord and hands it to the main thread, where TDebugger acts on it. Nothing
@@ -27,9 +29,10 @@ unit DebugReader;
 interface
 
 uses
-  SysUtils, Classes, Windows, ComCtrls, editor;
+  SysUtils, Classes, Windows{$IFNDEF FPC}, ComCtrls, editor{$ENDIF};
 
 type
+  {$IFNDEF FPC} // Delphi view records are not part of the wire protocol.
   PWatchVar = ^TWatchVar;
   TWatchVar = record
     Name: String;
@@ -56,6 +59,8 @@ type
     valuehex: String;
     valuedec: String;
   end;
+
+  {$ENDIF}
 
   TMIKind = (mkString, mkTuple, mkList);
 
@@ -205,7 +210,11 @@ begin
   SetLength(B, Length(S));
   for I := 1 to Length(S) do
     B[I - 1] := Byte(Ord(S[I]) and $FF);
+  {$IFDEF FPC}
+  Result := UTF8Encode(TEncoding.Default.GetString(B));
+  {$ELSE}
   Result := TEncoding.Default.GetString(B);
+  {$ENDIF}
 end;
 
 function TMIParser.AtEnd: boolean;
@@ -386,6 +395,37 @@ end;
 
 { TDebugReader }
 
+{$IFDEF FPC}
+type
+  TRecordDispatch = class
+    Handler: TMIRecordEvent;
+    Value: TMIRecord;
+    Session: Integer;
+    procedure Deliver;
+  end;
+
+procedure TRecordDispatch.Deliver;
+begin
+  try
+    if Session = CurrentDebugSession then
+      Handler(Value, Session);
+  finally
+    Value.Free;
+    Free;
+  end;
+end;
+
+function MakeDispatch(OnRecord: TMIRecordEvent; Rec: TMIRecord; Session: integer): TThreadMethod;
+var
+  Call: TRecordDispatch;
+begin
+  Call := TRecordDispatch.Create;
+  Call.Handler := OnRecord;
+  Call.Value := Rec;
+  Call.Session := Session;
+  Result := Call.Deliver;
+end;
+{$ELSE}
 function MakeDispatch(OnRecord: TMIRecordEvent; Rec: TMIRecord; Session: integer): TThreadProcedure;
 begin
   // a separate function, so each queued call gets its own record (not the loop's last one)
@@ -401,13 +441,16 @@ begin
     end;
 end;
 
+{$ENDIF}
+
 constructor TDebugReader.Create(Pipe: THandle; OnRecord: TMIRecordEvent; Session: integer);
 begin
+  inherited Create(True);
   fPipeRead := Pipe;
   fOnRecord := OnRecord;
   fSession := Session;
   FreeOnTerminate := True;
-  inherited Create(False);
+  Start;
 end;
 
 procedure TDebugReader.Execute;
@@ -448,7 +491,13 @@ begin
   if not Terminated then begin
     Rec := TMIRecord.Create;
     Rec.Kind := mrGdbExited;
+    // FPC removes even ownerless queued calls by thread ID on destruction.
+    // Keep the reader alive until all records preceding EOF have run.
+    {$IFDEF FPC}
+    Synchronize(MakeDispatch(fOnRecord, Rec, fSession));
+    {$ELSE}
     TThread.Queue(nil, MakeDispatch(fOnRecord, Rec, fSession));
+    {$ENDIF}
   end;
 end;
 
