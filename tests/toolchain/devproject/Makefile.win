@@ -1,0 +1,36 @@
+# Project: LegacyProject
+# Makefile created by Embarcadero Dev-C++ 6.3
+# Lapis++ test fixture: hand-written to match the layout TCompiler.CreateStandardMakefile
+# emits (Source/Compiler.pas). CPP/CC/BIN/DEL are overridden by scripts/test-toolchains.ps1.
+
+CPP      = g++.exe
+CC       = gcc.exe
+WINDRES  = windres.exe
+OBJ      = main.o geometry.o util.o
+LINKOBJ  = main.o geometry.o util.o
+LIBS     = -static-libgcc
+INCS     = 
+CXXINCS  = 
+BIN      = LegacyProject.exe
+CXXFLAGS = $(CXXINCS) 
+CFLAGS   = $(INCS) 
+DEL      = rm -f
+
+.PHONY: all all-before all-after clean clean-custom
+
+all: all-before $(BIN) all-after
+
+clean: clean-custom
+	${DEL} $(OBJ) $(BIN)
+
+$(BIN): $(OBJ)
+	$(CPP) $(LINKOBJ) -o $(BIN) $(LIBS)
+
+main.o: main.cpp
+	$(CPP) -c main.cpp -o main.o $(CXXFLAGS)
+
+geometry.o: geometry.cpp
+	$(CPP) -c geometry.cpp -o geometry.o $(CXXFLAGS)
+
+util.o: util.c
+	$(CC) -c util.c -o util.o $(CFLAGS)

@@ -56,3 +56,9 @@ __history/
 *.~*
 MinGW64
 devcpp.exe
+
+# Lapis++: project-local toolchains/downloads (fetched by scripts/fetch-toolchains.ps1)
+/third_party/*
+!/third_party/README.md
+# Lapis++: toolchain test harness output
+/tests/toolchain/out/
