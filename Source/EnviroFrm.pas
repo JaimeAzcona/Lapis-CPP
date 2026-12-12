@@ -25,7 +25,7 @@ uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
   Dialogs, StdCtrls, Spin, ExtCtrls, ExtDlgs, Buttons,
   CheckLst, Grids, ValEdit, ComCtrls, vcl.Themes, Vcl.BaseImageCollection,
-  Vcl.ImageCollection, Vcl.VirtualImage, System.ImageList, Vcl.ImgList;
+  Vcl.ImageCollection, Vcl.VirtualImage, System.ImageList, Vcl.ImgList, ToolsOptions;
 
 type
   TEnviroForm = class(TForm)
@@ -119,6 +119,7 @@ type
     procedure SpeedButton2Click(Sender: TObject);
     procedure btnCancelClick(Sender: TObject);
   private
+    fTools: TToolsOptionsPage; // Lapis++: the Tools page
     procedure LoadText;
   end;
 
@@ -172,6 +173,15 @@ var
   I: integer;
   s: String;
 begin
+  // Lapis++: nothing is stored while an entry of the Tools page is not acceptable
+  s := fTools.Validate;
+  if s <> '' then begin
+    MessageDlg(s, mtError, [mbOK], 0);
+    ModalResult := mrNone;
+    Exit;
+  end;
+  fTools.Apply;
+
   with devData do begin
     DefCpp := cbDefCpp.Checked;
     ShowBars := cbShowBars.Checked;
@@ -347,6 +357,8 @@ var
   I, sel: integer;
 begin
   LoadText;
+  fTools := TToolsOptionsPage.Create(Self, PagesMain);
+  fTools.Load;
 
   with devData do begin
     // General, left column

@@ -43,6 +43,8 @@ function FindCMakeTool(const ExeName, Configured: String; ASet: TdevCompilerSet)
 // scripts\buildsystems\vcpkg.cmake), with a trailing backslash. Looked for in Configured, then
 // %VCPKG_ROOT%, then <IDE folder>\vcpkg and <IDE folder>\third_party\vcpkg. '' if none.
 function FindVcpkgRoot(const Configured: String): String;
+// True if Dir is a vcpkg root (vcpkg.exe and scripts\buildsystems\vcpkg.cmake)
+function IsVcpkgRoot(const Dir: String): Boolean;
 
 // The vcpkg triplet matching a compiler set: x64-mingw-static, or x86-mingw-static for 32-bit sets.
 function VcpkgTriplet(ASet: TdevCompilerSet): String;
@@ -152,14 +154,13 @@ begin
   Result := '';
 end;
 
+function IsVcpkgRoot(const Dir: String): Boolean;
+begin
+  Result := (Dir <> '') and FileExists(IncludeTrailingPathDelimiter(Dir) + 'vcpkg.exe') and
+    FileExists(IncludeTrailingPathDelimiter(Dir) + 'scripts\buildsystems\vcpkg.cmake');
+end;
+
 function FindVcpkgRoot(const Configured: String): String;
-
-  function IsRoot(const Dir: String): Boolean;
-  begin
-    Result := (Dir <> '') and FileExists(IncludeTrailingPathDelimiter(Dir) + 'vcpkg.exe') and
-      FileExists(IncludeTrailingPathDelimiter(Dir) + 'scripts\buildsystems\vcpkg.cmake');
-  end;
-
 var
   Candidates: array[0..3] of String;
   C: String;
@@ -169,7 +170,7 @@ begin
   Candidates[2] := ExtractFilePath(ParamStr(0)) + 'vcpkg';
   Candidates[3] := ExtractFilePath(ParamStr(0)) + 'third_party\vcpkg';
   for C in Candidates do
-    if IsRoot(C) then
+    if IsVcpkgRoot(C) then
       Exit(IncludeTrailingPathDelimiter(ExpandFileName(C)));
   Result := '';
 end;

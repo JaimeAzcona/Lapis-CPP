@@ -16,6 +16,7 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
 | IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **39/39 PASS** (full run at `524b146`) |
+| Settings page (release prep a): Environment Options > **Tools** holds the former `devcpp.ini`-only settings: use clangd and its path, CMake builds and cmake.exe, the vcpkg folder, format on save, the crash-recovery interval. Empty paths mean "find it", and the page shows the program that would be used. At OK the entries are checked first (a changed clangd/cmake path must answer `--version` as clangd/CMake; a vcpkg folder needs vcpkg.exe and its CMake script; recovery 0 or 5-3600 s), nothing is stored while one is wrong; then they take effect at once (clangd restarts with the open files, recovery restarts on the new interval) and the settings are written to `devcpp.ini` immediately, not only at exit. Defaults button | IDE test `settings` |
 | Lapis++ styles (Phase 7): **Lapis++ Light** and **Lapis++ Dark** in Environment Options and the first-run wizard, which now starts from Lapis++ Light and the Lapis Light editor colours. `LapisTheme.pas` makes each style the first time it is chosen, from the Windows10 / Windows10 Dark styles that ship with Delphi, read with Delphi's own `Vcl.StyleAPI`: every bitmap, style colour, font colour and system colour keeps its lightness and takes the sapphire hue (Dark also lifts black to navy). Two editor colour schemes, **Lapis Light** and **Lapis Dark** (`DefaultFiles.rc` 14001-15022), with their current-line colour. Existing settings keep their style | IDE test `theme` |
 | Find in files over a folder (Phase 5): Search > Find in files > Where: Folder, with file masks. Runs on a worker thread; matches arrive in the Find results list in batches; the tab shows "searching..." and then the count. Skips folders starting with "." (such as .git), links, binary files and files over 32 MB; reads UTF-8, UTF-16 with BOM and ANSI. Stops after 20000 matches. A new search cancels the running one. Find only: Replace in files keeps the project/open/current scopes | IDE test `search-folder` |
 | Git tab (Phase 8): a fourth tab in the left panel for the repository of the active file (else the project). Branch, upstream ahead/behind, and staged/changed/untracked files from `git status --porcelain=v2 -z`; Stage, Unstage, Diff, Discard (asks first; staged changes and untracked files are kept), Commit with a message. git.exe from PATH runs on a worker thread; paths go through `--pathspec-from-file`. Refreshes when the tab is opened, after Save, and after each action | IDE test `git` |
@@ -78,6 +79,7 @@ toolchains found on PATH):
 | identity: the main window title is `Lapis++ 0.1.0` | PASS | `version.pas` |
 | gitbranch: branches main, merged-old, unmerged; History of the branch (2 commits in order) and of notes.txt; New... makes topic/x current; the list shows 4 branches with the current one selected; switching to unmerged is refused by git and the local edit stays; switching to main carries the edit; Delete merged-old after Yes removes it; Delete unmerged after Yes is refused by git; Delete on the current branch only explains | PASS | `GitPanel.pas` |
 | git: a throwaway repository with a changed, a to-be-discarded and an untracked file; the tab lists them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores it), Commit (git log shows the subject and the two files), checked against git; saves `out/git-tab.png` | PASS | `GitPanel.pas` |
+| settings: the page shows the ini values and the clangd/cmake that would be used; cmake.exe as clangd, a folder without vcpkg and a 3 s interval are each refused (the dialog stays, the ini is unchanged); good entries are in `devcpp.ini` right after OK and on the page after a restart; Defaults resets the page; Cancel stores nothing | PASS (full run: 39/40, the miss was this test reading `devcpp.ini` while the IDE rewrote it; the test now reads again until the key is there, then passed) | `ToolsOptions.pas` |
 | theme: a fresh configuration's wizard picks Lapis++ Light (`Style=9`) and the Lapis Light keywords (`ReservedWord=$00913D0B, ..., bold`); status bar colour: Windows10 #F3F3F3 (grey), Lapis++ Light #EFF2F7, Lapis++ Dark #0F1929; Tools > Editor Options sent as a command under the dark style, Lapis Dark chosen in the colour list, OK: editor background #0F1A2E, current line #16243D. Screenshots `out/theme-*.png` | PASS | `LapisTheme.pas` |
 | search-folder: 3000 files of 200 lines plus matches in nested folders, a UTF-8 file, and decoys (.git folder, binary file, file outside the masks); any case gives the 4 expected rows, Match case 3; the IDE answers WM_NULL within 1 s throughout (slowest 86 ms); Enter on a result opens the file at the line | PASS | `FolderSearch.pas` |
 | format-project-style: with the Clang set, Format > clang-format > Format Current File applies `IndentWidth: 8` from the folder's `.clang-format`; a UTF-8 comment (`café —`) survives; the file on disk is unchanged | PASS | `ClangFormatEditor` |
@@ -107,7 +109,7 @@ toolchains found on PATH):
   when clangd finds nothing (tests use Ctrl+Click; keys cannot be sent with Shift to another process).
 - clangd: the diagnostic hover hint (built, not driven by the tests: it needs a real mouse move);
   the restart after a clangd crash; switching compiler set while files are open (`SettingsChanged`);
-  `ClangdPath` set in `devcpp.ini`; behaviour when no clangd is found (status shows "clangd: not found").
+  behaviour when no clangd is found (status shows "clangd: not found").
 
 ## Blocked
 
@@ -133,10 +135,9 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   starts was checked by the tests running it directly. Programs built by Clang need llvm-mingw's
   `bin` folder on PATH for `libc++`/`libunwind` DLLs; the IDE adds the set's bin folder when it
   builds. Debug and Profile on a CMake file still compile that file alone (as before). Settings
-  `UseCMake=1`, `CMakePath=` and `VcpkgPath=` exist only in `devcpp.ini` `[Options]`. Log texts for CMake are
+  are on Environment Options > Tools. Log texts for CMake are
   English-only.
-- clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
-  dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
+- clangd: Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
 - Folder search: no way to stop a long search other than starting another one or closing the IDE;
   Find in files still needs an open editor (the menu item is disabled otherwise); no regular
@@ -162,11 +163,11 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   fails at start-up (an error in the debug output, and no libstdc++ pretty printers). The Clang
   sets borrow another set's GDB (llvm-mingw ships LLDB, not GDB); with no GCC set installed they
   find gdb.exe only on PATH.
-- clang-format: `FormatOnSave` exists only in `devcpp.ini`; the Format options dialog still
+- clang-format: the Format options dialog still
   previews with the bundled 12.0, while formatting prefers the compiler set's clang-format. Runs on
   the UI thread (15 s limit). Not tested: the caret position after formatting, untitled buffers,
   `_clang-format`. AStyle is unchanged.
-- Crash recovery: `RecoveryInterval` exists only in `devcpp.ini` (`[Options]`); the restore
+- Crash recovery: the restore
   question is English only. Restoring a file that no longer exists opens its text as an untitled
   buffer. Not tested: Cancel, two IDE instances at once (the lock), a read-only config folder.
   The old AutoSave (off by default) is unchanged.

@@ -168,6 +168,7 @@
         <DCCReference Include="GitPanel.pas"/>
         <DCCReference Include="FolderSearch.pas"/>
         <DCCReference Include="LapisTheme.pas"/>
+        <DCCReference Include="ToolsOptions.pas"/>
         <DCCReference Include="devrun.pas"/>
         <DCCReference Include="ProjectOptionsFrm.pas">
             <Form>ProjectOptionsForm</Form>

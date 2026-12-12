@@ -109,6 +109,9 @@ type
 function Clangd: TClangd;
 procedure CreateClangd;
 procedure DestroyClangd;
+// The clangd.exe to use: Configured if it exists, else the current compiler set's, any compiler
+// set's, then PATH; '' if none
+function LocateClangd(const Configured: String): String;
 
 implementation
 
@@ -173,7 +176,7 @@ begin
   Result := (FileName <> '') and (GetFileTyp(FileName) in [utcSrc, utcppSrc, utcHead, utcppHead]);
 end;
 
-function TClangd.FindClangd: String;
+function LocateClangd(const Configured: String): String;
 var
   I: integer;
   S: TdevCompilerSet;
@@ -194,8 +197,8 @@ var
 
 begin
   // 1. configured path, 2. current compiler set, 3. any compiler set, 4. PATH
-  if (devData.ClangdPath <> '') and FileExists(devData.ClangdPath) then
-    Exit(devData.ClangdPath);
+  if (Configured <> '') and FileExists(Configured) then
+    Exit(Configured);
   Result := InSet(devCompilerSets.CompilationSet);
   if Result <> '' then
     Exit;
@@ -208,6 +211,11 @@ begin
   if SearchPath(nil, 'clangd.exe', nil, MAX_PATH, Buf, FilePart) > 0 then
     Exit(Buf);
   Result := '';
+end;
+
+function TClangd.FindClangd: String;
+begin
+  Result := LocateClangd(devData.ClangdPath);
 end;
 
 function TClangd.QueryDriverArg: String;

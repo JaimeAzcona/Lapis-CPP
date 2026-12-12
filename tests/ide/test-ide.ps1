@@ -1609,6 +1609,127 @@ if ('theme' -match $Only) {
     Add-Result 'theme' $script:themeOk ($steps -join '; ')
 }
 
+# ---- 13. Environment Options > Tools ---------------------------------------------------------
+# The former devcpp.ini-only settings on a page: wrong entries are refused (nothing stored, the
+# dialog stays), good ones are stored at OK and survive a restart, Defaults resets the page.
+function Get-IniLine([string]$Key) {
+    # the IDE may be writing the file (locked, or not complete yet): read again until the key is there
+    for ($i = 0; $i -lt 40; $i++) {
+        try {
+            $line = [IO.File]::ReadAllLines((Join-Path $cfg 'devcpp.ini')) | Where-Object { $_ -match "^$([regex]::Escape($Key))=" } | Select-Object -First 1
+            if ($line) { return $line }
+        } catch { }
+        Start-Sleep -Milliseconds 250
+    }
+    $null
+}
+function Open-ToolsPage([Diagnostics.Process]$P, [IntPtr]$Main) {
+    # Tools (menu 6) > Environment Options (item 1)
+    $id = [int][LapisIde]::GetMenuItemID([LapisIde]::GetSubMenu([LapisIde]::GetMenu($Main), 6), 1)
+    [void][LapisIde]::PostMessage($Main, 0x0111, [IntPtr]$id, [IntPtr]::Zero)
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $w = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TEnviroForm' } | Select-Object -First 1
+        if ($w) { break }
+    }
+    if (-not $w) { return $null }
+    $d = [IntPtr][long](($w -split '\|')[0])
+    $kids = [LapisIde]::Children($d)
+    $pc = $kids | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+        Where-Object { (Get-TabCaptions $_) -contains 'Tools' } | Select-Object -First 1
+    $caps = @(Get-TabCaptions $pc)
+    [void][LapisIde]::SendMessage($pc, 0x1330, [IntPtr]([array]::IndexOf($caps, 'Tools')), [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    $kids = [LapisIde]::Children($d)
+    $h = { param($re) $x = $kids | Where-Object { $_ -match $re } | Select-Object -First 1; if ($x) { [IntPtr][long](($x -split '\|')[0]) } else { [IntPtr]::Zero } }
+    @{ Dlg = $d; Clangd = (& $h '\|TClangdPathEdit\|'); CMake = (& $h '\|TCMakePathEdit\|'); Vcpkg = (& $h '\|TVcpkgRootEdit\|')
+       Recovery = (& $h '\|TRecoveryIntervalEdit\|'); UseClangd = (& $h '\|TCheckBox\|Use clangd'); UseCMake = (& $h '\|TCheckBox\|Build the files of a CMake project')
+       Format = (& $h '\|TCheckBox\|Format C/C\+\+ files'); Found = @($kids | Where-Object { ($_ -split '\|')[1] -eq 'TToolFoundLabel' } | ForEach-Object { ($_ -split '\|', 3)[2] })
+       Ok = (& $h '\|TBitBtn\|&?OK$'); Cancel = (& $h '\|TBitBtn\|&?Cancel$'); Defaults = (& $h '\|TButton\|Defaults$') }
+}
+function Get-Checked([IntPtr]$H) { [int][LapisIde]::SendMessage($H, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1 }
+function Set-Checked([IntPtr]$H, [bool]$On) { if ((Get-Checked $H) -ne $On) { [void][LapisIde]::SendMessage($H, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) } }
+# Presses OK; returns the text of the error dialog that appears ('' when the options dialog closed)
+function Submit-Tools([Diagnostics.Process]$P, $T) {
+    [void][LapisIde]::PostMessage($T.Ok, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $dlg = Get-IdeDialogs $P | Select-Object -First 1
+        if ($dlg) {
+            # the message is drawn by the task dialog (not readable): check that the options stay open
+            [void](Invoke-DialogButton $dlg '&?OK' 1)
+            Start-Sleep -Milliseconds 500
+            $still = [bool]([LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TEnviroForm' })
+            return "ERROR (options dialog still open: $still)"
+        }
+        if (-not ([LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TEnviroForm' })) {
+            Start-Sleep 2   # the settings are written right after the dialog closes
+            return ''
+        }
+    }
+    'TIMEOUT'
+}
+
+if ('settings' -match $Only) {
+    $clangdExe = Join-Path $tc 'llvm-mingw\bin\clangd.exe'
+    $cmakeExe = Join-Path $tc 'cmake\bin\cmake.exe'
+    $p = Start-Ide @('-c', $cfg)
+    $main = Wait-IdeReady $p 'settings'
+    if ($main -ne [IntPtr]::Zero) { try {
+        $steps = [System.Collections.Generic.List[string]]::new(); $script:setOk = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:setOk = $false } }
+        $T = Open-ToolsPage $p $main
+        & $check 'Tools page' ($T -and $T.Clangd -ne [IntPtr]::Zero -and $T.Recovery -ne [IntPtr]::Zero) 'page or controls missing'
+        if ($T) { [void][LapisThemeShot]::ModeColor($T.Dlg, $T.Dlg, (Join-Path $out 'settings-tools.png')) }   # for a person to look at
+        & $check 'loaded from devcpp.ini' ((Get-Checked $T.UseClangd) -and (Get-Checked $T.UseCMake) -and -not (Get-Checked $T.Format) -and [LapisIde]::Text($T.Recovery) -eq '15' -and [LapisIde]::Text($T.Clangd) -eq '') "recovery '$([LapisIde]::Text($T.Recovery))'"
+        & $check 'empty paths show what is found' (($T.Found -match '^Uses: .*clangd\.exe$').Count -eq 1 -and ($T.Found -match '^Uses: .*cmake\.exe$').Count -eq 1) ($T.Found -join ' / ')
+
+        [LapisIde]::SetText($T.Clangd, $cmakeExe)   # a program, but not clangd
+        $e = Submit-Tools $p $T
+        & $check 'cmake.exe as clangd is refused' ($e -eq 'ERROR (options dialog still open: True)' -and (Get-IniLine 'ClangdPath') -eq 'ClangdPath=""') "$e; $(Get-IniLine 'ClangdPath')"
+        [LapisIde]::SetText($T.Clangd, $clangdExe)
+        [LapisIde]::SetText($T.Vcpkg, $out)
+        $e = Submit-Tools $p $T
+        & $check 'a folder without vcpkg is refused' ($e -eq 'ERROR (options dialog still open: True)' -and (Get-IniLine 'ClangdPath') -eq 'ClangdPath=""') $e
+        [LapisIde]::SetText($T.Vcpkg, '')
+        [LapisIde]::SetText($T.Recovery, '3')
+        $e = Submit-Tools $p $T
+        & $check 'recovery 3 s is refused' ($e -eq 'ERROR (options dialog still open: True)' -and (Get-IniLine 'RecoveryInterval') -eq 'RecoveryInterval=15') $e
+        [LapisIde]::SetText($T.Recovery, '30')
+        [LapisIde]::SetText($T.CMake, $cmakeExe)
+        Set-Checked $T.Format $true
+        Set-Checked $T.UseCMake $false
+        $e = Submit-Tools $p $T
+        $ini = @((Get-IniLine 'ClangdPath'), (Get-IniLine 'CMakePath'), (Get-IniLine 'UseCMake'), (Get-IniLine 'RecoveryInterval'), (Get-IniLine 'FormatOnSave'))
+        & $check 'good entries are stored at OK' ($e -eq '' -and $ini[0] -eq "ClangdPath=`"$clangdExe`"" -and $ini[1] -eq "CMakePath=`"$cmakeExe`"" -and $ini[2] -eq 'UseCMake=0' -and $ini[3] -eq 'RecoveryInterval=30' -and $ini[4] -eq 'FormatOnSave=1') "$e; $($ini -join ', ')"
+        Stop-Ide $p
+
+        $p = Start-Ide @('-c', $cfg)
+        $main = Wait-IdeReady $p 'settings'
+        $T = Open-ToolsPage $p $main
+        & $check 'kept after a restart' ([LapisIde]::Text($T.Clangd) -eq $clangdExe -and [LapisIde]::Text($T.Recovery) -eq '30' -and (Get-Checked $T.Format) -and -not (Get-Checked $T.UseCMake)) "clangd '$([LapisIde]::Text($T.Clangd))', recovery '$([LapisIde]::Text($T.Recovery))'"
+        [void][LapisIde]::SendMessage($T.Defaults, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        & $check 'Defaults resets the page' ([LapisIde]::Text($T.Clangd) -eq '' -and [LapisIde]::Text($T.CMake) -eq '' -and [LapisIde]::Text($T.Recovery) -eq '15' -and -not (Get-Checked $T.Format) -and (Get-Checked $T.UseCMake)) "recovery '$([LapisIde]::Text($T.Recovery))'"
+        [void][LapisIde]::PostMessage($T.Cancel, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep 1
+        & $check 'Cancel stores nothing' ((Get-IniLine 'RecoveryInterval') -eq 'RecoveryInterval=30') (Get-IniLine 'RecoveryInterval')
+        # back to the defaults for the tests that follow
+        $T = Open-ToolsPage $p $main
+        [void][LapisIde]::SendMessage($T.Defaults, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $e = Submit-Tools $p $T
+        & $check 'Defaults stored at OK' ($e -eq '' -and (Get-IniLine 'RecoveryInterval') -eq 'RecoveryInterval=15' -and (Get-IniLine 'FormatOnSave') -eq 'FormatOnSave=0' -and (Get-IniLine 'ClangdPath') -eq 'ClangdPath=""') "$e; $(Get-IniLine 'FormatOnSave')"
+        if (-not (Test-Blocked $p 'settings')) {
+            Stop-Ide $p
+            Add-Result 'settings' $script:setOk ($steps -join '; ')
+        }
+    } catch {
+        Add-Result 'settings' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
 $md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }

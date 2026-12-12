@@ -3563,6 +3563,9 @@ begin
 
       // Rebuild recent file list (max count could have changed
       dmMain.RebuildMRU;
+
+      // Lapis++: store the settings now, not only at exit
+      SaveOptions;
     end;
   finally
     Close;

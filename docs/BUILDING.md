@@ -141,7 +141,7 @@ so the script does not use it: `vcpkg.exe` must match the SHA-256 GitHub publish
 asset and carry a valid Microsoft Authenticode signature. Telemetry is off (`vcpkg.disable-metrics`;
 the IDE also sets `VCPKG_DISABLE_METRICS=1` for the processes it starts).
 
-The IDE looks for vcpkg in `VcpkgPath` (`devcpp.ini`, `[Options]`), then `%VCPKG_ROOT%`, then
+The IDE looks for vcpkg in the folder set on Environment Options > Tools (`VcpkgPath`), then `%VCPKG_ROOT%`, then
 `<IDE folder>\vcpkg` and `<IDE folder>\third_party\vcpkg`. vcpkg keeps its binary cache in
 `%LOCALAPPDATA%\vcpkg\archives` unless `VCPKG_DEFAULT_BINARY_CACHE` says otherwise; the tests point
 it at `tests\ide\out`.
