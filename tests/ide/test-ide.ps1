@@ -994,6 +994,18 @@ if ('debug' -match $Only) {
     if ($clangDebug) { Test-Debug 'debug-clang' $clangDebug 'has no gdb\.exe; using .*winlibs-gcc.*gdb\.exe' }
 }
 
+# ---- 9. Identity -----------------------------------------------------------------------------
+if ('identity' -match $Only) {
+    # the window says Lapis++ and its version; settings stay in the given config folder (devcpp.ini)
+    $p = Start-Ide @('-c', $cfg)
+    $main = Wait-IdeReady $p 'identity'
+    if ($main -ne [IntPtr]::Zero) {
+        $title = [LapisIde]::Title($main)
+        Stop-Ide $p
+        Add-Result 'identity' ($title -match '^Lapis\+\+ \d+\.\d+\.\d+$' -and (Test-Path (Join-Path $cfg 'devcpp.ini'))) "window title: '$title'"
+    }
+}
+
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
 $md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }

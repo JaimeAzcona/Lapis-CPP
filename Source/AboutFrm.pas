@@ -132,7 +132,8 @@ begin
 
   // Use modified time, not the PE headers
   datestring := GetBuildTime(ParamStr(0));
-  lblVersion.Caption := lblVersion.Caption + DEVCPP_VERSION + #13#10 + 'Build time: ' + datestring;
+  lblVersion.Caption := lblVersion.Caption + LAPIS + ' ' + LAPIS_VERSION + ' (based on ' + DEVCPP + ' ' + DEVCPP_VERSION +
+    ')' + #13#10 + 'Build time: ' + datestring;
 
   if FileExists(devData.Splash) then // TODO: check all folders?
     imgBanner.Picture.LoadFromFile(devData.Splash);

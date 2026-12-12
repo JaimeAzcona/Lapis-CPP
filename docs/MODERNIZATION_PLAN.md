@@ -127,6 +127,10 @@ sapphire), dockable output and diagnostics panels, an integrated terminal (ConPT
 name and identity. **Do not move the config folder or rename the exe without a migration.** Users'
 `%APPDATA%\Dev-Cpp` settings must carry over.
 
+Status (2026-12-12): the name and version (`Lapis++ 0.1.0`) are shown in the title, About, crash
+report and generated makefiles, with the Dev-C++ attribution kept. Not done: the Lapis style,
+images, language files, exe and config folder names, DPI review, terminal, dockable panels.
+
 ## Phase 8: Git
 
 Use `git.exe` as a subprocess with `--porcelain=v2` output: status, file decorations, diff view,

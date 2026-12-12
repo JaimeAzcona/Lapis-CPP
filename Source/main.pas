@@ -5404,40 +5404,40 @@ begin
   if Assigned(fProject) then begin
     if fDebugger.Executing then begin
       Caption := Format('%s - [%s] - [Debugging] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Debugging] - %s', [fProject.Name, DEVCPP]);
+        [fProject.Name, ExtractFilename(fProject.Filename), LAPIS, LAPIS_VERSION]);
+      Application.Title := Format('%s - [Debugging] - %s', [fProject.Name, LAPIS]);
     end else if devExecutor.Running then begin
       Caption := Format('%s - [%s] - [Executing] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Executing] - %s', [fProject.Name, DEVCPP]);
+        [fProject.Name, ExtractFilename(fProject.Filename), LAPIS, LAPIS_VERSION]);
+      Application.Title := Format('%s - [Executing] - %s', [fProject.Name, LAPIS]);
     end else if fCompiler.Compiling then begin
       Caption := Format('%s - [%s] - [Compiling] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Compiling] - %s', [fProject.Name, DEVCPP]);
+        [fProject.Name, ExtractFilename(fProject.Filename), LAPIS, LAPIS_VERSION]);
+      Application.Title := Format('%s - [Compiling] - %s', [fProject.Name, LAPIS]);
     end else begin
       Caption := Format('%s - [%s] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - %s', [fProject.Name, DEVCPP]);
+        [fProject.Name, ExtractFilename(fProject.Filename), LAPIS, LAPIS_VERSION]);
+      Application.Title := Format('%s - %s', [fProject.Name, LAPIS]);
     end;
   end else begin
     e := fEditorList.GetEditor;
     if Assigned(e) then begin
       if fDebugger.Executing then begin
-        Caption := Format('%s - [Debugging] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Debugging] - %s', [ExtractFileName(e.FileName), DEVCPP]);
+        Caption := Format('%s - [Debugging] - %s %s', [e.FileName, LAPIS, LAPIS_VERSION]);
+        Application.Title := Format('%s - [Debugging] - %s', [ExtractFileName(e.FileName), LAPIS]);
       end else if devExecutor.Running then begin
-        Caption := Format('%s - [Executing] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Executing] - %s', [ExtractFileName(e.FileName), DEVCPP]);
+        Caption := Format('%s - [Executing] - %s %s', [e.FileName, LAPIS, LAPIS_VERSION]);
+        Application.Title := Format('%s - [Executing] - %s', [ExtractFileName(e.FileName), LAPIS]);
       end else if fCompiler.Compiling then begin
-        Caption := Format('%s - [Compiling] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Compiling] - %s', [ExtractFileName(e.FileName), DEVCPP]);
+        Caption := Format('%s - [Compiling] - %s %s', [e.FileName, LAPIS, LAPIS_VERSION]);
+        Application.Title := Format('%s - [Compiling] - %s', [ExtractFileName(e.FileName), LAPIS]);
       end else begin
-        Caption := Format('%s - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - %s', [ExtractFileName(e.FileName), DEVCPP]);
+        Caption := Format('%s - %s %s', [e.FileName, LAPIS, LAPIS_VERSION]);
+        Application.Title := Format('%s - %s', [ExtractFileName(e.FileName), LAPIS]);
       end;
     end else begin
-      Caption := Format('%s %s', [DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s', [DEVCPP]);
+      Caption := Format('%s %s', [LAPIS, LAPIS_VERSION]);
+      Application.Title := Format('%s', [LAPIS]);
     end;
   end;
 end;

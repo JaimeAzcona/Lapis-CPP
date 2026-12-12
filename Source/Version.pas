@@ -32,7 +32,11 @@ const
 
   // exe properties
   DEVCPP = 'Embarcadero Dev-C++';
-  DEVCPP_VERSION = '6.3';
+  DEVCPP_VERSION = '6.3'; // the Dev-C++ release Lapis++ is based on; also <DEVCPPVERSION> in macros
+
+  // Lapis++: the product name and version shown to users
+  LAPIS = 'Lapis++';
+  LAPIS_VERSION = '0.1.0';
 
   // delimiters
   DEV_INTERNAL_OPEN = '$__DEV_INTERNAL_OPEN';

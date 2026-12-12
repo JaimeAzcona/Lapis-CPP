@@ -406,7 +406,7 @@ function TExceptionFrm.GetErrorReport: String;
 begin
   result := 'Error info' + #13#10
     + '----------' + #13#10
-    + 'Version     : ' + DEVCPP_VERSION + #13#10
+    + 'Version     : ' + LAPIS + ' ' + LAPIS_VERSION + ' (based on Dev-C++ ' + DEVCPP_VERSION + ')' + #13#10
     + 'Build Time  : ' + fBuildTime + #13#10
     + 'Message     : ' + lblError.Caption + #13#10
     + 'Address     : ' + lblAddress.Caption;
@@ -532,7 +532,7 @@ begin
   EmailBody := EmailBody + memBugReport.Text;
 
   // And subject...
-  EmailSubject := 'Dev-C++ ' + DEVCPP_VERSION + ' bug report (' + IntToStr(DateTimeToUnix(Now)) + ')';
+  EmailSubject := LAPIS + ' ' + LAPIS_VERSION + ' bug report (' + IntToStr(DateTimeToUnix(Now)) + ')';
 
   // Send everything messages in fully encoded form
   for I := 0 to 255 do
