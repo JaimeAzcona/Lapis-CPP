@@ -1,3 +1,20 @@
+# Lapis++
+
+**Lapis++** is a modernization fork of Embarcadero Dev-C++ (itself based on Orwell and Bloodshed
+Dev-C++). The aim is a lightweight, native, offline C/C++ IDE for beginners and experienced
+developers, with current GCC and Clang toolchains, clangd, CMake and better debugging. It keeps
+Dev-C++'s simple workflow: open one file, write code, compile, run.
+
+Work in progress on the `modernization` branch. Start with:
+
+- [docs/PROGRESS.md](docs/PROGRESS.md): what is done, unverified, blocked
+- [docs/BUILDING.md](docs/BUILDING.md): building the IDE (Delphi) and running the toolchain tests
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MODERNIZATION_PLAN.md](docs/MODERNIZATION_PLAN.md)
+
+Lapis++ is distributed under the GNU GPL v2, like Dev-C++. The original README follows unchanged.
+
+---
+
 # Embarcadero Dev-C++
 A fast, portable, simple, and free C/C++ IDE. Dev C++ has been downloaded over 67,796,885 times since 2000.
 
