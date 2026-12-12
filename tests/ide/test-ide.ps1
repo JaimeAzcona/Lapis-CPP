@@ -140,7 +140,7 @@ function Invoke-Rebuild([IntPtr]$Main) {
 }
 
 # Opens a copy of the fixture project with compiler set $SetIndex, rebuilds it, returns @{Log; Rows; Dir}
-function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '') {
+function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '', [scriptblock]$Prepare) {
     $dir = Join-Path $out "work-$Case"
     Copy-Item $fixture $dir -Recurse
     Remove-Item (Join-Path $dir 'Makefile.win') -ErrorAction SilentlyContinue
@@ -151,6 +151,7 @@ function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = 
         $lines = $lines -replace '^UseCustomMakefile=.*', 'UseCustomMakefile=1' -replace '^CustomMakefile=.*', "CustomMakefile=$(Join-Path $dir 'Custom.mak')"
     }
     $lines | Set-Content $devFile -Encoding Ascii
+    if ($Prepare) { & $Prepare $dir }   # before the IDE starts, so it cannot provoke a dialog
     $p = Start-Ide @('-c', $cfg, $devFile)
     $main = Wait-IdeReady $p $Case
     if ($main -eq [IntPtr]::Zero) { return $null }
@@ -203,9 +204,34 @@ if ($gcc) {
     $r = Invoke-ProjectBuild 'gcc-build' $sets[$gcc]
     if ($r) { Add-Result 'gcc-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe")) "errors=$($r.Errors)" }
 }
+if ($r -and $gcc) {
+    # compile_commands.json export: one entry per source, full compiler path, accepted by clangd
+    $db = Join-Path $r.Dir 'compile_commands.json'
+    $ok = $false; $detail = 'compile_commands.json missing'
+    if (Test-Path $db) {
+        $entries = @(Get-Content $db -Raw | ConvertFrom-Json)
+        $files = $entries | ForEach-Object { Split-Path $_.file -Leaf } | Sort-Object
+        $driverOk = @($entries | Where-Object { [IO.Path]::IsPathRooted($_.arguments[0]) -and (Test-Path $_.arguments[0]) }).Count -eq $entries.Count
+        $ErrorActionPreference = 'Continue'   # clangd logs to stderr
+        $check = & "$tc\llvm-mingw\bin\clangd.exe" "--check=$($r.Dir)\main.cpp" "--compile-commands-dir=$($r.Dir)" `
+                   "--query-driver=$(($tc -replace '\\', '/'))/**/*.exe" 2>&1 | ForEach-Object { "$_" }
+        $ErrorActionPreference = 'Stop'
+        $clean = [bool]($check -match 'All checks completed, 0 errors')
+        $usedDb = [bool]($check -match 'Loaded compilation database')
+        $ok = ($files -join ',') -eq 'geometry.cpp,main.cpp,util.c' -and $driverOk -and $clean -and $usedDb -and $r.Log -match '- Compilation database: '
+        $detail = "entries: $($files -join ', '); compiler paths exist: $driverOk; clangd loaded it: $usedDb; clangd 0 errors: $clean"
+    }
+    Add-Result 'compile-commands' $ok $detail
+}
 if ($clang) {
-    $r = Invoke-ProjectBuild 'clang-build' $sets[$clang]
-    if ($r) { Add-Result 'clang-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe") -and $r.Log -match 'clang\+\+\.exe') "errors=$($r.Errors)" }
+    # A compilation database from another tool (here: a CMake-style build folder) is never overwritten
+    $foreign = "[`n  {`n    ""directory"": ""C:/elsewhere/build"",`n    ""file"": ""C:/elsewhere/main.cpp"",`n    ""command"": ""c++ -c C:/elsewhere/main.cpp""`n  }`n]`n"
+    $r = Invoke-ProjectBuild 'clang-build' $sets[$clang] -Prepare { param($d) [IO.File]::WriteAllText((Join-Path $d 'compile_commands.json'), $foreign) }
+    if ($r) {
+        Add-Result 'clang-build' ($r.Errors -eq 0 -and (Test-Path "$($r.Dir)\LegacyProject.exe") -and $r.Log -match 'clang\+\+\.exe') "errors=$($r.Errors)"
+        $kept = [IO.File]::ReadAllText((Join-Path $r.Dir 'compile_commands.json')) -eq $foreign
+        Add-Result 'compile-commands-foreign-kept' ($kept -and $r.Log -match 'kept .*compile_commands\.json') "file unchanged: $kept"
+    }
 
     # Clang reports an unsupported -std value as "error: ..." without a file prefix (fixed in fcf2c69)
     $r = Invoke-ProjectBuild 'clang-bad-std' $sets[$clang] '-std=c++99'

@@ -114,12 +114,13 @@ type
     procedure WriteMakeIncludes(var F: TextFile); // append list of includes
     procedure WriteMakeClean(var F: TextFile); // append cleaning rules
     procedure WriteMakeObjFilesRules(var F: TextFile); // append linkage rules
+    procedure WriteCompilationDatabase; // Lapis++: compile_commands.json next to the project
   end;
 
 implementation
 
 uses
-  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils;
+  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils, CompileCommands;
 
 procedure TCompiler.DoLogEntry(const msg: String);
 begin
@@ -162,6 +163,9 @@ begin
   else
     CreateStandardMakeFile;
   end;
+
+  // Lapis++: the same compile commands as a JSON compilation database, for clangd and other tools
+  WriteCompilationDatabase;
 
   if FileExists(fMakeFile) then
     FileSetDate(fMakefile, DateTimeToFileDate(Now)); // fix the "Clock skew detected" warning ;)
@@ -444,6 +448,67 @@ begin
         + ResIncludes);
     end;
     Writeln(F);
+  end;
+end;
+
+procedure TCompiler.WriteCompilationDatabase;
+var
+  I: integer;
+  Commands: TArray<TCompileCommand>;
+  Cmd: TCompileCommand;
+  FileName, Compiler, ObjFileName, Flags, DbFile, Err: String;
+  Args: TArray<String>;
+  Debug: boolean;
+begin
+  // Uses the flags computed by GetCompileParams/GetIncludesParams while the makefile was written
+  Debug := (Pos(' -g3', fCompileParams) > 0) or (Pos('-g3', fCompileParams) = 1);
+  Commands := nil;
+  for I := 0 to Pred(fProject.Units.Count) do begin
+    if not fProject.Units[I].Compile then
+      Continue;
+    FileName := fProject.Units[I].FileName;
+    if not TPath.IsPathRooted(FileName) then
+      FileName := TPath.Combine(fProject.Directory, FileName);
+    FileName := ExpandFileName(FileName);
+    if not (GetFileTyp(FileName) in [utcSrc, utcppSrc]) then
+      Continue;
+
+    if fProject.Units[I].CompileCpp then begin
+      Compiler := fCompilerSet.gppName;
+      Flags := StringReplace(fCppIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCppCompileParams;
+    end else begin
+      Compiler := fCompilerSet.gccName;
+      Flags := StringReplace(fIncludesParams, '\', '/', [rfReplaceAll]) + ' ' + fCompileParams;
+    end;
+    // Full compiler path, so tools such as clangd (--query-driver) can find its system headers
+    if (fCompilerSet.BinDir.Count > 0) and FileExists(IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler) then
+      Compiler := IncludeTrailingPathDelimiter(fCompilerSet.BinDir[0]) + Compiler;
+
+    if fProject.Options.ObjectOutput <> '' then
+      ObjFileName := IncludeTrailingPathDelimiter(fProject.Options.ObjectOutput) + ExtractFileName(FileName)
+    else
+      ObjFileName := ExtractRelativePath(IncludeTrailingPathDelimiter(fProject.Directory), FileName);
+    ObjFileName := ChangeFileExt(ObjFileName, OBJ_EXT);
+
+    Args := [Compiler];
+    if Debug then
+      Args := Args + ['-D__DEBUG__'];
+    Args := Args + ['-c', FileName, '-o', ObjFileName] + SplitCommandLine(Flags);
+
+    Cmd.Directory := ExcludeTrailingPathDelimiter(fProject.Directory);
+    Cmd.FileName := FileName;
+    Cmd.Output := ObjFileName;
+    Cmd.Arguments := Args;
+    Commands := Commands + [Cmd];
+  end;
+
+  case CompileCommands.WriteCompileCommands(ExcludeTrailingPathDelimiter(fProject.Directory), Commands, DbFile, Err) of
+    ccrWritten, ccrUnchanged:
+      DoLogEntry('- Compilation database: ' + DbFile);
+    ccrForeignFileKept:
+      DoLogEntry('- Compilation database: kept ' + DbFile + ' (it was not written by this IDE)');
+    ccrError:
+      DoLogEntry('- Compilation database: could not write ' + DbFile + ': ' + Err);
   end;
 end;
 
