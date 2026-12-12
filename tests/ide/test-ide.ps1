@@ -841,6 +841,77 @@ function Test-Recovery {
 
 if ('recovery' -match $Only) { Test-Recovery }
 
+# ---- 7. clang-format ------------------------------------------------------------------------
+# Sends the menu command at a position: top menu index, then submenu indexes (captions are not readable)
+function Invoke-MenuPath([IntPtr]$Main, [int[]]$Path) {
+    $m = [LapisIde]::GetMenu($Main)
+    for ($i = 0; $i -lt $Path.Count - 1; $i++) { $m = [LapisIde]::GetSubMenu($m, $Path[$i]) }
+    $id = [LapisIde]::GetMenuItemID($m, $Path[-1])
+    if ($id -eq [uint32]::MaxValue -or $id -eq 0) { throw "No command at menu position $($Path -join ',')" }
+    [void][LapisIde]::PostMessage($Main, 0x0111, [IntPtr][int]$id, [IntPtr]::Zero)
+}
+$menuClangFormatFile = @(7, 1, 0)   # Format > clang-format > Format Current File
+$menuFileSave = @(0, 3)             # File > Save
+
+# Opens $File with set $SetIndex, runs $Act (scriptblock taking $main, $editor), returns @{Text; Dialogs; P}
+function Invoke-FormatCase([string]$Case, [int]$SetIndex, [string]$File, [scriptblock]$Act) {
+    Set-CurrentCompilerSet $SetIndex
+    $p = Start-Ide @('-c', $cfg, $File)
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return $null }
+    $editor = Get-IdeEditorWindow $main
+    & $Act $main $editor
+    $dialogs = @(); $deadline = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $deadline -and $dialogs.Count -eq 0) { Start-Sleep -Milliseconds 400; $dialogs = @(Get-IdeDialogs $p) }
+    foreach ($d in $dialogs) { [void][LapisIde]::SendMessage($d, 0x0466, [IntPtr]1, [IntPtr]::Zero) }   # OK
+    Start-Sleep -Milliseconds 500
+    $text = [LapisIde]::Text($editor)
+    if (Test-Blocked $p $Case) { return $null }
+    Stop-Process -Id $p.Id -Force; [void]$p.WaitForExit(5000)
+    @{ Text = $text; Dialogs = $dialogs.Count }
+}
+
+if ('format' -match $Only) {
+    $src = "// caf$([char]0xE9) $([char]0x2014) kept`r`nint main(){int x=1;return x;}`r`n"
+    $utf8 = New-Object Text.UTF8Encoding $false
+    # 1. a project's .clang-format is used (IndentWidth 8), non-ASCII text survives
+    if ($clang) {
+        $dir = Join-Path $out 'work-format-project-style'; New-Item -ItemType Directory $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir '.clang-format'), "BasedOnStyle: LLVM`r`nIndentWidth: 8`r`n")
+        $f = Join-Path $dir 'main.cpp'; [IO.File]::WriteAllText($f, $src, $utf8)
+        $r = Invoke-FormatCase 'format-project-style' $sets[$clang] $f { param($m, $e) Invoke-MenuPath $m $menuClangFormatFile }
+        if ($r) {
+            $want = "// caf$([char]0xE9) $([char]0x2014) kept`r`nint main() {`r`n        int x = 1;`r`n        return x;`r`n}`r`n"
+            Add-Result 'format-project-style' ($r.Text -eq $want -and $r.Dialogs -eq 0 -and [IO.File]::ReadAllText($f, $utf8) -eq $src) `
+                "buffer formatted with IndentWidth 8 from .clang-format and the comment intact: $($r.Text -eq $want); dialogs: $($r.Dialogs); file on disk unchanged: $([IO.File]::ReadAllText($f, $utf8) -eq $src); buffer: $(($r.Text -replace "`r`n", '\n'))"
+        }
+    }
+    if ($gcc) {
+        # 2. a broken .clang-format: the buffer is left alone and a warning is shown
+        $dir = Join-Path $out 'work-format-error-safe'; New-Item -ItemType Directory $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir '.clang-format'), "IndentWidth: [oops`r`n")
+        $f = Join-Path $dir 'main.cpp'; [IO.File]::WriteAllText($f, $src, $utf8)
+        $r = Invoke-FormatCase 'format-error-safe' $sets[$gcc] $f { param($m, $e) Invoke-MenuPath $m $menuClangFormatFile }
+        if ($r) {
+            Add-Result 'format-error-safe' ($r.Text -eq $src -and $r.Dialogs -eq 1) `
+                "buffer unchanged: $($r.Text -eq $src); warning shown: $($r.Dialogs -eq 1)"
+        }
+        # 3. format on save, with the configured style (LLVM: indent 2) when there is no .clang-format
+        $dir = Join-Path $out 'work-format-on-save'; New-Item -ItemType Directory $dir | Out-Null
+        $f = Join-Path $dir 'main.cpp'; [IO.File]::WriteAllText($f, $src, $utf8)
+        Set-IniValue 'FormatterClang' 'FormatOnSave' '1'
+        try {
+            $r = Invoke-FormatCase 'format-on-save' $sets[$gcc] $f { param($m, $e) Send-Chars $e ' '; Start-Sleep -Milliseconds 300; Invoke-MenuPath $m $menuFileSave }
+        } finally { Set-IniValue 'FormatterClang' 'FormatOnSave' '0' }
+        if ($r) {
+            $want = "// caf$([char]0xE9) $([char]0x2014) kept`r`nint main() {`r`n  int x = 1;`r`n  return x;`r`n}`r`n"
+            $disk = [IO.File]::ReadAllText($f, $utf8)
+            Add-Result 'format-on-save' ($disk -eq $want -and $r.Dialogs -eq 0) `
+                "file on disk formatted (LLVM style, indent 2) and UTF-8 intact: $($disk -eq $want); dialogs: $($r.Dialogs); file: $(($disk -replace "`r`n", '\n'))"
+        }
+    }
+}
+
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
 $md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }

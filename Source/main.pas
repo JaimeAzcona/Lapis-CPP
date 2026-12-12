@@ -1008,7 +1008,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -3328,24 +3328,12 @@ end;
 procedure TMainForm.actClangFormatCurrentFileExecute(Sender: TObject);
 var
   e: TEditor;
-  OldCaretXY: TBufferCoord;
-  OldTopLine: integer;
+  Err: String;
 begin
-  if devFormatterClang.Validate then begin
-    e := fEditorList.GetEditor;
-    if Assigned(e) then begin
-      // Save for undo list creation
-      OldTopLine := e.Text.TopLine;
-      OldCaretXY := e.Text.CaretXY;
-
-      devFormatterClang.FormatMemory(e, devFormatterClang.FullCommand);
-
-      // Attempt to not scroll view
-      e.Text.TopLine := OldTopLine;
-      e.Text.CaretXY := OldCaretXY;
-    end;
-  end else
-    MessageDlg(Lang[ID_FORMATTER_CLANG_NOTVALID], mtWarning, [mbOK], 0);
+  // Lapis++: project .clang-format, buffer untouched on error, caret kept (FormatSupport)
+  e := fEditorList.GetEditor;
+  if Assigned(e) and not ClangFormatEditor(e, Err) then
+    MessageDlg(Err, mtWarning, [mbOK], 0);
 end;
 
 procedure TMainForm.actClangFormatOptionsExecute(Sender: TObject);
@@ -7287,23 +7275,7 @@ begin
   end;
 
   if Sender = miClangFormatFile then
-  begin
-    if devFormatterClang.Validate then begin
-      e := fEditorList.GetEditor;
-      if Assigned(e) then begin
-        // Save for undo list creation
-        OldTopLine := e.Text.TopLine;
-        OldCaretXY := e.Text.CaretXY;
-
-        devFormatterClang.FormatMemory(e, devFormatterClang.FullCommand);
-
-        // Attempt to not scroll view
-        e.Text.TopLine := OldTopLine;
-        e.Text.CaretXY := OldCaretXY;
-      end;
-    end else
-      MessageDlg(Lang[ID_FORMATTER_CLANG_NOTVALID], mtWarning, [mbOK], 0);
-  end;
+    actClangFormatCurrentFileExecute(Sender); // Lapis++: one implementation (FormatSupport)
 end;
 
 procedure TMainForm.actFormatOptionsExecute(Sender: TObject);

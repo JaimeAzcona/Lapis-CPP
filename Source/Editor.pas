@@ -253,7 +253,7 @@ implementation
 uses
   main, project, MultiLangSupport, devcfg, utils, Vcl.Themes,
   DataFrm, GotoLineFrm, Macros, debugreader, IncrementalFrm,
-  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport, Recovery;
+  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport, Recovery, FormatSupport;
 
 { TCloseTabSheet }
 constructor TCloseTabSheet.Create(AOwner:TComponent);
@@ -2292,6 +2292,8 @@ begin
 end;
 
 function TEditor.Save: boolean;
+var
+  FormatError: String;
 begin
   Result := True;
 
@@ -2314,6 +2316,12 @@ begin
 
     // Filename already present? Save without dialog
     if (not fNew) and fText.Modified then begin
+
+      // Lapis++: format on save (clang-format; off by default). A failure never stops the save.
+      if devFormatterClang.FormatOnSave and
+        (GetFileTyp(fFileName) in [utcSrc, utcppSrc, utcHead, utcppHead]) and
+        not ClangFormatEditor(Self, FormatError) then
+        MainForm.SetStatusbarMessage('Saved without formatting: ' + Copy(FormatError, 1, 200));
 
       // Save contents directly
       try

@@ -289,6 +289,7 @@ type
     fClangDir: String;
     fClangFile: String;
     fExecFromOpt: Boolean;
+    fFormatOnSave: Boolean; // Lapis++: run clang-format on C/C++ files when they are saved
   public
     constructor Create;
     procedure SettoDefaults;
@@ -313,6 +314,7 @@ type
     property ClangDir: String read fClangDir write fClangDir;
     property ClangFile: String read fClangFile write fClangFile;
     property ExecFromOpt: Boolean read fExecFromOpt write fExecFromOpt;
+    property FormatOnSave: Boolean read fFormatOnSave write fFormatOnSave;
   end;
 
   // List of programs to use for unknown file extensions
@@ -3024,6 +3026,7 @@ begin
   fFullCommand := GetFullCommand; // includes customizations
   fClangDir := 'ClangFormat\';
   fClangFile := 'clang-format.exe';
+  fFormatOnSave := false;
 end;
 
 function TdevFormatterClang.GetFullCommand: String;

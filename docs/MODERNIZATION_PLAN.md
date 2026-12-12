@@ -106,7 +106,8 @@ buffers on a timer to `%APPDATA%` for crash recovery, project-wide search off th
 multi-caret (check what SynEdit supports), large-file test fixtures.
 
 Status (2026-12-12): crash recovery is done (copies in the config folder, restore offered after a
-crash). Next: clang-format on demand and on save, project-wide search off the UI thread.
+crash), and clang-format on demand and on save (project style files, safe on errors). Next:
+project-wide search off the UI thread.
 
 ## Phase 6: Debugger
 

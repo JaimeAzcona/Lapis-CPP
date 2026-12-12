@@ -1,0 +1,285 @@
+{
+    This file is part of Lapis++ (a fork of Embarcadero Dev-C++).
+
+    Lapis++ is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    Lapis++ is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+}
+
+{ clang-format for editor buffers.
+
+  The buffer goes to clang-format on stdin (UTF-8) with --assume-filename set to the editor's file,
+  so a .clang-format or _clang-format file in the file's folder or above is used (--style=file);
+  without one, the style configured in Format options. stdout and stderr are kept apart: when
+  clang-format fails, the buffer is left as it is and the error is reported. The caret stays on the
+  same code (--cursor). The change is one undoable edit.
+
+  clang-format.exe is taken from the current compiler set's bin folder when it has one (llvm-mingw
+  does, matching its clangd), otherwise the copy that comes with the IDE (ClangFormat\). }
+
+unit FormatSupport;
+
+interface
+
+uses
+  Editor;
+
+// Path of the clang-format.exe to use; '' if none is found
+function ClangFormatExe: String;
+
+// The .clang-format or _clang-format that applies to FileName, '' if none
+function FindClangFormatStyleFile(const FileName: String): String;
+
+// Formats the editor's buffer. Returns True if clang-format ran without error (whether or not the
+// text changed). On failure the buffer is untouched and Error says why.
+function ClangFormatEditor(E: TEditor; out Error: String): boolean;
+
+implementation
+
+uses
+  Windows, SysUtils, Classes, IOUtils, System.JSON, StrUtils, Math, devCFG, SynEditTypes;
+
+function ClangFormatExe: String;
+var
+  I: integer;
+  ASet: TdevCompilerSet;
+begin
+  ASet := devCompilerSets.CompilationSet;
+  if Assigned(ASet) then
+    for I := 0 to ASet.BinDir.Count - 1 do
+      if FileExists(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + 'clang-format.exe') then
+        Exit(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + 'clang-format.exe');
+  Result := devDirs.Exec + devFormatterClang.ClangDir + devFormatterClang.ClangFile;
+  if not FileExists(Result) then
+    Result := '';
+end;
+
+function FindClangFormatStyleFile(const FileName: String): String;
+var
+  Dir, Parent: String;
+begin
+  Result := '';
+  if FileName = '' then
+    Exit;
+  Dir := ExtractFileDir(ExpandFileName(FileName));
+  while Dir <> '' do begin
+    if FileExists(Dir + '\.clang-format') then
+      Exit(Dir + '\.clang-format');
+    if FileExists(Dir + '\_clang-format') then
+      Exit(Dir + '\_clang-format');
+    Parent := ExtractFileDir(Dir);
+    if SameText(Parent, Dir) then
+      Break;
+    Dir := Parent;
+  end;
+end;
+
+// Runs Cmd with Input on stdin; stdout and stderr are collected separately. Temporary files
+// instead of pipes: no deadlock whatever the sizes. False if it could not run or timed out.
+function RunWithInput(const Cmd, WorkDir: String; const Input: TBytes; out StdOut, StdErr: TBytes;
+  out ExitCode: DWORD; TimeoutMs: DWORD): boolean;
+var
+  Base: String;
+  G: TGUID;
+  SA: TSecurityAttributes;
+  hIn, hOut, hErr: THandle;
+  SI: TStartupInfo;
+  PI: TProcessInformation;
+  CmdBuf: String;
+
+  function OpenFor(const Name: String; Write: boolean): THandle;
+  begin
+    if Write then
+      Result := CreateFile(PChar(Name), GENERIC_WRITE, FILE_SHARE_READ, @SA, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_TEMPORARY, 0)
+    else
+      Result := CreateFile(PChar(Name), GENERIC_READ, FILE_SHARE_READ, @SA, OPEN_EXISTING,
+        FILE_ATTRIBUTE_TEMPORARY, 0);
+  end;
+
+begin
+  Result := False;
+  StdOut := nil;
+  StdErr := nil;
+  ExitCode := $FFFFFFFF;
+  CreateGUID(G);
+  Base := TPath.Combine(TPath.GetTempPath, 'lapis-fmt-' + Copy(GUIDToString(G), 2, 36));
+  SA.nLength := SizeOf(SA);
+  SA.lpSecurityDescriptor := nil;
+  SA.bInheritHandle := True;
+  hIn := INVALID_HANDLE_VALUE;
+  hOut := INVALID_HANDLE_VALUE;
+  hErr := INVALID_HANDLE_VALUE;
+  try
+    TFile.WriteAllBytes(Base + '.in', Input);
+    hIn := OpenFor(Base + '.in', False);
+    hOut := OpenFor(Base + '.out', True);
+    hErr := OpenFor(Base + '.err', True);
+    if (hIn = INVALID_HANDLE_VALUE) or (hOut = INVALID_HANDLE_VALUE) or (hErr = INVALID_HANDLE_VALUE) then
+      Exit;
+    FillChar(SI, SizeOf(SI), 0);
+    SI.cb := SizeOf(SI);
+    SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
+    SI.wShowWindow := SW_HIDE;
+    SI.hStdInput := hIn;
+    SI.hStdOutput := hOut;
+    SI.hStdError := hErr;
+    CmdBuf := Cmd;
+    UniqueString(CmdBuf);
+    if not CreateProcess(nil, PChar(CmdBuf), nil, nil, True, CREATE_NO_WINDOW, nil, PChar(WorkDir), SI, PI) then
+      Exit;
+    try
+      if WaitForSingleObject(PI.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then begin
+        TerminateProcess(PI.hProcess, 1);
+        WaitForSingleObject(PI.hProcess, 2000);
+        Exit;
+      end;
+      GetExitCodeProcess(PI.hProcess, ExitCode);
+    finally
+      CloseHandle(PI.hThread);
+      CloseHandle(PI.hProcess);
+    end;
+    CloseHandle(hOut);
+    hOut := INVALID_HANDLE_VALUE;
+    CloseHandle(hErr);
+    hErr := INVALID_HANDLE_VALUE;
+    StdOut := TFile.ReadAllBytes(Base + '.out');
+    StdErr := TFile.ReadAllBytes(Base + '.err');
+    Result := True;
+  finally
+    if hIn <> INVALID_HANDLE_VALUE then
+      CloseHandle(hIn);
+    if hOut <> INVALID_HANDLE_VALUE then
+      CloseHandle(hOut);
+    if hErr <> INVALID_HANDLE_VALUE then
+      CloseHandle(hErr);
+    SysUtils.DeleteFile(Base + '.in');
+    SysUtils.DeleteFile(Base + '.out');
+    SysUtils.DeleteFile(Base + '.err');
+  end;
+end;
+
+// Character index (0-based) in Text of line/char (1-based); lines end in CRLF
+function CharIndexOf(Lines: TStrings; Line, Char: integer): integer;
+var
+  I: integer;
+begin
+  Result := 0;
+  for I := 0 to Min(Line - 1, Lines.Count) - 1 do
+    Inc(Result, Length(Lines[I]) + 2);
+  Inc(Result, Char - 1);
+end;
+
+function ClangFormatEditor(E: TEditor; out Error: String): boolean;
+var
+  Exe, StyleFile, StyleArg, AssumeName, Text, Formatted, Header, ErrText: String;
+  InBytes, OutBytes, ErrBytes: TBytes;
+  ExitCode: DWORD;
+  CaretChar, CaretByte, NewByte, NewChar, NewLine, P, I: integer;
+  Json: TJSONValue;
+  Caret: TBufferCoord;
+  TopLine: integer;
+begin
+  Result := False;
+  Error := '';
+  Exe := ClangFormatExe;
+  if Exe = '' then begin
+    Error := 'clang-format.exe was not found (neither in the compiler set''s bin folder nor in ClangFormat\).';
+    Exit;
+  end;
+
+  // The file name decides the language and where clang-format looks for a .clang-format file
+  if E.New or (E.FileName = '') then
+    AssumeName := TPath.Combine(TPath.GetTempPath, 'untitled.cpp')
+  else
+    AssumeName := E.FileName;
+  StyleFile := FindClangFormatStyleFile(AssumeName);
+  if StyleFile <> '' then
+    StyleArg := '--style=file'
+  else
+    StyleArg := devFormatterClang.FullCommand; // --style="{...}" from Format options
+
+  Text := E.Text.Lines.Text;
+  CaretChar := Min(CharIndexOf(E.Text.Lines, E.Text.CaretY, E.Text.CaretX), Length(Text));
+  CaretByte := TEncoding.UTF8.GetByteCount(Copy(Text, 1, CaretChar));
+  InBytes := TEncoding.UTF8.GetBytes(Text);
+
+  if not RunWithInput(Format('"%s" %s --cursor=%d "--assume-filename=%s"', [Exe, StyleArg, CaretByte, AssumeName]),
+    ExtractFilePath(Exe), InBytes, OutBytes, ErrBytes, ExitCode, 15000) then begin
+    Error := 'clang-format could not be run or did not finish within 15 seconds: ' + Exe;
+    Exit;
+  end;
+  ErrText := Trim(TEncoding.UTF8.GetString(ErrBytes));
+  if ExitCode <> 0 then begin
+    if ErrText = '' then
+      ErrText := Format('exit code %d', [ExitCode]);
+    if StyleFile <> '' then
+      Error := 'clang-format failed (style from ' + StyleFile + '):' + sLineBreak + ErrText
+    else
+      Error := 'clang-format failed:' + sLineBreak + ErrText;
+    Exit;
+  end;
+
+  // With --cursor, the first line is JSON: { "Cursor": N, "IncompleteFormat": false }
+  Formatted := TEncoding.UTF8.GetString(OutBytes);
+  P := Pos(#10, Formatted);
+  if (P = 0) or not StartsStr('{', TrimLeft(Formatted)) then begin
+    Error := 'clang-format gave unexpected output; the buffer was not changed.';
+    Exit;
+  end;
+  Header := Copy(Formatted, 1, P - 1);
+  Delete(Formatted, 1, P);
+  NewByte := CaretByte;
+  Json := TJSONObject.ParseJSONValue(Header);
+  try
+    if Assigned(Json) then
+      Json.TryGetValue<integer>('Cursor', NewByte);
+  finally
+    Json.Free;
+  end;
+  Result := True;
+  if Formatted = Text then
+    Exit; // already formatted
+
+  TopLine := E.Text.TopLine;
+  E.Text.BeginUpdate;
+  try
+    E.Text.SelectAll;
+    E.Text.SelText := Formatted; // one undoable edit, unlike Lines.Text
+  finally
+    E.Text.EndUpdate;
+  end;
+
+  // Caret: byte offset in the formatted UTF-8 -> line/char
+  OutBytes := TEncoding.UTF8.GetBytes(Formatted);
+  NewByte := Max(0, Min(NewByte, Length(OutBytes)));
+  NewChar := Length(TEncoding.UTF8.GetString(OutBytes, 0, NewByte));
+  NewLine := 1;
+  P := 0;
+  I := 1;
+  while I <= NewChar do begin
+    if Formatted[I] = #10 then begin
+      Inc(NewLine);
+      P := I; // last line break
+    end;
+    Inc(I);
+  end;
+  if NewLine = 1 then
+    Caret.Char := NewChar + 1
+  else
+    Caret.Char := NewChar - P + 1;
+  Caret.Line := NewLine;
+  if (Caret.Char > 1) and (Caret.Line <= E.Text.Lines.Count) and
+    (Caret.Char > Length(E.Text.Lines[Caret.Line - 1]) + 1) then
+    Caret.Char := Length(E.Text.Lines[Caret.Line - 1]) + 1; // never inside the CR of a CRLF
+  E.Text.CaretXY := Caret;
+  E.Text.TopLine := TopLine;
+end;
+
+end.
