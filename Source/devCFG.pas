@@ -67,6 +67,7 @@ type
     fFolder: String; // TDM-GCC-64, MinGW64, MinGW32
     fDefInclude: TStringList; // default include dir
     fDefines: TStringList; // list of predefined constants
+    fIsClang: boolean; // Lapis++: detected from "-v" output (clang or llvm-mingw's gcc.exe wrapper)
 
     // User settings
     fCompAdd: boolean;
@@ -130,6 +131,7 @@ type
     property Name: String read fName write fName;
     property DefInclude: TStringList read fDefInclude;
     property Defines: TStringList read fDefines;
+    property IsClang: boolean read fIsClang;
 
     // Options
     property Options: TList read fOptions write fOptions;
@@ -1143,8 +1145,11 @@ begin
   fDefInclude := TStringList.Create;
   fDefines := TStringList.Create;
 
-  // Set properties, assume bin\gcc.exe exists (it is our helper)
-  SetProperties(CompilerFolder + pd + 'bin', GCC_PROGRAM);
+  // Set properties. bin\gcc.exe is our helper; Clang-only toolchains may ship just bin\clang.exe
+  if FileExists(CompilerFolder + pd + 'bin' + pd + GCC_PROGRAM) then
+    SetProperties(CompilerFolder + pd + 'bin', GCC_PROGRAM)
+  else
+    SetProperties(CompilerFolder + pd + 'bin', CLANG_PROGRAM);
 
   // Depending on properties, set default exes
   SetExecutables;
@@ -1206,6 +1211,7 @@ begin
 
   // Misc. properties
   fDumpMachine := input.fDumpMachine;
+  fIsClang := input.fIsClang;
   fVersion := input.fVersion;
   fType := input.fType;
   fName := input.fName;
@@ -1228,18 +1234,26 @@ var
   output {,DummyFileName,Cmd}: String;
   DelimPos1, DelimPos2 {,DummyHandle}: integer;
 begin
-  // GCC binaries not found../
+  // Compiler binary not found
   if not FileExists(BinDir + pd + BinFile) then
     Exit;
 
   // Obtain version number and compiler distro etc
+  // GCC prints "gcc version X (distro)"; Clang, and the gcc.exe wrapper of llvm-mingw, print "clang version X (...)"
   output := GetCompilerOutput(BinDir + pd, BinFile, '-v');
+  fIsClang := False;
   DelimPos1 := Pos('gcc version ', output);
-  if DelimPos1 = 0 then
-    Exit; // unknown binary
+  if DelimPos1 > 0 then
+    Inc(DelimPos1, Length('gcc version '))
+  else begin
+    DelimPos1 := Pos('clang version ', output);
+    if DelimPos1 = 0 then
+      Exit; // unknown binary
+    Inc(DelimPos1, Length('clang version '));
+    fIsClang := True;
+  end;
 
   // Find version number
-  Inc(DelimPos1, Length('gcc version '));
   DelimPos2 := DelimPos1;
   while (DelimPos2 <= Length(output)) and not CharInSet(output[DelimPos2], [#0..#32]) do
     Inc(DelimPos2);
@@ -1250,22 +1264,30 @@ begin
   if DelimPos1 > 0 then
     fFolder := Copy(BinDir, 1, DelimPos1 - 1);
 
-  // Find compiler builder
-  DelimPos1 := DelimPos2;
-  while (DelimPos1 <= Length(output)) and not (output[DelimPos1] = '(') do
-    Inc(DelimPos1);
-  while (DelimPos2 <= Length(output)) and not (output[DelimPos2] = ')') do
-    Inc(DelimPos2);
-  fType := Copy(output, DelimPos1 + 1, DelimPos2 - DelimPos1 - 1);
+  if fIsClang then begin
+    fType := 'Clang';
+    if fName = '' then
+      fName := 'Clang ' + fVersion;
+  end else begin
+    // Find compiler builder
+    DelimPos1 := DelimPos2;
+    while (DelimPos1 <= Length(output)) and not (output[DelimPos1] = '(') do
+      Inc(DelimPos1);
+    while (DelimPos2 <= Length(output)) and not (output[DelimPos2] = ')') do
+      Inc(DelimPos2);
+    fType := Copy(output, DelimPos1 + 1, DelimPos2 - DelimPos1 - 1);
 
-  // Assemble user friendly name if we don't have one yet
-  if fName = '' then begin
-    if ContainsStr(fType, 'tdm64') then
-      fName := 'TDM-GCC ' + fVersion
-    else if ContainsStr(fType, 'tdm') then
-      fName := 'TDM-GCC ' + fVersion
-    else if ContainsStr(fType, 'GCC') then
-      fName := 'MinGW GCC ' + fVersion;
+    // Assemble user friendly name if we don't have one yet
+    if fName = '' then begin
+      if ContainsStr(fType, 'tdm64') then
+        fName := 'TDM-GCC ' + fVersion
+      else if ContainsStr(fType, 'tdm') then
+        fName := 'TDM-GCC ' + fVersion
+      else if ContainsStr(fType, 'GCC') or ContainsText(fType, 'MinGW') then // e.g. WinLibs: "MinGW-W64 x86_64-ucrt-..."
+        fName := 'MinGW GCC ' + fVersion
+      else
+        fName := 'GCC ' + fVersion;
+    end;
   end;
 
   // Obtain compiler target
@@ -1288,7 +1310,8 @@ begin
   // Obtain default includes when changing current file?
   // Don't use CommaText:
   // http://stackoverflow.com/questions/1335027/delphi-stringlist-delimiter-is-always-a-space-character-even-if-delimiter-is-se
-  output := GetCompilerOutput(BinDir + pd, 'cpp.exe', '-dM -E -x c++ -std=gnu++11 NUL');
+  // Use the compiler driver itself: Clang toolchains have no cpp.exe, and for GCC "gcc -E" equals "cpp"
+  output := GetCompilerOutput(BinDir + pd, BinFile, '-dM -E -x c++ -std=gnu++11 NUL');
   // TODO: use command of current file
   ExtractStrings([#10], [], PChar(output), fDefines);
 end;
@@ -1296,12 +1319,27 @@ end;
 procedure TdevCompilerSet.SetExecutables;
 begin
   // Set executables
-  fgccName := GCC_PROGRAM;
-  fgppName := GPP_PROGRAM;
-  fgdbName := GDB_PROGRAM;
+  if fIsClang then begin
+    // Clang toolchains (e.g. llvm-mingw) often ship without GDB and gprof. Leave those empty
+    // instead of naming missing files, so validation does not warn on every start.
+    fgccName := CLANG_PROGRAM;
+    fgppName := CLANGPP_PROGRAM;
+    if FileExists(fFolder + pd + 'bin' + pd + GDB_PROGRAM) then
+      fgdbName := GDB_PROGRAM
+    else
+      fgdbName := '';
+    if FileExists(fFolder + pd + 'bin' + pd + GPROF_PROGRAM) then
+      fgprofName := GPROF_PROGRAM
+    else
+      fgprofName := '';
+  end else begin
+    fgccName := GCC_PROGRAM;
+    fgppName := GPP_PROGRAM;
+    fgdbName := GDB_PROGRAM;
+    fgprofName := GPROF_PROGRAM;
+  end;
   fmakeName := MAKE_PROGRAM;
   fwindresName := WINDRES_PROGRAM;
-  fgprofName := GPROF_PROGRAM;
 end;
 
 procedure TdevCompilerSet.SetDirectories;
@@ -1346,7 +1384,7 @@ begin
   fCompOpt := '';
 
   // MinGW32 requires special treatment
-  if ContainsStr(fName, 'MinGW') or ContainsStr(fName, 'TDC-GCC') then
+  if ContainsStr(fName, 'MinGW') or ContainsStr(fName, 'TDC-GCC') or fIsClang then
     fLinkOpt := '-static-libstdc++ -static-libgcc'
   else
     fLinkOpt := '-static-libgcc';
@@ -1536,6 +1574,21 @@ begin
   sl.Add('GNU C++14=gnu++14');
   sl.Add('GNU C++17=gnu++17');
   sl.Add('GNU C++2a=gnu++2a');
+  // Lapis++: newer standards. Appended (never inserted) because projects and compiler sets
+  // store the index of the chosen entry. Draft spellings (c2x, c++2a, c++2b, c++2c) are used
+  // where they are accepted by more compiler versions than the final names.
+  sl.Add('ISO C11=c11');
+  sl.Add('ISO C17=c17');
+  sl.Add('ISO C23 (c2x)=c2x');
+  sl.Add('GNU C11=gnu11');
+  sl.Add('GNU C17=gnu17');
+  sl.Add('ISO C++14=c++14');
+  sl.Add('ISO C++17=c++17');
+  sl.Add('ISO C++20 (c++2a)=c++2a');
+  sl.Add('ISO C++23 (c++2b)=c++2b');
+  sl.Add('GNU C++23 (gnu++2b)=gnu++2b');
+  sl.Add('ISO C++26 (c++2c)=c++2c');
+  sl.Add('GNU C++26 (gnu++2c)=gnu++2c');
 
   AddOption(ID_COPT_STD, ID_COPT_GRP_CODEGEN, True, True, False, 0, '-std=', sl);
 
@@ -1649,7 +1702,7 @@ end;
 
 function TdevCompilerSet.GetCompilerOutput(const BinDir, BinFile, Input: String): String;
 begin
-  result := Trim(RunAndGetOutput(BinDir + pd + BinFile + ' ' + Input, BinDir, nil, nil, false))
+  result := Trim(RunAndGetOutput('"' + BinDir + pd + BinFile + '" ' + Input, BinDir, nil, nil, false))
 end;
 
 function TdevCompilerSet.ValidateDirs: boolean;
@@ -2010,6 +2063,7 @@ var
   key: String;
   I: Integer;
   Item: TdevCompilerSet;
+  Found: boolean;
 
   procedure ReadDirList(list: TStringList; const entry: String);
   var
@@ -2061,23 +2115,32 @@ begin
 
     // Set properties for current gcc path
     if fBinDir.Count > 0 then begin
-      // Check if this directory has already been used to set properties
+      // Check if this directory has already been used to set properties.
+      // Lapis++: previously SetProperties (three compiler launches) ran once for every *other* set
+      // that did not match, and never when only one set existed. Now: copy from the first
+      // already-probed match, otherwise probe once.
+      Found := False;
       for I := 0 to devCompilerSets.Count - 1 do begin
         if I <> index then begin
           Item := devCompilerSets[i];
-          if (Item.BinDir.Count > 0) and (Item.BinDir[0] = fBinDir[0]) and (Item.gccName = fgccName) then begin
+          if (Item.BinDir.Count > 0) and (Item.BinDir[0] = fBinDir[0]) and (Item.gccName = fgccName) and
+            (Item.fVersion <> '') then begin
             fVersion := Item.fVersion;
             fFolder := Item.fFolder;
             fType := Item.fType;
             if fName = '' then
               fName := Item.fName;
             fDumpMachine := Item.fDumpMachine;
+            fIsClang := Item.fIsClang;
             //fDefInclude.Assign(Item.fDefInclude);
             fDefines.Assign(Item.fDefines);
-          end else
-            SetProperties(fBinDir[0], fgccName); // read properties from disk
+            Found := True;
+            Break;
+          end;
         end;
       end;
+      if not Found then
+        SetProperties(fBinDir[0], fgccName); // read properties from disk
     end;
   end;
 end;
@@ -2260,6 +2323,48 @@ var
   BaseName: String;
   option: PCompilerOption;
   index, I: integer;
+  Candidates: TStringList;
+  Dir, SearchPath: String;
+
+  // Lapis++: add a Release and a Debug set for a GCC or Clang toolchain in Folder (Folder\bin\gcc.exe
+  // or Folder\bin\clang.exe). Folders that already have a set, or hold no recognised compiler, are skipped.
+  procedure AddDetectedSets(const Folder: String);
+  var
+    BinDir, SetName: String;
+    J, OptIndex: integer;
+    Opt: PCompilerOption;
+    NewSet: TdevCompilerSet;
+  begin
+    BinDir := TPath.Combine(Folder, 'bin');
+    if not (TFile.Exists(TPath.Combine(BinDir, GCC_PROGRAM)) or TFile.Exists(TPath.Combine(BinDir, CLANG_PROGRAM))) then
+      Exit;
+    for J := 0 to fList.Count - 1 do
+      if (TdevCompilerSet(fList[J]).BinDir.Count > 0) and
+        SameText(ExcludeTrailingPathDelimiter(ExpandFileName(TdevCompilerSet(fList[J]).BinDir[0])),
+        ExcludeTrailingPathDelimiter(ExpandFileName(BinDir))) then
+        Exit;
+
+    NewSet := TdevCompilerSet.Create(Folder);
+    if NewSet.Name = '' then begin // not a GCC or Clang we recognise
+      NewSet.Free;
+      Exit;
+    end;
+    fList.Add(NewSet);
+
+    SetName := NewSet.Name;
+    NewSet.Name := SetName + ' Release';
+    if NewSet.FindOption('-j', Opt, OptIndex) then
+      NewSet.SetOption(Opt, System.CPUCount);
+
+    with AddSet(NewSet) do begin
+      Name := SetName + ' Debug';
+      if FindOption('-g3', Opt, OptIndex) then
+        SetOption(Opt, 1);
+      if FindOption('-j', Opt, OptIndex) then
+        SetOption(Opt, 0);
+    end;
+  end;
+
 begin
   // Assume 64bit compilers are put in the TDM-GCC (MinGW64) folder
   TDM_GCC_64_Folder := TPath.Combine(devDirs.Exec, TDM_GCC_64_Folder);
@@ -2334,6 +2439,29 @@ begin
     end;
   end;
 
+  // Lapis++: other toolchains, without hard-coded versions or install paths:
+  //   <exe>\MinGW64, every folder in <exe>\Toolchains, and every "...\bin" folder on PATH
+  //   that contains gcc.exe or clang.exe. Duplicates of the sets above are skipped.
+  Candidates := TStringList.Create;
+  try
+    Candidates.Add(TPath.Combine(devDirs.Exec, 'MinGW64'));
+    if TDirectory.Exists(TPath.Combine(devDirs.Exec, 'Toolchains')) then
+      for Dir in TDirectory.GetDirectories(TPath.Combine(devDirs.Exec, 'Toolchains')) do
+        Candidates.Add(Dir);
+
+    // Use the PATH from before the IDE prepended a compiler bin folder to it
+    SearchPath := devDirs.OriginalPath;
+    if SearchPath = '' then
+      SearchPath := GetEnvironmentVariable('PATH');
+    for Dir in SearchPath.Split([';']) do
+      if SameText(ExtractFileName(ExcludeTrailingPathDelimiter(Trim(Dir))), 'bin') then
+        Candidates.Add(ExtractFileDir(ExcludeTrailingPathDelimiter(Trim(Dir))));
+
+    for I := 0 to Candidates.Count - 1 do
+      AddDetectedSets(Candidates[I]);
+  finally
+    Candidates.Free;
+  end;
 end;
 
 procedure TdevCompilerSets.ClearSets;

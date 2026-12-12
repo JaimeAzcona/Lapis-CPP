@@ -153,7 +153,11 @@ begin
 
   // Assume it's present in the first bin dir
   if CompilerSet.BinDir.Count > 0 then begin
-    GDBFile := CompilerSet.BinDir[0] + pd + CompilerSet.gdbName;
+    // Lapis++: Clang compiler sets may have no debugger configured; report the expected gdb.exe path
+    if CompilerSet.gdbName <> '' then
+      GDBFile := CompilerSet.BinDir[0] + pd + CompilerSet.gdbName
+    else
+      GDBFile := CompilerSet.BinDir[0] + pd + GDB_PROGRAM;
     GDBCommand := '"' + GDBFile + '"' + ' --annotate=2 --silent';
     if not CreateProcess(nil, PChar(GDBCommand), nil, nil, true, CREATE_NEW_CONSOLE, nil, nil, si, pi) then begin
       MessageDlg(Format(Lang[ID_ERR_ERRORLAUNCHINGGDB], [GDBFile, SysErrorMessage(GetLastError)]), mtError,
@@ -161,8 +165,11 @@ begin
       Executing := false;
       Exit;
     end;
-  end else
+  end else begin
     MessageDlg(Lang[ID_ERR_GDBNOUTFOUND], mtError, [mbOK], 0);
+    Executing := false; // Lapis++: previously carried on and started a reader on an invalid process
+    Exit;
+  end;
 
   fProcessID := pi.hProcess;
 

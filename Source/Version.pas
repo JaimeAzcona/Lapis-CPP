@@ -91,6 +91,8 @@ const
   MAKE_PROGRAM = 'mingw32-make.exe';
   GCC_PROGRAM = 'gcc.exe';
   GPP_PROGRAM = 'g++.exe';
+  CLANG_PROGRAM = 'clang.exe';
+  CLANGPP_PROGRAM = 'clang++.exe';
   GDB_PROGRAM = 'gdb.exe';
   GDB32_PROGRAM = 'gdb32.exe';
   WINDRES_PROGRAM = 'windres.exe';
