@@ -14,8 +14,9 @@
 
 // Lapis++: the Git tab of the left panel. Runs git.exe (found on PATH) on a worker thread and shows
 // the branch and the changed files of the repository that holds the active file (or the project):
-// stage, unstage, diff, commit, and discard working-tree changes after a confirmation. Nothing here
-// talks to a remote: no fetch, pull or push.
+// stage, unstage, diff, commit, and discard working-tree changes after a confirmation; the history
+// (git log) of the branch or of a file; list, switch to, create and delete (merged only) local
+// branches. Nothing here talks to a remote: no fetch, pull or push.
 unit GitPanel;
 
 interface
@@ -29,6 +30,11 @@ type
   TGitSummary = class(TStaticText);
   TGitOutput = class(TMemo);
   TGitMessage = class(TMemo);
+  TGitBranchList = class(TListBox);
+  TGitBranchForm = class(TForm)
+  public
+    procedure ListDblClick(Sender: TObject);
+  end;
 
   TGitEntry = record
     XY: String; // porcelain v2 status letters: X = staged, Y = working tree, '.' = unchanged; '??' untracked
@@ -98,6 +104,10 @@ type
     procedure DiffClick(Sender: TObject);
     procedure CommitClick(Sender: TObject);
     procedure ListDblClick(Sender: TObject);
+    procedure HistoryClick(Sender: TObject);
+    procedure BranchesClick(Sender: TObject);
+    procedure NewBranchClick(Sender: TObject);
+    procedure RunBranchCommand(const Args, What: String);
   public
     constructor Create(AOwner: TComponent; Pages: TPageControl; DirFunc: TFunc<String>); reintroduce;
     destructor Destroy; override;
@@ -306,18 +316,20 @@ begin
   fButtons.Parent := fSheet;
   fButtons.Align := alTop;
   fButtons.BevelOuter := bvNone;
-  fButtons.Height := S(81);
+  fButtons.Height := S(108);
   fButtons.ColumnCollection.Clear;
   fButtons.RowCollection.Clear;
   for var C := 1 to 2 do
     fButtons.ColumnCollection.Add.Value := 50;
-  for var R := 1 to 3 do
-    fButtons.RowCollection.Add.Value := 33.33;
+  for var R := 1 to 4 do
+    fButtons.RowCollection.Add.Value := 25;
   MakeButton('Stage', 'git add: the selected files', StageClick);
   MakeButton('Unstage', 'git restore --staged: the selected files', UnstageClick);
   MakeButton('Diff', 'Show the staged and unstaged changes of the selected file', DiffClick);
   MakeButton('Refresh', 'Read the status again', RefreshClick);
   MakeButton('Discard...', 'git restore: throw away working-tree changes of the selected files (asks first)', DiscardClick);
+  MakeButton('History', 'git log: the commits of the branch, or of the selected file', HistoryClick);
+  MakeButton('Branches', 'The local branches: switch to one, make a new one, or delete a merged one', BranchesClick);
 
   // bottom: commit message and button, then the output/diff view above it
   fCommitPanel := TPanel.Create(Self);
@@ -759,6 +771,267 @@ begin
       SetOutput(Text);
       if Ok then
         fMessage.Clear;
+      Refresh;
+    end);
+end;
+
+{ TGitBranchForm }
+
+procedure TGitBranchForm.ListDblClick(Sender: TObject);
+begin
+  if TListBox(Sender).ItemIndex >= 0 then
+    ModalResult := mrOk;
+end;
+
+// The local branches in a list; Switch (mrOk) or Delete (mrAbort) the selected one, or New (mrRetry).
+// Name is the selected branch.
+function ChooseBranch(Owner: TGitPanel; const Branches: TArray<String>; const Current: String;
+  out Name: String): TModalResult;
+var
+  Form: TGitBranchForm;
+  List: TGitBranchList;
+  Lbl: TLabel;
+  Bar: TPanel;
+  I: integer;
+
+  function AddButton(const Caption: String; MR: TModalResult; Left: integer): TButton;
+  begin
+    Result := TButton.Create(Form);
+    Result.Parent := Bar;
+    Result.Caption := Caption;
+    Result.ModalResult := MR;
+    Result.SetBounds(Left, Owner.S(8), Owner.S(72), Owner.S(25));
+  end;
+
+begin
+  Name := '';
+  Form := TGitBranchForm.CreateNew(nil);
+  try
+    Form.Caption := 'Branches';
+    Form.BorderStyle := bsDialog;
+    Form.Position := poMainFormCenter;
+    Form.ClientWidth := Owner.S(320);
+    Form.ClientHeight := Owner.S(300);
+    Form.Font.Assign(Application.MainForm.Font);
+    Form.ShowHint := True;
+
+    Lbl := TLabel.Create(Form);
+    Lbl.Parent := Form;
+    Lbl.Align := alTop;
+    Lbl.AlignWithMargins := True;
+    Lbl.Caption := 'Local branches (* = current). Switching keeps your changes; git refuses ' +
+      'if a change would be overwritten.';
+    Lbl.WordWrap := True;
+
+    Bar := TPanel.Create(Form);
+    Bar.Parent := Form;
+    Bar.Align := alBottom;
+    Bar.Height := Owner.S(41);
+    Bar.BevelOuter := bvNone;
+    AddButton('Switch', mrOk, Owner.S(8)).Default := True;
+    AddButton('New...', mrRetry, Owner.S(84)).Hint := 'git switch -c: a new branch at the current commit';
+    AddButton('Delete...', mrAbort, Owner.S(160));
+    AddButton('Cancel', mrCancel, Owner.S(236)).Cancel := True;
+
+    List := TGitBranchList.Create(Form);
+    List.Parent := Form;
+    List.Align := alClient;
+    List.AlignWithMargins := True;
+    for I := 0 to High(Branches) do
+      if Branches[I] = Current then
+        List.Items.Add('* ' + Branches[I])
+      else
+        List.Items.Add('  ' + Branches[I]);
+    for I := 0 to High(Branches) do
+      if Branches[I] = Current then
+        List.ItemIndex := I;
+    List.OnDblClick := Form.ListDblClick;
+
+    Result := Form.ShowModal;
+    if List.ItemIndex >= 0 then
+      Name := Branches[List.ItemIndex]
+    else if Result <> mrRetry then
+      Result := mrCancel;
+  finally
+    Form.Free;
+  end;
+end;
+
+// Runs one git command that changes the branch or the repository, shows its output, refreshes
+procedure TGitPanel.RunBranchCommand(const Args, What: String);
+var
+  Root, Msg: String;
+begin
+  Root := fStatus.Root;
+  Msg := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      R := RunGit(Root, Args, 60000);
+      if not R.Ok then
+        Msg := What + ' failed: ' + R.Error
+      else if R.ExitCode <> 0 then
+        Msg := What + ' failed (git exit code ' + IntToStr(R.ExitCode) + '):'#10 + R.Error + R.Output
+      else
+        Msg := What + ': done.'#10 + R.Output + R.Error;
+    end,
+    procedure
+    begin
+      SetOutput(Msg);
+      Refresh;
+    end);
+end;
+
+procedure TGitPanel.HistoryClick(Sender: TObject);
+var
+  Sel: TArray<TGitEntry>;
+  Root, Args, Title, Text: String;
+begin
+  if fBusy then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('History: ' + fStatus.Error);
+    Exit;
+  end;
+  if fStatus.Initial then begin
+    SetOutput('History: no commits yet.');
+    Exit;
+  end;
+  Root := fStatus.Root;
+  Args := 'log --max-count=200 --date=short --format="%h %ad %an: %s"';
+  Title := 'History of ' + fStatus.Head + ' (newest first, at most 200 commits)';
+  Sel := Selected;
+  if (Length(Sel) = 1) and not Sel[0].Untracked then begin
+    Args := Args + ' --follow -- "' + Sel[0].Path + '"';
+    Title := 'History of ' + Sel[0].Path + ' (newest first, at most 200 commits)';
+  end;
+  Text := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      R := RunGit(Root, Args);
+      if R.Ok and (R.ExitCode = 0) then
+        Text := Title + #10 + R.Output
+      else
+        Text := 'History failed: ' + R.Error + R.Output;
+    end,
+    procedure
+    begin
+      SetOutput(Text);
+    end);
+end;
+
+procedure TGitPanel.BranchesClick(Sender: TObject);
+var
+  Root, Current, Text: String;
+  Branches: TArray<String>;
+begin
+  if fBusy then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('Branches: ' + fStatus.Error);
+    Exit;
+  end;
+  Root := fStatus.Root;
+  Current := fStatus.Head;
+  Branches := nil;
+  Text := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+      L: String;
+    begin
+      R := RunGit(Root, 'for-each-ref --format=%(refname:short) refs/heads');
+      if not R.Ok or (R.ExitCode <> 0) then begin
+        Text := 'Branches failed: ' + R.Error + R.Output;
+        Exit;
+      end;
+      for L in AdjustLineBreaks(R.Output, tlbsLF).Split([#10]) do
+        if Trim(L) <> '' then
+          Branches := Branches + [Trim(L)];
+    end,
+    procedure
+    var
+      Name: String;
+      Choice: TModalResult;
+    begin
+      if Text <> '' then begin
+        SetOutput(Text);
+        Exit;
+      end;
+      if Length(Branches) = 0 then begin
+        SetOutput('Branches: none yet (make the first commit).');
+        Exit;
+      end;
+      Choice := ChooseBranch(Self, Branches, Current, Name);
+      if Choice = mrRetry then
+        NewBranchClick(nil)
+      else if Choice = mrOk then begin
+        if Name = Current then
+          SetOutput('Switch: ' + Name + ' is already the current branch.')
+        else
+          RunBranchCommand('switch "' + Name + '"', 'Switch to ' + Name);
+      end else if Choice = mrAbort then begin
+        if Name = Current then
+          SetOutput('Delete: ' + Name + ' is the current branch; switch to another branch first.')
+        else if MessageDlg(Format('Delete the branch %s?'#13#10#13#10 +
+          'Only a branch whose commits are all merged into the current branch is deleted ' +
+          '(git branch -d); git refuses otherwise and nothing is lost.', [Name]), mtConfirmation,
+          [mbYes, mbNo], 0, mbNo) = mrYes then
+          RunBranchCommand('branch -d "' + Name + '"', 'Delete branch ' + Name)
+        else
+          SetOutput('Delete: cancelled, nothing changed.');
+      end;
+    end);
+end;
+
+procedure TGitPanel.NewBranchClick(Sender: TObject);
+var
+  Name, Root, Msg: String;
+begin
+  if fBusy then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('New branch: ' + fStatus.Error);
+    Exit;
+  end;
+  Name := '';
+  if not InputQuery('New branch', 'Name of the new branch. It starts at the current commit and ' +
+    'becomes the current branch; your changes stay as they are.', Name) then
+    Exit;
+  Name := Trim(Name);
+  if (Name = '') or (Pos('"', Name) > 0) or (Pos(' ', Name) > 0) then begin
+    SetOutput('New branch: "' + Name + '" is not a valid branch name.');
+    Exit;
+  end;
+  Root := fStatus.Root;
+  Msg := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      R := RunGit(Root, 'check-ref-format --branch "' + Name + '"');
+      if not R.Ok or (R.ExitCode <> 0) then begin
+        Msg := 'New branch: "' + Name + '" is not a valid branch name.'#10 + R.Error;
+        Exit;
+      end;
+      R := RunGit(Root, 'switch -c "' + Name + '"', 60000);
+      if not R.Ok then
+        Msg := 'New branch failed: ' + R.Error
+      else if R.ExitCode <> 0 then
+        Msg := 'New branch failed (git exit code ' + IntToStr(R.ExitCode) + '):'#10 + R.Error + R.Output
+      else
+        Msg := 'New branch ' + Name + ': created and current.'#10 + R.Output + R.Error;
+    end,
+    procedure
+    begin
+      SetOutput(Msg);
       Refresh;
     end);
 end;

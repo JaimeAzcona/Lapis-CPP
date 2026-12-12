@@ -1221,6 +1221,144 @@ public static class LapisShot {
     }
 }
 
+# ---- 10b. Git tab: history and branches ------------------------------------------------------
+# A repository with branches main, merged-old (merged), unmerged (one commit of its own that changes
+# notes.txt). History lists the commits; Branches > New... makes and switches to topic/x; Branches
+# switches (and git's refusal when a local change would be overwritten keeps everything), deletes a
+# merged branch after Yes, and leaves an unmerged one and the current one alone.
+function Open-GitBranches([Diagnostics.Process]$P, [IntPtr]$Main) {
+    Invoke-GitButton $Main 'Branches'
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 300
+        $w = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TGitBranchForm' } | Select-Object -First 1
+        if ($w) {
+            $d = [IntPtr][long](($w -split '\|')[0])
+            $l = [LapisIde]::Children($d) | Where-Object { ($_ -split '\|')[1] -eq 'TGitBranchList' } | Select-Object -First 1
+            return @{ Dlg = $d; List = [IntPtr][long](($l -split '\|')[0]) }
+        }
+    }
+    $null
+}
+function Invoke-BranchAction($B, [int]$Index, [string]$Button) {
+    [void][LapisIde]::SendMessage($B.List, 0x0186, [IntPtr]$Index, [IntPtr]::Zero)   # LB_SETCURSEL
+    $btn = [LapisIde]::Children($B.Dlg) | Where-Object { $_ -match ('\|TButton\|' + [regex]::Escape($Button) + '$') } | Select-Object -First 1
+    [void][LapisIde]::PostMessage([IntPtr][long](($btn -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+function Wait-GitOutput([IntPtr]$Main, [string]$Pattern, [int]$Seconds = 15) {
+    $deadline = (Get-Date).AddSeconds($Seconds); $t = ''
+    while ((Get-Date) -lt $deadline) {
+        $t = [LapisIde]::Text((Get-GitControl $Main 'TGitOutput'))
+        if ($t -match $Pattern) { return $t }
+        Start-Sleep -Milliseconds 300
+    }
+    "TIMEOUT: $t"
+}
+
+if ('gitbranch' -match $Only -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $repo = Join-Path $out 'work-gitbranch'; New-Item -ItemType Directory $repo | Out-Null
+    $g = { $ErrorActionPreference = 'Continue'; & git -C $repo @args 2>$null }
+    & $g init -q -b main | Out-Null
+    & $g config user.name 'Lapis Test' | Out-Null
+    & $g config user.email 'test@example.invalid' | Out-Null
+    & $g config commit.gpgsign false | Out-Null
+    & $g config core.autocrlf false | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() { return 0; }`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "first`n")
+    & $g add -A | Out-Null; & $g commit -q -m 'first commit' | Out-Null
+    & $g branch merged-old | Out-Null
+    & $g switch -q -c unmerged | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "unmerged change`n")
+    & $g commit -q -am 'unmerged work' | Out-Null
+    & $g switch -q main | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "first`nsecond`n")
+    & $g commit -q -am 'second commit' | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "first`nsecond`nlocal edit`n")   # not committed
+
+    $p = Start-Ide @('-c', $cfg, (Join-Path $repo 'a.cpp'))
+    $main = Wait-IdeReady $p 'gitbranch'
+    if ($main -ne [IntPtr]::Zero) { try {
+        $steps = [System.Collections.Generic.List[string]]::new(); $script:gbOk = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:gbOk = $false } }
+        $head = { ((& $g rev-parse --abbrev-ref HEAD) -join '').Trim() }
+        $left = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { [int][LapisIde]::SendMessage($_, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) -eq 4 } | Select-Object -First 1
+        if ($left) { [void][LapisIde]::SendMessage($left, 0x1330, [IntPtr]3, [IntPtr]::Zero) }
+        $t = Wait-GitSummary $main 'Branch: main\r?\n0 staged, 1 changed'
+        & $check 'status on main' ($t -notmatch 'TIMEOUT') $t
+
+        Invoke-GitButton $main 'History'
+        $h = Wait-GitOutput $main 'History of main'
+        $subjects = @(([regex]::Matches($h, '(?m)^[0-9a-f]{7,} \d{4}-\d\d-\d\d Lapis Test: (.+?)\r?$')) | ForEach-Object { $_.Groups[1].Value })
+        & $check 'history of the branch' (($subjects -join ',') -eq 'second commit,first commit') ($h -replace '\s+', ' ')
+
+        Select-GitRows $main @('notes.txt'); Invoke-GitButton $main 'History'
+        $h = Wait-GitOutput $main 'History of notes\.txt'
+        $n = ([regex]::Matches($h, '(?m)^[0-9a-f]{7,} ')).Count
+        & $check 'history of notes.txt' ($n -eq 2) ($h -replace '\s+', ' ')
+
+        # Branches > New...: the input dialog, name topic/x, OK
+        $b = Open-GitBranches $p $main
+        if ($b) { Invoke-BranchAction $b 0 'New...' }
+        $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and -not $dlg) {
+            Start-Sleep -Milliseconds 300
+            $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) -and ($_ -split '\|')[1] -notin @('TMainForm', 'TApplication') -and ([LapisIde]::Children([IntPtr][long](($_ -split '\|')[0])) -match '\|TButton\|OK$') } | Select-Object -First 1
+        }
+        if ($dlg) {
+            $dh = [IntPtr][long](($dlg -split '\|')[0])
+            $ed = [LapisIde]::Children($dh) | Where-Object { ($_ -split '\|')[1] -eq 'TEdit' } | Select-Object -First 1
+            [LapisIde]::SetText([IntPtr][long](($ed -split '\|')[0]), 'topic/x')
+            $okBtn = [LapisIde]::Children($dh) | Where-Object { $_ -match '\|TButton\|OK$' } | Select-Object -First 1
+            [void][LapisIde]::PostMessage([IntPtr][long](($okBtn -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
+        $t = Wait-GitSummary $main 'Branch: topic/x'
+        & $check 'new branch topic/x is current' ($t -notmatch 'TIMEOUT' -and (& $head) -eq 'topic/x') "$t; HEAD $(& $head)"
+
+        # Branches...: main, merged-old, topic/x (current), unmerged
+        $b = Open-GitBranches $p $main
+        $count = if ($b) { [int][LapisIde]::SendMessage($b.List, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero) } else { -1 }
+        $cur = if ($b) { [int][LapisIde]::SendMessage($b.List, 0x0188, [IntPtr]::Zero, [IntPtr]::Zero) } else { -1 }
+        & $check 'branch list: 4, current selected' ($count -eq 4 -and $cur -eq 2) "count $count, selected $cur"
+        if ($b) { Invoke-BranchAction $b 3 'Switch' }
+        $o = Wait-GitOutput $main 'Switch to unmerged'
+        $notes = [IO.File]::ReadAllText((Join-Path $repo 'notes.txt'))
+        & $check 'switch refused by git keeps the local edit' ($o -match 'failed' -and (& $head) -eq 'topic/x' -and $notes -match 'local edit') "$($o -replace '\s+', ' '); HEAD $(& $head)"
+
+        $b = Open-GitBranches $p $main
+        if ($b) { Invoke-BranchAction $b 0 'Switch' }
+        $t = Wait-GitSummary $main 'Branch: main\r?\n0 staged, 1 changed'
+        $notes = [IO.File]::ReadAllText((Join-Path $repo 'notes.txt'))
+        & $check 'switch to main carries the local edit' ($t -notmatch 'TIMEOUT' -and (& $head) -eq 'main' -and $notes -match 'local edit') "$t; HEAD $(& $head)"
+
+        foreach ($case in @(@{ Index = 1; Name = 'merged-old'; Gone = $true }, @{ Index = 2; Name = 'unmerged'; Gone = $false })) {
+            $b = Open-GitBranches $p $main
+            # after merged-old is deleted the list is main, topic/x, unmerged
+            if ($b) { Invoke-BranchAction $b $case.Index 'Delete...' }
+            $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 300; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+            & $check "delete $($case.Name): asks first" ([bool]$dlg) 'no confirmation'
+            if ($dlg) { [void](Invoke-DialogButton $dlg '&?Yes' 6) }
+            $o = Wait-GitOutput $main "Delete branch $($case.Name)"
+            $exists = [bool]((& $g branch --list $case.Name) -join '')
+            if ($case.Gone) { & $check 'delete merged-old' (-not $exists -and $o -notmatch 'failed') ($o -replace '\s+', ' ') }
+            else { & $check 'delete unmerged is refused by git' ($exists -and $o -match 'failed') ($o -replace '\s+', ' ') }
+        }
+        $b = Open-GitBranches $p $main
+        if ($b) { Invoke-BranchAction $b 0 'Delete...' }
+        $o = Wait-GitOutput $main 'is the current branch'
+        & $check 'current branch is not deleted' ($o -notmatch 'TIMEOUT' -and ((& $g branch --list main) -join '') -ne '' -and -not (Get-IdeDialogs $p)) ($o -replace '\s+', ' ')
+
+        if (-not (Test-Blocked $p 'gitbranch')) {
+            Stop-Ide $p
+            Add-Result 'gitbranch' $script:gbOk ($steps -join '; ')
+        }
+    } catch {
+        Add-Result 'gitbranch' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
 # ---- 11. Find in files: folder, in the background -----------------------------------------------
 # A folder of 3000 source files (200 lines each) with matches in nested folders, a UTF-8 file, and
 # decoys that must be skipped: a .git folder, a binary file, a file outside the masks. The search
