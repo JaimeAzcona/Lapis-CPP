@@ -1157,7 +1157,8 @@ begin
   // Lapis++: diagnostics without a file prefix, e.g. Clang's "error: invalid value 'c++99' in '-std=c++99'".
   // Without this they were filed under a file called "error" and not counted, so a failed build
   // could be reported as successful. (Mirrored in scripts/test-toolchains.ps1, ConvertFrom-CompilerLine.)
-  if StartsStr('error: ', OMsg) or StartsStr('fatal error: ', OMsg) or StartsStr('warning: ', OMsg) then begin
+  if StartsStr('error: ', OMsg) or StartsStr('fatal error: ', OMsg) or StartsStr('warning: ', OMsg) or
+     StartsStr('note: ', OMsg) or StartsStr('info: ', OMsg) then begin
     GetMessageType;
     DoOutput('', '', '', OMsg);
     Exit;

@@ -101,7 +101,8 @@ function ConvertFrom-CompilerLine([string]$Line, [string]$GccName, [string]$GppN
     $script:pm = $msg; $script:pk = $null
 
     # Lapis++ fix: "error: ..." / "fatal error: ..." / "warning: ..." with no file prefix
-    if ($msg.StartsWith('error: ') -or $msg.StartsWith('fatal error: ') -or $msg.StartsWith('warning: ')) {
+    if ($msg.StartsWith('error: ') -or $msg.StartsWith('fatal error: ') -or $msg.StartsWith('warning: ') -or
+        $msg.StartsWith('note: ') -or $msg.StartsWith('info: ')) {
         & $getType
         return [pscustomobject]@{ File = ''; Line = ''; Col = ''; Msg = $script:pm; Kind = $script:pk }
     }
