@@ -55,6 +55,9 @@ type
     fIncludedFiles: TStringList;
     fIsIncludedCacheFileName: String;
     fIsIncludedCacheResult: boolean;
+    fOwnedStatements: TList; // Lapis++: statements made by this object (clangd results), freed on Hide
+    procedure FreeOwnedStatements;
+    procedure ShowFiltered(const Phrase: String);
     function ApplyClassFilter(Statement, CurrentClass: PStatement; InheritanceStatements: TList): boolean;
     function ApplyMemberFilter(Statement, CurrentClass, ParentClass: PStatement; InheritanceStatements: TList): boolean;
     procedure GetCompletionFor(Phrase: String);
@@ -67,6 +70,9 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Search(const Phrase, Filename: String);
+    // Lapis++: shows Statements (made with AllocMem, e.g. from clangd) instead of the parser's.
+    // Takes ownership: they are freed when the list is hidden. Their order is kept (no sorting).
+    procedure ShowStatements(Statements: TList; const Phrase: String);
     procedure Hide;
     function SelectedStatement: PStatement;
     property CurrentStatement: PStatement read fCurrentStatement write fCurrentStatement;
@@ -112,6 +118,7 @@ begin
 
   fCompletionStatementList := TList.Create;
   fFullCompletionStatementList := TList.Create;
+  fOwnedStatements := TList.Create;
 
   CodeComplForm := TCodeComplForm.Create(Self);
   CodeComplForm.OnResize := OnFormResize;
@@ -133,6 +140,8 @@ begin
   FreeAndNil(CodeComplForm);
   FreeAndNil(fCompletionStatementList);
   FreeAndNil(fFullCompletionStatementList);
+  FreeOwnedStatements;
+  FreeAndNil(fOwnedStatements);
   FreeAndNil(fIncludedFiles);
   inherited Destroy;
 end;
@@ -299,7 +308,39 @@ begin
         fCompletionStatementList.Add(fFullCompletionStatementList[I]);
   end else
     fCompletionStatementList.Assign(fFullCompletionStatementList);
-  fCompletionStatementList.Sort(@ListSort);
+  if fOwnedStatements.Count = 0 then // clangd's results are already ranked by relevance
+    fCompletionStatementList.Sort(@ListSort);
+end;
+
+procedure TCodeCompletion.FreeOwnedStatements;
+var
+  I: integer;
+  P: PStatement;
+begin
+  if not Assigned(fOwnedStatements) then
+    Exit;
+  for I := 0 to fOwnedStatements.Count - 1 do begin
+    P := PStatement(fOwnedStatements[I]);
+    Finalize(P^);
+    FreeMem(P);
+  end;
+  fOwnedStatements.Clear;
+end;
+
+procedure TCodeCompletion.ShowStatements(Statements: TList; const Phrase: String);
+begin
+  if not fEnabled then begin
+    fOwnedStatements.Assign(Statements);
+    FreeOwnedStatements;
+    Exit;
+  end;
+  fCompletionStatementList.Clear;
+  fFullCompletionStatementList.Clear;
+  FreeOwnedStatements;
+  fOwnedStatements.Assign(Statements);
+  fFullCompletionStatementList.Assign(Statements);
+  fHideDelay := 0;
+  ShowFiltered(Phrase);
 end;
 
 procedure TCodeCompletion.Hide;
@@ -307,9 +348,10 @@ begin
   OnKeyPress := nil;
   CodeComplForm.Hide;
 
-  // Clear data, do not free pointed memory: data is owned by CppParser
+  // Clear data, do not free pointed memory: data is owned by CppParser (except our own, clangd's)
   fCompletionStatementList.Clear;
   fFullCompletionStatementList.Clear;
+  FreeOwnedStatements;
   CodeComplForm.lbCompletion.Items.BeginUpdate;
   CodeComplForm.lbCompletion.Items.Clear;
   CodeComplForm.lbCompletion.Items.EndUpdate;
@@ -317,8 +359,6 @@ begin
 end;
 
 procedure TCodeCompletion.Search(const Phrase, Filename: String);
-var
-  I: integer;
 begin
   if fEnabled then begin
 
@@ -326,10 +366,20 @@ begin
 
     // only perform full new search if just invoked
     if not CodeComplForm.Showing then begin
+      FreeOwnedStatements;
       fParser.GetFileIncludes(Filename, fIncludedFiles);
       GetCompletionFor(Phrase);
     end;
 
+    ShowFiltered(Phrase);
+  end;
+end;
+
+procedure TCodeCompletion.ShowFiltered(const Phrase: String);
+var
+  I: integer;
+begin
+  begin
     // Sort here by member
     I := fParser.FindLastOperator(Phrase);
     while (I > 0) and (I <= Length(Phrase)) and CharInSet(Phrase[i], ['.', ':', '-', '>']) do

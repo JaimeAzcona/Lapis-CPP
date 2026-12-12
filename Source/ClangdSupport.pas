@@ -42,6 +42,17 @@ type
   // A location from clangd (1-based line and character); FileName '' if clangd found none
   TClangdLocationProc = reference to procedure(const FileName: String; Line, Char: integer);
 
+  // One completion proposal from clangd
+  TClangdCompletionItem = record
+    Name: String; // identifier to insert, e.g. "area"
+    Signature: String; // what follows the name in clangd's label, e.g. "() const"; '' if none
+    Detail: String; // type or return type, e.g. "int"
+    Kind: integer; // LSP CompletionItemKind
+    SortText: String;
+  end;
+  TClangdCompletionItems = TArray<TClangdCompletionItem>;
+  TClangdCompletionProc = reference to procedure(const Items: TClangdCompletionItems);
+
   TClangd = class
   private
     fClient: TLspClient;
@@ -82,6 +93,10 @@ type
     // otherwise OnResult is called later, on the UI thread.
     function FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
       const OnResult: TClangdLocationProc): boolean;
+    // Asks clangd for completions at Line/Char (1-based buffer coordinates, the caret) of an open
+    // file. False if clangd cannot answer for this file now; otherwise OnResult is called later, on
+    // the UI thread, with the items in clangd's order of relevance (possibly none).
+    function Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
     // Short text for the status bar, e.g. "clangd: 1 error, 2 warnings"; '' when not applicable
     function StatusText(const FileName: String): String;
     property State: TClangdState read fState;
@@ -98,7 +113,7 @@ procedure DestroyClangd;
 implementation
 
 uses
-  Windows, StrUtils, devCFG, Compiler, main, Editor, project, utils, CMakeSupport;
+  Windows, StrUtils, System.Generics.Defaults, devCFG, Compiler, main, Editor, project, utils, CMakeSupport;
 
 var
   Instance: TClangd = nil;
@@ -255,6 +270,9 @@ begin
   TextDoc := TJSONObject.Create;
   TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
   TextDoc.AddPair('publishDiagnostics', TJSONObject.Create);
+  // Plain text only: the IDE inserts the name and adds "()" itself
+  TextDoc.AddPair('completion', TJSONObject.Create.AddPair('completionItem',
+    TJSONObject.Create.AddPair('snippetSupport', TJSONBool.Create(False))));
   Caps := TJSONObject.Create;
   Caps.AddPair('textDocument', TextDoc);
   Params := TJSONObject.Create;
@@ -601,6 +619,77 @@ begin
         OnResult(UriToPath(Uri), Start.GetValue<integer>('line', 0) + 1, Start.GetValue<integer>('character', 0) + 1)
       else
         OnResult('', 0, 0);
+    end);
+  Result := True;
+end;
+
+function TClangd.Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
+var
+  K: String;
+  Params, Doc, P: TJSONObject;
+begin
+  Result := False;
+  K := Key(FileName);
+  if (fState <> csReady) or not fVersions.ContainsKey(K) then
+    Exit;
+  if fDirty.Contains(K) then begin
+    fDirty.Remove(K);
+    SendChange(K);
+  end;
+
+  Doc := TJSONObject.Create;
+  Doc.AddPair('uri', PathToUri(FileName));
+  P := TJSONObject.Create;
+  P.AddPair('line', TJSONNumber.Create(Line - 1));
+  P.AddPair('character', TJSONNumber.Create(Char - 1));
+  Params := TJSONObject.Create;
+  Params.AddPair('textDocument', Doc);
+  Params.AddPair('position', P);
+
+  fClient.Request('textDocument/completion', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    var
+      Arr: TJSONArray;
+      V: TJSONValue;
+      Items: TClangdCompletionItems;
+      Item: TClangdCompletionItem;
+      L: String;
+      I: integer;
+    begin
+      Items := nil;
+      Arr := nil;
+      if (Error = '') and Assigned(Res) then begin
+        if Res is TJSONArray then
+          Arr := TJSONArray(Res)
+        else if Res is TJSONObject then
+          Res.TryGetValue<TJSONArray>('items', Arr); // CompletionList
+      end;
+      if Assigned(Arr) then
+        for I := 0 to Arr.Count - 1 do begin
+          V := Arr.Items[I];
+          Item := Default(TClangdCompletionItem);
+          L := Trim(V.GetValue<String>('label', ''));
+          if StartsStr(#$2022, L) then // clangd marks items that would need an #include with a bullet
+            L := Trim(Copy(L, 2, MaxInt));
+          if not V.TryGetValue<String>('filterText', Item.Name) then
+            if not V.TryGetValue<String>('insertText', Item.Name) then
+              Item.Name := L;
+          Item.Name := Trim(Item.Name);
+          if Item.Name = '' then
+            Continue;
+          if StartsStr(Item.Name, L) then
+            Item.Signature := Copy(L, Length(Item.Name) + 1, MaxInt);
+          Item.Detail := V.GetValue<String>('detail', '');
+          Item.Kind := V.GetValue<integer>('kind', 1);
+          Item.SortText := V.GetValue<String>('sortText', '');
+          Items := Items + [Item];
+        end;
+      TArray.Sort<TClangdCompletionItem>(Items, TComparer<TClangdCompletionItem>.Construct(
+        function(const A, B: TClangdCompletionItem): integer
+        begin
+          Result := CompareStr(A.SortText, B.SortText);
+        end));
+      OnResult(Items);
     end);
   Result := True;
 end;

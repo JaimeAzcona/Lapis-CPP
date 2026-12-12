@@ -1727,12 +1727,72 @@ begin
   end;
 end;
 
+// Lapis++: LSP CompletionItemKind -> the kinds the completion list knows
+function ClangdKindToStatementKind(Kind: integer; const Name: String): TStatementKind;
+begin
+  case Kind of
+    2, 3: Result := skFunction; // method, function
+    4: if StartsStr('~', Name) then Result := skDestructor else Result := skConstructor;
+    5, 6, 10, 12, 21: Result := skVariable; // field, variable, property, value, constant
+    7, 8, 9, 22: Result := skClass; // class, interface, namespace (module), struct
+    13, 20: Result := skEnum; // enum, enumerator
+    25: Result := skTypedef; // template parameter
+    1: Result := skPreprocessor; // clangd reports macros as text
+  else
+    Result := skUnknown; // keywords, snippets
+  end;
+end;
+
+// Lapis++: clangd's answer to a completion request made at Line/Char of Editor. Ignored if the
+// caret has left that line or moved before that point meanwhile, or the list is already up.
+procedure ShowClangdCompletion(Editor: TEditor; const Items: TClangdCompletionItems; Line, Char: integer);
+var
+  List: TList;
+  Item: TClangdCompletionItem;
+  St: PStatement;
+  P: TPoint;
+  Close: integer;
+begin
+  with Editor do begin
+    if (Length(Items) = 0) or fCompletionBox.Visible or (fText.CaretY <> Line) or (fText.CaretX < Char) then
+      Exit;
+    List := TList.Create;
+    try
+      for Item in Items do begin
+        St := AllocMem(SizeOf(TStatement));
+        St^._Command := Item.Name;
+        St^._Type := Item.Detail;
+        St^._Kind := ClangdKindToStatementKind(Item.Kind, Item.Name);
+        // "(int a) const" -> "(int a)": CompletionInsert compares the argument list with "()"
+        Close := LastDelimiter(')', Item.Signature);
+        if StartsStr('(', Item.Signature) and (Close > 0) then
+          St^._Args := Copy(Item.Signature, 1, Close)
+        else
+          St^._Args := Item.Signature;
+        St^._HintText := Item.Name + Item.Signature;
+        St^._Line := -1;
+        St^._DefinitionLine := -1;
+        List.Add(St);
+      end;
+      P := fText.RowColumnToPixels(fText.DisplayXY);
+      Inc(P.Y, fText.LineHeight + 2);
+      fCompletionBox.Position := fText.ClientToScreen(P);
+      fCompletionBox.OnKeyPress := CompletionKeyPress;
+      fCompletionBox.ShowStatements(List, GetWordAtPosition(fText.CaretXY, wpCompletion)); // takes the items
+    finally
+      List.Free;
+    end;
+  end;
+end;
+
 procedure TEditor.ShowCompletion;
 var
   P: TPoint;
   M: TMemoryStream;
   s: String;
   attr: TSynHighlighterAttributes;
+  Src: String;
+  ReqLine, ReqChar: integer;
 begin
   fCompletionTimer.Enabled := False;
 
@@ -1747,6 +1807,22 @@ begin
       (attr <> fText.Highlighter.WhitespaceAttribute) and
       (attr <> fText.Highlighter.IdentifierAttribute) then
       Exit;
+
+  // Lapis++: clangd answers when it has this file open; the list appears when its answer comes.
+  // Its items are filtered further as the user types, like the built-in parser's.
+  Src := fFileName;
+  ReqLine := fText.CaretY;
+  ReqChar := fText.CaretX;
+  if (Clangd <> nil) and Clangd.Complete(Src, ReqLine, ReqChar,
+    procedure(const Items: TClangdCompletionItems)
+    var
+      Ed: TEditor;
+    begin
+      Ed := MainForm.EditorList.GetEditor;
+      if Assigned(Ed) and SameFileName(Ed.FileName, Src) then
+        ShowClangdCompletion(Ed, Items, ReqLine, ReqChar);
+    end) then
+    Exit;
 
   M := TMemoryStream.Create;
   try

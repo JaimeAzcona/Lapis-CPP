@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **24/24 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **25/25 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,8 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **24/24 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **25/25 PASS**, see below |
+| Code completion through clangd: the existing completion list shows clangd's proposals, in clangd's order, and filters them as you type; the old parser is used when clangd does not have the file open | IDE test `clangd-complete` |
 | Go to definition through clangd (Ctrl+Click, Goto Implementation `Shift+F12`, Goto Declaration `Ctrl+Shift+F12`), with the old parser as fallback | IDE test `clangd-goto` |
 | Abort ends the whole build: make, the shells and compilers under it, at once, even while the build is silent (job object, `RunAndGetOutputEx`) | IDE test `abort` |
 | CMake projects (Phase 3, first version): Compile/Rebuild/Clean/Run of files in a CMake tree; Ninja; CMake errors shown at their `CMakeLists.txt` line; clangd uses CMake's compile commands | IDE tests `cmake-*` with GCC 16.2 and Clang 23.1 sets |
@@ -52,6 +53,7 @@ toolchains found on PATH):
 | make-failure: a make recipe exits non-zero with no diagnostic: "Errors: 1" and "[Error] The build command failed (exit code 2)…" | PASS | `5dfbb20` |
 | compile-commands: GCC build writes one entry per source (`geometry.cpp`, `main.cpp`, `util.c`), each with a full compiler path that exists; `clangd --check` reports 0 errors | PASS | `89de580` |
 | compile-commands-foreign-kept: an existing `compile_commands.json` pointing elsewhere stays byte-identical | PASS | `89de580` |
+| clangd-complete: typing `.` after `shapes.front()` (a `std::vector<Shape>`) lists clangd's 3 members; `he` narrows it to 1; Enter inserts `height` | PASS | `TClangd.Complete`, `TCodeCompletion.ShowStatements` |
 | clangd-goto: Ctrl+Click on `s.area()` in `main.cpp` opens `shapes.h` at line 4, column 9, the exact position clangd reports (the old parser jumps to column 1) | PASS | `TClangd.FindDefinition` |
 | clangd-{gcc,clang}-diagnostics: opening a file with 2 errors gives "clangd: 2 errors, 0 warnings" in the status bar; standard headers found through `--query-driver` | PASS | clangd integration |
 | clangd-{gcc,clang}-live-update: replacing the editor text with a fixed version gives "clangd: no problems" (`didChange`) | PASS | clangd integration |
@@ -111,10 +113,12 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   English-only.
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
-  are sent to clangd only after they are first saved. Completion and the class browser still use
-  the old parser.
+  are sent to clangd only after they are first saved. The class browser still uses the old parser.
+- clangd completion: clangd returns at most 100 proposals (its default); typing narrows that first
+  list and does not ask clangd again, so a proposal beyond the first 100 is not offered. Function
+  argument tips still come from the old parser. Not tested: `->` and `::` triggers (same code path
+  as `.`), Ctrl+Space, whether the old parser alone would have failed the test.
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: clangd completion (Phase 2), vcpkg (Phase 4),
-GDB/MI (Phase 6).
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: vcpkg (Phase 4), editor (Phase 5), GDB/MI (Phase 6).

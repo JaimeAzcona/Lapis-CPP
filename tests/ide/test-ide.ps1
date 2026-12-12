@@ -539,7 +539,61 @@ function Test-ClangdGoto([string]$Case, [int]$SetIndex) {
         "Ctrl+Click on s.area(): active file '$title', caret at $where (expected shapes.h line 4, column 9); asked clangd: $($lsp -match 'textDocument/definition')"
 }
 
+# Member completion after "shapes.front()." (a chain the built-in parser cannot resolve): type ".",
+# wait for the list, narrow it with "he", accept with Enter; the line must end in ".height".
+function Test-ClangdComplete([string]$Case, [int]$SetIndex) {
+    Set-CurrentCompilerSet $SetIndex
+    $dir = Join-Path $out "work-$Case"
+    New-Item -ItemType Directory $dir | Out-Null
+    $file = Join-Path $dir 'main.cpp'
+    $lines = @('#include <vector>', 'struct Shape { int width; int height; int area() const { return width * height; } };',
+        'int main() {', '    std::vector<Shape> shapes(1);', '    int total = 0;', '    total += shapes.front()', '    return total;', '}')
+    [IO.File]::WriteAllText($file, ($lines -join "`r`n") + "`r`n")
+    $log = Join-Path $out "$Case-lsp.log"
+    $p = Start-Ide @('-c', $cfg, $file) @{ LAPIS_LSP_LOG = $log }
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return }
+    $st = Wait-StatusText $p $main $Case '^clangd: \d+ errors?' 90   # the missing ";" on line 6
+    if ($null -eq $st) { return }
+    $editor = Get-IdeEditorWindow $main
+    $g = Measure-EditorGrid $main $editor
+    if (-not $g) { Stop-Ide $p; Add-Result $Case $false 'could not map editor pixels to lines/columns'; return }
+    $col = $lines[5].Length + 1
+    [LapisWin]::ClickAt($editor, [int]($g.X0 + ($col - 2) * $g.W + $g.W / 2), [int]($g.Y0 + (6 - 2) * $g.H + $g.H / 2))
+    Start-Sleep -Milliseconds 200
+    $caret = Get-Caret $main
+    if (-not $caret -or $caret[0] -ne 6 -or $caret[1] -ne $col) { Stop-Ide $p; Add-Result $Case $false "caret not at the end of line 6: $($caret -join ',')"; return }
+    [void][LapisWin]::SendMessage($editor, 0x0102, [IntPtr][int][char]'.', [IntPtr]1)   # WM_CHAR
+    $list = [IntPtr]::Zero; $count = 0
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and $count -eq 0) {
+        Start-Sleep -Milliseconds 200
+        if (Test-Blocked $p $Case) { return }
+        foreach ($w in [LapisIde]::TopWindows([uint32]$p.Id)) {
+            $h = [IntPtr][long]($w -split '\|')[0]
+            if ([LapisIde]::Cls($h) -eq 'TCodeComplForm' -and [LapisIde]::IsWindowVisible($h)) {
+                foreach ($c in [LapisIde]::Children($h)) {
+                    if (($c -split '\|')[1] -eq 'TListBox') { $list = [IntPtr][long]($c -split '\|')[0] }
+                }
+            }
+        }
+        if ($list -ne [IntPtr]::Zero) { $count = [int][LapisIde]::SendMessage($list, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero) } # LB_GETCOUNT
+    }
+    if ($count -eq 0) { Stop-Ide $p; Add-Result $Case $false 'no completion list appeared'; return }
+    foreach ($ch in [char[]]"he") { [void][LapisWin]::SendMessage($list, 0x0102, [IntPtr][int]$ch, [IntPtr]1); Start-Sleep -Milliseconds 150 }
+    $narrowed = [int][LapisIde]::SendMessage($list, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero)
+    [void][LapisWin]::SendMessage($list, 0x0102, [IntPtr]13, [IntPtr]1)
+    Start-Sleep -Milliseconds 300
+    $text = [LapisIde]::Text($editor)
+    Stop-Ide $p
+    $line6 = (($text -split "`r?`n") + @('', '', '', '', '', ''))[5]
+    $lsp = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    Add-Result $Case ($line6 -eq '    total += shapes.front().height' -and $lsp -match 'textDocument/completion') `
+        "items after '.': $count, after 'he': $narrowed; line 6 now '$line6' (expected '    total += shapes.front().height'); asked clangd: $($lsp -match 'textDocument/completion')"
+}
+
 if ('clangd' -match $Only) {
+    if ($gcc) { Test-ClangdComplete 'clangd-complete' $sets[$gcc] }
     if ($gcc) { Test-ClangdGoto 'clangd-goto' $sets[$gcc] }
     if ($gcc) { Test-Clangd 'clangd-gcc' $sets[$gcc] }
     if ($clang) { Test-Clangd 'clangd-clang' $sets[$clang] }

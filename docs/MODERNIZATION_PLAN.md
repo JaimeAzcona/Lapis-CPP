@@ -62,9 +62,10 @@ Status (2026-12-12): the client (1) and the compile flags (2) are done. Each ope
 clangd through `workspace/didChangeConfiguration` (`compilationDatabaseChanges`), so no file is
 written into the user's folder for a single file. Of step 3, diagnostics are done (wavy
 underlines, a hover message, a status bar summary) and go to definition/declaration (Ctrl+Click,
-`Shift+F12`, `Ctrl+Shift+F12`, with the old parser as fallback). Not done yet: `$/cancelRequest` (a go-to request
+`Shift+F12`, `Ctrl+Shift+F12`, with the old parser as fallback) and completion (clangd's proposals in
+the existing list). Not done yet: `$/cancelRequest` (a go-to or completion request
 whose answer comes late is not cancelled), backoff between restarts (now at most 3 restarts in a
-row), diagnostics in the messages list, completion, hover info, references,
+row), diagnostics in the messages list, hover info, signature help, references,
 rename, and symbols.
 
 ## Phase 3: Build systems
