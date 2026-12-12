@@ -994,7 +994,22 @@ begin
 end;
 
 procedure TCompiler.OnCompilationTerminated(Sender: TObject);
+var
+  ExitCode: DWORD;
 begin
+  // Lapis++: a build also fails when make or the compiler exits with a non-zero code, even if the
+  // output contained nothing the parser counts as an error (e.g. a crashed compiler, a missing tool,
+  // or a make error). Previously such builds were reported as successful.
+  ExitCode := (Sender as TDevRun).ProcessExitCode;
+  if (ExitCode <> 0) and (fErrCount = 0) and not fAbortThread then begin
+    Inc(fErrCount);
+    if ExitCode = $FFFFFFFF then
+      DoOutput('', '', '', '[Error] The build command could not be run or its result is unknown. See the Compile Log.')
+    else
+      DoOutput('', '', '', Format('[Error] The build command failed (exit code %d) without a recognised error ' +
+        'message. See the Compile Log.', [ExitCode]));
+  end;
+
   OnCompEnd;
 
   fDevRun := nil;

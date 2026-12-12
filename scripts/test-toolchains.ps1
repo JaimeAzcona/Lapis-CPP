@@ -12,7 +12,8 @@
        has the "file:line:col: error|warning|note:" layout TCompiler.ProcessOutput
        (Source/Compiler.pas) parses, and that the expected lines are reported
     6. builds a legacy Dev-C++ project (tests/toolchain/devproject) with make, using a
-       Makefile.win laid out like the ones TCompiler generates
+       Makefile.win laid out like the ones TCompiler generates, and checks that a failed
+       make (missing source) is reported through the exit code
     7. probes which -std= values the compiler accepts (informational)
 
   Toolchains looked for (missing ones are reported as SKIPPED, never as passed):
@@ -248,6 +249,18 @@ foreach ($tc in $Toolchains) {
             $got = $r.Out.Trim()
             Add-Result 'devproject-make' (($r.Code -eq 0) -and $got -eq 'multifile area=12 perimeter=14 square=25') "stdout='$got'"
         }
+
+        # 6a: a failed build whose output the parser does not count (a missing source file gives
+        # "mingw32-make: *** No rule to make target ..."). TCompiler.OnCompilationTerminated must
+        # then rely on the exit code. Check that make reports the failure through its exit code.
+        $fd = New-CleanDir (Join-Path $out 'devproject-missing')
+        Copy-Item (Join-Path $Fixtures 'devproject\*') $fd
+        Remove-Item (Join-Path $fd 'geometry.cpp')
+        $f = Invoke-Tool $tc.Make @('-f', 'Makefile.win', 'all', "CPP=$($tc.CXX)", "CC=$($tc.CC)", "LIBS=$($tc.Libs)") $fd $tc.Bin
+        $fErrs = @(($f.Out + "`n" + $f.Err) -split "`r?`n" | ForEach-Object { ConvertFrom-CompilerLine $_ $tc.CC $tc.CXX } |
+                   Where-Object { $_ -and $_.Kind -eq 'Error' })
+        $failed = ($fErrs.Count -gt 0) -or ($f.Code -ne 0)   # the rule the IDE now applies
+        Add-Result 'make-failure-detected' ($failed -and $f.Code -ne 0) "make exit=$($f.Code), parser-counted errors=$($fErrs.Count)"
     }
 
     # 6: -std support probe (informational)

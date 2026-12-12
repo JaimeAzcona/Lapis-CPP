@@ -37,7 +37,7 @@ reviewed Pascal changes.
 | 1.2 | Detect Clang (llvm-mingw) and other GCC folders (`Toolchains\*`, `MinGW64`, PATH) | written, unverified |
 | 1.3 | Newer `-std=` choices, appended | written, unverified |
 | 1.4 | Count file-less diagnostics as errors | written, unverified (model-tested) |
-| 1.5 | Judge build success by the **process exit code** as well as parsed errors. Today `TCompiler.OnCompilationTerminated` checks only `fErrCount`, and `RunAndGetOutput` does not expose the exit code | next |
+| 1.5 | Judge build success by the **process exit code** as well as parsed errors (`RunAndGetOutputEx`, `TDevRun.ProcessExitCode`) | written, unverified (make exit codes tested) |
 | 1.6 | Compiler capability probing: show or disable `-std` choices per set using a cached `-fsyntax-only` probe | planned |
 | 1.7 | Compiler-set validation: warn about missing make/windres with a fix suggestion; allow adding a toolchain folder by browsing | planned |
 | 1.8 | Pass the selected `-std` to the defines probe (`SetProperties` still uses `gnu++11`), so `__cplusplus` matches what the parser sees | planned |

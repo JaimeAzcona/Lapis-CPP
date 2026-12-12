@@ -53,6 +53,10 @@ function ExecuteFile(const FileName, Params, DefaultDir: String; ShowCmd: Intege
 function ExecuteFileAsAdmin(const FileName, Params, DefaultDir: String; ShowCmd: Integer): THandle;
 function RunAndGetOutput(const Cmd, WorkDir: String; LineOutputFunc: TLineOutputFunc; CheckAbortFunc:
   TCheckAbortFunc; ShowReturnValue: Boolean = True): String;
+// Lapis++: like RunAndGetOutput, and also returns the process exit code
+// ($FFFFFFFF when the process could not be started or its exit code could not be read)
+function RunAndGetOutputEx(const Cmd, WorkDir: String; LineOutputFunc: TLineOutputFunc; CheckAbortFunc:
+  TCheckAbortFunc; out ExitCode: DWORD): String;
 
 function GetShortName(const FileName: String): String;
 
@@ -490,6 +494,18 @@ function RunAndGetOutput(const Cmd, WorkDir: String;
   CheckAbortFunc: TCheckAbortFunc;
   ShowReturnValue: Boolean): String;
 var
+  ExitCode: DWORD;
+begin
+  Result := RunAndGetOutputEx(Cmd, WorkDir, LineOutputFunc, CheckAbortFunc, ExitCode);
+  if ShowReturnValue and (ExitCode <> $FFFFFFFF) then
+    Result := Result + ' ' + IntToStr(ExitCode);
+end;
+
+function RunAndGetOutputEx(const Cmd, WorkDir: String;
+  LineOutputFunc: TLineOutputFunc;
+  CheckAbortFunc: TCheckAbortFunc;
+  out ExitCode: DWORD): String;
+var
   si: TStartupInfo;
   pi: TProcessInformation;
   nRead: DWORD;
@@ -501,6 +517,7 @@ var
   CurrentLine: String;
   bAbort: boolean;
 begin
+  ExitCode := $FFFFFFFF;
   FOutput := '';
   CurrentLine := '';
 
@@ -608,7 +625,8 @@ begin
       TerminateProcess(pi.hProcess, 1);
       Break;
     end;
-    if (not ReadFile(hOutputRead, (@aBuf[0])^, SizeOf(aBuf) - 1, nRead, nil)) or (nRead = 0) then begin
+    // Lapis++: was SizeOf(aBuf) - 1, which is the size of the array *pointer* (3 bytes per read)
+    if (not ReadFile(hOutputRead, (@aBuf[0])^, Length(aBuf) - 1, nRead, nil)) or (nRead = 0) then begin
       if GetLastError = ERROR_BROKEN_PIPE then
         Break; // pipe done - normal exit path
     end;
@@ -618,7 +636,7 @@ begin
 
     if Assigned(LineOutputFunc) then begin
       CurrentLine := CurrentLine + BufStr;
-      if CurrentLine[Length(CurrentLine)] = #10 then begin
+      if (CurrentLine <> '') and (CurrentLine[Length(CurrentLine)] = #10) then begin
         Delete(CurrentLine, Length(CurrentLine), 1);
         LineOutputFunc(CurrentLine);
         CurrentLine := '';
@@ -626,11 +644,24 @@ begin
     end;
   until False;
 
-  if ShowReturnValue then begin
-    GetExitCodeProcess(pi.hProcess, nRead);
-    Result := FOutput + ' ' + IntToStr(nRead);
-  end else
-    Result := FOutput;
+  // Lapis++: pass on a last line that has no trailing newline (it used to be dropped)
+  if Assigned(LineOutputFunc) and (CurrentLine <> '') then
+    LineOutputFunc(CurrentLine);
+
+  // Lapis++: the output pipe can close before the process has exited. Wait for it, still
+  // honouring abort, so GetExitCodeProcess does not return STILL_ACTIVE.
+  while WaitForSingleObject(pi.hProcess, 100) = WAIT_TIMEOUT do begin
+    if Assigned(CheckAbortFunc) then
+      CheckAbortFunc(bAbort);
+    if bAbort then begin
+      TerminateProcess(pi.hProcess, 1);
+      WaitForSingleObject(pi.hProcess, 5000);
+      Break;
+    end;
+  end;
+  if not GetExitCodeProcess(pi.hProcess, ExitCode) then
+    ExitCode := $FFFFFFFF;
+  Result := FOutput;
 
   // Close handles we don't need anymore.
   if not CloseHandle(hOutputRead) then begin

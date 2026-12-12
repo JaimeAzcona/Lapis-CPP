@@ -40,6 +40,7 @@ type
     Command: String;
     Directory: String;
     Output: String;
+    ProcessExitCode: DWORD; // Lapis++: exit code of Command ($FFFFFFFF if unknown)
     property OnLineOutput: TLineOutputEvent read FLineOutput write FLineOutput;
     property OnCheckAbort: TCheckAbortFunc read FCheckAbort write FCheckAbort;
   end;
@@ -60,7 +61,7 @@ end;
 
 procedure TDevRun.Execute;
 begin
-  Output := RunAndGetOutput(Command, Directory, LineOutput, FCheckAbort);
+  Output := RunAndGetOutputEx(Command, Directory, LineOutput, FCheckAbort, ProcessExitCode);
 end;
 
 end.
