@@ -320,6 +320,8 @@ begin
     cboGutterFont.ItemIndex := FontIndex;
 
     // Colors
+    while cboQuickColor.Items.Count <= cLapisDarkColors do // Lapis++ colour schemes
+      cboQuickColor.Items.Add(cLapisColorNames[cboQuickColor.Items.Count]);
     FillSyntaxSets; // Load color themes
     StrtoPoint(fSelColor, Syntax.Values[cSel]);
     StrtoPoint(fGutColor, Syntax.Values[cGut]);
@@ -1119,7 +1121,7 @@ var
   i: integer;
   attr: TSynHighlighterAttributes;
 begin
-  if cboQuickColor.ItemIndex > 13 then begin // 13 == number of built-in styles
+  if cboQuickColor.ItemIndex > cLapisDarkColors then begin // the built-in schemes end with Lapis Dark
     // custom style; load from disk
     LoadSyntax(cboQuickColor.Items[cboQuickColor.ItemIndex]);
   end else begin
@@ -1148,6 +1150,12 @@ begin
     StrtoPoint(fgutColor, LoadStr(offset + 20)); // gutter
     StrtoPoint(fSelColor, LoadStr(offset + 21)); // selected text
     StrtoPoint(fFoldColor, LoadStr(offset + 22)); // folding bar lines
+
+    // Lapis++: the Lapis schemes come with their current line colour
+    if cboQuickColor.ItemIndex = cLapisDarkColors then
+      cpHighColor.Selected := $003D2416
+    else if cboQuickColor.ItemIndex = cLapisLightColors then
+      cpHighColor.Selected := $00FCF4EE;
   end;
 
   SetGutter;

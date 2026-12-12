@@ -126,7 +126,7 @@ implementation
 
 uses
   System.UITypes, ShellAPI, Filectrl, devcfg, MultiLangSupport, version, DataFrm, utils, FileAssocs, ImageTheme, main,
-  StrUtils;
+  StrUtils, LapisTheme;
 
 {$R *.dfm}
 
@@ -206,7 +206,7 @@ begin
     StyleChange := ListBoxStyle.ItemIndex <> devData.Style;
     Style := ListBoxStyle.ItemIndex;
     if Style > 0 then
-      TStyleManager.TrySetStyle(cDelphiStyle[Style]);
+      TrySetIdeStyle(cDelphiStyle[Style]);
   end;
 
   MainForm.Font.Name := devData.InterfaceFont;
@@ -249,6 +249,7 @@ begin
   begin
     Panel1.Visible := true;
     viThemePreview.Visible := false;
+    EnsureIdeStyle(cDelphiStyle[ListBoxStyle.ItemIndex]);
     Panel1.StyleName := cDelphiStyle[ListBoxStyle.ItemIndex];
     Panel1.Repaint;
     for var I := 0 to Panel1.ControlCount-1 do
@@ -383,6 +384,8 @@ begin
     //cboTheme.ItemIndex := devImageThemes.IndexOf(devImageThemes.CurrentTheme.Title);
 
     //Style Delphi
+    while ListBoxStyle.Items.Count <= High(cDelphiStyle) do // Lapis++ styles
+      ListBoxStyle.Items.Add(cDelphiStyle[ListBoxStyle.Items.Count]);
     ListBoxStyle.ItemIndex := Style;
     ListBoxStyleClick(Self);
 

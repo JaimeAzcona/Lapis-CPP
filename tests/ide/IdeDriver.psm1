@@ -83,6 +83,32 @@ public static class LapisIde {
             }
         } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
     }
+    // Captions of the tabs of a SysTabControl32 (or TPageControl) in another process (TCM_GETITEMW)
+    public static List<string> TabCaptions(IntPtr tc) {
+        var caps = new List<string>();
+        uint pid; GetWindowThreadProcessId(tc, out pid);
+        IntPtr proc = OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, false, pid);
+        if (proc == IntPtr.Zero) return caps;
+        bool wow; IsWow64Process(proc, out wow);
+        bool t32 = wow || IntPtr.Size == 4;
+        IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)4096, 0x1000 | 0x2000, 0x04);
+        try {
+            long textAddr = mem.ToInt64() + 512; const int cch = 512;
+            int count = (int)SendMessage(tc, 0x1304, IntPtr.Zero, IntPtr.Zero); // TCM_GETITEMCOUNT
+            for (int i = 0; i < count; i++) {
+                byte[] it = new byte[t32 ? 28 : 40]; UIntPtr n;
+                BitConverter.GetBytes(1u).CopyTo(it, 0); // TCIF_TEXT
+                if (t32) { BitConverter.GetBytes((uint)textAddr).CopyTo(it, 12); BitConverter.GetBytes(cch).CopyTo(it, 16); }
+                else { BitConverter.GetBytes(textAddr).CopyTo(it, 16); BitConverter.GetBytes(cch).CopyTo(it, 24); }
+                WriteProcessMemory(proc, mem, it, (UIntPtr)it.Length, out n);
+                SendMessage(tc, 0x133C, (IntPtr)i, mem); // TCM_GETITEMW
+                byte[] buf = new byte[cch * 2]; ReadProcessMemory(proc, (IntPtr)textAddr, buf, (UIntPtr)buf.Length, out n);
+                string t = Encoding.Unicode.GetString(buf); int z = t.IndexOf('\0');
+                caps.Add(z >= 0 ? t.Substring(0, z) : t);
+            }
+        } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+        return caps;
+    }
     // Every item of a SysTreeView32 in another process, depth-first, as "  "*depth + text
     // (TVM_GETNEXTITEM, TVM_GETITEMW with a TVITEMW written into that process)
     public static List<string> TreeViewItems(IntPtr tv) {

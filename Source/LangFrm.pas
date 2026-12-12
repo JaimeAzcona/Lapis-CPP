@@ -65,7 +65,7 @@ type
 implementation
 
 uses
-  MultiLangSupport, DataFrm, devcfg, utils, main, version, ImageTheme, SynEditTypes;
+  MultiLangSupport, DataFrm, devcfg, utils, main, version, ImageTheme, SynEditTypes, LapisTheme;
 
 {$R *.dfm}
 
@@ -152,12 +152,17 @@ begin
   // Set demo caret
   synExample.CaretXY := BufferCoord(11, 5);
 
-  // Interface themes
-  cmbTheme.ItemIndex := devData.Style;
-  VirtualImageTheme.ImageIndex := devData.Style;
+  // Interface themes. Lapis++: offer the Lapis styles and colours, and start from Lapis++ Light
+  while cmbTheme.Items.Count <= High(cDelphiStyle) do
+    cmbTheme.Items.Add(cDelphiStyle[cmbTheme.Items.Count]);
+  cmbTheme.ItemIndex := 9; // Lapis++ Light
+  cmbThemeChange(nil);
 
   // Editor colors
-  cmbColors.ItemIndex := 1; // Classic Plus
+  while cmbColors.Items.Count <= cLapisDarkColors do
+    cmbColors.Items.Add(cLapisColorNames[cmbColors.Items.Count]);
+  cmbColors.ItemIndex := cLapisLightColors;
+  devEditor.HighColor := $00FCF4EE; // the Lapis Light current line
   dmMain.InitHighlighterFirstTime(cmbColors.ItemIndex);
   devEditor.AssignEditor(synExample, 'main.cpp');
 
@@ -200,6 +205,10 @@ begin
     devEditor.HighColor := clBlack
   else if cmbColors.Text = 'Visual Studio Dark' then
     devEditor.HighColor := clBlack
+  else if cmbColors.ItemIndex = cLapisDarkColors then
+    devEditor.HighColor := $003D2416
+  else if cmbColors.ItemIndex = cLapisLightColors then
+    devEditor.HighColor := $00FCF4EE
   else
     devEditor.HighColor := $FFFFCC; // Light Turquoise
 
@@ -221,7 +230,7 @@ end;
 procedure TLangForm.FormCreate(Sender: TObject);
 begin
   //if devData.Style <> 0 then
-    TStyleManager.TrySetStyle(cDelphiStyle[devData.Style]);
+    TrySetIdeStyle(cDelphiStyle[devData.Style]);
 end;
 
 procedure TLangForm.cmbThemeChange(Sender: TObject);
@@ -232,7 +241,11 @@ begin
     tbExample.Images := dmMain.MenuImages_Blue
   else
     tbExample.Images := dmMain.MenuImages_NewLook;}
-  VirtualImageTheme.ImageIndex := cmbTheme.ItemIndex;
+  // the Lapis styles have no preview picture
+  if cmbTheme.ItemIndex < VirtualImageTheme.ImageCollection.Count then
+    VirtualImageTheme.ImageIndex := cmbTheme.ItemIndex
+  else
+    VirtualImageTheme.ImageIndex := -1;
 end;
 
 procedure TLangForm.cmbFontDrawItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);

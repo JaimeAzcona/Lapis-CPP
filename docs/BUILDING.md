@@ -23,7 +23,8 @@ are Delphi 10.4 format; the IDE upgrades them in memory and the build script dec
 The five GetIt-only VCL styles that upstream used (Calypso, Flat UI Light, Material Patterns Blue,
 Windows10 BlackPearl, Windows10 Blue Whale) are no longer required: they were removed from
 `devcpp.dproj` because installing them needs a GetIt licence acceptance. If you install them, you
-can restore their `Custom_Styles` entries.
+can restore their `Custom_Styles` entries. `Windows10 Dark` (from `$(BDSCOMMONDIR)\Styles`, installed
+with Delphi) is embedded as the base of the Lapis++ Dark style; `Windows10` is the base of Lapis++ Light.
 
 ### Steps
 

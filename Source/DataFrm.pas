@@ -107,8 +107,13 @@ var
   dmMain: TdmMain;
 
 const
-  cDelphiStyle: array[0..8] of string = ('Windows','Windows10','Windows10 SlateGray','Windows10 Blue Whale','Windows10 BlackPearl','Glossy','Calypso','Flat UI Light','Material Patterns Blue');
-  cSVGColor: array[0..8] of string = ('None','clGrayText','clMoneyGreen','clSkyBlue','clGrayText','clGrayText','clGrayText','clGrayText','clGrayText');
+  // Lapis++: 9 and 10 are the Lapis styles (made at run time by LapisTheme)
+  cDelphiStyle: array[0..10] of string = ('Windows','Windows10','Windows10 SlateGray','Windows10 Blue Whale','Windows10 BlackPearl','Glossy','Calypso','Flat UI Light','Material Patterns Blue','Lapis++ Light','Lapis++ Dark');
+  cSVGColor: array[0..10] of string = ('None','clGrayText','clMoneyGreen','clSkyBlue','clGrayText','clGrayText','clGrayText','clGrayText','clGrayText','$00733D1A','$00F2D3A9');
+  // Lapis++: indexes of the Lapis editor colour schemes (DefaultFiles.rc 14001.., 15001..)
+  cLapisLightColors = 14;
+  cLapisDarkColors = 15;
+  cLapisColorNames: array[cLapisLightColors..cLapisDarkColors] of string = ('Lapis Light', 'Lapis Dark');
 implementation
 
 uses

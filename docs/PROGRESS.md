@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **36/36 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **38/38 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,9 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **36/36 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **38/38 PASS**, see below |
+| Lapis++ styles (Phase 7): **Lapis++ Light** and **Lapis++ Dark** in Environment Options and the first-run wizard, which now starts from Lapis++ Light and the Lapis Light editor colours. `LapisTheme.pas` makes each style the first time it is chosen, from the Windows10 / Windows10 Dark styles that ship with Delphi, read with Delphi's own `Vcl.StyleAPI`: every bitmap, style colour, font colour and system colour keeps its lightness and takes the sapphire hue (Dark also lifts black to navy). Two editor colour schemes, **Lapis Light** and **Lapis Dark** (`DefaultFiles.rc` 14001-15022), with their current-line colour. Existing settings keep their style | IDE test `theme` |
+| Find in files over a folder (Phase 5): Search > Find in files > Where: Folder, with file masks. Runs on a worker thread; matches arrive in the Find results list in batches; the tab shows "searching..." and then the count. Skips folders starting with "." (such as .git), links, binary files and files over 32 MB; reads UTF-8, UTF-16 with BOM and ANSI. Stops after 20000 matches. A new search cancels the running one. Find only: Replace in files keeps the project/open/current scopes | IDE test `search-folder` |
 | Git tab (Phase 8): a fourth tab in the left panel for the repository of the active file (else the project). Branch, upstream ahead/behind, and staged/changed/untracked files from `git status --porcelain=v2 -z`; Stage, Unstage, Diff, Discard (asks first; staged changes and untracked files are kept), Commit with a message. git.exe from PATH runs on a worker thread; paths go through `--pathspec-from-file`. Refreshes when the tab is opened, after Save, and after each action | IDE test `git` |
 | Crash dialog: "Open an Issue" opens github.com/JaimeAzcona/Lapis-CPP/issues | built exe checked for the URL; dialog not driven by a test |
 | Lapis++ name (Phase 7, first step): window title and taskbar `Lapis++ 0.1.0`; About, crash report and generated makefiles say "Lapis++ 0.1.0 (based on Embarcadero Dev-C++ 6.3)". Unchanged: `devcpp.exe`, `%APPDATA%\Dev-Cpp`, `<DEVCPPVERSION>` (6.3), upstream credits and links in About | IDE test `identity` |
@@ -74,6 +76,8 @@ toolchains found on PATH):
 | debug-clang: the same steps with the Clang 23.1 Debug set; the debug output names the borrowed gdb (WinLibs GDB 18.1) | PASS | `FallbackGdb` |
 | identity: the main window title is `Lapis++ 0.1.0` | PASS | `version.pas` |
 | git: a throwaway repository with a changed, a to-be-discarded and an untracked file; the tab lists them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores it), Commit (git log shows the subject and the two files), checked against git; saves `out/git-tab.png` | PASS | `GitPanel.pas` |
+| theme: a fresh configuration's wizard picks Lapis++ Light (`Style=9`) and the Lapis Light keywords (`ReservedWord=$00913D0B, ..., bold`); status bar colour: Windows10 #F3F3F3 (grey), Lapis++ Light #EFF2F7, Lapis++ Dark #0F1929; Tools > Editor Options sent as a command under the dark style, Lapis Dark chosen in the colour list, OK: editor background #0F1A2E, current line #16243D. Screenshots `out/theme-*.png` | PASS | `LapisTheme.pas` |
+| search-folder: 3000 files of 200 lines plus matches in nested folders, a UTF-8 file, and decoys (.git folder, binary file, file outside the masks); any case gives the 4 expected rows, Match case 3; the IDE answers WM_NULL within 1 s throughout (slowest 86 ms); Enter on a result opens the file at the line | PASS | `FolderSearch.pas` |
 | format-project-style: with the Clang set, Format > clang-format > Format Current File applies `IndentWidth: 8` from the folder's `.clang-format`; a UTF-8 comment (`café —`) survives; the file on disk is unchanged | PASS | `ClangFormatEditor` |
 | format-error-safe: with an invalid `.clang-format`, the buffer is unchanged and a warning is shown | PASS | `ClangFormatEditor` |
 | format-on-save: with `FormatOnSave=1` and no `.clang-format`, File > Save writes the file formatted in the configured style (LLVM, indent 2) | PASS | `TEditor.Save` |
@@ -132,13 +136,21 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
+- Folder search: no way to stop a long search other than starting another one or closing the IDE;
+  Find in files still needs an open editor (the menu item is disabled otherwise); no regular
+  expressions; the old project/open/current-file scopes still search on the UI thread.
 - Git tab: no branch switching, log view, blame, stash, conflict resolution or remote operations
   (fetch/pull/push) yet; the diff is plain text in the tab, not in an editor. It does not refresh
   when another program changes the repository (use Refresh), nor when switching editor tabs. Not
   tested: a failing commit (no user.name, a rejecting hook), repositories with submodules, a
   missing git.exe. The left panel's tabs now wrap onto two rows when they do not fit.
 - Identity: the splash/banner images, the
-  language files and the installer still say Dev-C++. No Lapis style (theme) yet.
+  language files and the installer still say Dev-C++.
+- Lapis styles: the first-run wizard has no preview picture for them; choosing a Lapis interface
+  style does not change the editor colours (pick Lapis Dark in Editor Options > Colors). Under any
+  VCL style (Lapis or upstream) the main window has no Win32 menu, because the style draws the menu
+  bar; the IDE tests therefore run with the classic look, except `theme`. Not tested: high-DPI
+  monitors other than the test machine's, every dialog in the dark style.
 - Debugger: GDB/MI (`--interpreter=mi2`) replaces the annotations. Commands typed in the GDB box
   still take CLI form (they run through `-interpreter-exec console`); watches are re-evaluated at
   every stop (MI has no `display`). Not tested: signals (the "received signal" dialog), attach to

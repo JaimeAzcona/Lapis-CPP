@@ -50,6 +50,8 @@ uses
   Recovery in 'Recovery.pas',
   FormatSupport in 'FormatSupport.pas',
   GitPanel in 'GitPanel.pas',
+  FolderSearch in 'FolderSearch.pas',
+  LapisTheme in 'LapisTheme.pas',
   devrun in 'devrun.pas',
   ProjectOptionsFrm in 'ProjectOptionsFrm.pas' {ProjectOptionsForm},
   ToolFrm in 'ToolFrm.pas' {ToolFrom},

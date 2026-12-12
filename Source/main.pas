@@ -1008,7 +1008,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport, GitPanel,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport, GitPanel, FolderSearch, LapisTheme,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -1146,6 +1146,7 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 begin
   DestroyClangd; // Lapis++: stops the clangd process
   FreeAndNil(GitView); // waits for a running git command
+  CancelFolderSearch; // its results are not wanted any more
   FreeAndNil(EditorRecovery);
   FreeAndNil(fFilesToOpen);
   FreeAndNil(fCriticalSection);
@@ -7408,10 +7409,10 @@ end;
 
 procedure TMainForm.LoadStyle;
 begin
-  TStyleManager.TrySetStyle(cDelphiStyle[devData.Style]);
+  TrySetIdeStyle(cDelphiStyle[devData.Style]);
   LabelNumVersion.Font.Color := clRed;
   case devData.Style of
-    2, 3, 4, 5, 6: ImageEmbarcadero.ImageIndex := 1;
+    2, 3, 4, 5, 6, 10: ImageEmbarcadero.ImageIndex := 1;
   else
     ImageEmbarcadero.ImageIndex := 0;
   end;

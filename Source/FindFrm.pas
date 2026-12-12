@@ -26,6 +26,10 @@ uses
   SynEdit, StdCtrls, SynEditTypes, SynEditSearch, Clipbrd, ComCtrls, Menus;
 
 type
+  // Lapis++: own classes so tests tell the two boxes apart by window class
+  TFindFolderEdit = class(TEdit);
+  TFindMasksEdit = class(TEdit);
+
   TFindAction = (faFind, faFindFiles, faReplace, faReplaceFiles);
   TFindForm = class(TForm)
     btnExecute: TButton;
@@ -79,6 +83,14 @@ type
     fTabIndex: integer;
     fSearchEngine: TSynEditSearch;
     fTempSynEdit: TSynEdit;
+    // Lapis++: search a folder on disk, in the background (Find in files only)
+    rbFolder: TRadioButton;
+    edFolder: TFindFolderEdit;
+    edMasks: TFindMasksEdit;
+    btnBrowse: TButton;
+    procedure CreateFolderControls;
+    procedure BrowseClick(Sender: TObject);
+    function StartFolderFind: boolean;
     procedure LoadText;
     procedure FindAllAction(Sender: TObject; const aSearch, aReplace: String; Line, Column: integer; var Action:
       TSynReplaceAction);
@@ -93,7 +105,7 @@ var
 implementation
 
 uses
-  Main, Dialogs, MultiLangSupport, devcfg, utils, SynEditMiscClasses, Math;
+  Main, Dialogs, MultiLangSupport, devcfg, utils, SynEditMiscClasses, Math, FolderSearch;
 
 {$R *.dfm}
 
@@ -223,6 +235,12 @@ begin
   if grpOrigin.Visible then begin
     if rbEntireScope.Checked then
       Include(fSearchOptions, ssoEntireScope);
+  end;
+
+  // Lapis++: a folder on disk is searched on a worker thread
+  if (actiontype = faFindFiles) and rbFolder.Checked then begin
+    StartFolderFind;
+    Exit;
   end;
 
   // Use entire scope for file finding/replacing
@@ -391,7 +409,11 @@ begin
   else if rbOpenFiles.Checked then
     devData.SearchWhere := 1
   else if rbCurFile.Checked then
-    devData.SearchWhere := 2;
+    devData.SearchWhere := 2
+  else if rbFolder.Checked then
+    devData.SearchWhere := 3;
+  devData.SearchFolder := edFolder.Text;
+  devData.SearchMasks := edMasks.Text;
 
   // Save some memory
   fTempSynEdit.ClearAll;
@@ -426,6 +448,14 @@ begin
   rbProjectFiles.Enabled := Assigned(MainForm.Project);
   if not Assigned(MainForm.Project) then
     rbOpenFiles.Checked := true;
+
+  // Lapis++: folder search finds only (replacing across a folder on disk is not offered)
+  rbFolder.Enabled := isfindfiles;
+  if not isfindfiles and rbFolder.Checked then
+    rbOpenFiles.Checked := true;
+  edFolder.Visible := isfindfiles;
+  edMasks.Visible := isfindfiles;
+  btnBrowse.Visible := isfindfiles;
 
   // Disable prompt when doing finds
   cbPrompt.Enabled := isreplace or isreplacefiles;
@@ -501,6 +531,90 @@ begin
   fTempSynEdit.Parent := Self;
   fTempSynEdit.WantTabs := devEditor.UseTabs;
   fTempSynEdit.TabWidth := devEditor.TabSize;
+
+  CreateFolderControls;
+end;
+
+procedure TFindForm.CreateFolderControls;
+
+  function S(V: integer): integer;
+  begin
+    Result := MulDiv(V, CurrentPPI, 96);
+  end;
+
+begin
+  // a fourth choice under "Where", and the folder and masks below the option groups (where the
+  // Scope and Origin groups sit, which Find in files hides)
+  grpWhere.Height := grpWhere.Height + S(22);
+  rbFolder := TRadioButton.Create(Self);
+  rbFolder.Parent := grpWhere;
+  rbFolder.SetBounds(rbCurFile.Left, rbCurFile.Top + S(22), rbCurFile.Width, rbCurFile.Height);
+  rbFolder.Caption := 'Folder (below)';
+
+  edFolder := TFindFolderEdit.Create(Self);
+  edFolder.Parent := FindTabs;
+  edFolder.SetBounds(grpOptions.Left, grpWhere.Top + grpWhere.Height + S(6),
+    cboFindText.Width - S(34), cboFindText.Height);
+  edFolder.TextHint := 'Folder to search (with its subfolders)';
+  edFolder.Hint := 'Folders starting with "." (such as .git) are skipped';
+  edFolder.ShowHint := True;
+
+  btnBrowse := TButton.Create(Self);
+  btnBrowse.Parent := FindTabs;
+  btnBrowse.SetBounds(edFolder.Left + edFolder.Width + S(4), edFolder.Top - 1, S(30), edFolder.Height + 2);
+  btnBrowse.Caption := '...';
+  btnBrowse.Hint := 'Choose the folder';
+  btnBrowse.ShowHint := True;
+  btnBrowse.OnClick := BrowseClick;
+
+  edMasks := TFindMasksEdit.Create(Self);
+  edMasks.Parent := FindTabs;
+  edMasks.SetBounds(grpOptions.Left, edFolder.Top + edFolder.Height + S(4), cboFindText.Width, cboFindText.Height);
+  edMasks.TextHint := 'File masks, such as *.cpp;*.h';
+  edMasks.Hint := 'File masks separated by ";"';
+  edMasks.ShowHint := True;
+end;
+
+procedure TFindForm.BrowseClick(Sender: TObject);
+var
+  Dlg: TFileOpenDialog;
+begin
+  Dlg := TFileOpenDialog.Create(Self);
+  try
+    Dlg.Options := [fdoPickFolders, fdoPathMustExist, fdoForceFileSystem];
+    if DirectoryExists(edFolder.Text) then
+      Dlg.DefaultFolder := edFolder.Text;
+    if Dlg.Execute then begin
+      edFolder.Text := Dlg.FileName;
+      rbFolder.Checked := true;
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+function TFindForm.StartFolderFind: boolean;
+var
+  Opt: TFolderSearchOptions;
+begin
+  Result := False;
+  if not DirectoryExists(edFolder.Text) then begin
+    MessageBox(Self.Handle, PChar('Folder not found: ' + edFolder.Text), PChar(Lang[ID_INFO]),
+      MB_ICONINFORMATION or MB_TOPMOST);
+    edFolder.SetFocus;
+    Exit;
+  end;
+  Opt.Folder := edFolder.Text;
+  Opt.Masks := edMasks.Text;
+  Opt.Text := cboFindText.Text;
+  Opt.MatchCase := cbMatchCase.Checked;
+  Opt.WholeWord := cbWholeWord.Checked;
+  MainForm.FindOutput.Clear;
+  MainForm.FindSheet.Caption := Lang[ID_SHEET_FIND] + ' (searching...)';
+  MainForm.MessageControl.ActivePageIndex := 4; // Find Tab
+  MainForm.OpenCloseMessageSheet(TRUE);
+  StartFolderSearch(Opt);
+  Result := True;
 end;
 
 procedure TFindForm.FormShow(Sender: TObject);
@@ -520,6 +634,17 @@ begin
     0: rbProjectFiles.Checked := true;
     1: rbOpenFIles.Checked := true;
     2: rbCurFile.Checked := true;
+    3: rbFolder.Checked := true;
+  end;
+  edMasks.Text := devData.SearchMasks;
+  if edMasks.Text = '' then
+    edMasks.Text := DEFAULT_SEARCH_MASKS;
+  edFolder.Text := devData.SearchFolder;
+  if edFolder.Text = '' then begin
+    if Assigned(MainForm.Project) then
+      edFolder.Text := MainForm.Project.Directory
+    else if MainForm.EditorList.GetEditor <> nil then
+      edFolder.Text := ExtractFileDir(MainForm.EditorList.GetEditor.FileName);
   end;
 
   ActiveControl := cboFindText;

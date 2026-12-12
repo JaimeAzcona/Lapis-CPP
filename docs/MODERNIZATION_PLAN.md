@@ -129,8 +129,10 @@ name and identity. **Do not move the config folder or rename the exe without a m
 `%APPDATA%\Dev-Cpp` settings must carry over.
 
 Status (2026-12-12): the name and version (`Lapis++ 0.1.0`) are shown in the title, About, crash
-report and generated makefiles, with the Dev-C++ attribution kept. Not done: the Lapis style,
-images, language files, exe and config folder names, DPI review, terminal, dockable panels.
+report and generated makefiles, with the Dev-C++ attribution kept. The Lapis++ Light and Lapis++
+Dark styles and the Lapis Light/Dark editor colours exist and are the first-run defaults
+(`LapisTheme.pas`). Not done: images, language files, exe and config folder names, DPI review,
+terminal, dockable panels.
 
 ## Phase 8: Git
 

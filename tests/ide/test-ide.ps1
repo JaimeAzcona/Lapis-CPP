@@ -228,6 +228,13 @@ if ($main -ne [IntPtr]::Zero) {
         'Clang set uses clang.exe/clang++.exe and has no gdb'
 } else { $clang = $null; $gcc = $null }
 
+# The first run picks the Lapis++ Light style (checked by the 'theme' test). Under any VCL style the
+# main window has no Win32 menu (the style draws the menu bar), and the tests below send menu commands
+# through that menu, so they run with the classic look (Style=0).
+$iniFirst = Join-Path $cfg 'devcpp.ini'
+$firstRunStyle = [IO.File]::ReadAllLines($iniFirst) | Where-Object { $_ -match '^Style=' } | Select-Object -First 1
+[IO.File]::WriteAllLines($iniFirst, [string[]]([IO.File]::ReadAllLines($iniFirst) | ForEach-Object { if ($_ -match '^Style=') { 'Style=0' } else { $_ } }))
+
 # ---- 2. Project builds ----------------------------------------------------------------------
 if ('build' -notmatch $Only) { $buildGcc = $null; $buildClang = $null } else { $buildGcc = $gcc; $buildClang = $clang }
 if ($buildGcc) {
@@ -290,6 +297,7 @@ public static class LapisWin {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     // Clicks at client point (x, y) of a window, like a mouse click (for VCL controls without a window)
     public static void ClickAt(IntPtr h, int x, int y) {
@@ -1211,6 +1219,256 @@ public static class LapisShot {
             Add-Result 'git' $script:gitOk ($steps -join '; ')
         }
     }
+}
+
+# ---- 11. Find in files: folder, in the background -----------------------------------------------
+# A folder of 3000 source files (200 lines each) with matches in nested folders, a UTF-8 file, and
+# decoys that must be skipped: a .git folder, a binary file, a file outside the masks. The search
+# must return exactly the expected rows, keep the IDE responsive while it runs, honour Match case,
+# and open a result with Enter.
+if (-not ('LapisPing' -as [type])) {
+    Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class LapisPing {
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr r);
+    // milliseconds the window's thread takes to answer WM_NULL (5000 = no answer)
+    public static long Ping(IntPtr h) {
+        var sw = System.Diagnostics.Stopwatch.StartNew(); IntPtr r;
+        if (SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x0002, 5000, out r) == IntPtr.Zero) return 5000;
+        return sw.ElapsedMilliseconds;
+    }
+}
+'@
+}
+function Invoke-FolderFind([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Folder, [string]$Text, [bool]$MatchCase) {
+    Invoke-MenuPath $Main @(2, 1)          # Search > Find in files
+    $dlg = [IntPtr]::Zero; $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and $dlg -eq [IntPtr]::Zero) {
+        Start-Sleep -Milliseconds 300
+        $w = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
+        if ($w) { $dlg = [IntPtr][long](($w -split '\|')[0]) }
+    }
+    if ($dlg -eq [IntPtr]::Zero) { return 'no Find dialog' }
+    $kids = [LapisIde]::Children($dlg)
+    $h = { param($re) [IntPtr][long]((($kids | Where-Object { $_ -match $re } | Select-Object -First 1) -split '\|')[0]) }
+    $combo = $kids | Where-Object { ($_ -split '\|')[1] -eq 'TComboBox' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+        Where-Object { [LapisIde]::IsWindowVisible($_) } | Select-Object -First 1   # the replace box is hidden
+    [LapisIde]::SetText((Get-ChildOf $combo 'Edit'), $Text)
+    $radio = & $h '\|TRadioButton\|Folder \(below\)$'
+    if ([int][LapisIde]::SendMessage($radio, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -ne 1) { [void][LapisIde]::SendMessage($radio, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    [LapisIde]::SetText((& $h '\|TFindFolderEdit\|'), $Folder)
+    [LapisIde]::SetText((& $h '\|TFindMasksEdit\|'), '*.cpp;*.h')
+    foreach ($cb in @(@{ Re = '\|TCheckBox\|Case &?sensitive$|\|TCheckBox\|C&ase sensitive$'; Want = $MatchCase }, @{ Re = '\|TCheckBox\|&Whole words only$'; Want = $false })) {
+        $c = & $h $cb.Re
+        $on = [int][LapisIde]::SendMessage($c, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1
+        if ($on -ne $cb.Want) { [void][LapisIde]::SendMessage($c, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    }
+    [void][LapisIde]::PostMessage((& $h '\|TButton\|&?Find$'), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    ''
+}
+function Get-TabCaptions([IntPtr]$Tabs) { [LapisIde]::TabCaptions($Tabs) }
+function Get-FindRows([IntPtr]$Main, [string]$Under) {
+    @([LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq 'TListView' } |
+        ForEach-Object { [LapisIde]::ListViewRows([IntPtr][long](($_ -split '\|')[0]), 5) } |
+        Where-Object { ($_ -split ' \| ')[3] -like "$Under*" })
+}
+function Wait-FindDone([IntPtr]$Main, [int]$Seconds = 60) {
+    # until the Find results tab caption no longer says "searching"; returns the slowest ping (ms)
+    $deadline = (Get-Date).AddSeconds($Seconds); $worst = 0; $sawSearching = $false
+    while ((Get-Date) -lt $deadline) {
+        $ms = [LapisPing]::Ping($Main); if ($ms -gt $worst) { $worst = $ms }
+        $tab = [LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } | Where-Object { [int][LapisIde]::SendMessage($_, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) -ge 6 }
+        $caps = foreach ($t in $tab) { Get-TabCaptions $t }
+        $find = $caps | Where-Object { $_ -match '^Find results' } | Select-Object -First 1
+        if ($find -match 'searching') { $sawSearching = $true }
+        elseif ($find -match '\(\d+\)$') { return @{ Worst = $worst; Saw = $sawSearching; Caption = $find } }
+        Start-Sleep -Milliseconds 50
+    }
+    @{ Worst = $worst; Saw = $sawSearching; Caption = 'TIMEOUT' }
+}
+
+if ('search' -match $Only) {
+    $root = Join-Path $out 'work-search'
+    $filler = [Text.Encoding]::UTF8.GetBytes((1..200 | ForEach-Object { "int filler_$_ = $_; // nothing to see here" }) -join "`n")
+    foreach ($d in 0..29) {
+        $dir = Join-Path $root "src\d$d"; New-Item -ItemType Directory $dir -Force | Out-Null
+        foreach ($f in 0..99) { [IO.File]::WriteAllBytes((Join-Path $dir "f$f.cpp"), $filler) }
+    }
+    New-Item -ItemType Directory (Join-Path $root 'src\a\deep'), (Join-Path $root '.git') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $root 'src\a\deep\hit1.cpp'), "// one`n// two`nauto v = needle_Token + needle_token;`n")
+    [IO.File]::WriteAllText((Join-Path $root 'src\hit2.h'), "extern int needle_token;`n")
+    [IO.File]::WriteAllText((Join-Path $root 'src\utf8.cpp'), "// first`nconst char* s = `"$([char]0xFC)ber needle_token`";`n", (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText((Join-Path $root '.git\skip.cpp'), "needle_token`n")
+    [IO.File]::WriteAllBytes((Join-Path $root 'src\binary.cpp'), [byte[]](0, 1, 2) + [Text.Encoding]::ASCII.GetBytes('needle_token'))
+    [IO.File]::WriteAllText((Join-Path $root 'src\notes.txt'), "needle_token`n")
+    $open = Join-Path $root 'src\d0\f0.cpp'
+
+    $p = Start-Ide @('-c', $cfg, $open)
+    $main = Wait-IdeReady $p 'search-folder'
+    if ($main -ne [IntPtr]::Zero) { try {
+        $steps = [System.Collections.Generic.List[string]]::new(); $script:srchOk = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:srchOk = $false } }
+        $err = Invoke-FolderFind $p $main $root 'needle_token' $false
+        & $check 'dialog' ($err -eq '') $err
+        $r = Wait-FindDone $main
+        $rows = Get-FindRows $main $root | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
+        $want = @('hit1.cpp:3:10', 'hit1.cpp:3:25', 'hit2.h:1:12', 'utf8.cpp:2:23')
+        & $check 'any case: 4 matches, decoys skipped' ((($rows -join ',') -eq ($want -join ',')) -and $r.Caption -match '\(4\)$') "rows $($rows -join ','); tab '$($r.Caption)'"
+        $utf = Get-FindRows $main $root | Where-Object { $_ -match 'utf8\.cpp' }
+        & $check 'UTF-8 line text' ([bool](@($utf) -match ([string][char]0xFC + 'ber needle_token'))) "$utf"
+        & $check 'IDE answered within 1 s while searching' ($r.Worst -lt 1000) "slowest answer $($r.Worst) ms (saw the search running: $($r.Saw))"
+        $steps.Add("slowest answer while searching: $($r.Worst) ms; saw it running: $($r.Saw)")
+
+        $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
+        if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
+        $err = Invoke-FolderFind $p $main $root 'needle_token' $true
+        $r = Wait-FindDone $main
+        $rows = Get-FindRows $main $root | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
+        & $check 'match case: 3 matches' ((($rows -join ',') -eq 'hit1.cpp:3:25,hit2.h:1:12,utf8.cpp:2:23') -and $r.Caption -match '\(3\)$') "rows $($rows -join ','); tab '$($r.Caption)'"
+        $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
+        if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
+
+        # open hit2.h from the results: select its row, press Enter
+        $lv = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TListView' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { @([LapisIde]::ListViewRows($_, 5)) -match 'hit2\.h' } | Select-Object -First 1
+        if (-not $lv) { throw 'no results list with hit2.h' }
+        $rowsNow = @([LapisIde]::ListViewRows($lv, 5))
+        $idx = 0..($rowsNow.Count - 1) | Where-Object { $rowsNow[$_] -match 'hit2\.h' } | Select-Object -First 1
+        [LapisIde]::SelectListViewRows($lv, [int[]]@($idx)); Start-Sleep -Milliseconds 300
+        [void][LapisIde]::PostMessage($lv, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)   # WM_KEYDOWN Enter
+        Start-Sleep 2
+        $title = [LapisIde]::Title($main); $caret = Get-Caret $main
+        & $check 'Enter opens hit2.h at line 1' ($title -match 'hit2\.h' -and $caret -and $caret[0] -eq 1) "title '$title', caret $($caret -join ':')"
+
+        if (-not (Test-Blocked $p 'search-folder')) {
+            Stop-Ide $p
+            Add-Result 'search-folder' $script:srchOk ($steps -join '; ')
+        }
+    } catch {
+        Add-Result 'search-folder' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
+# ---- 12. Lapis++ styles and editor colours -----------------------------------------------------
+# The first run picks Lapis++ Light and the Lapis Light editor colours. Lapis++ Light and Lapis++ Dark
+# paint the window in the Lapis tint (blue over the plain Windows10 greys, which the same check
+# shows untinted); choosing Lapis Dark in Editor Options gives the editor the Lapis Dark background.
+if (-not ('LapisThemeShot' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices;
+public static class LapisThemeShot {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    // The most frequent colour (0xRRGGBB) inside control Ctl (inset by 4 px), from an image of the
+    // top-level window Top; saves the whole image to Save when given.
+    public static int ModeColor(IntPtr top, IntPtr ctl, string save) {
+        SetThreadDpiAwarenessContext((IntPtr)(-4));
+        RECT t, c; GetWindowRect(top, out t); GetWindowRect(ctl, out c);
+        using (var bmp = new Bitmap(Math.Max(1, t.R - t.L), Math.Max(1, t.B - t.T))) {
+            using (var g = Graphics.FromImage(bmp)) { IntPtr dc = g.GetHdc(); PrintWindow(top, dc, 2); g.ReleaseHdc(dc); }
+            if (!string.IsNullOrEmpty(save)) bmp.Save(save, System.Drawing.Imaging.ImageFormat.Png);
+            var counts = new Dictionary<int, int>(); int best = -1, bestN = 0;
+            for (int y = Math.Max(0, c.T - t.T + 4); y < Math.Min(bmp.Height, c.B - t.T - 4); y++)
+                for (int x = Math.Max(0, c.L - t.L + 4); x < Math.Min(bmp.Width, c.R - t.L - 4); x++) {
+                    int k = bmp.GetPixel(x, y).ToArgb() & 0xFFFFFF; int n; counts.TryGetValue(k, out n); counts[k] = ++n;
+                    if (n > bestN) { bestN = n; best = k; }
+                }
+            return best;
+        }
+    }
+}
+'@
+}
+function Get-StyleSample([string]$Case, [string]$Save) {
+    # the IDE with the current devcpp.ini; returns @{ Status = 0xRRGGBB of the status bar; Editor = of the editor; P; Main }
+    $p = Start-Ide @('-c', $cfg, (Join-Path $out 'work-search\src\hit2.h'))
+    $main = Wait-IdeReady $p $Case
+    if ($main -eq [IntPtr]::Zero) { return $null }
+    Start-Sleep 1
+    $sb = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TStatusBar' } | Select-Object -First 1
+    $ed = Get-IdeEditorWindow $main
+    $st = [LapisThemeShot]::ModeColor($main, [IntPtr][long](($sb -split '\|')[0]), $Save)
+    $ec = [LapisThemeShot]::ModeColor($main, $ed, '')
+    @{ Status = $st; Editor = $ec; P = $p; Main = $main }
+}
+function Format-Rgb([int]$C) { '#{0:X6}' -f $C }
+function Get-Rgb([int]$C) { @((($C -shr 16) -band 255), (($C -shr 8) -band 255), ($C -band 255)) }
+
+if ('theme' -match $Only) {
+    $steps = [System.Collections.Generic.List[string]]::new(); $script:themeOk = $true
+    $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:themeOk = $false } }
+    $iniPath = Join-Path $cfg 'devcpp.ini'
+    & $check 'first run chose Lapis++ Light' ($firstRunStyle -eq 'Style=9') "$firstRunStyle"
+    $kw = Get-ChildItem $cfg -Filter *.ini | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) } | Where-Object { $_ -match '^ReservedWord=' } | Select-Object -First 1
+    & $check 'first run chose the Lapis Light editor colours (keywords navy, bold)' ([string]$kw -eq 'ReservedWord=$00913D0B, clNone, 1, 0, 0') "$kw"
+    if (-not (Test-Path (Join-Path $out 'work-search\src\hit2.h'))) {
+        New-Item -ItemType Directory (Join-Path $out 'work-search\src') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $out 'work-search\src\hit2.h'), "extern int needle_token;`n")
+    }
+
+    $samples = @{}
+    # the command id of Tools > Editor Options, from the classic look (which keeps the Win32 menu); under
+    # a style the menu bar is drawn by the style, and the same command is sent to the window
+    $editorOptionsId = 0
+    $p0 = Start-Ide @('-c', $cfg)
+    $m0 = Wait-IdeReady $p0 'theme-classic'
+    if ($m0 -ne [IntPtr]::Zero) {
+        # Tools (menu 6) > Editor Options (item 2); the owner-drawn items have no Win32 caption
+        $editorOptionsId = [int][LapisIde]::GetMenuItemID([LapisIde]::GetSubMenu([LapisIde]::GetMenu($m0), 6), 2)
+        if ($editorOptionsId -eq -1) { $editorOptionsId = 0 }
+        Stop-Ide $p0
+    }
+    & $check 'Tools > Editor Options found' ($editorOptionsId -gt 0) 'not in the classic menu'
+    foreach ($s in @(@{ Style = 1; Name = 'windows10' }, @{ Style = 9; Name = 'light' }, @{ Style = 10; Name = 'dark' })) {
+        Set-IniValue 'Options' 'Style' "$($s.Style)"
+        $r = Get-StyleSample "theme-$($s.Name)" (Join-Path $out "theme-$($s.Name).png")
+        if (-not $r) { & $check "$($s.Name) started" $false 'no main window'; continue }
+        $samples[$s.Name] = $r
+        try {
+        if ($s.Name -eq 'dark') {
+            # Editor Options > Colors: pick Lapis Dark (item 15 of the colour scheme list), OK
+            [void][LapisIde]::PostMessage($r.Main, 0x0111, [IntPtr]$editorOptionsId, [IntPtr]::Zero)   # WM_COMMAND
+            $dlg = [IntPtr]::Zero; $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline -and $dlg -eq [IntPtr]::Zero) {
+                Start-Sleep -Milliseconds 300
+                $w = [LapisIde]::TopWindows([uint32]$r.P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TEditorOptForm' } | Select-Object -First 1
+                if ($w) { $dlg = [IntPtr][long](($w -split '\|')[0]) }
+            }
+            $combo = [IntPtr]::Zero
+            if ($dlg -ne [IntPtr]::Zero) {
+                $combo = [LapisIde]::Children($dlg) | Where-Object { ($_ -split '\|')[1] -eq 'TComboBox' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+                    Where-Object { $n = [int][LapisIde]::SendMessage($_, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero); $n -ge 16 -and $n -le 40 } | Select-Object -First 1   # CB_GETCOUNT
+            }
+            if ($combo) {
+                [void][LapisIde]::SendMessage($combo, 0x014E, [IntPtr]15, [IntPtr]::Zero)   # CB_SETCURSEL
+                $id = [LapisWin]::GetDlgCtrlID($combo)
+                [void][LapisIde]::SendMessage([LapisWin]::GetParent($combo), 0x0111, [IntPtr](($id -band 0xFFFF) -bor (1 -shl 16)), $combo)   # WM_COMMAND CBN_SELCHANGE
+                Start-Sleep -Milliseconds 500
+                $picked = [LapisIde]::Text($combo)
+                & $check 'Editor Options lists Lapis Dark' ($picked -eq 'Lapis Dark') "picked '$picked'"
+                $ok = [LapisIde]::Children($dlg) | Where-Object { $_ -match '\|(TButton|TBitBtn)\|&?OK$' } | Select-Object -First 1
+                [void][LapisIde]::PostMessage([IntPtr][long](($ok -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep 2
+                $r.Editor = [LapisThemeShot]::ModeColor($r.Main, (Get-IdeEditorWindow $r.Main), (Join-Path $out 'theme-dark-editor.png'))
+                & $check 'Lapis Dark editor background #0F1A2E' ($r.Editor -eq 0x0F1A2E) "editor $(Format-Rgb $r.Editor)"
+            } else { & $check 'Editor Options colour list' $false 'dialog or list not found' }
+        }
+        if (Test-Blocked $r.P "theme-$($s.Name)") { $script:themeOk = $false } else { Stop-Ide $r.P }
+        } catch { & $check "theme-$($s.Name)" $false "test error: $_" }
+        finally { if (-not $r.P.HasExited) { Stop-Ide $r.P } }
+    }
+    if ($samples.windows10 -and $samples.light -and $samples.dark) {
+        $w = Get-Rgb $samples.windows10.Status; $l = Get-Rgb $samples.light.Status; $d = Get-Rgb $samples.dark.Status
+        & $check 'Windows10 status bar is grey (control)' ([Math]::Abs($w[2] - $w[0]) -le 3) (Format-Rgb $samples.windows10.Status)
+        & $check 'Lapis++ Light status bar is light and blue' (($l[0] + $l[1] + $l[2]) / 3 -ge 180 -and $l[2] - $l[0] -ge 6) (Format-Rgb $samples.light.Status)
+        & $check 'Lapis++ Dark status bar is dark and blue' (($d[0] + $d[1] + $d[2]) / 3 -le 90 -and $d[2] - $d[0] -ge 10) (Format-Rgb $samples.dark.Status)
+        $steps.Add("status bars: Windows10 $(Format-Rgb $samples.windows10.Status), Lapis++ Light $(Format-Rgb $samples.light.Status), Lapis++ Dark $(Format-Rgb $samples.dark.Status)")
+    }
+    Set-IniValue 'Options' 'Style' '0'
+    Add-Result 'theme' $script:themeOk ($steps -join '; ')
 }
 
 # ---- Report ---------------------------------------------------------------------------------
