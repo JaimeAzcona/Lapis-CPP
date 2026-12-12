@@ -70,8 +70,8 @@ toolchains found on PATH):
 | cmake-{gcc,clang}: Execute > Compile on `src/main.cpp` of the CMake fixture (`tests/cmake/project`: static library, `include/` folder, C and C++20 sources) configures with Ninja and builds; `shapes.exe` prints the expected line; no rows in the message list; only `build/` is added to the source folder | PASS | CMake support |
 | cmake-{gcc,clang}-clangd: before the first build clangd reports 5 errors (it cannot find `geometry.h`); after the build, with CMake's compile commands, it reports no problems | PASS | CMake + clangd |
 | vcpkg-{gcc,clang}: Execute > Compile on the fmt fixture (`tests/vcpkg/project`, `vcpkg.json` lists `fmt`) installs fmt 12.2.0 with that set's compiler, builds, and `greet.exe` prints `19 + 23 =   42`; no rows in the message list; only `build/` is added to the source folder; clangd reports no problems (it finds fmt's headers through CMake's compile commands). Checked by hand: the GCC build's `libfmt.a` uses libstdc++ (`std::__cxx11`), the Clang build's uses libc++ (`std::__1`) | PASS | `CMakeCommand`, `FindVcpkgRoot`, `VcpkgTriplet` |
-| debug-gcc: the existing debugger (GDB with `--annotate=2`) with GCC 16.2 and GDB 18.1: Debug stops at the start of `main`, Continue stops at a breakpoint set with Toggle Breakpoint, evaluating `x` gives 20, Stop leaves no gdb or program process | PASS | baseline before GDB/MI |
-| debug-clang: the same with the Clang 23.1 Debug set; the debug output names the borrowed gdb (WinLibs GDB 18.1) | PASS | `FallbackGdb` |
+| debug-gcc: GDB/MI with GCC 16.2 and GDB 18.1: Debug stops at the start of `main`; Continue stops at a breakpoint set with Toggle Breakpoint; `print x` in the GDB box answers 20; the Evaluate box gives `x * 3` = 60; a watch on a struct shows its members as child nodes; Next line steps; the CPU window shows registers, disassembly and the backtrace; Stop leaves no gdb or program process | PASS | `Debugger.pas`, `DebugReader.pas` |
+| debug-clang: the same steps with the Clang 23.1 Debug set; the debug output names the borrowed gdb (WinLibs GDB 18.1) | PASS | `FallbackGdb` |
 | identity: the main window title is `Lapis++ 0.1.0` | PASS | `version.pas` |
 | git: a throwaway repository with a changed, a to-be-discarded and an untracked file; the tab lists them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores it), Commit (git log shows the subject and the two files), checked against git; saves `out/git-tab.png` | PASS | `GitPanel.pas` |
 | format-project-style: with the Clang set, Format > clang-format > Format Current File applies `IndentWidth: 8` from the folder's `.clang-format`; a UTF-8 comment (`café —`) survives; the file on disk is unchanged | PASS | `ClangFormatEditor` |
@@ -122,7 +122,7 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - Clang sets: profiling (gprof) is unavailable; debugging needs a gdb next to the compiler (WinLibs
   ships one, llvm-mingw does not).
 - Macros for the class browser are still probed with `-std=gnu++11`, whatever standard is selected.
-- Code completion and parsing run on the UI thread. The debugger uses the deprecated GDB annotation protocol.
+- Code completion and parsing run on the UI thread.
 - CMake: Run is not tested by the suite, because it would open a console window. The executable it
   starts was checked by the tests running it directly. Programs built by Clang need llvm-mingw's
   `bin` folder on PATH for `libc++`/`libunwind` DLLs; the IDE adds the set's bin folder when it
@@ -139,8 +139,12 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   missing git.exe. The left panel's tabs now wrap onto two rows when they do not fit.
 - Identity: the splash/banner images, the
   language files and the installer still say Dev-C++. No Lapis style (theme) yet.
-- Debugger: still GDB annotations (`--annotate=2`), which GDB 18 still supports; GDB/MI is not
-  started. WinLibs' GDB 18.1 embeds Python 3.9 without its standard library, so its `gdbinit`
+- Debugger: GDB/MI (`--interpreter=mi2`) replaces the annotations. Commands typed in the GDB box
+  still take CLI form (they run through `-interpreter-exec console`); watches are re-evaluated at
+  every stop (MI has no `display`). Not tested: signals (the "received signal" dialog), attach to
+  a process, a DLL project's host application, Into line/Skip function/instruction stepping,
+  changing a variable from the watch list, the "source newer than executable" question, the
+  32-bit TDM-GCC GDB. WinLibs' GDB 18.1 embeds Python 3.9 without its standard library, so its `gdbinit`
   fails at start-up (an error in the debug output, and no libstdc++ pretty printers). The Clang
   sets borrow another set's GDB (llvm-mingw ships LLDB, not GDB); with no GCC set installed they
   find gdb.exe only on PATH.

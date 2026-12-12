@@ -83,6 +83,38 @@ public static class LapisIde {
             }
         } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
     }
+    // Every item of a SysTreeView32 in another process, depth-first, as "  "*depth + text
+    // (TVM_GETNEXTITEM, TVM_GETITEMW with a TVITEMW written into that process)
+    public static List<string> TreeViewItems(IntPtr tv) {
+        var items = new List<string>();
+        uint pid; GetWindowThreadProcessId(tv, out pid);
+        IntPtr proc = OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, false, pid);
+        if (proc == IntPtr.Zero) return items;
+        bool wow; IsWow64Process(proc, out wow);
+        bool t32 = wow || IntPtr.Size == 4;
+        IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)4096, 0x1000 | 0x2000, 0x04);
+        try {
+            long textAddr = mem.ToInt64() + 512; const int cch = 1024;
+            Action<IntPtr, int> walk = null;
+            walk = (h, depth) => {
+                while (h != IntPtr.Zero) {
+                    byte[] it = new byte[t32 ? 40 : 56]; UIntPtr n;
+                    BitConverter.GetBytes(1u).CopyTo(it, 0);   // TVIF_TEXT
+                    if (t32) { BitConverter.GetBytes((uint)h.ToInt64()).CopyTo(it, 4); BitConverter.GetBytes((uint)textAddr).CopyTo(it, 16); BitConverter.GetBytes(cch).CopyTo(it, 20); }
+                    else { BitConverter.GetBytes(h.ToInt64()).CopyTo(it, 8); BitConverter.GetBytes(textAddr).CopyTo(it, 24); BitConverter.GetBytes(cch).CopyTo(it, 32); }
+                    WriteProcessMemory(proc, mem, it, (UIntPtr)it.Length, out n);
+                    SendMessage(tv, 0x113E, IntPtr.Zero, mem); // TVM_GETITEMW
+                    byte[] buf = new byte[cch * 2]; ReadProcessMemory(proc, (IntPtr)textAddr, buf, (UIntPtr)buf.Length, out n);
+                    string t = Encoding.Unicode.GetString(buf); int z = t.IndexOf('\0');
+                    items.Add(new string(' ', depth * 2) + (z >= 0 ? t.Substring(0, z) : t));
+                    walk(SendMessage(tv, 0x110A, (IntPtr)4, h), depth + 1); // TVGN_CHILD
+                    h = SendMessage(tv, 0x110A, (IntPtr)1, h);               // TVGN_NEXT
+                }
+            };
+            walk(SendMessage(tv, 0x110A, IntPtr.Zero, IntPtr.Zero), 0);      // TVGN_ROOT
+        } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+        return items;
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageStr(IntPtr hWnd, uint msg, IntPtr w, string l);
     // Replaces the whole text of a window (WM_SETTEXT; Windows marshals the string across processes)
     public static void SetText(IntPtr h, string text) { SendMessageStr(h, 0x000C, IntPtr.Zero, text); }

@@ -97,9 +97,9 @@ begin
   fBackTrace.Free;
 
   // Clear contents of the debug reader
-  MainForm.Debugger.Reader.Registers := nil;
-  MainForm.Debugger.Reader.Disassembly := nil;
-  MainForm.Debugger.Reader.Backtrace := nil;
+  MainForm.Debugger.Registers := nil;
+  MainForm.Debugger.Disassembly := nil;
+  MainForm.Debugger.Backtrace := nil;
 
   // Save column widths of registerbox
   devData.CPURegisterCol1 := RegisterListbox.Column[0].Width;
@@ -231,16 +231,16 @@ begin
   if MainForm.Debugger.Executing then begin
 
     // Load the registers...
-    MainForm.Debugger.Reader.Registers := fRegisters;
+    MainForm.Debugger.Registers := fRegisters;
     MainForm.Debugger.SendCommand('info', 'registers');
 
     // Set disassembly flavor and load the current function
-    MainForm.Debugger.Reader.Disassembly := fAssembler;
+    MainForm.Debugger.Disassembly := fAssembler;
     if devData.UseATTSyntax then // gbSyntaxClick has NOT been called yet...
       gbSyntaxClick(nil);
 
     // Obtain stack trace too
-    MainForm.Debugger.Reader.Backtrace := fBacktrace;
+    MainForm.Debugger.Backtrace := fBacktrace;
     MainForm.Debugger.SendCommand('backtrace', '');
   end;
 end;

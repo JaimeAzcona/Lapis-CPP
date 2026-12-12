@@ -912,16 +912,40 @@ if ('format' -match $Only) {
     }
 }
 
-# ---- 8. Debugger ----------------------------------------------------------------------------
-# Single file, GCC Debug set (-g3): breakpoint on line 7; Debug stops at the start of main (line 6,
-# the IDE's own temporary breakpoint), Continue stops at the breakpoint, evaluating x gives 20, Stop
-# ends gdb and the program.
+# ---- 8. Debugger (GDB/MI) ---------------------------------------------------------------------
+# Single file, Debug set (-g3), breakpoint on line 7. Debug stops at the start of main (line 5, the
+# IDE's temporary breakpoint); Continue stops at the breakpoint; "print x" in the GDB box answers
+# 20; the Evaluate box gives x * 3 = 60; a watch on the struct p shows its members a = 1, b = 2;
+# Next line moves to line 8 where y = 42; Stop ends gdb and the program.
+function Get-PanelWith([IntPtr]$Main, [string]$ButtonCaption) {
+    # the TPanel that holds a button with this caption
+    foreach ($pn in ([LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq 'TPanel' })) {
+        $h = [IntPtr][long](($pn -split '\|')[0])
+        if ([LapisIde]::Children($h) | Where-Object { $_ -match ('\|TButton\|' + [regex]::Escape($ButtonCaption) + '$') }) { return $h }
+    }
+    [IntPtr]::Zero
+}
+function Get-ChildOf([IntPtr]$Parent, [string]$Class) {
+    $c = [LapisIde]::Children($Parent) | Where-Object { ($_ -split '\|')[1] -eq $Class } | Select-Object -First 1
+    if ($c) { [IntPtr][long](($c -split '\|')[0]) } else { [IntPtr]::Zero }
+}
+function Send-ComboLine([IntPtr]$Combo, [string]$Text) {
+    $edit = Get-ChildOf $Combo 'Edit'
+    [LapisIde]::SetText($edit, $Text)
+    [void][LapisIde]::SendMessage($edit, 0x0102, [IntPtr]13, [IntPtr]1)   # WM_CHAR Enter
+}
+function Wait-Text([scriptblock]$Read, [string]$Pattern, [int]$Seconds = 15) {
+    $deadline = (Get-Date).AddSeconds($Seconds); $t = ''
+    while ((Get-Date) -lt $deadline) { $t = & $Read; if ($t -match $Pattern) { return $t }; Start-Sleep -Milliseconds 300 }
+    "TIMEOUT: $t"
+}
+
 function Test-Debug([string]$Case, [string]$SetName, [string]$MustSay = '') {
     Set-CurrentCompilerSet $sets[$SetName]
     $dir = Join-Path $out "work-$Case"; New-Item -ItemType Directory $dir | Out-Null
     $file = Join-Path $dir 'dbg.cpp'
-    $lines = @('#include <cstdio>', 'int twice(int v) {', '    return v * 2;', '}', 'int main() {', '    int x = 20;',
-        '    int y = twice(x) + 2;', '    std::printf("%d\n", y);', '    return 0;', '}')
+    $lines = @('#include <cstdio>', 'struct P { int a; int b; };', 'int twice(int v) { return v * 2; }', 'int main() {',
+        '    P p = {1, 2};', '    int x = 20;', '    int y = twice(x) + p.b;', '    std::printf("%d\n", y);', '    return 0;', '}')
     [IO.File]::WriteAllText($file, ($lines -join "`r`n") + "`r`n")
     $p = Start-Ide @('-c', $cfg, $file)
     $main = Wait-IdeReady $p $Case
@@ -934,12 +958,14 @@ function Test-Debug([string]$Case, [string]$SetName, [string]$MustSay = '') {
     $editor = Get-IdeEditorWindow $main
     $g = Measure-EditorGrid $main $editor
     if (-not $g) { Stop-Ide $p; Add-Result $Case $false 'could not map editor pixels to lines/columns'; return }
-    [LapisWin]::ClickAt($editor, [int]($g.X0 + 3 * $g.W), [int]($g.Y0 + (7 - 2) * $g.H + $g.H / 2))
-    Start-Sleep -Milliseconds 200
+    $clickAt = { param([int]$Line, [double]$Col) [LapisWin]::ClickAt($editor, [int]($g.X0 + ($Col - 2) * $g.W), [int]($g.Y0 + ($Line - 2) * $g.H + $g.H / 2)); Start-Sleep -Milliseconds 200 }
+    & $clickAt 7 5
     Invoke-ExecuteMenu $main 18            # Toggle Breakpoint
     Start-Sleep -Milliseconds 300
-    [LapisWin]::ClickAt($editor, [int]($g.X0 + 3 * $g.W), [int]($g.Y0 + (2 - 2) * $g.H + $g.H / 2))   # caret away
+    & $clickAt 2 5                         # caret away
     Invoke-ExecuteMenu $main 19            # Debug
+    $steps = [System.Collections.Generic.List[string]]::new(); $script:dbgOk = $true
+    $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:dbgOk = $false } }
     $waitLine = {
         param([int]$Line)
         $deadline = (Get-Date).AddSeconds(40)
@@ -951,39 +977,92 @@ function Test-Debug([string]$Case, [string]$SetName, [string]$MustSay = '') {
         }
         Get-Caret $main
     }
-    $first = & $waitLine 6
+    $first = & $waitLine 5
     if ($null -eq $first) { return }
-    $atMain = $first[0] -eq 6
-    $cont = [LapisIde]::Children($main) | Where-Object { $_ -match '\|TButton\|&Continue$' } | Select-Object -First 1
-    if ($cont) { [void][LapisIde]::SendMessage([IntPtr][long](($cont -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    & $check 'stops at main (line 5)' ($first[0] -eq 5) "caret line $($first[0])"
+
+    $startPanel = Get-PanelWith $main '&Next line'
+    $cont = [LapisIde]::Children($startPanel) | Where-Object { $_ -match '\|TButton\|&Continue$' } | Select-Object -First 1
+    if ($cont) { [void][LapisIde]::PostMessage([IntPtr][long](($cont -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
     $caret = & $waitLine 7
     if ($null -eq $caret) { return }
-    $stopped = $caret[0] -eq 7
-    # GDB command box (a combo box; its edit child takes the keys)
-    $combo = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TComboBox' } |
-        ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) }
-    $printed = $false; $debugOut = ''
-    foreach ($c in $combo) {
-        $edit = [LapisIde]::Children($c) | Where-Object { ($_ -split '\|')[1] -eq 'Edit' } | Select-Object -First 1
-        if (-not $edit) { continue }
-        $eh = [IntPtr][long](($edit -split '\|')[0])
-        [LapisIde]::SetText($eh, 'x')   # the Evaluate box adds "print"; in the GDB box "x" is harmless
-        [void][LapisIde]::SendMessage($eh, 0x0102, [IntPtr]13, [IntPtr]1)
-        Start-Sleep -Milliseconds 1500
-        $debugOut = (Get-IdeControlTexts $main 'TMemo') -join "`n"
-        if ($debugOut -match '->->value-history-value\s+20\b') { $printed = $true; break }
+    & $check 'Continue stops at the breakpoint (line 7)' ($caret[0] -eq 7) "caret line $($caret[0])"
+
+    # GDB command box: the combo box of the panel that has a combo box and a memo but no button
+    $sendPanel = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TPanel' } |
+        ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } | Where-Object {
+            $k = [LapisIde]::Children($_) | ForEach-Object { ($_ -split '\|')[1] }
+            ($k -contains 'TComboBox') -and ($k -contains 'TMemo') -and -not ($k -contains 'TButton') } | Select-Object -First 1
+    $gdbCombo = Get-ChildOf $sendPanel 'TComboBox'
+    $debugMemo = { (Get-IdeControlTexts $main 'TMemo') -join "`n" }
+    Send-ComboLine $gdbCombo 'print x'
+    $t = Wait-Text $debugMemo '\$\d+ = 20'
+    & $check 'GDB box: print x = 20' ($t -notmatch '^TIMEOUT') 'no "$N = 20" in the debug output'
+
+    $evalCombo = Get-ChildOf $startPanel 'TComboBox'
+    $evalMemo = Get-ChildOf $startPanel 'TMemo'
+    Send-ComboLine $evalCombo 'x * 3'
+    $t = Wait-Text { [LapisIde]::Text($evalMemo) } '^60$'
+    & $check 'Evaluate x * 3 = 60' ($t -notmatch '^TIMEOUT') $t
+
+    # watch: caret on "p" (line 5, column 7), Add watch, OK in the input dialog
+    & $clickAt 5 7.2
+    $addWatch = [LapisIde]::Children($startPanel) | Where-Object { $_ -match '\|TButton\|&Add watch$' } | Select-Object -First 1
+    [void][LapisIde]::PostMessage([IntPtr][long](($addWatch -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and -not $dlg) {
+        Start-Sleep -Milliseconds 300
+        $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) -and ($_ -split '\|')[1] -notin @('TMainForm', 'TApplication') -and ([LapisIde]::Children([IntPtr][long](($_ -split '\|')[0])) -match '\|TButton\|OK$') } | Select-Object -First 1
     }
+    $watchText = 'no input dialog'
+    if ($dlg) {
+        $dh = [IntPtr][long](($dlg -split '\|')[0])
+        $okBtn = [LapisIde]::Children($dh) | Where-Object { $_ -match '\|TButton\|OK$' } | Select-Object -First 1
+        [void][LapisIde]::PostMessage([IntPtr][long](($okBtn -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $tree = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TTreeView' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } | Where-Object { [LapisIde]::IsWindowVisible($_) } | Select-Object -First 1
+        $watchText = Wait-Text { ([LapisIde]::TreeViewItems($tree)) -join ' | ' } 'p = \{\.\.\.\} \|\s+a = 1 \|\s+b = 2'
+    }
+    & $check 'watch p = {a = 1, b = 2}' ($watchText -notmatch '^TIMEOUT|^no input') $watchText
+
+    $next = [LapisIde]::Children($startPanel) | Where-Object { $_ -match '\|TButton\|&Next line$' } | Select-Object -First 1
+    [void][LapisIde]::PostMessage([IntPtr][long](($next -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $caret = & $waitLine 8
+    if ($null -eq $caret) { return }
+    & $check 'Next line moves to line 8' ($caret[0] -eq 8) "caret line $($caret[0])"
+    Send-ComboLine $evalCombo 'y'
+    $t = Wait-Text { [LapisIde]::Text($evalMemo) } '^42$'
+    & $check 'Evaluate y = 42' ($t -notmatch '^TIMEOUT') $t
+
+    # CPU window: registers, disassembly of main and the backtrace come from GDB
+    $cpuBtn = [LapisIde]::Children($startPanel) | Where-Object { $_ -match '\|TButton\|&View CPU window$' } | Select-Object -First 1
+    [void][LapisIde]::PostMessage([IntPtr][long](($cpuBtn -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    $cpu = [IntPtr]::Zero; $regs = @(); $trace = @(); $asm = ''; $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        $w = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TCPUForm' } | Select-Object -First 1
+        if (-not $w) { continue }
+        $cpu = [IntPtr][long](($w -split '\|')[0])
+        $lvs = [LapisIde]::Children($cpu) | Where-Object { ($_ -split '\|')[1] -eq 'TListView' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) }
+        $all = foreach ($lv in $lvs) { ,@([LapisIde]::ListViewRows($lv, 3)) }
+        $regs = @($all | Where-Object { $_ -match '^RIP \|' }); $trace = @($all | Where-Object { $_ -match '^main \|' })
+        $asm = (Get-IdeControlTexts $cpu 'TSynEdit') -join "`n"
+        if ($regs.Count -and $trace.Count -and $asm -match '=>') { break }
+    }
+    & $check 'CPU window: registers, disassembly, backtrace' ($regs.Count -gt 0 -and $trace.Count -gt 0 -and $asm -match '=>') "RIP row: $($regs.Count), main frame: $($trace.Count), current instruction marked: $($asm -match '=>')"
+    if ($cpu -ne [IntPtr]::Zero) { [void][LapisIde]::PostMessage($cpu, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }   # WM_CLOSE
+
+    $debugOut = & $debugMemo
     Invoke-ExecuteMenu $main 21            # Stop Execution
     Start-Sleep 2
     $gdbLeft = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }).Count
     $dbgLeft = @(Get-Process -Name 'dbg' -ErrorAction SilentlyContinue).Count
+    & $check 'Stop leaves no gdb or program' ($gdbLeft -eq 0 -and $dbgLeft -eq 0) "gdb $gdbLeft, dbg.exe $dbgLeft"
+    if ($MustSay) { & $check 'names the borrowed gdb' ($debugOut -match $MustSay) 'note missing' }
     Set-Content (Join-Path $out "$Case-output.txt") $debugOut -Encoding UTF8
     if (Test-Blocked $p $Case) { return }
     Stop-Ide $p
-    $where = if ($caret) { "line $($caret[0])" } else { 'unknown' }
-    $said = ($MustSay -eq '') -or ($debugOut -match $MustSay)
-    Add-Result $Case ($atMain -and $stopped -and $printed -and $gdbLeft -eq 0 -and $dbgLeft -eq 0 -and $said) `
-        "stopped at main (line 6): $atMain; Continue stopped at the breakpoint (line 7): $stopped (caret $where); evaluating x gave 20: $printed; after Stop: gdb processes $gdbLeft, dbg.exe $dbgLeft; expected note in the output: $said (debug output in $Case-output.txt)"
+    Add-Result $Case $script:dbgOk (($steps -join '; ') + " (debug output in $Case-output.txt)")
 }
 
 if ('debug' -match $Only) {
