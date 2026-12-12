@@ -253,7 +253,7 @@ implementation
 uses
   main, project, MultiLangSupport, devcfg, utils, Vcl.Themes,
   DataFrm, GotoLineFrm, Macros, debugreader, IncrementalFrm,
-  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport, Recovery, FormatSupport;
+  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport, Recovery, FormatSupport, GitPanel;
 
 { TCloseTabSheet }
 constructor TCloseTabSheet.Create(AOwner:TComponent);
@@ -2345,6 +2345,9 @@ begin
   // Lapis++: saved, so the crash-recovery copy is not needed any more
   if Result and not fText.Modified and Assigned(EditorRecovery) then
     EditorRecovery.Forget(Self);
+  // Lapis++: a saved file changes the Git status
+  if Result and Assigned(GitView) then
+    GitView.RefreshIfVisible;
 end;
 
 function TEditor.SaveAs: boolean;
@@ -2461,6 +2464,8 @@ begin
   // Lapis++: saved, so the crash-recovery copy is not needed any more
   if not fText.Modified and Assigned(EditorRecovery) then
     EditorRecovery.Forget(Self);
+  if Assigned(GitView) then
+    GitView.RefreshIfVisible;
 end;
 
 { TSynEditEx }

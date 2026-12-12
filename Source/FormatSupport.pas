@@ -28,7 +28,12 @@ unit FormatSupport;
 interface
 
 uses
-  Editor;
+  Windows, SysUtils, Editor;
+
+// Runs Cmd in WorkDir with Input as its stdin; stdout and stderr go to temp files (no pipe can fill
+// up). False if it could not start or ran past TimeoutMs (then it is killed).
+function RunWithInput(const Cmd, WorkDir: String; const Input: TBytes; out StdOut, StdErr: TBytes;
+  out ExitCode: DWORD; TimeoutMs: DWORD): boolean;
 
 // Path of the clang-format.exe to use; '' if none is found
 function ClangFormatExe: String;
@@ -43,7 +48,7 @@ function ClangFormatEditor(E: TEditor; out Error: String): boolean;
 implementation
 
 uses
-  Windows, SysUtils, Classes, IOUtils, System.JSON, StrUtils, Math, devCFG, SynEditTypes;
+  Classes, IOUtils, System.JSON, StrUtils, Math, devCFG, SynEditTypes;
 
 function ClangFormatExe: String;
 var

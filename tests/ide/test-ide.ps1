@@ -1006,6 +1006,134 @@ if ('identity' -match $Only) {
     }
 }
 
+# ---- 10. Git tab -----------------------------------------------------------------------------
+# A throwaway repository: one commit, then a.cpp changed, b.txt changed, new.txt untracked. The Git
+# tab must list them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores the file) and
+# Commit are pressed like a user would and checked against git itself.
+function Get-GitControl([IntPtr]$Main, [string]$Class) {
+    $c = [LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -eq $Class } | Select-Object -First 1
+    if ($c) { [IntPtr][long](($c -split '\|')[0]) } else { [IntPtr]::Zero }
+}
+function Get-GitButton([IntPtr]$Main, [string]$Caption) {
+    $c = [LapisIde]::Children($Main) | Where-Object { $_ -match ('\|TButton\|' + [regex]::Escape($Caption) + '$') } | Select-Object -First 1
+    if ($c) { [IntPtr][long](($c -split '\|')[0]) } else { [IntPtr]::Zero }
+}
+function Wait-GitSummary([IntPtr]$Main, [string]$Pattern, [int]$Seconds = 20) {
+    $deadline = (Get-Date).AddSeconds($Seconds); $t = ''
+    while ((Get-Date) -lt $deadline) {
+        $t = [LapisIde]::Text((Get-GitControl $Main 'TGitSummary'))
+        if ($t -match $Pattern) { return $t }
+        Start-Sleep -Milliseconds 300
+    }
+    "TIMEOUT: $t"
+}
+function Select-GitRows([IntPtr]$Main, [string[]]$Files) {
+    $lv = Get-GitControl $Main 'TGitFileList'
+    $rows = [LapisIde]::ListViewRows($lv, 2)
+    $idx = @(for ($i = 0; $i -lt $rows.Count; $i++) { if ($Files -contains ($rows[$i] -split ' \| ')[1]) { $i } })
+    [LapisIde]::SelectListViewRows($lv, [int[]]$idx)
+    Start-Sleep -Milliseconds 200
+}
+function Invoke-GitButton([IntPtr]$Main, [string]$Caption) {
+    [void][LapisIde]::PostMessage((Get-GitButton $Main $Caption), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+}
+
+if ('git' -match $Only -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $repo = Join-Path $out 'work-git'; New-Item -ItemType Directory $repo | Out-Null
+    $g = { $ErrorActionPreference = 'Continue'; & git -C $repo @args 2>$null }
+    & $g init -q -b main | Out-Null
+    & $g config user.name 'Lapis Test' | Out-Null
+    & $g config user.email 'test@example.invalid' | Out-Null
+    & $g config commit.gpgsign false | Out-Null
+    & $g config core.autocrlf false | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() {`n    return 0;`n}`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'b.txt'), "original`n")
+    & $g add -A | Out-Null
+    & $g commit -q -m initial | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() {`n    return 42;`n}`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'b.txt'), "changed`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'new.txt'), "new`n")
+
+    $p = Start-Ide @('-c', $cfg, (Join-Path $repo 'a.cpp'))
+    $main = Wait-IdeReady $p 'git'
+    if ($main -ne [IntPtr]::Zero) {
+        $steps = [System.Collections.Generic.List[string]]::new(); $ok = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:gitOk = $false } }
+        $script:gitOk = $true
+        # the left page control is the one with 4 tabs (Project, Classes, Debug, Git)
+        $left = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { [int][LapisIde]::SendMessage($_, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) -eq 4 } | Select-Object -First 1
+        & $check 'left panel has a 4th tab' ([bool]$left) 'no page control with 4 tabs'
+        if ($left) { [void][LapisIde]::SendMessage($left, 0x1330, [IntPtr]3, [IntPtr]::Zero) }   # TCM_SETCURFOCUS: like a click
+        $t = Wait-GitSummary $main '0 staged, 2 changed, 1 untracked'
+        & $check 'status' ($t -match 'Branch: main' -and $t -notmatch 'TIMEOUT') $t
+        $rows = [LapisIde]::ListViewRows((Get-GitControl $main 'TGitFileList'), 2) -join '; '
+        & $check 'rows' ($rows -eq '-M | a.cpp; -M | b.txt; ?? | new.txt') $rows
+
+        Select-GitRows $main @('a.cpp', 'new.txt'); Invoke-GitButton $main 'Stage'
+        $t = Wait-GitSummary $main '2 staged, 1 changed, 0 untracked'
+        & $check 'stage' ($t -notmatch 'TIMEOUT' -and ((& $g diff --cached --name-only) -join ',') -eq 'a.cpp,new.txt') $t
+
+        Select-GitRows $main @('new.txt'); Invoke-GitButton $main 'Unstage'
+        $t = Wait-GitSummary $main '1 staged, 1 changed, 1 untracked'
+        & $check 'unstage' ($t -notmatch 'TIMEOUT') $t
+        Select-GitRows $main @('new.txt'); Invoke-GitButton $main 'Stage'
+        [void](Wait-GitSummary $main '2 staged, 1 changed, 0 untracked')
+
+        Select-GitRows $main @('a.cpp'); Invoke-GitButton $main 'Diff'
+        $diff = ''; $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and $diff -notmatch 'return 42') { Start-Sleep -Milliseconds 300; $diff = [LapisIde]::Text((Get-GitControl $main 'TGitOutput')) }
+        & $check 'diff' ($diff -match '=== Staged ===' -and $diff -match '\+\s+return 42;' -and $diff -match '-\s+return 0;') ($diff -replace '\s+', ' ')
+
+        foreach ($answer in @(@{ Id = 7; Want = "changed`n"; Name = 'discard No' }, @{ Id = 6; Want = "original`n"; Name = 'discard Yes' })) {
+            Select-GitRows $main @('b.txt'); Invoke-GitButton $main 'Discard...'
+            $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 300; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+            & $check "$($answer.Name): asks first" ([bool]$dlg) 'no confirmation dialog'
+            if ($dlg) { [void](Invoke-DialogButton $dlg '' $answer.Id) }
+            Start-Sleep 2
+            $now = [IO.File]::ReadAllText((Join-Path $repo 'b.txt'))
+            & $check "$($answer.Name): b.txt" ($now -eq $answer.Want) "b.txt is '$($now.Trim())'"
+        }
+
+        [LapisIde]::SetText((Get-GitControl $main 'TGitMessage'), "Second commit from Lapis`r`n`r`nBody line")
+        Invoke-GitButton $main 'Commit'
+        $t = Wait-GitSummary $main '0 staged, 0 changed, 0 untracked'
+        $subject = (& $g log -1 --format=%s) -join ''
+        $files = (& $g show --name-only --format= HEAD) -join ','
+        & $check 'commit' ($t -notmatch 'TIMEOUT' -and $subject -eq 'Second commit from Lapis' -and $files -eq 'a.cpp,new.txt') "$t; subject '$subject'; files $files"
+        $msgLeft = [LapisIde]::Text((Get-GitControl $main 'TGitMessage'))
+        & $check 'message box cleared' ($msgLeft -eq '') $msgLeft
+
+        # picture of the window for a person to look at (not checked)
+        if (-not ('LapisShot' -as [type])) {
+            Add-Type -AssemblyName System.Drawing
+            Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class LapisShot {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+}
+'@
+        }
+        Select-GitRows $main @('a.cpp'); Start-Sleep -Milliseconds 300
+        [void][LapisShot]::SetThreadDpiAwarenessContext([IntPtr](-4))   # per-monitor v2: real pixel sizes
+        $r = New-Object LapisShot+RECT; [void][LapisShot]::GetWindowRect($main, [ref]$r)
+        $bmp = New-Object Drawing.Bitmap ([Math]::Max(1, $r.R - $r.L)), ([Math]::Max(1, $r.B - $r.T))
+        $gr = [Drawing.Graphics]::FromImage($bmp); $dc = $gr.GetHdc()
+        [void][LapisShot]::PrintWindow($main, $dc, 2); $gr.ReleaseHdc($dc); $gr.Dispose()
+        $bmp.Save((Join-Path $out 'git-tab.png'), [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+
+        if (Test-Blocked $p 'git') { } else {
+            Stop-Ide $p
+            Add-Result 'git' $script:gitOk ($steps -join '; ')
+        }
+    }
+}
+
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")
 $md += $results | ForEach-Object { "| $($_.Case) | $(if ($_.Pass) { 'PASS' } else { 'FAIL' }) | $($_.Detail -replace '\|', '/') |" }

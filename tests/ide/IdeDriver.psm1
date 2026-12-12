@@ -64,6 +64,25 @@ public static class LapisIde {
         } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
         return rows;
     }
+    // Selects exactly the given rows of a SysListView32 in another process (LVM_SETITEMSTATE with an
+    // LVITEM written into that process; state and stateMask sit at the same offsets for 32 and 64 bit).
+    public static void SelectListViewRows(IntPtr lv, int[] rows) {
+        uint pid; GetWindowThreadProcessId(lv, out pid);
+        IntPtr proc = OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, false, pid);
+        if (proc == IntPtr.Zero) return;
+        IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)4096, 0x1000 | 0x2000, 0x04);
+        try {
+            byte[] item = new byte[88]; UIntPtr n;
+            BitConverter.GetBytes(0u).CopyTo(item, 12); BitConverter.GetBytes(3u).CopyTo(item, 16); // clear selected|focused
+            WriteProcessMemory(proc, mem, item, (UIntPtr)item.Length, out n);
+            SendMessage(lv, 0x102B, (IntPtr)(-1), mem); // LVM_SETITEMSTATE, all rows
+            foreach (int r in rows) {
+                BitConverter.GetBytes(3u).CopyTo(item, 12); BitConverter.GetBytes(3u).CopyTo(item, 16);
+                WriteProcessMemory(proc, mem, item, (UIntPtr)item.Length, out n);
+                SendMessage(lv, 0x102B, (IntPtr)r, mem);
+            }
+        } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SendMessageStr(IntPtr hWnd, uint msg, IntPtr w, string l);
     // Replaces the whole text of a window (WM_SETTEXT; Windows marshals the string across processes)
     public static void SetText(IntPtr h, string text) { SendMessageStr(h, 0x000C, IntPtr.Zero, text); }

@@ -1,0 +1,779 @@
+{
+    This file is part of Lapis++, a modernization of Embarcadero Dev-C++.
+
+    Lapis++ is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+}
+
+// Lapis++: the Git tab of the left panel. Runs git.exe (found on PATH) on a worker thread and shows
+// the branch and the changed files of the repository that holds the active file (or the project):
+// stage, unstage, diff, commit, and discard working-tree changes after a confirmation. Nothing here
+// talks to a remote: no fetch, pull or push.
+unit GitPanel;
+
+interface
+
+uses
+  Windows, SysUtils, Classes, Controls, StdCtrls, ExtCtrls, ComCtrls, Forms, Graphics;
+
+type
+  // Own classes so that their windows are told apart by class name (tests read them).
+  TGitFileList = class(TListView);
+  TGitSummary = class(TStaticText);
+  TGitOutput = class(TMemo);
+  TGitMessage = class(TMemo);
+
+  TGitEntry = record
+    XY: String; // porcelain v2 status letters: X = staged, Y = working tree, '.' = unchanged; '??' untracked
+    Path: String; // relative to the repository root, '/' separated
+    OrigPath: String; // renames and copies: the old path
+    function Staged: boolean;
+    function Unstaged: boolean;
+    function Untracked: boolean;
+  end;
+
+  TGitStatus = record
+    Ok: boolean;
+    Error: String;
+    Root: String;
+    Head: String;
+    Upstream: String;
+    Ahead, Behind: integer;
+    Initial: boolean; // no commit yet
+    Entries: TArray<TGitEntry>;
+  end;
+
+  TGitRun = record
+    Ok: boolean; // started and finished within the time limit
+    ExitCode: DWORD;
+    Output: String;
+    Error: String;
+  end;
+
+  TGitJob = class(TThread)
+  private
+    fWork: TProc;
+    fDone: TProc;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(Work, Done: TProc);
+  end;
+
+  TGitPanel = class(TComponent)
+  private
+    fPages: TPageControl;
+    fSheet: TTabSheet;
+    fSummary: TGitSummary;
+    fButtons: TGridPanel;
+    fList: TGitFileList;
+    fSplitter: TSplitter;
+    fOutput: TGitOutput;
+    fCommitPanel: TPanel;
+    fMessage: TGitMessage;
+    fCommitBtn: TButton;
+    fStatus: TGitStatus;
+    fJob: TGitJob;
+    fBusy: boolean;
+    fPendingRefresh: boolean;
+    fDirFunc: TFunc<String>;
+    function S(V: integer): integer;
+    function MakeButton(const Caption, Hint: String; Handler: TNotifyEvent): TButton;
+    procedure StartJob(Work, Done: TProc);
+    procedure ShowStatus;
+    procedure SetOutput(const Text: String);
+    function Selected: TArray<TGitEntry>;
+    procedure RunOnPaths(const Args, What: String; const Entries: TArray<TGitEntry>);
+    procedure RefreshClick(Sender: TObject);
+    procedure StageClick(Sender: TObject);
+    procedure UnstageClick(Sender: TObject);
+    procedure DiscardClick(Sender: TObject);
+    procedure DiffClick(Sender: TObject);
+    procedure CommitClick(Sender: TObject);
+    procedure ListDblClick(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent; Pages: TPageControl; DirFunc: TFunc<String>); reintroduce;
+    destructor Destroy; override;
+    procedure Refresh;
+    procedure RefreshIfVisible;
+    property Sheet: TTabSheet read fSheet;
+  end;
+
+function GitExe: String;
+function RunGit(const Dir, Args: String; TimeoutMs: DWORD = 30000): TGitRun;
+function ParseGitStatus(const Output: String; var Status: TGitStatus): boolean;
+
+var
+  GitView: TGitPanel = nil;
+
+implementation
+
+uses
+  System.IOUtils, System.UITypes, StrUtils, Math, Dialogs, FormatSupport, main;
+
+function TGitEntry.Untracked: boolean;
+begin
+  Result := XY = '??';
+end;
+
+function TGitEntry.Staged: boolean;
+begin
+  Result := not Untracked and (Length(XY) = 2) and (XY[1] <> '.');
+end;
+
+function TGitEntry.Unstaged: boolean;
+begin
+  Result := Untracked or ((Length(XY) = 2) and (XY[2] <> '.'));
+end;
+
+function GitExe: String;
+var
+  Buf: array[0..MAX_PATH] of Char;
+  FilePart: PChar;
+begin
+  if SearchPath(nil, 'git.exe', nil, MAX_PATH, Buf, FilePart) > 0 then
+    Result := Buf
+  else
+    Result := '';
+end;
+
+function RunGit(const Dir, Args: String; TimeoutMs: DWORD): TGitRun;
+var
+  OutB, ErrB: TBytes;
+  Exe: String;
+begin
+  Result.Ok := False;
+  Result.ExitCode := $FFFFFFFF;
+  Result.Output := '';
+  Result.Error := '';
+  Exe := GitExe;
+  if Exe = '' then begin
+    Result.Error := 'git.exe was not found on PATH.';
+    Exit;
+  end;
+  // quotepath off: paths come back as UTF-8, not octal escapes; no colours, no pager (output is a file)
+  if not RunWithInput('"' + Exe + '" -c core.quotepath=false -c color.ui=false ' + Args, Dir, nil, OutB, ErrB,
+    Result.ExitCode, TimeoutMs) then begin
+    Result.Error := 'git did not start or did not finish within ' + IntToStr(TimeoutMs div 1000) + ' s: git ' + Args;
+    Exit;
+  end;
+  Result.Ok := True;
+  Result.Output := TEncoding.UTF8.GetString(OutB);
+  Result.Error := TEncoding.UTF8.GetString(ErrB);
+end;
+
+// Splits the first Count space-separated fields off S; the rest (a path, which may hold spaces) is Rest.
+function SplitFields(const S: String; Count: integer; out Fields: TArray<String>; out Rest: String): boolean;
+var
+  I, P: integer;
+begin
+  SetLength(Fields, Count);
+  P := 1;
+  for I := 0 to Count - 1 do begin
+    var Q := PosEx(' ', S, P);
+    if Q = 0 then
+      Exit(False);
+    Fields[I] := Copy(S, P, Q - P);
+    P := Q + 1;
+  end;
+  Rest := Copy(S, P, MaxInt);
+  Result := True;
+end;
+
+function ParseGitStatus(const Output: String; var Status: TGitStatus): boolean;
+var
+  Parts: TArray<String>;
+  Fields: TArray<String>;
+  I: integer;
+  Line, Rest: String;
+  E: TGitEntry;
+  List: TArray<TGitEntry>;
+
+  procedure Add(const XY, Path, Orig: String);
+  begin
+    E.XY := XY;
+    E.Path := Path;
+    E.OrigPath := Orig;
+    List := List + [E];
+  end;
+
+begin
+  Status.Head := '';
+  Status.Upstream := '';
+  Status.Ahead := 0;
+  Status.Behind := 0;
+  Status.Initial := False;
+  List := nil;
+  Parts := Output.Split([#0]);
+  I := 0;
+  while I < Length(Parts) do begin
+    Line := Parts[I];
+    Inc(I);
+    if Line = '' then
+      Continue;
+    if StartsStr('# branch.oid ', Line) then
+      Status.Initial := Copy(Line, 14, MaxInt) = '(initial)'
+    else if StartsStr('# branch.head ', Line) then
+      Status.Head := Copy(Line, 15, MaxInt)
+    else if StartsStr('# branch.upstream ', Line) then
+      Status.Upstream := Copy(Line, 19, MaxInt)
+    else if StartsStr('# branch.ab ', Line) then begin
+      Fields := Copy(Line, 13, MaxInt).Split([' ']);
+      if Length(Fields) = 2 then begin
+        Status.Ahead := Abs(StrToIntDef(Fields[0], 0));
+        Status.Behind := Abs(StrToIntDef(Fields[1], 0));
+      end;
+    end else if StartsStr('1 ', Line) then begin
+      if SplitFields(Line, 8, Fields, Rest) then
+        Add(Fields[1], Rest, '');
+    end else if StartsStr('2 ', Line) then begin
+      // the old path follows as its own NUL-terminated entry
+      if SplitFields(Line, 9, Fields, Rest) and (I < Length(Parts)) then begin
+        Add(Fields[1], Rest, Parts[I]);
+        Inc(I);
+      end;
+    end else if StartsStr('u ', Line) then begin
+      if SplitFields(Line, 10, Fields, Rest) then
+        Add(Fields[1], Rest, '');
+    end else if StartsStr('? ', Line) then
+      Add('??', Copy(Line, 3, MaxInt), '');
+  end;
+  Status.Entries := List;
+  Result := True;
+end;
+
+{ TGitJob }
+
+constructor TGitJob.Create(Work, Done: TProc);
+begin
+  fWork := Work;
+  fDone := Done;
+  FreeOnTerminate := False;
+  inherited Create(False);
+end;
+
+procedure TGitJob.Execute;
+var
+  Done: TProc;
+begin
+  try
+    fWork();
+  except
+    // the work procedures record their own errors; never let one end the thread unreported
+  end;
+  Done := fDone;
+  Queue(
+    procedure
+    begin
+      Done();
+    end);
+end;
+
+{ TGitPanel }
+
+constructor TGitPanel.Create(AOwner: TComponent; Pages: TPageControl; DirFunc: TFunc<String>);
+var
+  Lbl: TLabel;
+begin
+  inherited Create(AOwner);
+  fPages := Pages;
+  fDirFunc := DirFunc;
+
+  // with a fourth tab the captions no longer fit a narrow panel: wrap them instead of hiding some
+  Pages.MultiLine := True;
+  fSheet := TTabSheet.Create(Self);
+  fSheet.PageControl := Pages;
+  fSheet.Caption := 'Git';
+  fSheet.ImageIndex := -1;
+
+  fSummary := TGitSummary.Create(Self);
+  fSummary.Parent := fSheet;
+  fSummary.Align := alTop;
+  fSummary.AutoSize := False;
+  fSummary.Height := S(62); // three lines: the counts wrap in a narrow panel
+  fSummary.ShowHint := True;
+  fSummary.Caption := 'Open the Git tab with a file of a repository open.';
+
+  // rows of two buttons that share the panel's width
+  fButtons := TGridPanel.Create(Self);
+  fButtons.Parent := fSheet;
+  fButtons.Align := alTop;
+  fButtons.BevelOuter := bvNone;
+  fButtons.Height := S(81);
+  fButtons.ColumnCollection.Clear;
+  fButtons.RowCollection.Clear;
+  for var C := 1 to 2 do
+    fButtons.ColumnCollection.Add.Value := 50;
+  for var R := 1 to 3 do
+    fButtons.RowCollection.Add.Value := 33.33;
+  MakeButton('Stage', 'git add: the selected files', StageClick);
+  MakeButton('Unstage', 'git restore --staged: the selected files', UnstageClick);
+  MakeButton('Diff', 'Show the staged and unstaged changes of the selected file', DiffClick);
+  MakeButton('Refresh', 'Read the status again', RefreshClick);
+  MakeButton('Discard...', 'git restore: throw away working-tree changes of the selected files (asks first)', DiscardClick);
+
+  // bottom: commit message and button, then the output/diff view above it
+  fCommitPanel := TPanel.Create(Self);
+  fCommitPanel.Parent := fSheet;
+  fCommitPanel.Align := alBottom;
+  fCommitPanel.BevelOuter := bvNone;
+  fCommitPanel.Height := S(96);
+  fCommitPanel.Top := 30000; // bottom-most: alBottom controls are stacked by their Top
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := fCommitPanel;
+  Lbl.Align := alTop;
+  Lbl.Caption := 'Commit message:';
+
+  fCommitBtn := TButton.Create(Self);
+  fCommitBtn.Parent := fCommitPanel;
+  fCommitBtn.Align := alBottom;
+  fCommitBtn.Height := S(25);
+  fCommitBtn.Caption := 'Commit';
+  fCommitBtn.Hint := 'git commit: the staged changes, with this message';
+  fCommitBtn.ShowHint := True;
+  fCommitBtn.OnClick := CommitClick;
+
+  fMessage := TGitMessage.Create(Self);
+  fMessage.Parent := fCommitPanel;
+  fMessage.Align := alClient;
+  fMessage.ScrollBars := ssVertical;
+  fMessage.WantReturns := True;
+
+  fOutput := TGitOutput.Create(Self);
+  fOutput.Parent := fSheet;
+  fOutput.Align := alBottom;
+  fOutput.Height := S(150);
+  fOutput.Top := 20000; // above the commit area
+  fOutput.ReadOnly := True;
+  fOutput.ScrollBars := ssBoth;
+  fOutput.WordWrap := False;
+  fOutput.Font.Name := 'Consolas';
+  fOutput.Font.Size := 9;
+
+  fSplitter := TSplitter.Create(Self);
+  fSplitter.Parent := fSheet;
+  fSplitter.Align := alBottom;
+  fSplitter.Top := 10000; // above the output
+
+  fList := TGitFileList.Create(Self);
+  fList.Parent := fSheet;
+  fList.Align := alClient;
+  fList.ViewStyle := vsReport;
+  fList.MultiSelect := True;
+  fList.ReadOnly := True;
+  fList.RowSelect := True;
+  fList.HideSelection := False;
+  with fList.Columns.Add do begin
+    Caption := 'St';
+    Width := S(32);
+  end;
+  with fList.Columns.Add do begin
+    Caption := 'File';
+    Width := S(400);
+  end;
+  fList.ShowHint := True;
+  fList.Hint := 'St: staged and working-tree status (M modified, A added, D deleted, R renamed, ' +
+    'U conflict, - unchanged, ?? untracked). Double-click opens the file.';
+  fList.OnDblClick := ListDblClick;
+end;
+
+destructor TGitPanel.Destroy;
+begin
+  if Assigned(fJob) then begin
+    fJob.WaitFor;
+    TThread.RemoveQueuedEvents(fJob);
+    FreeAndNil(fJob);
+  end;
+  inherited;
+end;
+
+function TGitPanel.S(V: integer): integer;
+begin
+  Result := MulDiv(V, fPages.CurrentPPI, 96);
+end;
+
+function TGitPanel.MakeButton(const Caption, Hint: String; Handler: TNotifyEvent): TButton;
+begin
+  Result := TButton.Create(Self);
+  Result.Parent := fButtons;
+  Result.Caption := Caption;
+  Result.Hint := Hint;
+  Result.ShowHint := True;
+  Result.Align := alClient;
+  Result.AlignWithMargins := True;
+  Result.Margins.SetBounds(1, 1, 1, 1);
+  Result.OnClick := Handler;
+end;
+
+procedure TGitPanel.StartJob(Work, Done: TProc);
+begin
+  fBusy := True;
+  Screen.Cursor := crAppStart;
+  if Assigned(fJob) then begin
+    fJob.WaitFor; // finished: its result has been handled
+    FreeAndNil(fJob);
+  end;
+  fJob := TGitJob.Create(Work,
+    procedure
+    begin
+      fBusy := False;
+      Screen.Cursor := crDefault;
+      Done();
+      if fPendingRefresh then begin
+        fPendingRefresh := False;
+        Refresh;
+      end;
+    end);
+end;
+
+procedure TGitPanel.SetOutput(const Text: String);
+begin
+  fOutput.Lines.Text := AdjustLineBreaks(Text, tlbsCRLF);
+end;
+
+procedure TGitPanel.Refresh;
+var
+  Dir: String;
+  St: TGitStatus;
+begin
+  if fBusy then begin
+    fPendingRefresh := True;
+    Exit;
+  end;
+  Dir := '';
+  if Assigned(fDirFunc) then
+    Dir := fDirFunc();
+  if Dir = '' then begin
+    fStatus := Default(TGitStatus);
+    fStatus.Error := 'No folder: save the file, or open a project, inside a Git repository.';
+    ShowStatus;
+    Exit;
+  end;
+  St := Default(TGitStatus);
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      R := RunGit(Dir, 'rev-parse --show-toplevel');
+      if not R.Ok then begin
+        St.Error := R.Error;
+        Exit;
+      end;
+      if R.ExitCode <> 0 then begin
+        St.Error := 'Not in a Git repository: ' + Dir;
+        Exit;
+      end;
+      St.Root := StringReplace(Trim(R.Output), '/', '\', [rfReplaceAll]);
+      // no optional locks: a status in the background must not get in the way of the user's own git
+      R := RunGit(St.Root, '--no-optional-locks status --porcelain=v2 --branch -z --untracked-files=all');
+      if not R.Ok or (R.ExitCode <> 0) then begin
+        St.Error := 'git status failed: ' + Trim(R.Error);
+        Exit;
+      end;
+      ParseGitStatus(R.Output, St);
+      St.Ok := True;
+    end,
+    procedure
+    begin
+      fStatus := St;
+      ShowStatus;
+    end);
+end;
+
+procedure TGitPanel.RefreshIfVisible;
+begin
+  if fPages.Visible and (fPages.ActivePage = fSheet) then
+    Refresh;
+end;
+
+procedure TGitPanel.ShowStatus;
+var
+  I, NStaged, NChanged, NUntracked: integer;
+  Item: TListItem;
+  Branch: String;
+begin
+  fList.Items.BeginUpdate;
+  try
+    fList.Items.Clear;
+    NStaged := 0;
+    NChanged := 0;
+    NUntracked := 0;
+    for I := 0 to High(fStatus.Entries) do begin
+      with fStatus.Entries[I] do begin
+        if Untracked then
+          Inc(NUntracked)
+        else begin
+          if Staged then
+            Inc(NStaged);
+          if Unstaged then
+            Inc(NChanged);
+        end;
+        Item := fList.Items.Add;
+        Item.Caption := StringReplace(XY, '.', '-', [rfReplaceAll]);
+        if OrigPath <> '' then
+          Item.SubItems.Add(Path + ' <- ' + OrigPath)
+        else
+          Item.SubItems.Add(Path);
+        Item.Data := Pointer(I);
+      end;
+    end;
+  finally
+    fList.Items.EndUpdate;
+  end;
+  if not fStatus.Ok then begin
+    fSummary.Caption := fStatus.Error;
+    fSummary.Hint := '';
+  end else begin
+    Branch := fStatus.Head;
+    if fStatus.Initial then
+      Branch := Branch + ' (no commits yet)';
+    if fStatus.Upstream <> '' then
+      Branch := Branch + Format(' (ahead %d, behind %d of %s)', [fStatus.Ahead, fStatus.Behind, fStatus.Upstream]);
+    fSummary.Caption := 'Branch: ' + Branch + #13#10 +
+      Format('%d staged, %d changed, %d untracked', [NStaged, NChanged, NUntracked]);
+    fSummary.Hint := 'Repository: ' + fStatus.Root;
+  end;
+end;
+
+function TGitPanel.Selected: TArray<TGitEntry>;
+var
+  I: integer;
+begin
+  Result := nil;
+  for I := 0 to fList.Items.Count - 1 do
+    if fList.Items[I].Selected and (NativeInt(fList.Items[I].Data) <= High(fStatus.Entries)) then
+      Result := Result + [fStatus.Entries[NativeInt(fList.Items[I].Data)]];
+end;
+
+// Runs "git <Args> --pathspec-from-file" for the entries (a file list, so any number of paths fits)
+procedure TGitPanel.RunOnPaths(const Args, What: String; const Entries: TArray<TGitEntry>);
+var
+  Root, ListFile, Msg: String;
+  Data: TBytes;
+  I, Count: integer;
+begin
+  if Length(Entries) = 0 then begin
+    SetOutput(What + ': select one or more files it applies to first.');
+    Exit;
+  end;
+  if fBusy then
+    Exit;
+  Root := fStatus.Root;
+  Count := Length(Entries);
+  Data := nil;
+  for I := 0 to High(Entries) do
+    Data := Data + TEncoding.UTF8.GetBytes(Entries[I].Path) + [0];
+  ListFile := TPath.Combine(TPath.GetTempPath, 'lapis-git-' + IntToStr(GetCurrentProcessId) + '-' +
+    IntToStr(GetTickCount) + '.lst');
+  TFile.WriteAllBytes(ListFile, Data);
+  Msg := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      try
+        R := RunGit(Root, Args + ' --pathspec-from-file="' + ListFile + '" --pathspec-file-nul');
+        if not R.Ok then
+          Msg := What + ' failed: ' + R.Error
+        else if R.ExitCode <> 0 then
+          Msg := What + ' failed (git exit code ' + IntToStr(R.ExitCode) + '):'#10 + R.Error + R.Output
+        else
+          Msg := What + ': ' + IntToStr(Count) + ' file(s).'#10 + R.Output + R.Error;
+      finally
+        SysUtils.DeleteFile(ListFile);
+      end;
+    end,
+    procedure
+    begin
+      SetOutput(Msg);
+      Refresh;
+    end);
+end;
+
+procedure TGitPanel.RefreshClick(Sender: TObject);
+begin
+  Refresh;
+end;
+
+procedure TGitPanel.StageClick(Sender: TObject);
+var
+  Sel, Use: TArray<TGitEntry>;
+  E: TGitEntry;
+begin
+  Sel := Selected;
+  Use := nil;
+  for E in Sel do
+    if E.Unstaged then
+      Use := Use + [E];
+  RunOnPaths('add', 'Stage', Use);
+end;
+
+procedure TGitPanel.UnstageClick(Sender: TObject);
+var
+  Sel, Use: TArray<TGitEntry>;
+  E: TGitEntry;
+begin
+  Sel := Selected;
+  Use := nil;
+  for E in Sel do
+    if E.Staged then
+      Use := Use + [E];
+  // before the first commit there is no HEAD to restore from: take the files out of the index
+  if fStatus.Initial then
+    RunOnPaths('rm --cached -q', 'Unstage', Use)
+  else
+    RunOnPaths('restore --staged', 'Unstage', Use);
+end;
+
+procedure TGitPanel.DiscardClick(Sender: TObject);
+var
+  Sel, Use: TArray<TGitEntry>;
+  E: TGitEntry;
+  Names, Extra: String;
+  I: integer;
+begin
+  Sel := Selected;
+  Use := nil;
+  Extra := '';
+  for E in Sel do
+    if E.Untracked then
+      Extra := #13#10#13#10'Untracked files are not deleted.'
+    else if E.Unstaged then
+      Use := Use + [E];
+  if Length(Use) = 0 then begin
+    SetOutput('Discard: select files with working-tree changes first (untracked files are never deleted).');
+    Exit;
+  end;
+  Names := '';
+  for I := 0 to Min(High(Use), 9) do
+    Names := Names + #13#10 + Use[I].Path;
+  if Length(Use) > 10 then
+    Names := Names + #13#10 + Format('... and %d more', [Length(Use) - 10]);
+  if MessageDlg(Format('Discard the working-tree changes to %d file(s)?%s'#13#10#13#10 +
+    'This cannot be undone. Staged changes are kept.%s', [Length(Use), Names, Extra]), mtWarning, [mbYes, mbNo],
+    0, mbNo) <> mrYes then begin
+    SetOutput('Discard: cancelled, nothing changed.');
+    Exit;
+  end;
+  RunOnPaths('restore', 'Discard', Use);
+end;
+
+procedure TGitPanel.DiffClick(Sender: TObject);
+var
+  Sel: TArray<TGitEntry>;
+  E: TGitEntry;
+  Root, Text: String;
+begin
+  Sel := Selected;
+  if Length(Sel) = 0 then begin
+    SetOutput('Diff: select a file first.');
+    Exit;
+  end;
+  if fBusy then
+    Exit;
+  E := Sel[0];
+  Root := fStatus.Root;
+  if E.Untracked then begin
+    SetOutput('Untracked file: ' + E.Path + #10'Stage it to include it in the next commit.');
+    Exit;
+  end;
+  Text := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      if E.Staged then begin
+        R := RunGit(Root, 'diff --cached --no-ext-diff -- "' + E.Path + '"');
+        Text := Text + '=== Staged ===' + #10 + R.Output + R.Error;
+      end;
+      if E.Unstaged then begin
+        R := RunGit(Root, 'diff --no-ext-diff -- "' + E.Path + '"');
+        Text := Text + '=== Not staged ===' + #10 + R.Output + R.Error;
+      end;
+    end,
+    procedure
+    begin
+      SetOutput(Text);
+    end);
+end;
+
+procedure TGitPanel.CommitClick(Sender: TObject);
+var
+  Msg, Root, MsgFile, Text: String;
+  E: TGitEntry;
+  AnyStaged: boolean;
+  Ok: boolean;
+begin
+  if fBusy or not fStatus.Ok then
+    Exit;
+  Msg := Trim(fMessage.Text);
+  if Msg = '' then begin
+    SetOutput('Commit: write a commit message first.');
+    Exit;
+  end;
+  AnyStaged := False;
+  for E in fStatus.Entries do
+    AnyStaged := AnyStaged or E.Staged;
+  if not AnyStaged then begin
+    SetOutput('Commit: nothing is staged. Stage the files to commit first.');
+    Exit;
+  end;
+  Root := fStatus.Root;
+  MsgFile := TPath.Combine(TPath.GetTempPath, 'lapis-git-msg-' + IntToStr(GetCurrentProcessId) + '-' +
+    IntToStr(GetTickCount) + '.txt');
+  TFile.WriteAllText(MsgFile, AdjustLineBreaks(Msg, tlbsLF) + #10, TUTF8Encoding.Create(False));
+  Text := '';
+  Ok := False;
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+    begin
+      try
+        // hooks may run here; give them time, but never wait forever
+        R := RunGit(Root, 'commit --cleanup=strip -F "' + MsgFile + '"', 120000);
+        Ok := R.Ok and (R.ExitCode = 0);
+        if Ok then
+          Text := R.Output + R.Error
+        else if R.Ok then
+          Text := 'Commit failed (git exit code ' + IntToStr(R.ExitCode) + '):'#10 + R.Error + R.Output
+        else
+          Text := 'Commit failed: ' + R.Error;
+      finally
+        SysUtils.DeleteFile(MsgFile);
+      end;
+    end,
+    procedure
+    begin
+      SetOutput(Text);
+      if Ok then
+        fMessage.Clear;
+      Refresh;
+    end);
+end;
+
+procedure TGitPanel.ListDblClick(Sender: TObject);
+var
+  Sel: TArray<TGitEntry>;
+  FileName: String;
+begin
+  Sel := Selected;
+  if (Length(Sel) = 0) or not fStatus.Ok then
+    Exit;
+  FileName := TPath.Combine(fStatus.Root, StringReplace(Sel[0].Path, '/', '\', [rfReplaceAll]));
+  if FileExists(FileName) then
+    MainForm.OpenFile(FileName);
+end;
+
+end.

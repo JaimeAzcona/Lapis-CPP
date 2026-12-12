@@ -137,6 +137,10 @@ Use `git.exe` as a subprocess with `--porcelain=v2` output: status, file decorat
 stage and unstage, commit, branches, log. Ask for confirmation before destructive operations
 (`reset --hard`, `checkout -- <file>`, branch delete).
 
+Status (2026-12-12): the Git tab does status, stage, unstage, diff, discard (with confirmation) and
+commit, tested by IDE test `git`. Not done: branches, log, file decorations in the editor tabs,
+diff in an editor.
+
 ## Later: Doitall
 
 Architecture notes only: [FUTURE_INTEGRATION.md](FUTURE_INTEGRATION.md).

@@ -165,6 +165,7 @@
         <DCCReference Include="CMakeSupport.pas"/>
         <DCCReference Include="Recovery.pas"/>
         <DCCReference Include="FormatSupport.pas"/>
+        <DCCReference Include="GitPanel.pas"/>
         <DCCReference Include="devrun.pas"/>
         <DCCReference Include="ProjectOptionsFrm.pas">
             <Form>ProjectOptionsForm</Form>

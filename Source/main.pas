@@ -1008,7 +1008,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport, GitPanel,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -1145,6 +1145,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
   DestroyClangd; // Lapis++: stops the clangd process
+  FreeAndNil(GitView); // waits for a running git command
   FreeAndNil(EditorRecovery);
   FreeAndNil(fFilesToOpen);
   FreeAndNil(fCriticalSection);
@@ -6388,6 +6389,21 @@ begin
     end;
   end;
 
+  // Lapis++: the Git tab, after Project, Classes and Debug so their saved page indices stay valid.
+  // It works on the repository of the active file, else of the project.
+  GitView := TGitPanel.Create(Self, LeftPageControl,
+    function: String
+    var
+      e: TEditor;
+    begin
+      Result := '';
+      e := fEditorList.GetEditor;
+      if Assigned(e) then
+        Result := ExtractFileDir(e.FileName);
+      if (Result = '') and Assigned(fProject) then
+        Result := fProject.Directory;
+    end);
+
   // Create critical section to support a single instance
   fCriticalSection := TCriticalSection.Create;
   fFilesToOpen := TStringList.Create;
@@ -6667,6 +6683,10 @@ begin
           EditorRecovery.OfferRestore;
       end);
   end;
+
+  // Lapis++: the Git tab may be the page restored from the last session
+  if Assigned(GitView) then
+    GitView.RefreshIfVisible;
 end;
 
 procedure TMainForm.actSkipFunctionExecute(Sender: TObject);
@@ -7098,6 +7118,8 @@ end;
 procedure TMainForm.LeftPageControlChange(Sender: TObject);
 begin
   ClassBrowser.TabVisible := LeftPageControl.ActivePage = LeftClassSheet;
+  if Assigned(GitView) then
+    GitView.RefreshIfVisible;
 end;
 
 procedure TMainForm.actSwapEditorExecute(Sender: TObject);

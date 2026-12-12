@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **35/35 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **36/36 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,9 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **35/35 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **36/36 PASS**, see below |
+| Git tab (Phase 8): a fourth tab in the left panel for the repository of the active file (else the project). Branch, upstream ahead/behind, and staged/changed/untracked files from `git status --porcelain=v2 -z`; Stage, Unstage, Diff, Discard (asks first; staged changes and untracked files are kept), Commit with a message. git.exe from PATH runs on a worker thread; paths go through `--pathspec-from-file`. Refreshes when the tab is opened, after Save, and after each action | IDE test `git` |
+| Crash dialog: "Open an Issue" opens github.com/JaimeAzcona/Lapis-CPP/issues | built exe checked for the URL; dialog not driven by a test |
 | Lapis++ name (Phase 7, first step): window title and taskbar `Lapis++ 0.1.0`; About, crash report and generated makefiles say "Lapis++ 0.1.0 (based on Embarcadero Dev-C++ 6.3)". Unchanged: `devcpp.exe`, `%APPDATA%\Dev-Cpp`, `<DEVCPPVERSION>` (6.3), upstream credits and links in About | IDE test `identity` |
 | Debugging with Clang sets: a set without gdb.exe (llvm-mingw) uses the gdb of another detected set for the same architecture, else gdb.exe on PATH, and says so in the debug output | IDE test `debug-clang` |
 | clang-format (Phase 5): a project's `.clang-format`/`_clang-format` is used; the buffer goes on stdin as UTF-8 with `--assume-filename`; stdout and stderr are kept apart, so a failure leaves the buffer as it is and shows the error (before, clang-format's error text replaced the code, and `.clang-format` files were never read); the caret stays on the same code (`--cursor`); the compiler set's clang-format is preferred (llvm-mingw: 23.1), else the bundled 12.0; optional format on save (`FormatOnSave=1` in `[FormatterClang]`) | IDE tests `format-*` |
@@ -71,6 +73,7 @@ toolchains found on PATH):
 | debug-gcc: the existing debugger (GDB with `--annotate=2`) with GCC 16.2 and GDB 18.1: Debug stops at the start of `main`, Continue stops at a breakpoint set with Toggle Breakpoint, evaluating `x` gives 20, Stop leaves no gdb or program process | PASS | baseline before GDB/MI |
 | debug-clang: the same with the Clang 23.1 Debug set; the debug output names the borrowed gdb (WinLibs GDB 18.1) | PASS | `FallbackGdb` |
 | identity: the main window title is `Lapis++ 0.1.0` | PASS | `version.pas` |
+| git: a throwaway repository with a changed, a to-be-discarded and an untracked file; the tab lists them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores it), Commit (git log shows the subject and the two files), checked against git; saves `out/git-tab.png` | PASS | `GitPanel.pas` |
 | format-project-style: with the Clang set, Format > clang-format > Format Current File applies `IndentWidth: 8` from the folder's `.clang-format`; a UTF-8 comment (`café —`) survives; the file on disk is unchanged | PASS | `ClangFormatEditor` |
 | format-error-safe: with an invalid `.clang-format`, the buffer is unchanged and a warning is shown | PASS | `ClangFormatEditor` |
 | format-on-save: with `FormatOnSave=1` and no `.clang-format`, File > Save writes the file formatted in the configured style (LLVM, indent 2) | PASS | `TEditor.Save` |
@@ -129,8 +132,12 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
-- Identity: the crash dialog's "Open an Issue" button still opens Embarcadero's Dev-C++ issue
-  tracker; where Lapis++ bug reports should go is not decided. The splash/banner images, the
+- Git tab: no branch switching, log view, blame, stash, conflict resolution or remote operations
+  (fetch/pull/push) yet; the diff is plain text in the tab, not in an editor. It does not refresh
+  when another program changes the repository (use Refresh), nor when switching editor tabs. Not
+  tested: a failing commit (no user.name, a rejecting hook), repositories with submodules, a
+  missing git.exe. The left panel's tabs now wrap onto two rows when they do not fit.
+- Identity: the splash/banner images, the
   language files and the installer still say Dev-C++. No Lapis style (theme) yet.
 - Debugger: still GDB annotations (`--annotate=2`), which GDB 18 still supports; GDB/MI is not
   started. WinLibs' GDB 18.1 embeds Python 3.9 without its standard library, so its `gdbinit`
