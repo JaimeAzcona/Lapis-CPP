@@ -37,6 +37,7 @@ const
   // Lapis++: the product name and version shown to users
   LAPIS = 'Lapis++';
   LAPIS_VERSION = '0.1.0';
+  LAPIS_URL = 'https://github.com/JaimeAzcona/Lapis-CPP';
 
   // delimiters
   DEV_INTERNAL_OPEN = '$__DEV_INTERNAL_OPEN';

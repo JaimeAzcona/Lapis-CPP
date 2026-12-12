@@ -561,7 +561,7 @@ begin
     Exit;
   end;}
 
-  ShellExecute(GetDesktopWindow(), 'open', PChar('https://github.com/Embarcadero/Dev-Cpp/issues'), nil, nil, SW_SHOWNORMAL);
+  ShellExecute(GetDesktopWindow(), 'open', PChar(LAPIS_URL + '/issues'), nil, nil, SW_SHOWNORMAL);
 
   btnSend.Caption := 'Thank you!';
   btnSend.Enabled := false;

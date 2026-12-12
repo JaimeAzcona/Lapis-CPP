@@ -180,7 +180,7 @@ object ExceptionFrm: TExceptionFrm
     Cursor = crHandPoint
     Alignment = taCenter
     AutoSize = False
-    Caption = 'https://github.com/Embarcadero/Dev-Cpp'
+    Caption = 'https://github.com/JaimeAzcona/Lapis-CPP'
     Font.Charset = DEFAULT_CHARSET
     Font.Color = clBlue
     Font.Height = -11
