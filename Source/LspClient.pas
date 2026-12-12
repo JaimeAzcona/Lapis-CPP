@@ -168,6 +168,23 @@ type
 
 { TReaderThread }
 
+// The procedure that hands one message to the UI thread. It must be made here, not inline in the
+// reader's loop: an anonymous method captures variables, not values, so procedures queued from the
+// loop would all share its last message (one dispatched twice and freed twice, another leaked) as
+// soon as two messages arrive before the UI thread runs the first.
+function MakeDispatch(Client: TLspClient; Value: TJSONValue): TThreadProcedure;
+begin
+  Result :=
+    procedure
+    begin
+      try
+        Client.DispatchMessage(Value);
+      finally
+        Value.Free;
+      end;
+    end;
+end;
+
 procedure TReaderThread.Execute;
 var
   Buf: TBytes;
@@ -220,15 +237,7 @@ begin
       LogMessage('<-', Body);
       Value := TJSONObject.ParseJSONValue(Body);
       if Assigned(Value) then
-        TThread.Queue(Self,
-          procedure
-          begin
-            try
-              Client.DispatchMessage(Value);
-            finally
-              Value.Free;
-            end;
-          end);
+        TThread.Queue(Self, MakeDispatch(Client, Value));
     end;
   end;
   TThread.Queue(Self,
