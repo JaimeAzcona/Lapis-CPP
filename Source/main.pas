@@ -1008,7 +1008,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -1128,6 +1128,10 @@ begin
 
   SaveOptions;
 
+  // Lapis++: every editor was saved or its changes declined: the crash-recovery copies go
+  if Assigned(EditorRecovery) then
+    EditorRecovery.Finish;
+
   //  --  --  --  --  --  --  --  --  --  --  --  --  --
   //      This is a cheat.    Also don't hard-code 'Windows10'.
   //  --  --  --  --  --  --  --  --  --  --  --  --  --
@@ -1141,6 +1145,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
   DestroyClangd; // Lapis++: stops the clangd process
+  FreeAndNil(EditorRecovery);
   FreeAndNil(fFilesToOpen);
   FreeAndNil(fCriticalSection);
   FreeAndNil(fLogOutputRawData);
@@ -6662,6 +6667,18 @@ begin
     actShowTips.Execute;
 
   ResizeWelcomeComponent;
+
+  // Lapis++: crash recovery. Buffers left by a session that did not exit normally are offered once
+  // the window shows; from then on this session keeps copies of its own unsaved buffers.
+  if devData.RecoveryInterval > 0 then begin
+    EditorRecovery := TRecovery.Create(devData.RecoveryInterval);
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        if Assigned(EditorRecovery) then
+          EditorRecovery.OfferRestore;
+      end);
+  end;
 end;
 
 procedure TMainForm.actSkipFunctionExecute(Sender: TObject);

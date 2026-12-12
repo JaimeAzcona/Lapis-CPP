@@ -253,7 +253,7 @@ implementation
 uses
   main, project, MultiLangSupport, devcfg, utils, Vcl.Themes,
   DataFrm, GotoLineFrm, Macros, debugreader, IncrementalFrm,
-  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport;
+  CodeCompletionForm, SynEditMiscClasses, CharUtils, Vcl.Printers, SynEditPrintTypes, ClangdSupport, Recovery;
 
 { TCloseTabSheet }
 constructor TCloseTabSheet.Create(AOwner:TComponent);
@@ -609,6 +609,8 @@ begin
   // Lapis++
   if (Clangd <> nil) then
     Clangd.DocumentClosed(fFileName);
+  if Assigned(EditorRecovery) then
+    EditorRecovery.Forget(Self);
 
   // Delete breakpoints in this editor
   MainForm.Debugger.DeleteBreakPointsOf(self);
@@ -2332,6 +2334,9 @@ begin
   finally
     MainForm.FileMonitor.EndUpdate;
   end;
+  // Lapis++: saved, so the crash-recovery copy is not needed any more
+  if Result and not fText.Modified and Assigned(EditorRecovery) then
+    EditorRecovery.Forget(Self);
 end;
 
 function TEditor.SaveAs: boolean;
@@ -2444,6 +2449,10 @@ begin
 
   // Set new file name
   FileName := SaveFileName;
+
+  // Lapis++: saved, so the crash-recovery copy is not needed any more
+  if not fText.Modified and Assigned(EditorRecovery) then
+    EditorRecovery.Forget(Self);
 end;
 
 { TSynEditEx }

@@ -105,6 +105,9 @@ Keep SynEdit. Candidates: clang-format on save or on demand (already bundled), s
 buffers on a timer to `%APPDATA%` for crash recovery, project-wide search off the UI thread,
 multi-caret (check what SynEdit supports), large-file test fixtures.
 
+Status (2026-12-12): crash recovery is done (copies in the config folder, restore offered after a
+crash). Next: clang-format on demand and on save, project-wide search off the UI thread.
+
 ## Phase 6: Debugger
 
 Replace `--annotate=2` (deprecated) with **GDB/MI** (`--interpreter=mi3`): structured breakpoints,

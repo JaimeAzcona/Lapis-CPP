@@ -47,6 +47,7 @@ uses
   LspClient in 'LspClient.pas',
   ClangdSupport in 'ClangdSupport.pas',
   CMakeSupport in 'CMakeSupport.pas',
+  Recovery in 'Recovery.pas',
   devrun in 'devrun.pas',
   ProjectOptionsFrm in 'ProjectOptionsFrm.pas' {ProjectOptionsForm},
   ToolFrm in 'ToolFrm.pas' {ToolFrom},

@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **28/28 PASS**.
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **29/29 PASS**.
 
 ## Done (verified)
 
@@ -15,7 +15,9 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **28/28 PASS**, see below |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **29/29 PASS**, see below |
+| Crash recovery (Phase 5): every 15 s (`RecoveryInterval` in `devcpp.ini`, 0 = off) copies of unsaved buffers, untitled ones included, go to `<config>\recovery\session-<id>`; never to the user's files. Copies are dropped on save, close and normal exit; after a crash the next start offers to restore them (Yes restores, No deletes the copies, Cancel keeps them). A running instance's copies are never offered to another (lock file) | IDE test `recovery` |
+| Fix: clangd messages that arrived faster than the UI handled them could be dispatched and freed twice (access violation in `TObject.Free`, seen twice in full test runs during the long vcpkg build). The queued procedure captured the reader loop's variable instead of its value | Full IDE suite twice after the fix, see below |
 | vcpkg in manifest mode (Phase 4, first version): a CMake project with `vcpkg.json` is configured through vcpkg's toolchain file; vcpkg builds the dependencies with the project's compiler set (triplet `x64-mingw-static`, or `x86-` for 32-bit sets) into the build folder; vcpkg errors are listed at `vcpkg.json`; telemetry off; `scripts/fetch-vcpkg.ps1` | IDE tests `vcpkg-*` with GCC 16.2 and Clang 23.1 sets |
 | Code completion through clangd: the existing completion list shows clangd's proposals, in clangd's order, and filters them as you type; the old parser is used when clangd does not have the file open | IDE test `clangd-complete` |
 | Go to definition through clangd (Ctrl+Click, Goto Implementation `Shift+F12`, Goto Declaration `Ctrl+Shift+F12`), with the old parser as fallback | IDE test `clangd-goto` |
@@ -63,6 +65,7 @@ toolchains found on PATH):
 | cmake-{gcc,clang}: Execute > Compile on `src/main.cpp` of the CMake fixture (`tests/cmake/project`: static library, `include/` folder, C and C++20 sources) configures with Ninja and builds; `shapes.exe` prints the expected line; no rows in the message list; only `build/` is added to the source folder | PASS | CMake support |
 | cmake-{gcc,clang}-clangd: before the first build clangd reports 5 errors (it cannot find `geometry.h`); after the build, with CMake's compile commands, it reports no problems | PASS | CMake + clangd |
 | vcpkg-{gcc,clang}: Execute > Compile on the fmt fixture (`tests/vcpkg/project`, `vcpkg.json` lists `fmt`) installs fmt 12.2.0 with that set's compiler, builds, and `greet.exe` prints `19 + 23 =   42`; no rows in the message list; only `build/` is added to the source folder; clangd reports no problems (it finds fmt's headers through CMake's compile commands). Checked by hand: the GCC build's `libfmt.a` uses libstdc++ (`std::__cxx11`), the Clang build's uses libc++ (`std::__1`) | PASS | `CMakeCommand`, `FindVcpkgRoot`, `VcpkgTriplet` |
+| recovery: edit `kept.cpp` and a new untitled file; copies of both appear; kill the IDE; the next start asks, Yes restores both edits into editors; closing normally and declining to save leaves no copies; `kept.cpp` on disk is never changed | PASS | `TRecovery` |
 | vcpkg-unknown-port: a dependency vcpkg does not know is listed at `vcpkg.json` with vcpkg's message ("lapis-no-such-port does not exist"), and nothing else is listed | PASS | `ProcessCMakeLine` |
 | cmake-compile-error: a C++ error is listed at `main.cpp` line 7, and nothing else is listed | PASS | `ProcessCMakeLine` filter |
 | cmake-configure-error: `add_executable` with a missing source is listed at its `CMakeLists.txt` line | PASS | `ProcessCMakeLine` |
@@ -117,6 +120,10 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - clangd settings exist only in `devcpp.ini` (`[Options]`: `UseClangd=1`, `ClangdPath=`); the Options
   dialog has no page for them yet. Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
+- Crash recovery: `RecoveryInterval` exists only in `devcpp.ini` (`[Options]`); the restore
+  question is English only. Restoring a file that no longer exists opens its text as an untitled
+  buffer. Not tested: Cancel, two IDE instances at once (the lock), a read-only config folder.
+  The old AutoSave (off by default) is unchanged.
 - vcpkg: only CMake projects (a `vcpkg.json` next to the top `CMakeLists.txt`). `.dev` projects,
   a search/install dialog and Conan are not done. The MinGW triplets are vcpkg community triplets;
   only fmt was tested (nlohmann-json and OpenSSL, named in the plan, were not). The first

@@ -108,7 +108,10 @@ function Test-Blocked([Diagnostics.Process]$P, [string]$Case) {
     $true
 }
 
-function Start-Ide([string[]]$IdeArgs, [hashtable]$Env = @{}) {
+function Start-Ide([string[]]$IdeArgs, [hashtable]$Env = @{}, [switch]$KeepRecovery) {
+    # instances closed by force leave crash-recovery copies; only the recovery test wants them offered
+    $rec = Join-Path $cfg 'recovery'
+    if (-not $KeepRecovery -and (Test-Path $rec)) { Remove-Item $rec -Recurse -Force }
     $psi = New-Object Diagnostics.ProcessStartInfo $Exe, (($IdeArgs | ForEach-Object { "`"$_`"" }) -join ' ')
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['PATH'] = $toolPath
@@ -344,6 +347,22 @@ if ($gcc -and ('abort' -match $Only -or 'build' -match $Only)) {
 }
 
 # ---- 3. clangd diagnostics while editing ---------------------------------------------------
+# Sets Key=Value in [Section] of the test configuration's devcpp.ini (adds the key if missing)
+function Set-IniValue([string]$Section, [string]$Key, [string]$Value) {
+    $iniPath = Join-Path $cfg 'devcpp.ini'
+    $out2 = New-Object Collections.Generic.List[string]
+    $in = $false; $done = $false
+    foreach ($l in [IO.File]::ReadAllLines($iniPath)) {
+        if ($l -match '^\[') {
+            if ($in -and -not $done) { $out2.Add("$Key=$Value"); $done = $true }
+            $in = ($l -eq "[$Section]")
+        }
+        if ($in -and $l -match "^$([regex]::Escape($Key))=") { $out2.Add("$Key=$Value"); $done = $true } else { $out2.Add($l) }
+    }
+    if (-not $done) { if (-not $in) { $out2.Add("[$Section]") }; $out2.Add("$Key=$Value") }
+    [IO.File]::WriteAllLines($iniPath, [string[]]$out2)
+}
+
 function Set-CurrentCompilerSet([int]$Index) {
     $iniPath = Join-Path $cfg 'devcpp.ini'
     $in = $false
@@ -722,6 +741,105 @@ if ('vcpkg' -match $Only) {
         }
     }
 }
+
+# ---- 6. Crash recovery ----------------------------------------------------------------------
+# Visible message dialogs of the IDE process (MessageDlg shows a Windows task dialog, class #32770)
+function Get-IdeDialogs([Diagnostics.Process]$P) {
+    @([LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -in @('#32770', 'TMessageForm') } |
+        ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) })
+}
+# Clicks a button of a message dialog: by its standard id (6 Yes, 7 No) in a task dialog
+# (TDM_CLICK_BUTTON), or by its caption ($Caption) in a VCL message form; $true if sent
+function Invoke-DialogButton([IntPtr]$Dialog, [string]$Caption, [int]$Id) {
+    if ([LapisIde]::Cls($Dialog) -eq '#32770') {
+        [void][LapisIde]::SendMessage($Dialog, 0x0466, [IntPtr]$Id, [IntPtr]::Zero)
+        return $true
+    }
+    foreach ($c in [LapisIde]::Children($Dialog)) {
+        $parts = $c -split '\|'
+        if ($parts[1] -eq 'TButton' -and $parts[2] -match $Caption) {
+            [void][LapisIde]::SendMessage([IntPtr][long]$parts[0], 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK
+            return $true
+        }
+    }
+    $false
+}
+function Get-EditorTexts([IntPtr]$Main) {
+    @([LapisIde]::Children($Main) | Where-Object { ($_ -split '\|')[1] -like 'TSynEdit*' } |
+        ForEach-Object { [LapisIde]::Text([IntPtr][long](($_ -split '\|')[0])) })
+}
+function Send-Chars([IntPtr]$Window, [string]$Text) {
+    foreach ($ch in $Text.ToCharArray()) { [void][LapisIde]::SendMessage($Window, 0x0102, [IntPtr][int]$ch, [IntPtr]1); Start-Sleep -Milliseconds 20 }
+}
+
+function Test-Recovery {
+    $Case = 'recovery'
+    Set-IniValue 'Options' 'RecoveryInterval' '1'
+    $rec = Join-Path $cfg 'recovery'
+    $dir = Join-Path $out "work-$Case"
+    New-Item -ItemType Directory $dir | Out-Null
+    $file = Join-Path $dir 'kept.cpp'
+    $original = "int a = 1;`r`n"
+    [IO.File]::WriteAllText($file, $original)
+    try {
+        # 1. edit a file and a new untitled one, then "crash"
+        $p = Start-Ide @('-c', $cfg, $file)
+        $main = Wait-IdeReady $p $Case
+        if ($main -eq [IntPtr]::Zero) { return }
+        $ed1 = Get-IdeEditorWindow $main
+        Send-Chars $ed1 '// edited'
+        # File > New > Source File: the first item of File's first submenu (menu captions are not readable)
+        $newItem = Get-IdeMenuItems $main | Where-Object { $_ -match '^File >  > =\d+$' } | Select-Object -First 1
+        [void][LapisIde]::PostMessage($main, 0x0111, [IntPtr][int]($newItem -replace '^.*=', ''), [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 800
+        if (Test-Blocked $p $Case) { return }
+        $ed2 = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -like 'TSynEdit*' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } | Where-Object { $_ -ne $ed1 } | Select-Object -First 1
+        if (-not $ed2) { Stop-Process -Id $p.Id -Force; Add-Result $Case $false 'no editor for the new file'; return }
+        Send-Chars $ed2 'int untitled_x;'
+        $copies = @(); $deadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            $copies = @(Get-ChildItem $rec -Recurse -Filter '*.txt' -ErrorAction SilentlyContinue)
+            if ($copies.Count -ge 2) { Start-Sleep 1; break }
+        }
+        $copyText = ($copies | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join ' | '
+        Stop-Process -Id $p.Id -Force; [void]$p.WaitForExit(5000)
+        $diskAfterCrash = [IO.File]::ReadAllText($file)
+        if ($copies.Count -lt 2) { Add-Result $Case $false "copies written: $($copies.Count) ($copyText)"; return }
+
+        # 2. restart: the restore question comes, Yes brings both buffers back
+        $p = Start-Ide @('-c', $cfg) -KeepRecovery
+        $dlg = $null; $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 500; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+        if (-not $dlg) { $tw = ([LapisIde]::TopWindows([uint32]$p.Id) -join ' ; '); Stop-Ide $p; Add-Result $Case $false "no restore question after the crash; windows: $tw"; return }
+        $clicked = Invoke-DialogButton $dlg '^&?Yes$' 6
+        Start-Sleep 2
+        $main = Get-IdeMainWindow $p
+        $texts = Get-EditorTexts $main
+        $restoredFile = @($texts | Where-Object { $_ -match '^// editedint a = 1;' }).Count
+        $restoredNew = @($texts | Where-Object { $_ -match 'int untitled_x;' }).Count
+
+        # 3. a normal exit (declining to save) leaves no copies, and the file on disk is untouched
+        [void][LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not $p.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 400
+            foreach ($d in Get-IdeDialogs $p) { [void](Invoke-DialogButton $d '^&?No$' 7) }
+        }
+        $exited = $p.HasExited
+        if (-not $exited) { Stop-Process -Id $p.Id -Force }
+        $left = @(Get-ChildItem $rec -Directory -ErrorAction SilentlyContinue).Count
+        $diskEnd = [IO.File]::ReadAllText($file)
+        Add-Result $Case ($clicked -and $restoredFile -eq 1 -and $restoredNew -eq 1 -and $exited -and $left -eq 0 -and
+            $diskAfterCrash -eq $original -and $diskEnd -eq $original) `
+            "copies before the crash: $($copies.Count); restore question answered: $clicked; restored kept.cpp: $restoredFile, untitled: $restoredNew; normal exit: $exited; session folders left: $left; kept.cpp on disk unchanged: $($diskAfterCrash -eq $original -and $diskEnd -eq $original)"
+    } finally {
+        Set-IniValue 'Options' 'RecoveryInterval' '15'
+    }
+}
+
+if ('recovery' -match $Only) { Test-Recovery }
 
 # ---- Report ---------------------------------------------------------------------------------
 $md = @("# IDE acceptance results", "", "exe: $Exe  ", "date: $(Get-Date -Format s)", "", "| Case | Result | Detail |", "|---|---|---|")

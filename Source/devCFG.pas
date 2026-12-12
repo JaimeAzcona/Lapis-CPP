@@ -549,6 +549,7 @@ type
     fUseCMake: boolean; // Lapis++: build files in a CMake project tree with CMake
     fCMakePath: String; // Lapis++: cmake.exe to use; '' = find it (compiler sets, then PATH)
     fVcpkgPath: String; // Lapis++: vcpkg root folder; '' = VCPKG_ROOT, then vcpkg next to the IDE
+    fRecoveryInterval: integer; // Lapis++: seconds between crash-recovery copies of unsaved buffers; 0 = off
     fLang: String; // Language file
     fTheme: String; // Theme file
     fFindCols: String; // Find Column widths (comma sep)
@@ -677,6 +678,7 @@ type
     property UseCMake: boolean read fUseCMake write fUseCMake;
     property CMakePath: String read fCMakePath write fCMakePath;
     property VcpkgPath: String read fVcpkgPath write fVcpkgPath;
+    property RecoveryInterval: integer read fRecoveryInterval write fRecoveryInterval;
 
     //Execution
     property MinOnRun: boolean read fMinOnRun write fMinOnRun;
@@ -974,6 +976,7 @@ begin
   fFirst := TRUE;
   fUseClangd := TRUE;
   fUseCMake := TRUE;
+  fRecoveryInterval := 15;
   fClangdPath := '';
   fLang := 'English.lng';
   fFindCols := '75, 75, 120, 150';
