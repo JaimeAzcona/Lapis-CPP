@@ -5,7 +5,7 @@ Last updated: 2026-12-12 (session 2). Branch: `modernization`. Nothing has been 
 **IDE build status: BUILDS.** Delphi 13 Community Edition (Studio 37.0). Builds run unattended
 through `scripts/delphi-build.ps1` (see [BUILDING.md](BUILDING.md)). Both the upstream baseline
 (882c237, plus only the build fixes in `e71a419`, in a separate worktree) and this branch build, with
-identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **38/38 PASS** in the last full run (`147379b`); the new `gitbranch` test and `git` pass on their own (full run pending).
+identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built IDE: **39/39 PASS** (full run at `524b146`); toolchain harness 24/24.
 
 ## Done (verified)
 
@@ -15,7 +15,7 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **38/38 PASS** (full run at `147379b`); `git` and `gitbranch` PASS at the Git branches commit, full run pending |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **39/39 PASS** (full run at `524b146`) |
 | Lapis++ styles (Phase 7): **Lapis++ Light** and **Lapis++ Dark** in Environment Options and the first-run wizard, which now starts from Lapis++ Light and the Lapis Light editor colours. `LapisTheme.pas` makes each style the first time it is chosen, from the Windows10 / Windows10 Dark styles that ship with Delphi, read with Delphi's own `Vcl.StyleAPI`: every bitmap, style colour, font colour and system colour keeps its lightness and takes the sapphire hue (Dark also lifts black to navy). Two editor colour schemes, **Lapis Light** and **Lapis Dark** (`DefaultFiles.rc` 14001-15022), with their current-line colour. Existing settings keep their style | IDE test `theme` |
 | Find in files over a folder (Phase 5): Search > Find in files > Where: Folder, with file masks. Runs on a worker thread; matches arrive in the Find results list in batches; the tab shows "searching..." and then the count. Skips folders starting with "." (such as .git), links, binary files and files over 32 MB; reads UTF-8, UTF-16 with BOM and ANSI. Stops after 20000 matches. A new search cancels the running one. Find only: Replace in files keeps the project/open/current scopes | IDE test `search-folder` |
 | Git tab (Phase 8): a fourth tab in the left panel for the repository of the active file (else the project). Branch, upstream ahead/behind, and staged/changed/untracked files from `git status --porcelain=v2 -z`; Stage, Unstage, Diff, Discard (asks first; staged changes and untracked files are kept), Commit with a message. git.exe from PATH runs on a worker thread; paths go through `--pathspec-from-file`. Refreshes when the tab is opened, after Save, and after each action | IDE test `git` |
@@ -183,5 +183,16 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Next, in order: editor (Phase 5), GDB/MI (Phase 6), interface (Phase 7), Git (Phase 8).
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Done since the last list: GDB/MI (Phase 6), folder-wide
+Find in files on a worker thread (Phase 5), the Lapis++ Light/Dark styles and editor colours (Phase 7),
+Git history and branches (Phase 8). Next, in order:
+
+1. Debugger: tests for signals, stepping into/over functions and instructions, the stack and threads
+   views; `-var-create` variable objects for large structures; an LLDB path through `lldb-mi`.
+2. Find in files: a Stop button, regular expressions, folder search without an open editor; move the
+   project/open-file scopes off the UI thread.
+3. Interface: Lapis images and language files, a live preview of the Lapis styles in the wizard,
+   a high-DPI review, dockable panels, a terminal (ConPTY). Exe/config renames need a migration.
+4. Git: file decorations in the editor tabs, the diff in an editor, stash, merge; remotes later.
+5. Editor (Phase 5): remaining items in the plan.
 Phase 4 leftovers: vcpkg for `.dev` projects, a package search/install dialog, Conan.

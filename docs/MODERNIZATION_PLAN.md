@@ -141,8 +141,9 @@ stage and unstage, commit, branches, log. Ask for confirmation before destructiv
 (`reset --hard`, `checkout -- <file>`, branch delete).
 
 Status (2026-12-12): the Git tab does status, stage, unstage, diff, discard (with confirmation) and
-commit, tested by IDE test `git`. Not done: branches, log, file decorations in the editor tabs,
-diff in an editor.
+commit, tested by IDE test `git`; history (`git log`) and local branches (switch, new, delete merged
+after confirmation), tested by `gitbranch`. Not done: file decorations in the editor tabs, diff in an
+editor, stash, merge, remotes.
 
 ## Later: Doitall
 
