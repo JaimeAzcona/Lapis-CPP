@@ -99,6 +99,8 @@ type
     function GetNewProjectNumber: integer;
     function GetNewFileNumber: integer;
     procedure InitHighlighterFirstTime(index: integer);
+    // Lapis++: True if the editor's colours are built-in scheme Index, unchanged
+    function UsesColorScheme(Index: integer): boolean;
     procedure UpdateHighlighter;
     function GetHighlighter(const FileName: String): TSynCustomHighlighter;
   end;
@@ -176,6 +178,25 @@ begin
   AddSpecial(cGut, offset + 20); // gutter
   AddSpecial(cSel, offset + 21); // selected text
   AddSpecial(cFld, offset + 22); // fold bar lines
+end;
+
+function TdmMain.UsesColorScheme(Index: integer): boolean;
+var
+  I, Offset: integer;
+  Attr: TSynHighlighterAttributes;
+begin
+  Result := True;
+  Offset := Index * 1000;
+  for I := 0 to pred(cpp.AttrCount) do begin
+    Attr := TSynHighlighterAttributes.Create(cpp.Attribute[I].Name, cpp.Attribute[I].Name);
+    try
+      StrtoAttr(Attr, LoadStr(I + Offset + 1));
+      if devEditor.Syntax.Values[cpp.Attribute[I].Name] <> AttrtoStr(Attr) then
+        Exit(False);
+    finally
+      Attr.Free;
+    end;
+  end;
 end;
 
 procedure TdmMain.UpdateHighlighter;

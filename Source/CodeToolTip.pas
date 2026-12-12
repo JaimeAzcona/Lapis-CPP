@@ -23,9 +23,13 @@ interface
 
 uses
   SysUtils, Classes, Windows, Messages, Graphics, Controls, Forms,
-  SynEdit, SynEditHighlighter, utils, CppParser;
+  SynEdit, SynEditHighlighter, SynEditTypes, utils, CppParser;
 
 type
+  // Lapis++: fills Tips with the prototypes of FuncName, whose argument list starts at ArgsStart
+  // (the character after the opening parenthesis). False: the parser's list is used instead.
+  TFetchToolTipsEvent = function(const FuncName: String; ArgsStart: TBufferCoord; Tips: TStrings): boolean of object;
+
   TCustomCodeToolTipButton = class(TPersistent)
   private
     FLeft: Integer;
@@ -92,6 +96,7 @@ type
     FOldFunction: String;
     FForceHide: boolean; // true if hidden by Esc
     FCustomSelIndex: Boolean; // user clicked up/down
+    FOnFetchToolTips: TFetchToolTipsEvent;
     procedure SetSelIndex(Value: Integer);
     procedure WMEraseBkgnd(var Message: TWMEraseBkgnd); message WM_ERASEBKGND;
     procedure WMNCHitTest(var Message: TWMNCHitTest); message WM_NCHITTEST;
@@ -108,6 +113,8 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure Show;
+    // Fetches the prototypes again and shows them (e.g. when clangd's answer arrives)
+    procedure Refresh;
     procedure ActivateHint(Rect: TRect; const AHint: String); override;
     procedure ReleaseHandle;
     property ForceHide: boolean read FForceHide write FForceHide;
@@ -115,6 +122,7 @@ type
     property Parser: TCppParser read FParser write FParser;
     property Activated: Boolean read FActivated write FActivated;
     property Editor: TCustomSynEdit read FEditor write FEditor;
+    property OnFetchToolTips: TFetchToolTipsEvent read FOnFetchToolTips write FOnFetchToolTips;
   end;
 
 implementation
@@ -281,6 +289,12 @@ procedure TCodeToolTip.ActivateHint(Rect: TRect; const AHint: String);
 begin
   inherited;
   FActivated := True;
+end;
+
+procedure TCodeToolTip.Refresh;
+begin
+  FOldFunction := '';
+  Show;
 end;
 
 procedure TCodeToolTip.ReleaseHandle;
@@ -816,7 +830,8 @@ begin
     // Fill a cache of known functions...
     FToolTips.BeginUpdate;
     FToolTips.Clear;
-    FParser.FillListOfFunctions(S, FToolTips);
+    if not (Assigned(FOnFetchToolTips) and FOnFetchToolTips(S, FEditor.CharIndexToRowCol(FFunctionStart + 1), FToolTips)) then
+      FParser.FillListOfFunctions(S, FToolTips);
     FToolTips.EndUpdate;
   end;
 

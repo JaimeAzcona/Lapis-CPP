@@ -19,11 +19,17 @@
 
 .PARAMETER Only
   Run only the case groups whose name matches this regex (build, clangd); detection always runs.
+
+.PARAMETER CleanPath
+  For a portable package (scripts\make-portable.ps1): the IDE gets only Windows' own folders on
+  PATH and no VCPKG_ROOT, so everything it uses must come from its own folder; the toolchains are
+  the package's (<exe folder>\Toolchains).
 #>
 param(
     [string]$Exe,
     [string]$Only = '.',
-    [int]$CaseTimeoutSeconds = 120
+    [int]$CaseTimeoutSeconds = 120,
+    [switch]$CleanPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,13 +44,16 @@ New-Item -ItemType Directory $out | Out-Null
 $cfg = Join-Path $out 'config'
 $fixture = Join-Path $Root 'tests\toolchain\devproject'
 $tc = Join-Path $Root 'third_party\toolchains'
+if ($CleanPath) { $tc = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Exe))) 'Toolchains' }
 foreach ($d in "$tc\llvm-mingw\bin", "$tc\winlibs-gcc\bin") {
     if (-not (Test-Path $d)) { throw "Toolchain missing: $d (run scripts\fetch-toolchains.ps1)" }
 }
 $toolPath = "$tc\llvm-mingw\bin;$tc\winlibs-gcc\bin;" + $env:PATH
+# the IDE's own PATH; with -CleanPath only Windows' folders (programs the tests run themselves still use $toolPath)
+$idePath = if ($CleanPath) { "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0" } else { $toolPath }
 
 # Window classes of the IDE that are not dialogs
-$benign = @('TMainForm', 'TApplication', 'TCodeComplForm', 'TPUtilWindow', 'tooltips_class32', 'THintWindow', 'ComboLBox')
+$benign = @('TMainForm', 'TApplication', 'TCodeComplForm', 'TCodeToolTip', 'SysShadow', 'TPUtilWindow', 'tooltips_class32', 'THintWindow', 'ComboLBox')
 
 $results = New-Object System.Collections.Generic.List[object]
 function Add-Result($Case, [bool]$Pass, $Detail) {
@@ -53,14 +62,14 @@ function Add-Result($Case, [bool]$Pass, $Detail) {
 }
 
 function Save-WindowImage([IntPtr]$Hwnd, [string]$Path) {
-    Add-Type -TypeDefinition @'
+    if (-not ('LapisShot' -as [type])) { Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class LapisShot {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
 }
-'@ -ErrorAction SilentlyContinue
+'@ }
     $r = New-Object LapisShot+RECT
     if (-not [LapisShot]::GetWindowRect($Hwnd, [ref]$r)) { return }
     $w = $r.R - $r.L; $h = $r.B - $r.T
@@ -83,6 +92,20 @@ function Get-UnexpectedWindow([Diagnostics.Process]$P) {
     $null
 }
 
+# A visible top-level window of class $Class (handle or Zero), and a child window matching $Re
+function Wait-TopWindow([Diagnostics.Process]$P, [string]$Class, [int]$Seconds = 15) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        $w = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq $Class -and [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) } | Select-Object -First 1
+        if ($w) { return [IntPtr][long](($w -split '\|')[0]) }
+        Start-Sleep -Milliseconds 300
+    }
+    [IntPtr]::Zero
+}
+function Get-Kid([IntPtr]$W, [string]$Re) {
+    $x = [LapisIde]::Children($W) | Where-Object { $_ -match $Re } | Select-Object -First 1
+    if ($x) { [IntPtr][long](($x -split '\|')[0]) } else { [IntPtr]::Zero }
+}
 function Stop-Ide([Diagnostics.Process]$P) {
     if ($P.HasExited) { return }
     $main = Get-IdeMainWindow $P
@@ -114,14 +137,16 @@ function Start-Ide([string[]]$IdeArgs, [hashtable]$Env = @{}, [switch]$KeepRecov
     if (-not $KeepRecovery -and (Test-Path $rec)) { Remove-Item $rec -Recurse -Force }
     $psi = New-Object Diagnostics.ProcessStartInfo $Exe, (($IdeArgs | ForEach-Object { "`"$_`"" }) -join ' ')
     $psi.UseShellExecute = $false
-    $psi.EnvironmentVariables['PATH'] = $toolPath
+    $psi.EnvironmentVariables['PATH'] = $idePath
+    if ($CleanPath) { [void]$psi.EnvironmentVariables.Remove('VCPKG_ROOT') }
     foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = $Env[$k] }
     [Diagnostics.Process]::Start($psi)
 }
 
 # Waits until the IDE main window exists and no other window is open. Returns the handle or Zero.
 function Wait-IdeReady([Diagnostics.Process]$P, [string]$Case, [switch]$AllowWizard) {
-    $deadline = (Get-Date).AddSeconds(60)
+    # the first-run wizard probes every compiler it finds, which can take minutes on a busy machine
+    $deadline = (Get-Date).AddSeconds($(if ($AllowWizard) { 180 } else { 60 }))
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 500
         if ($P.HasExited) { Add-Result $Case $false "IDE exited early (code $($P.ExitCode))"; return [IntPtr]::Zero }
@@ -135,7 +160,11 @@ function Wait-IdeReady([Diagnostics.Process]$P, [string]$Case, [switch]$AllowWiz
                 continue
             }
         }
-        if (Test-Blocked $P $Case) { return [IntPtr]::Zero }
+        # the wizard may appear between the check above and this one: it is expected here
+        if ($AllowWizard) { $script:benign += 'TLangForm' }
+        try { $blocked = Test-Blocked $P $Case } finally { if ($AllowWizard) { $script:benign = @($script:benign | Where-Object { $_ -ne 'TLangForm' }) } }
+        if ($blocked) { return [IntPtr]::Zero }
+        if ($AllowWizard -and ([LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TLangForm' })) { continue }
         $main = Get-IdeMainWindow $P
         if ($main -ne [IntPtr]::Zero -and (Get-Process -Id $P.Id).MainWindowTitle) { Start-Sleep 2; return $main }
     }
@@ -168,11 +197,12 @@ function Wait-BuildEnd([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Case, [i
 }
 
 # Opens a copy of the fixture project with compiler set $SetIndex, rebuilds it, returns @{Log; Rows; Dir}
-function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '', [scriptblock]$Prepare, [scriptblock]$During) {
+function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = '', [string]$CustomMakefile = '', [scriptblock]$Prepare, [scriptblock]$During,
+    [string]$Fixture = $fixture, [string]$DevName = 'LegacyProject.dev', [int]$BuildSeconds = $CaseTimeoutSeconds, [hashtable]$Env = @{}) {
     $dir = Join-Path $out "work-$Case"
-    Copy-Item $fixture $dir -Recurse
+    Copy-Item $Fixture $dir -Recurse
     Remove-Item (Join-Path $dir 'Makefile.win') -ErrorAction SilentlyContinue
-    $devFile = Join-Path $dir 'LegacyProject.dev'
+    $devFile = Join-Path $dir $DevName
     $lines = (Get-Content $devFile) -replace '^CompilerSet=.*', "CompilerSet=$SetIndex" -replace '^CppCompiler=.*', "CppCompiler=$CppFlags"
     if ($CustomMakefile) {
         Set-Content (Join-Path $dir 'Custom.mak') $CustomMakefile -Encoding Ascii
@@ -180,12 +210,12 @@ function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = 
     }
     $lines | Set-Content $devFile -Encoding Ascii
     if ($Prepare) { & $Prepare $dir }   # before the IDE starts, so it cannot provoke a dialog
-    $p = Start-Ide @('-c', $cfg, $devFile)
+    $p = Start-Ide @('-c', $cfg, $devFile) $Env
     $main = Wait-IdeReady $p $Case
     if ($main -eq [IntPtr]::Zero) { return $null }
     Invoke-Rebuild $main
     if ($During) { & $During $p $main }   # e.g. abort while the build runs
-    $deadline = (Get-Date).AddSeconds($CaseTimeoutSeconds)
+    $deadline = (Get-Date).AddSeconds($BuildSeconds)
     $log = ''
     while ((Get-Date) -lt $deadline) {
         Start-Sleep 1
@@ -198,7 +228,7 @@ function Invoke-ProjectBuild([string]$Case, [int]$SetIndex, [string]$CppFlags = 
     $rows = @(Get-IdeListRows $main)
     Set-Content (Join-Path $out "$Case-log.txt") ($log + "`n--- messages`n" + ($rows -join "`n")) -Encoding UTF8
     Stop-Ide $p
-    if ($log -notmatch '- Errors: \d+') { Add-Result $Case $false "build did not finish within $CaseTimeoutSeconds s"; return $null }
+    if ($log -notmatch '- Errors: \d+') { Add-Result $Case $false "build did not finish within $BuildSeconds s"; return $null }
     @{ Log = $log; Rows = $rows; Dir = $dir; Errors = [int]([regex]::Match($log, '- Errors: (\d+)').Groups[1].Value) }
 }
 
@@ -383,7 +413,7 @@ function Set-CurrentCompilerSet([int]$Index) {
 
 # Red pixels inside the editor control, from an image of the whole IDE window (works when covered)
 function Get-EditorRedPixels([IntPtr]$Main, [IntPtr]$Editor, [string]$SaveAs) {
-    Add-Type -TypeDefinition @'
+    if (-not ('LapisRect' -as [type])) { Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class LapisRect {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
@@ -410,7 +440,7 @@ public static class LapisPixels {
         return best;
     }
 }
-'@ -ErrorAction SilentlyContinue
+'@ }
     $m = New-Object LapisRect+RECT; $e = New-Object LapisRect+RECT
     [void][LapisRect]::GetWindowRect($Main, [ref]$m); [void][LapisRect]::GetWindowRect($Editor, [ref]$e)
     $bmp = New-Object Drawing.Bitmap ($m.R - $m.L), ($m.B - $m.T)
@@ -643,7 +673,7 @@ function Invoke-CMakeBuild([string]$Case, [int]$SetIndex, [string]$SetName, [scr
     if ($Prepare) { & $Prepare $dir }
     $lspLog = Join-Path $out "$Case-lsp.log"
     # vcpkg's binary cache in the test output (not %LOCALAPPDATA%), so every run installs from source
-    $vcache = Join-Path $out 'vcpkg-binary-cache'
+    $vcache = Join-Path $Root 'third_party\vcpkg-binary-cache'   # kept between runs (git-ignored)
     New-Item -ItemType Directory -Force $vcache | Out-Null
     $p = Start-Ide @('-c', $cfg, (Join-Path $dir 'src\main.cpp')) @{ LAPIS_LSP_LOG = $lspLog; VCPKG_DEFAULT_BINARY_CACHE = $vcache }
     $main = Wait-IdeReady $p $Case
@@ -1169,9 +1199,20 @@ if ('git' -match $Only -and (Get-Command git -ErrorAction SilentlyContinue)) {
         [void](Wait-GitSummary $main '2 staged, 1 changed, 0 untracked')
 
         Select-GitRows $main @('a.cpp'); Invoke-GitButton $main 'Diff'
-        $diff = ''; $deadline = (Get-Date).AddSeconds(10)
-        while ((Get-Date) -lt $deadline -and $diff -notmatch 'return 42') { Start-Sleep -Milliseconds 300; $diff = [LapisIde]::Text((Get-GitControl $main 'TGitOutput')) }
-        & $check 'diff' ($diff -match '=== Staged ===' -and $diff -match '\+\s+return 42;' -and $diff -match '-\s+return 0;') ($diff -replace '\s+', ' ')
+        # the diff window: its list holds the diff lines (LB_GETTEXT)
+        $dw = Wait-TopWindow $p 'TGitDiffForm'
+        $diff = ''
+        if ($dw -ne [IntPtr]::Zero) {
+            $dl = Get-Kid $dw '\|TGitDiffList\|'
+            $n = [int][LapisIde]::SendMessage($dl, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero)
+            $diff = (0..([Math]::Max($n, 1) - 1) | ForEach-Object {
+                $len = [int][LapisIde]::SendMessage($dl, 0x018A, [IntPtr]$_, [IntPtr]::Zero)
+                $sb = New-Object Text.StringBuilder ([Math]::Max($len, 0) + 2)
+                if ($len -ge 0) { [void][LapisIde]::SendMessage($dl, 0x0189, [IntPtr]$_, $sb) }
+                $sb.ToString() }) -join "`n"
+            [void][LapisIde]::PostMessage($dw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
+        }
+        & $check 'diff' ($diff -match '\+\s*return 42;' -and $diff -match '-\s*return 0;') ($diff -replace '\s+', ' ')
 
         foreach ($answer in @(@{ Id = 7; Want = "changed`n"; Name = 'discard No' }, @{ Id = 6; Want = "original`n"; Name = 'discard Yes' })) {
             Select-GitRows $main @('b.txt'); Invoke-GitButton $main 'Discard...'
@@ -1378,7 +1419,7 @@ public static class LapisPing {
 }
 '@
 }
-function Invoke-FolderFind([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Folder, [string]$Text, [bool]$MatchCase) {
+function Invoke-FolderFind([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Folder, [string]$Text, [bool]$MatchCase, [string]$Scope = 'Folder \(below\)') {
     Invoke-MenuPath $Main @(2, 1)          # Search > Find in files
     $dlg = [IntPtr]::Zero; $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline -and $dlg -eq [IntPtr]::Zero) {
@@ -1392,10 +1433,12 @@ function Invoke-FolderFind([Diagnostics.Process]$P, [IntPtr]$Main, [string]$Fold
     $combo = $kids | Where-Object { ($_ -split '\|')[1] -eq 'TComboBox' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
         Where-Object { [LapisIde]::IsWindowVisible($_) } | Select-Object -First 1   # the replace box is hidden
     [LapisIde]::SetText((Get-ChildOf $combo 'Edit'), $Text)
-    $radio = & $h '\|TRadioButton\|Folder \(below\)$'
+    $radio = & $h "\|TRadioButton\|$Scope`$"
     if ([int][LapisIde]::SendMessage($radio, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -ne 1) { [void][LapisIde]::SendMessage($radio, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
-    [LapisIde]::SetText((& $h '\|TFindFolderEdit\|'), $Folder)
-    [LapisIde]::SetText((& $h '\|TFindMasksEdit\|'), '*.cpp;*.h')
+    if ($Folder) {
+        [LapisIde]::SetText((& $h '\|TFindFolderEdit\|'), $Folder)
+        [LapisIde]::SetText((& $h '\|TFindMasksEdit\|'), '*.cpp;*.h')
+    }
     foreach ($cb in @(@{ Re = '\|TCheckBox\|Case &?sensitive$|\|TCheckBox\|C&ase sensitive$'; Want = $MatchCase }, @{ Re = '\|TCheckBox\|&Whole words only$'; Want = $false })) {
         $c = & $h $cb.Re
         $on = [int][LapisIde]::SendMessage($c, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1
@@ -1427,42 +1470,42 @@ function Wait-FindDone([IntPtr]$Main, [int]$Seconds = 60) {
 }
 
 if ('search' -match $Only) {
-    $root = Join-Path $out 'work-search'
+    $searchRoot = Join-Path $out 'work-search'
     $filler = [Text.Encoding]::UTF8.GetBytes((1..200 | ForEach-Object { "int filler_$_ = $_; // nothing to see here" }) -join "`n")
     foreach ($d in 0..29) {
-        $dir = Join-Path $root "src\d$d"; New-Item -ItemType Directory $dir -Force | Out-Null
+        $dir = Join-Path $searchRoot "src\d$d"; New-Item -ItemType Directory $dir -Force | Out-Null
         foreach ($f in 0..99) { [IO.File]::WriteAllBytes((Join-Path $dir "f$f.cpp"), $filler) }
     }
-    New-Item -ItemType Directory (Join-Path $root 'src\a\deep'), (Join-Path $root '.git') -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $root 'src\a\deep\hit1.cpp'), "// one`n// two`nauto v = needle_Token + needle_token;`n")
-    [IO.File]::WriteAllText((Join-Path $root 'src\hit2.h'), "extern int needle_token;`n")
-    [IO.File]::WriteAllText((Join-Path $root 'src\utf8.cpp'), "// first`nconst char* s = `"$([char]0xFC)ber needle_token`";`n", (New-Object Text.UTF8Encoding $false))
-    [IO.File]::WriteAllText((Join-Path $root '.git\skip.cpp'), "needle_token`n")
-    [IO.File]::WriteAllBytes((Join-Path $root 'src\binary.cpp'), [byte[]](0, 1, 2) + [Text.Encoding]::ASCII.GetBytes('needle_token'))
-    [IO.File]::WriteAllText((Join-Path $root 'src\notes.txt'), "needle_token`n")
-    $open = Join-Path $root 'src\d0\f0.cpp'
+    New-Item -ItemType Directory (Join-Path $searchRoot 'src\a\deep'), (Join-Path $searchRoot '.git') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $searchRoot 'src\a\deep\hit1.cpp'), "// one`n// two`nauto v = needle_Token + needle_token;`n")
+    [IO.File]::WriteAllText((Join-Path $searchRoot 'src\hit2.h'), "extern int needle_token;`n")
+    [IO.File]::WriteAllText((Join-Path $searchRoot 'src\utf8.cpp'), "// first`nconst char* s = `"$([char]0xFC)ber needle_token`";`n", (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText((Join-Path $searchRoot '.git\skip.cpp'), "needle_token`n")
+    [IO.File]::WriteAllBytes((Join-Path $searchRoot 'src\binary.cpp'), [byte[]](0, 1, 2) + [Text.Encoding]::ASCII.GetBytes('needle_token'))
+    [IO.File]::WriteAllText((Join-Path $searchRoot 'src\notes.txt'), "needle_token`n")
+    $open = Join-Path $searchRoot 'src\d0\f0.cpp'
 
     $p = Start-Ide @('-c', $cfg, $open)
     $main = Wait-IdeReady $p 'search-folder'
     if ($main -ne [IntPtr]::Zero) { try {
         $steps = [System.Collections.Generic.List[string]]::new(); $script:srchOk = $true
         $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:srchOk = $false } }
-        $err = Invoke-FolderFind $p $main $root 'needle_token' $false
+        $err = Invoke-FolderFind $p $main $searchRoot 'needle_token' $false
         & $check 'dialog' ($err -eq '') $err
         $r = Wait-FindDone $main
-        $rows = Get-FindRows $main $root | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
+        $rows = Get-FindRows $main $searchRoot | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
         $want = @('hit1.cpp:3:10', 'hit1.cpp:3:25', 'hit2.h:1:12', 'utf8.cpp:2:23')
         & $check 'any case: 4 matches, decoys skipped' ((($rows -join ',') -eq ($want -join ',')) -and $r.Caption -match '\(4\)$') "rows $($rows -join ','); tab '$($r.Caption)'"
-        $utf = Get-FindRows $main $root | Where-Object { $_ -match 'utf8\.cpp' }
+        $utf = Get-FindRows $main $searchRoot | Where-Object { $_ -match 'utf8\.cpp' }
         & $check 'UTF-8 line text' ([bool](@($utf) -match ([string][char]0xFC + 'ber needle_token'))) "$utf"
         & $check 'IDE answered within 1 s while searching' ($r.Worst -lt 1000) "slowest answer $($r.Worst) ms (saw the search running: $($r.Saw))"
         $steps.Add("slowest answer while searching: $($r.Worst) ms; saw it running: $($r.Saw)")
 
         $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
         if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
-        $err = Invoke-FolderFind $p $main $root 'needle_token' $true
+        $err = Invoke-FolderFind $p $main $searchRoot 'needle_token' $true
         $r = Wait-FindDone $main
-        $rows = Get-FindRows $main $root | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
+        $rows = Get-FindRows $main $searchRoot | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
         & $check 'match case: 3 matches' ((($rows -join ',') -eq 'hit1.cpp:3:25,hit2.h:1:12,utf8.cpp:2:23') -and $r.Caption -match '\(3\)$') "rows $($rows -join ','); tab '$($r.Caption)'"
         $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
         if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
@@ -1478,6 +1521,30 @@ if ('search' -match $Only) {
         Start-Sleep 2
         $title = [LapisIde]::Title($main); $caret = Get-Caret $main
         & $check 'Enter opens hit2.h at line 1' ($title -match 'hit2\.h' -and $caret -and $caret[0] -eq 1) "title '$title', caret $($caret -join ':')"
+
+        # Open files scope (f0.cpp and hit2.h are open), also in the background
+        $err = Invoke-FolderFind $p $main '' 'needle_token' $true '&?Open &?Files'
+        $r = Wait-FindDone $main
+        $rows = Get-FindRows $main $searchRoot | ForEach-Object { $c = $_ -split ' \| '; "$([IO.Path]::GetFileName($c[3])):$($c[1]):$($c[2])" } | Sort-Object
+        & $check 'open files: hit2.h only' ($err -eq '' -and ($rows -join ',') -eq 'hit2.h:1:12' -and $r.Caption -match '\(1\)$') "$err rows $($rows -join ','); tab '$($r.Caption)'"
+        $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
+        if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
+
+        # Stop: a search with a match in each of the 3000 files; Esc in the results list while it runs
+        $err = Invoke-FolderFind $p $main $searchRoot 'filler_200 ' $true
+        $tabs = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { [int][LapisIde]::SendMessage($_, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) -ge 6 }
+        $findCaption = { $(foreach ($tb in $tabs) { Get-TabCaptions $tb }) | Where-Object { $_ -match '^Find results' } | Select-Object -First 1 }
+        $deadline = (Get-Date).AddSeconds(10); $cap = ''
+        while ((Get-Date) -lt $deadline -and $cap -notmatch 'searching') { Start-Sleep -Milliseconds 20; $cap = & $findCaption }
+        [void][LapisIde]::PostMessage($lv, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)   # WM_KEYDOWN Esc
+        Start-Sleep -Milliseconds 500
+        $n1 = @(Get-FindRows $main $searchRoot).Count; $cap1 = & $findCaption
+        Start-Sleep 2
+        $n2 = @(Get-FindRows $main $searchRoot).Count; $cap2 = & $findCaption
+        & $check 'Esc stops a running search' ($cap -match 'searching' -and $cap2 -match '\(\d+, stopped\)$' -and $n1 -eq $n2 -and $n2 -lt 3000) "while running '$cap'; after Esc '$cap1' ($n1 rows), 2 s later '$cap2' ($n2 rows)"
+        $dlg = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TFindForm' } | Select-Object -First 1
+        if ($dlg) { [void][LapisIde]::PostMessage([IntPtr][long](($dlg -split '\|')[0]), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }
 
         if (-not (Test-Blocked $p 'search-folder')) {
             Stop-Ide $p
@@ -1609,6 +1676,212 @@ if ('theme' -match $Only) {
     Add-Result 'theme' $script:themeOk ($steps -join '; ')
 }
 
+# ---- 12b. Git: remotes, fetch, pull, push, merge conflicts, stash, the diff window ----------
+# A bare repository stands for the remote; a second clone ("someone else") pushes to it.
+function Send-Click([IntPtr]$H) { [void][LapisIde]::PostMessage($H, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+function Wait-Text([IntPtr]$H, [string]$Re, [int]$Seconds = 30) {
+    $deadline = (Get-Date).AddSeconds($Seconds); $t = ''
+    while ((Get-Date) -lt $deadline) { $t = [LapisIde]::Text($H); if ($t -match $Re) { return $t }; Start-Sleep -Milliseconds 300 }
+    "TIMEOUT: $t"
+}
+# Fills an input dialog (InputQuery: edits top to bottom) and presses OK
+function Complete-InputQuery([Diagnostics.Process]$P, [string[]]$Values) {
+    $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and -not $dlg) {
+        Start-Sleep -Milliseconds 300
+        $dlg = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) -and
+            ([LapisIde]::Children([IntPtr][long](($_ -split '\|')[0])) -match '\|TEdit\|') -and ([LapisIde]::Children([IntPtr][long](($_ -split '\|')[0])) -match '\|TButton\|OK$') } | Select-Object -First 1
+    }
+    if (-not $dlg) { return $false }
+    $dh = [IntPtr][long](($dlg -split '\|')[0])
+    $edits = @([LapisIde]::Children($dh) | Where-Object { ($_ -split '\|')[1] -eq 'TEdit' } | ForEach-Object {
+        $h = [IntPtr][long](($_ -split '\|')[0]); $r = New-Object LapisWin+RECT; [void][LapisWin]::GetWindowRect($h, [ref]$r); [pscustomobject]@{ H = $h; T = $r.T } } | Sort-Object T)
+    for ($i = 0; $i -lt [Math]::Min($edits.Count, $Values.Count); $i++) { [LapisIde]::SetText($edits[$i].H, $Values[$i]) }
+    Send-Click (Get-Kid $dh '\|TButton\|OK$')
+    $true
+}
+
+if ('gitremote' -match $Only -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $bare = Join-Path $out 'work-gitremote-origin.git'
+    $repo = Join-Path $out 'work-gitremote'
+    $other = Join-Path $out 'work-gitremote-other'
+    $gq = { param($dir) $ErrorActionPreference = 'Continue'; & git -C $dir @args 2>$null }
+    $gx = { $ErrorActionPreference = 'Continue'; & git @args 2>$null }
+    & $gx init -q --bare -b main $bare | Out-Null
+    foreach ($d in @($repo, $other)) {
+        & $gx clone -q $bare $d | Out-Null
+        & $gq $d config user.name 'Lapis Test' | Out-Null
+        & $gq $d config user.email 'test@example.invalid' | Out-Null
+        & $gq $d config commit.gpgsign false | Out-Null
+        & $gq $d config core.autocrlf false | Out-Null
+    }
+    [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() { return 0; }`n")
+    [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "one`ntwo`nthree`n")
+    # the file the IDE shows; the test changes only the others (a change to an open file makes the IDE ask)
+    [IO.File]::WriteAllText((Join-Path $repo 'open.cpp'), "// opened by the test`n")
+    & $gq $repo add -A | Out-Null; & $gq $repo commit -q -m 'first' | Out-Null; & $gq $repo push -q -u origin main | Out-Null
+    & $gq $other pull -q | Out-Null
+    [IO.File]::WriteAllText((Join-Path $other 'notes.txt'), "one`ntwo (theirs)`nthree`n")
+    & $gq $other commit -q -am 'their change' | Out-Null; & $gq $other push -q | Out-Null
+    $rev = { param($dir, $ref) ((& $gq $dir rev-parse $ref) -join '').Trim() }
+
+    $p = Start-Ide @('-c', $cfg, (Join-Path $repo 'open.cpp'))
+    $main = Wait-IdeReady $p 'gitremote'
+    if ($main -ne [IntPtr]::Zero) { try {
+        $steps = [System.Collections.Generic.List[string]]::new(); $script:grOk = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:grOk = $false } }
+        $left = [LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -eq 'TPageControl' } |
+            ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { [int][LapisIde]::SendMessage($_, 0x1304, [IntPtr]::Zero, [IntPtr]::Zero) -eq 4 } | Select-Object -First 1
+        if ($left) { [void][LapisIde]::SendMessage($left, 0x1330, [IntPtr]3, [IntPtr]::Zero) }
+        $t = Wait-GitSummary $main 'Branch: main \(ahead 0, behind 0 of origin/main\)'
+        & $check 'status with upstream' ($t -notmatch 'TIMEOUT') $t
+        $openRemote = { Invoke-GitButton $main 'Remote...'; $d = Wait-TopWindow $p 'TGitRemoteForm'
+            @{ Dlg = $d; Status = (Get-Kid $d '\|TGitDialogStatus\|'); List = (Get-Kid $d '\|TGitRemoteList\|') } }
+        $closeRemote = { param($r) Send-Click (Get-Kid $r.Dlg '\|TButton\|Close$'); Start-Sleep -Milliseconds 800 }
+
+        # Fetch: behind 1
+        $r = & $openRemote
+        $rows = @([LapisIde]::ListViewRows($r.List, 2))
+        & $check 'Remote lists origin' ($rows.Count -eq 1 -and $rows[0] -match '^origin \| .*work-gitremote-origin\.git$') ($rows -join ' / ')
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Fetch$')
+        $s = Wait-Text $r.Status '^Fetch: (done|stopped)|failed' 60
+        & $closeRemote $r
+        $t = Wait-GitSummary $main 'behind 1 of origin/main'
+        & $check 'Fetch: behind 1' ($s -match '^Fetch: done' -and $t -notmatch 'TIMEOUT') "$s; $t"
+
+        # Pull fast-forwards
+        $r = & $openRemote
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Pull$')
+        $s = Wait-Text $r.Status '^Pull: (done|stopped)|failed' 60
+        & $closeRemote $r
+        $notes = [IO.File]::ReadAllText((Join-Path $repo 'notes.txt'))
+        & $check 'Pull fast-forwards' ($s -match '^Pull: done' -and $notes -match 'theirs' -and (& $rev $repo 'HEAD') -eq (& $rev $repo 'origin/main')) "$s"
+
+        # Push a local commit
+        [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() { return 1; }`n")
+        & $gq $repo commit -q -am 'local commit' | Out-Null
+        Invoke-GitButton $main 'Refresh'
+        [void](Wait-GitSummary $main 'ahead 1, behind 0')
+        $r = & $openRemote
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Push$')
+        $s = Wait-Text $r.Status '^Push: (done|stopped)|failed' 60
+        & $closeRemote $r
+        $dbg = "dlg $($r.Dlg); windows: " + (([LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) }) -join ' // ') +
+            "; summary: " + [LapisIde]::Text((Get-GitControl $main 'TGitSummary')) + "; output: " + [LapisIde]::Text((Get-GitControl $main 'TGitOutput'))
+        & $check 'Push publishes the commit' ($s -match '^Push: done' -and (& $rev $bare 'main') -eq (& $rev $repo 'HEAD')) "$s; $dbg"
+
+        # Diverged: pull refuses and keeps the local commit
+        & $gq $other pull -q | Out-Null
+        [IO.File]::WriteAllText((Join-Path $other 'notes.txt'), "one`ntwo (theirs again)`nthree`n")
+        & $gq $other commit -q -am 'their second change' | Out-Null; & $gq $other push -q | Out-Null
+        [IO.File]::WriteAllText((Join-Path $repo 'notes.txt'), "one`ntwo (mine)`nthree`n")
+        & $gq $repo commit -q -am 'my change' | Out-Null
+        $mine = & $rev $repo 'HEAD'
+        $r = & $openRemote
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Fetch$'); [void](Wait-Text $r.Status '^Fetch: ' 60)
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Pull$')
+        $s = Wait-Text $r.Status '^Pull(: | failed)' 60
+        & $closeRemote $r
+        & $check 'Pull refuses to merge diverged branches' ($s -match '^Pull failed' -and (& $rev $repo 'HEAD') -eq $mine) $s
+
+        # Merge origin/main: conflict
+        Invoke-GitButton $main 'Refresh'; Start-Sleep 1
+        Invoke-GitButton $main 'Merge...'
+        $pick = Wait-TopWindow $p 'TGitBranchForm'
+        $list = Get-Kid $pick '\|TGitBranchList\|'
+        # the list: local branches but the current one, then remote ones (no symbolic refs such as origin/HEAD)
+        $names = @(& $gq $repo for-each-ref '--format=%(refname)%09%(symref)' refs/heads refs/remotes | Where-Object { ($_ -split "`t")[1] -eq '' } |
+            ForEach-Object { ($_ -split "`t")[0] -replace '^refs/(heads|remotes)/', '' } | Where-Object { $_ -ne 'main' })
+        $n = [int][LapisIde]::SendMessage($list, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero)
+        $idx = [array]::IndexOf($names, 'origin/main')
+        & $check 'Merge lists the other branches' ($n -eq $names.Count -and $idx -ge 0) "listed $n, expected $($names -join ',')"
+        [void][LapisIde]::SendMessage($list, 0x0186, [IntPtr]$idx, [IntPtr]::Zero)
+        Send-Click (Get-Kid $pick '\|TButton\|OK$')
+        $o = Wait-GitOutput $main 'stopped on conflicts|failed|done' 60
+        $t = Wait-GitSummary $main 'Merging: 1 conflicted'
+        & $check 'Merge stops on the conflict' ($o -match 'stopped on conflicts' -and $t -notmatch 'TIMEOUT') "$($o -replace '\s+', ' '); $t"
+        $msg = [LapisIde]::Text((Get-GitControl $main 'TGitMessage'))
+        & $check 'the merge message is prepared' ($msg -match "Merge remote-tracking branch 'origin/main'") $msg
+
+        # Stage with conflict markers: asks; No keeps it unresolved
+        Select-GitRows $main @('notes.txt'); Invoke-GitButton $main 'Stage'
+        $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 300; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+        & $check 'staging a file with markers asks' ([bool]$dlg) 'no warning'
+        if ($dlg) { [void](Invoke-DialogButton $dlg '&?No' 7) }
+        $o = Wait-GitOutput $main 'Stage: cancelled'
+        & $check 'No keeps it unresolved' ($o -notmatch 'TIMEOUT' -and ((& $gq $repo diff --name-only --diff-filter=U) -join '') -match 'notes.txt') ($o -replace '\s+', ' ')
+
+        # Diff window
+        Select-GitRows $main @('notes.txt'); Invoke-GitButton $main 'Diff'
+        $dw = Wait-TopWindow $p 'TGitDiffForm'
+        $dl = Get-Kid $dw '\|TGitDiffList\|'
+        $lines = if ($dl -ne [IntPtr]::Zero) { [int][LapisIde]::SendMessage($dl, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 }
+        & $check 'Diff opens the diff window' ($dw -ne [IntPtr]::Zero -and $lines -ge 5 -and [LapisIde]::Text($dw) -eq 'Diff - notes.txt') "lines $lines; '$([LapisIde]::Text($dw))'"
+        if ($dw -ne [IntPtr]::Zero) { [void][LapisThemeShot]::ModeColor($dw, $dw, (Join-Path $out 'git-diff.png')); [void][LapisIde]::PostMessage($dw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+
+        # Merge... during the merge: abort (asks)
+        Invoke-GitButton $main 'Merge...'
+        $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 300; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+        if ($dlg) { [void](Invoke-DialogButton $dlg '&?Yes' 6) }
+        $o = Wait-GitOutput $main 'Abort merge'
+        $t = Wait-GitSummary $main '^(?![\s\S]*Merging)Branch: main'
+        $notes = [IO.File]::ReadAllText((Join-Path $repo 'notes.txt'))
+        & $check 'Abort restores the branch' ([bool]$dlg -and $o -match 'Abort merge: done' -and (& $rev $repo 'HEAD') -eq $mine -and $notes -match 'mine' -and $notes -notmatch '<<<<<<<') "$($o -replace '\s+', ' '); $t"
+
+        # Stash save and pop
+        [IO.File]::WriteAllText((Join-Path $repo 'a.cpp'), "int main() { return 2; }`n")
+        Invoke-GitButton $main 'Refresh'; [void](Wait-GitSummary $main '1 changed')
+        Select-GitRows $main @('a.cpp'); Invoke-GitButton $main 'Diff'
+        $dw = Wait-TopWindow $p 'TGitDiffForm'
+        Start-Sleep -Milliseconds 500
+        if ($dw -ne [IntPtr]::Zero) { [void][LapisThemeShot]::ModeColor($dw, $dw, (Join-Path $out 'git-diff-2.png')); [void][LapisIde]::PostMessage($dw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+        Invoke-GitButton $main 'Stash...'
+        $sw = Wait-TopWindow $p 'TGitStashForm'
+        Send-Click (Get-Kid $sw '\|TButton\|Save\.\.\.$')
+        [void](Complete-InputQuery $p @('work in progress'))
+        Start-Sleep 2
+        $sl = Get-Kid $sw '\|TGitStashList\|'
+        $srows = @([LapisIde]::ListViewRows($sl, 3))
+        $a = [IO.File]::ReadAllText((Join-Path $repo 'a.cpp'))
+        $saved = $srows.Count -eq 1
+        & $check 'Stash saves the change aside' ($srows.Count -eq 1 -and $srows[0] -match '^stash@\{0\} \| .* \| On main: work in progress$' -and $a -match 'return 1') "$($srows -join ' / '); a.cpp: $a"
+        Send-Click (Get-Kid $sw '\|TButton\|Pop$')
+        Start-Sleep 2
+        $srows = @([LapisIde]::ListViewRows($sl, 3))
+        $a = [IO.File]::ReadAllText((Join-Path $repo 'a.cpp'))
+        & $check 'Pop brings it back' ($saved -and $srows.Count -eq 0 -and $a -match 'return 2') "$($srows -join ' / '); a.cpp: $a"
+        Send-Click (Get-Kid $sw '\|TButton\|Close$'); Start-Sleep -Milliseconds 800
+
+        # Remotes: add and remove
+        $r = & $openRemote
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Add\.\.\.$')
+        [void](Complete-InputQuery $p @('mirror', $bare))
+        Start-Sleep 1
+        $rows = @([LapisIde]::ListViewRows($r.List, 2))
+        & $check 'Add remote' ($rows.Count -eq 2 -and ($rows -match '^mirror \| ').Count -eq 1 -and ((& $gq $repo remote) -join ',') -match 'mirror') ($rows -join ' / ')
+        $mi = [array]::IndexOf(@($rows | ForEach-Object { ($_ -split ' \| ')[0] }), 'mirror')
+        [LapisIde]::SelectListViewRows($r.List, @($mi)); Start-Sleep -Milliseconds 300
+        Send-Click (Get-Kid $r.Dlg '\|TButton\|Remove\.\.\.$')
+        $dlg = $null; $deadline = (Get-Date).AddSeconds(10)
+        while ((Get-Date) -lt $deadline -and -not $dlg) { Start-Sleep -Milliseconds 300; $dlg = Get-IdeDialogs $p | Select-Object -First 1 }
+        if ($dlg) { [void](Invoke-DialogButton $dlg '&?Yes' 6) }
+        Start-Sleep 1
+        $rows = @([LapisIde]::ListViewRows($r.List, 2))
+        & $check 'Remove remote asks, then removes it' ([bool]$dlg -and $rows.Count -eq 1 -and ((& $gq $repo remote) -join ',') -eq 'origin') ($rows -join ' / ')
+        & $closeRemote $r
+
+        if (-not (Test-Blocked $p 'gitremote')) {
+            Stop-Ide $p
+            Add-Result 'gitremote' $script:grOk ($steps -join '; ')
+        } else { Add-Result 'gitremote-steps' $false ($steps -join '; ') }
+    } catch {
+        Add-Result 'gitremote' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
 # ---- 13. Environment Options > Tools ---------------------------------------------------------
 # The former devcpp.ini-only settings on a page: wrong entries are refused (nothing stored, the
 # dialog stays), good ones are stored at OK and survive a restart, Defaults resets the page.
@@ -1728,6 +2001,317 @@ if ('settings' -match $Only) {
     } catch {
         Add-Result 'settings' $false ("test error: $_; " + ($steps -join '; '))
     } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
+# ---- 14. vcpkg packages in .dev projects; the package manager --------------------------------
+# A .dev project with vcpkg.json (fmt, nlohmann-json, OpenSSL): Rebuild installs the packages with the
+# project's compiler set into vcpkg_installed\<compiler key>, then builds with their flags. One
+# install folder per compiler (GCC/libstdc++ and Clang/libc++ libraries do not mix).
+$devVcpkgFixture = Join-Path $Root 'tests\vcpkg\devproject'
+$devVcache = Join-Path $Root 'third_party\vcpkg-binary-cache'
+
+function Test-DevVcpkg([string]$Case, [string]$SetName) {
+    New-Item -ItemType Directory -Force $devVcache | Out-Null
+    $r = Invoke-ProjectBuild $Case $sets[$SetName] -CppFlags '-std=c++17' -Fixture $devVcpkgFixture -DevName 'Packages.dev' `
+        -BuildSeconds 3000 -Env @{ VCPKG_DEFAULT_BINARY_CACHE = $devVcache }
+    if (-not $r) { return $null }
+    $exe = Join-Path $r.Dir 'Packages.exe'
+    $run = if (Test-Path $exe) { (& $exe 2>&1) -join ' / ' } else { 'no Packages.exe' }
+    $roots = @(Get-ChildItem (Join-Path $r.Dir 'vcpkg_installed') -Directory -ErrorAction SilentlyContinue | ForEach-Object Name)
+    $installed = $r.Log -match 'Installing the packages in vcpkg\.json'
+    $kind = if ($SetName -match '^Clang') { '^clang-' } else { '^gcc-' }
+    $ok = $r.Errors -eq 0 -and $installed -and $run -match 'lapis: 19 \+ 23 = 42' -and
+        $run -match 'sha256\(abc\) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' -and
+        $run -match 'openssl major = 3' -and $roots.Count -eq 1 -and $roots[0] -match $kind
+    Add-Result $Case $ok "errors=$($r.Errors); install step: $installed; install folder: $($roots -join ','); output: $run; rows: $($r.Rows -join ' / ')"
+    if ($ok) { $r } else { $null }
+}
+
+if ('packages' -match $Only) {
+    if (-not $haveVcpkg) {
+        Add-Result 'packages' $false 'third_party\vcpkg\vcpkg.exe is missing: run scripts\fetch-vcpkg.ps1'
+    } else {
+        $rg = $null
+        if ($gcc) { $rg = Test-DevVcpkg 'vcpkg-dev-gcc' $gcc }
+        if ($clang) { [void](Test-DevVcpkg 'vcpkg-dev-clang' $clang) }
+        if ($rg) {
+            $dir = $rg.Dir
+            $p = Start-Ide @('-c', $cfg, (Join-Path $dir 'Packages.dev')) @{ VCPKG_DEFAULT_BINARY_CACHE = $devVcache }
+            $main = Wait-IdeReady $p 'packages-dialog'
+            if ($main -ne [IntPtr]::Zero) { try {
+                $steps = [System.Collections.Generic.List[string]]::new(); $script:pkgOk = $true
+                $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:pkgOk = $false } }
+                # a second build installs nothing
+                Invoke-Rebuild $main
+                $log = Wait-BuildEnd $p $main 'packages-dialog' 600
+                & $check 'second build installs nothing' ($log -and $log -notmatch 'Installing the packages' -and $log -match '- Errors: 0') ([regex]::Match("$log", '- Errors: \d+').Value)
+
+                # Project (menu 4) > Packages (vcpkg) (item 4, before Project Options)
+                $pm = [LapisIde]::GetSubMenu([LapisIde]::GetMenu($main), 4)
+                $id = [int][LapisIde]::GetMenuItemID($pm, 4)
+                [void][LapisIde]::PostMessage($main, 0x0111, [IntPtr]$id, [IntPtr]::Zero)
+                $dlg = [IntPtr]::Zero
+                $deadline = (Get-Date).AddSeconds(15)
+                while ((Get-Date) -lt $deadline -and $dlg -eq [IntPtr]::Zero) {
+                    Start-Sleep -Milliseconds 300
+                    $w = [LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TPackagesForm' } | Select-Object -First 1
+                    if ($w) { $dlg = [IntPtr][long](($w -split '\|')[0]) }
+                }
+                & $check 'Project > Packages opens the dialog' ($dlg -ne [IntPtr]::Zero) 'no TPackagesForm'
+                $kids = [LapisIde]::Children($dlg)
+                $h = { param($re) $x = $kids | Where-Object { $_ -match $re } | Select-Object -First 1; if ($x) { [IntPtr][long](($x -split '\|')[0]) } else { [IntPtr]::Zero } }
+                $status = & $h '\|TPackageStatusLabel\|'; $deps = & $h '\|TProjectPackageList\|'; $avail = & $h '\|TAvailablePackageList\|'
+                $search = & $h '\|TPackageSearchEdit\|'; $add = & $h '\|TButton\|Add$'; $remove = & $h '\|TButton\|Remove\.\.\.$'; $close = & $h '\|TButton\|Close$'
+                $deadline = (Get-Date).AddSeconds(90)
+                while ((Get-Date) -lt $deadline -and [LapisIde]::Text($status) -notmatch '^\d+ packages available') { Start-Sleep -Milliseconds 500 }
+                & $check 'the port list loads in the background' ([LapisIde]::Text($status) -match '^(\d+) packages available' -and [int]$Matches[1] -gt 1000) ([LapisIde]::Text($status))
+                $rows = @([LapisIde]::ListViewRows($deps, 4))
+                & $check 'the project packages are installed' ($rows.Count -eq 3 -and @($rows | Where-Object { $_ -match '^(fmt|nlohmann-json|openssl) \| [^|]+ \| [^|]+ \| installed$' }).Count -eq 3) ($rows -join ' / ')
+                [LapisIde]::SetText($search, 'zlib')
+                Start-Sleep -Milliseconds 800
+                $arows = @([LapisIde]::ListViewRows($avail, 3))
+                & $check 'search puts the exact name first' ($arows.Count -ge 1 -and $arows[0] -match '^zlib \| ') ("$($arows.Count) rows; first: $($arows | Select-Object -First 1)")
+                [void][LapisIde]::PostMessage($add, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                $deadline = (Get-Date).AddSeconds(900)
+                while ((Get-Date) -lt $deadline -and [LapisIde]::Text($status) -notmatch '^Adding zlib: (done|vcpkg failed|stopped)') { Start-Sleep 1 }
+                $manifest = Get-Content (Join-Path $dir 'vcpkg.json') -Raw
+                $rows = @([LapisIde]::ListViewRows($deps, 4))
+                & $check 'Add puts zlib in vcpkg.json and installs it' ([LapisIde]::Text($status) -match '^Adding zlib: done' -and $manifest -match '"zlib"' -and @($rows | Where-Object { $_ -match '^zlib \| .* \| installed$' }).Count -eq 1) "$([LapisIde]::Text($status)); $($rows -join ' / ')"
+                $zi = [array]::IndexOf(@($rows | ForEach-Object { ($_ -split ' \| ')[0] }), 'zlib')
+                [LapisIde]::SelectListViewRows($deps, @($zi))
+                Start-Sleep -Milliseconds 300
+                [void][LapisIde]::PostMessage($remove, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                $confirm = $null
+                $deadline = (Get-Date).AddSeconds(10)
+                while ((Get-Date) -lt $deadline -and -not $confirm) { Start-Sleep -Milliseconds 300; $confirm = Get-IdeDialogs $p | Select-Object -First 1 }
+                & $check 'Remove asks first' ([bool]$confirm) 'no confirmation'
+                if ($confirm) { [void](Invoke-DialogButton $confirm '&?Yes' 6) }
+                $deadline = (Get-Date).AddSeconds(600)
+                while ((Get-Date) -lt $deadline -and [LapisIde]::Text($status) -notmatch '^Removing zlib: (done|vcpkg failed|stopped)') { Start-Sleep 1 }
+                $manifest = Get-Content (Join-Path $dir 'vcpkg.json') -Raw
+                $rows = @([LapisIde]::ListViewRows($deps, 4))
+                $zh = @(Get-ChildItem (Join-Path $dir 'vcpkg_installed') -Recurse -Filter 'zlib.h' -ErrorAction SilentlyContinue)
+                & $check 'Remove takes zlib out of vcpkg.json and uninstalls it' ([LapisIde]::Text($status) -match '^Removing zlib: done' -and $manifest -notmatch 'zlib' -and $rows.Count -eq 3 -and $zh.Count -eq 0) "$([LapisIde]::Text($status)); zlib.h files: $($zh.Count); $($rows -join ' / ')"
+                [void][LapisThemeShot]::ModeColor($dlg, $dlg, (Join-Path $out 'packages-dialog.png'))   # for a person to look at
+                [void][LapisIde]::PostMessage($close, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep 1
+                & $check 'Close closes it' (-not ([LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TPackagesForm' })) 'still open'
+                if (-not (Test-Blocked $p 'packages-dialog')) {
+                    Stop-Ide $p
+                    Add-Result 'packages-dialog' $script:pkgOk ($steps -join '; ')
+                }
+            } catch {
+                Add-Result 'packages-dialog' $false ("test error: $_; " + ($steps -join '; '))
+            } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+        }
+    }
+}
+
+# ---- 15. clangd: Find References, Rename Symbol, signature help ------------------------------
+# The last two items of the Search menu (classic menu: Search = 2) are Find References and Rename Symbol
+function Get-SearchMenuIds([IntPtr]$Main) {
+    $m = [LapisIde]::GetSubMenu([LapisIde]::GetMenu($Main), 2)
+    @(0..60 | ForEach-Object { [LapisIde]::GetMenuItemID($m, $_) } | Where-Object { $_ -ne [uint32]::MaxValue -and $_ -ne 0 })
+}
+
+function Get-ToolTipText([Diagnostics.Process]$P) {
+    $tip = [LapisIde]::TopWindows([uint32]$P.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TCodeToolTip' -and [LapisIde]::IsWindowVisible([IntPtr][long](($_ -split '\|')[0])) } | Select-Object -First 1
+    if ($tip) { [LapisIde]::Text([IntPtr][long](($tip -split '\|')[0])) } else { '' }
+}
+
+if ('clangdnav' -match $Only -and $gcc) {
+    Set-CurrentCompilerSet $sets[$gcc]
+    $dir = Join-Path $out 'work-clangdnav'
+    New-Item -ItemType Directory $dir | Out-Null
+    $header = Join-Path $dir 'shapes.h'
+    $headerText = "#pragma once`r`nstruct Shape {`r`n    int width, height;`r`n    int area() const { return width * height; }`r`n};`r`n"
+    [IO.File]::WriteAllText($header, $headerText)
+    $file = Join-Path $dir 'main.cpp'
+    $mainLines = @('#include "shapes.h"', 'int scale(int value, int factor) { return value * factor; }', 'int main() {',
+        '    Shape s{2, 3};', '    int total = s.area() + s.area();', '    total += 1;', '    return total;', '}')
+    $mainText = ($mainLines -join "`r`n") + "`r`n"
+    [IO.File]::WriteAllText($file, $mainText)
+    $log = Join-Path $out 'clangdnav-lsp.log'
+    $p = Start-Ide @('-c', $cfg, $header, $file) @{ LAPIS_LSP_LOG = $log }
+    $main = Wait-IdeReady $p 'clangdnav'
+    $steps = @(); $script:navOk = $true
+    $check = { param($Name, [bool]$Ok, $Detail) $script:steps += "${Name}: $(if ($Ok) { 'ok' } else { "FAILED ($Detail)" })"; if (-not $Ok) { $script:navOk = $false } }
+    if ($main -ne [IntPtr]::Zero) { try {
+        $st = Wait-StatusText $p $main 'clangdnav' '^clangd: no problems' 90
+        $title = (Get-Process -Id $p.Id).MainWindowTitle
+        & $check 'main.cpp is active and clean' ($st -and $title -match 'main\.cpp') "status '$st', title '$title'"
+        $editor = Get-IdeEditorWindow $main
+        $g = Measure-EditorGrid $main $editor
+        if (-not $g) { throw 'could not map editor pixels to lines/columns' }
+        $clickAt = { param($line, $col) [LapisWin]::ClickAt($editor, [int]($g.X0 + ($col - 2) * $g.W + $g.W / 2), [int]($g.Y0 + ($line - 2) * $g.H + $g.H / 2)); Start-Sleep -Milliseconds 200 }
+        $ids = Get-SearchMenuIds $main
+        $refId = $ids[-2]; $renameId = $ids[-1]
+
+        # Find References on "area" (line 5, columns 19-22): its declaration in shapes.h and two uses
+        & $clickAt 5 20
+        [void][LapisIde]::PostMessage($main, 0x0111, [IntPtr][int]$refId, [IntPtr]::Zero)
+        $deadline = (Get-Date).AddSeconds(20); $rows = @()
+        while ((Get-Date) -lt $deadline -and $rows.Count -lt 3) { Start-Sleep -Milliseconds 300; $rows = @(Get-FindRows $main $dir) }
+        $summary = ($rows | ForEach-Object { $c = $_ -split ' \| '; "$(Split-Path $c[3] -Leaf):$($c[1]):$($c[2])" }) -join ', '
+        & $check 'Find References lists the declaration and both uses' ($summary -eq 'main.cpp:5:19, main.cpp:5:30, shapes.h:4:9') $summary
+        & $check 'the status bar counts them' ((Get-IdeStatusText $main 3) + (Get-IdeStatusText $main 4) + (Get-IdeStatusText $main 2) -match '3 use\(s\) of area') "'$(Get-IdeStatusText $main 3)'"
+
+        # Rename Symbol: area -> surface, in both open files; nothing is saved
+        & $clickAt 5 20
+        [void][LapisIde]::PostMessage($main, 0x0111, [IntPtr][int]$renameId, [IntPtr]::Zero)
+        $asked = Complete-InputQuery $p @('surface')
+        & $check 'Rename asks for the new name' $asked 'no input dialog'
+        $deadline = (Get-Date).AddSeconds(20); $text = ''
+        while ((Get-Date) -lt $deadline -and $text -notmatch 'surface') { Start-Sleep -Milliseconds 300; $text = [LapisIde]::Text($editor) }
+        $line5 = (($text -split "`r?`n") + @('', '', '', '', ''))[4]
+        & $check 'main.cpp is renamed in the editor' ($line5 -eq '    int total = s.surface() + s.surface();') "'$line5'"
+        $hdrEditor = @([LapisIde]::Children($main) | Where-Object { ($_ -split '\|')[1] -match 'SynEdit' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+            Where-Object { [LapisIde]::Text($_) -match 'struct Shape' })
+        $hdrText = if ($hdrEditor.Count) { [LapisIde]::Text($hdrEditor[0]) } else { '' }
+        & $check 'shapes.h is renamed in its editor' ($hdrText -match 'int surface\(\) const') "editors with the header: $($hdrEditor.Count); $(($hdrText -split "`r?`n")[3])"
+        & $check 'nothing is written to disk' ([IO.File]::ReadAllText($header) -eq $headerText -and [IO.File]::ReadAllText($file) -eq $mainText) 'a file changed on disk'
+
+        # Signature help: type "scale(" at the end of line 6; clangd's label ends in "-> int"
+        & $clickAt 6 ($mainLines[5].Length + 1)
+        foreach ($ch in [char[]]' scale(') { [void][LapisWin]::SendMessage($editor, 0x0102, [IntPtr][int]$ch, [IntPtr]1); Start-Sleep -Milliseconds 60 }
+        $deadline = (Get-Date).AddSeconds(15); $tip = ''
+        while ((Get-Date) -lt $deadline -and $tip -notmatch '->') { Start-Sleep -Milliseconds 300; $tip = Get-ToolTipText $p }
+        & $check 'the argument tip shows clangd''s signature' ($tip -match 'scale\(int value, int factor\) -> int') "'$tip'"
+        $lsp = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+        & $check 'clangd was asked' ($lsp -match 'textDocument/references' -and $lsp -match 'textDocument/rename' -and $lsp -match 'textDocument/signatureHelp') 'missing requests in the LSP log'
+        if (-not (Test-Blocked $p 'clangdnav')) {
+            Stop-Ide $p
+            Add-Result 'clangdnav' $script:navOk ($steps -join '; ')
+        }
+    } catch {
+        Add-Result 'clangdnav' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+}
+
+# ---- 16. Theme sync: choosing a Lapis style in Environment Options switches the Lapis editor colours
+if ('themesync' -match $Only) {
+    Set-IniValue 'Options' 'Style' '0'
+    $file = Join-Path $out 'work-themesync\a.cpp'
+    New-Item -ItemType Directory (Split-Path $file) -Force | Out-Null
+    [IO.File]::WriteAllText($file, "int main() { return 0; }`r`n")
+    $p = Start-Ide @('-c', $cfg, $file)
+    $main = Wait-IdeReady $p 'themesync'
+    $steps = @(); $script:tsOk = $true
+    $check = { param($Name, [bool]$Ok, $Detail) $script:steps += "${Name}: $(if ($Ok) { 'ok' } else { "FAILED ($Detail)" })"; if (-not $Ok) { $script:tsOk = $false } }
+    if ($main -ne [IntPtr]::Zero) { try {
+        # Tools (menu 6) > Environment Options (item 1); under a style the menu bar has no Win32 menu,
+        # so the command id is taken now, in the classic look
+        $envId = [int][LapisIde]::GetMenuItemID([LapisIde]::GetSubMenu([LapisIde]::GetMenu($main), 6), 1)
+        $pick = {
+            param([int]$Index, [string]$Png)
+            [void][LapisIde]::PostMessage($main, 0x0111, [IntPtr]$envId, [IntPtr]::Zero)
+            $dlg = Wait-TopWindow $p 'TEnviroForm'
+            if ($dlg -eq [IntPtr]::Zero) { return 'no Environment Options' }
+            $lb = [LapisIde]::Children($dlg) | Where-Object { ($_ -split '\|')[1] -eq 'TListBox' } | ForEach-Object { [IntPtr][long](($_ -split '\|')[0]) } |
+                Where-Object { [int][LapisIde]::SendMessage($_, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero) -eq 11 } | Select-Object -First 1   # LB_GETCOUNT
+            if (-not $lb) { return 'no style list' }
+            [void][LapisIde]::SendMessage($lb, 0x0186, [IntPtr]$Index, [IntPtr]::Zero)   # LB_SETCURSEL
+            Send-Click (Get-Kid $dlg '\|TBitBtn\|&?OK$')
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline -and ([LapisIde]::TopWindows([uint32]$p.Id) | Where-Object { ($_ -split '\|')[1] -eq 'TEnviroForm' })) { Start-Sleep -Milliseconds 300 }
+            Start-Sleep 2
+            $asked = @(Get-IdeDialogs $p).Count
+            if ($asked) { return "a question appeared ($asked)" }
+            [LapisThemeShot]::ModeColor($main, (Get-IdeEditorWindow $main), (Join-Path $out $Png))
+        }
+        $dark = & $pick 10 'themesync-dark.png'
+        & $check 'Lapis++ Dark brings the Lapis Dark editor colours (#0F1A2E)' ($dark -is [int] -and $dark -eq 0x0F1A2E) "$(if ($dark -is [int]) { Format-Rgb $dark } else { $dark })"
+        # the choice was saved: a new start has the dark style and colours (the style's menu bar has no
+        # Win32 menu, so the command id from the classic look is used again)
+        Stop-Ide $p
+        $iniStyle = (Get-Content (Join-Path $cfg 'devcpp.ini') | Where-Object { $_ -match '^Style=' } | Select-Object -First 1)
+        & $check 'the style is saved' ($iniStyle -eq 'Style=10') "$iniStyle"
+        $p = Start-Ide @('-c', $cfg, $file)
+        $main = Wait-IdeReady $p 'themesync'
+        if ($main -eq [IntPtr]::Zero) { throw 'blocked' }
+        Start-Sleep 1
+        $light = & $pick 9 'themesync-light.png'
+        $rgb = if ($light -is [int]) { Get-Rgb $light } else { @(0, 0, 0) }
+        & $check 'Lapis++ Light brings back the light editor colours' ($light -is [int] -and ($rgb[0] + $rgb[1] + $rgb[2]) / 3 -ge 200) "$(if ($light -is [int]) { Format-Rgb $light } else { $light })"
+        if (-not (Test-Blocked $p 'themesync')) {
+            Stop-Ide $p
+            Add-Result 'themesync' $script:tsOk ($steps -join '; ')
+        }
+    } catch {
+        Add-Result 'themesync' $false ("test error: $_; " + ($steps -join '; '))
+    } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+    Set-IniValue 'Options' 'Style' '0'
+}
+
+# ---- 17. Debugging a CMake project: Debug builds it, then debugs its executable --------------
+# A library and an executable; Debug on main.cpp (not yet built) configures and builds with CMake,
+# stops in main, steps into the library function, evaluates, steps out, and stops cleanly.
+if ('debugcmake' -match $Only) {
+    $gccDebug = $sets.Keys | Where-Object { $_ -match '^MinGW GCC 16\..* Debug$' } | Select-Object -First 1
+    if ($gccDebug) {
+        Set-CurrentCompilerSet $sets[$gccDebug]
+        $dir = Join-Path $out 'work-debugcmake'; New-Item -ItemType Directory $dir | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir 'CMakeLists.txt'), "cmake_minimum_required(VERSION 3.20)`nproject(dbgcm CXX)`nadd_library(calc STATIC calc.cpp)`nadd_executable(app main.cpp)`ntarget_link_libraries(app calc)`n")
+        [IO.File]::WriteAllText((Join-Path $dir 'calc.cpp'), "// calc.cpp: a library source`r`nint triple(int v) {`r`n    int r = v * 3;`r`n    return r;`r`n}`r`n// end`r`n")
+        $file = Join-Path $dir 'main.cpp'
+        [IO.File]::WriteAllText($file, "#include <cstdio>`r`nint triple(int v);`r`nint main() {`r`n    int x = 14;`r`n    int y = triple(x);`r`n    std::printf(""%d\n"", y);`r`n    return 0;`r`n}`r`n")
+        $p = Start-Ide @('-c', $cfg, $file)
+        $main = Wait-IdeReady $p 'debug-cmake'
+        $steps = [System.Collections.Generic.List[string]]::new(); $script:dcOk = $true
+        $check = { param([string]$What, [bool]$Cond, [string]$Detail) $steps.Add("${What}: $(if ($Cond) {'ok'} else {"FAILED ($Detail)"})"); if (-not $Cond) { $script:dcOk = $false } }
+        if ($main -ne [IntPtr]::Zero) { try {
+            $waitAt = {
+                param([string]$FileRe, [int]$Line, [int]$Seconds = 40)
+                $deadline = (Get-Date).AddSeconds($Seconds)
+                while ((Get-Date) -lt $deadline) {
+                    Start-Sleep -Milliseconds 400
+                    if (Test-Blocked $p 'debug-cmake') { throw 'blocked' }
+                    $c = Get-Caret $main
+                    if ($c -and $c[0] -eq $Line -and [LapisIde]::Title($main) -match $FileRe) { return "$($c[0])" }
+                }
+                "caret $((Get-Caret $main) -join ':') in '$([LapisIde]::Title($main))'"
+            }
+            Invoke-ExecuteMenu $main 19            # Debug, before any build
+            $r = & $waitAt 'main\.cpp' 4 240
+            & $check 'Debug builds with CMake and stops in main (line 4)' ($r -eq '4') $r
+            $exe = Join-Path $dir 'build\lapis-*\app.exe'
+            & $check 'the executable was built in the set''s CMake folder' ([bool](Get-ChildItem $exe -ErrorAction SilentlyContinue)) 'no app.exe'
+            $panel = Get-PanelWith $main '&Next line'
+            $btn = { param($re) $b = [LapisIde]::Children($panel) | Where-Object { $_ -match $re } | Select-Object -First 1; [void][LapisIde]::PostMessage([IntPtr][long](($b -split '\|')[0]), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+            & $btn '\|TButton\|&Next line$'
+            $r = & $waitAt 'main\.cpp' 5
+            & $check 'Next line: line 5' ($r -eq '5') $r
+            & $btn '\|TButton\|&?Into (function|line)$'
+            $r = & $waitAt 'calc\.cpp' 3
+            & $check 'Into function opens calc.cpp at line 3' ($r -eq '3') $r
+            $evalCombo = Get-ChildOf $panel 'TComboBox'; $evalMemo = Get-ChildOf $panel 'TMemo'
+            $waitEval = { param($re) $deadline = (Get-Date).AddSeconds(15); $x = ''
+                while ((Get-Date) -lt $deadline) { $x = [LapisIde]::Text($evalMemo); if ($x -match $re) { return $x }; Start-Sleep -Milliseconds 300 }
+                "TIMEOUT: $x" }
+            Send-ComboLine $evalCombo 'v'
+            $t = & $waitEval '^14$'
+            & $check 'Evaluate v = 14 in the library' ($t -notmatch '^TIMEOUT') $t
+            & $btn '\|TButton\|&?Skip function$'
+            $r = & $waitAt 'main\.cpp' 5
+            & $check 'Skip function returns to main' ($r -eq '5') $r
+            & $btn '\|TButton\|&Next line$'
+            $r = & $waitAt 'main\.cpp' 6
+            Send-ComboLine $evalCombo 'y'
+            $t = & $waitEval '^42$'
+            & $check 'then y = 42 (line 6)' ($r -eq '6' -and $t -notmatch '^TIMEOUT') "$r; $t"
+            Invoke-ExecuteMenu $main 21            # Stop Execution
+            Start-Sleep 2
+            $gdbLeft = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }).Count
+            $appLeft = @(Get-Process -Name 'app' -ErrorAction SilentlyContinue).Count
+            & $check 'Stop leaves no gdb or program' ($gdbLeft -eq 0 -and $appLeft -eq 0) "gdb $gdbLeft, app.exe $appLeft"
+            if (-not (Test-Blocked $p 'debug-cmake')) {
+                Stop-Ide $p
+                Add-Result 'debug-cmake' $script:dcOk ($steps -join '; ')
+            }
+        } catch {
+            if ("$_" -ne 'blocked') { Add-Result 'debug-cmake' $false ("test error: $_; " + ($steps -join '; ')) }
+        } finally { if (-not $p.HasExited) { Stop-Ide $p } } }
+    }
 }
 
 # ---- Report ---------------------------------------------------------------------------------

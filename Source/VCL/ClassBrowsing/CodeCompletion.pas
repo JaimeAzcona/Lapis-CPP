@@ -99,7 +99,7 @@ procedure Register;
 implementation
 
 uses
-  CodeCompletionForm, Math;
+  CodeCompletionForm, Math, StrUtils;
 
 { TCodeCompletion }
 
@@ -296,11 +296,67 @@ begin
     Result := CompareText(Statement1^._Command, Statement2^._Command);
 end;
 
+// Lapis++: Pattern's characters appear in S in order, case ignored, the first one at the start of
+// a word part of S ("pb" matches "push_back", "gV" matches "getValue")
+function FuzzyMatches(const Pattern, S: String): boolean;
+var
+  I, J: integer;
+
+  function IsHead(K: integer): boolean;
+  begin
+    Result := (K = 1) or (S[K - 1] = '_') or (CharInSet(S[K], ['A'..'Z']) and not CharInSet(S[K - 1], ['A'..'Z']));
+  end;
+
+begin
+  Result := False;
+  if Pattern = '' then
+    Exit(True);
+  J := 1;
+  while (J <= Length(S)) and not ((UpCase(S[J]) = UpCase(Pattern[1])) and IsHead(J)) do
+    Inc(J);
+  if J > Length(S) then
+    Exit;
+  I := 2;
+  Inc(J);
+  while (I <= Length(Pattern)) and (J <= Length(S)) do begin
+    if UpCase(S[J]) = UpCase(Pattern[I]) then
+      Inc(I);
+    Inc(J);
+  end;
+  Result := I > Length(Pattern);
+end;
+
 procedure TCodeCompletion.FilterList(const Member: String);
 var
-  I: integer;
+  I, Rank: integer;
+  Cmd: String;
+  Ranked: array[0..2] of TList;
 begin
   fCompletionStatementList.Clear;
+  if (Member <> '') and (fOwnedStatements.Count > 0) then begin
+    // clangd's items: exact-case prefix first, then any-case prefix, then fuzzy matches, each in
+    // clangd's order of relevance
+    for Rank := 0 to 2 do
+      Ranked[Rank] := TList.Create;
+    try
+      for I := 0 to fFullCompletionStatementList.Count - 1 do begin
+        Cmd := PStatement(fFullCompletionStatementList[I])^._Command;
+        if StartsStr(Member, Cmd) then
+          Ranked[0].Add(fFullCompletionStatementList[I])
+        else if StartsText(Member, Cmd) then
+          Ranked[1].Add(fFullCompletionStatementList[I])
+        else if FuzzyMatches(Member, Cmd) then
+          Ranked[2].Add(fFullCompletionStatementList[I]);
+      end;
+      for Rank := 0 to 2 do
+        for I := 0 to Ranked[Rank].Count - 1 do
+          fCompletionStatementList.Add(Ranked[Rank][I]);
+    finally
+      for Rank := 0 to 2 do
+        Ranked[Rank].Free;
+    end;
+    Exit;
+  end;
   if Member <> '' then begin // filter, case insensitive
     fCompletionStatementList.Capacity := fFullCompletionStatementList.Count;
     for I := 0 to fFullCompletionStatementList.Count - 1 do

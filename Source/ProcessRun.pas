@@ -1,0 +1,257 @@
+{
+    This file is part of Lapis++, a modernization of Embarcadero Dev-C++.
+
+    Lapis++ is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+}
+
+// Lapis++: runs a program on a worker thread and reports its output line by line on the main
+// thread (vcpkg installs, git fetch/pull/push). Stop ends it and everything it started.
+unit ProcessRun;
+
+interface
+
+uses
+  Windows, SysUtils, Classes;
+
+type
+  TRunLineEvent = reference to procedure(const Line: String);
+  TRunDoneEvent = reference to procedure(ExitCode: DWORD; Cancelled: Boolean);
+
+  // Runs one command on a worker thread. Output lines and the end are reported on the main
+  // thread. Cancel ends the process and everything it started (a job object holds the tree).
+  TProcessRun = class(TThread)
+  private
+    fCommand, fDir, fPathPrefix: String;
+    fEnv: TArray<String>;
+    fOnLine: TRunLineEvent;
+    fOnDone: TRunDoneEvent;
+    fCancel: Boolean;
+    fJob: THandle;
+    procedure Emit(const Line: String);
+  protected
+    procedure Execute; override;
+  public
+    // PathPrefix: folders put in front of PATH ('' for none). Env: NAME=value pairs set for the process.
+    constructor Create(const Command, Dir, PathPrefix: String; const Env: array of String; OnLine: TRunLineEvent;
+      OnDone: TRunDoneEvent);
+    destructor Destroy; override;
+    procedure Cancel;
+  end;
+
+
+implementation
+
+uses
+  StrUtils;
+
+{ TProcessRun }
+
+constructor TProcessRun.Create(const Command, Dir, PathPrefix: String; const Env: array of String; OnLine: TRunLineEvent;
+  OnDone: TRunDoneEvent);
+var
+  I: integer;
+begin
+  inherited Create(True);
+  SetLength(fEnv, Length(Env));
+  for I := 0 to High(Env) do
+    fEnv[I] := Env[I];
+  fCommand := Command;
+  fDir := Dir;
+  fPathPrefix := PathPrefix;
+  fOnLine := OnLine;
+  fOnDone := OnDone;
+  FreeOnTerminate := True;
+end;
+
+destructor TProcessRun.Destroy;
+begin
+  if fJob <> 0 then
+    CloseHandle(fJob);
+  inherited;
+end;
+
+procedure TProcessRun.Cancel;
+begin
+  fCancel := True;
+end;
+
+procedure TProcessRun.Emit(const Line: String);
+var
+  Handler: TRunLineEvent;
+begin
+  Handler := fOnLine;
+  if Assigned(Handler) then
+    TThread.Queue(nil,
+      procedure
+      begin
+        Handler(Line);
+      end);
+end;
+
+function BuildEnvironment(const PathPrefix: String; const Extra: TArray<String>): String;
+var
+  P, Block: PChar;
+  Entry, E: String;
+  HavePath, Replaced: Boolean;
+begin
+  // the IDE's environment with PathPrefix in front of PATH and the Extra NAME=value pairs
+  Result := '';
+  HavePath := False;
+  Block := GetEnvironmentStrings;
+  try
+    P := Block;
+    while P^ <> #0 do begin
+      Entry := P;
+      Inc(P, Length(Entry) + 1);
+      if StartsText('PATH=', Entry) then begin
+        HavePath := True;
+        if PathPrefix <> '' then
+          Entry := 'PATH=' + PathPrefix + ';' + Copy(Entry, 6, MaxInt);
+      end;
+      Replaced := False;
+      for E in Extra do
+        if StartsText(Copy(E, 1, Pos('=', E)), Entry) then
+          Replaced := True;
+      if not Replaced then
+        Result := Result + Entry + #0;
+    end;
+  finally
+    FreeEnvironmentStrings(Block);
+  end;
+  if not HavePath then
+    Result := Result + 'PATH=' + PathPrefix + #0;
+  for E in Extra do
+    Result := Result + E + #0;
+  Result := Result + #0;
+end;
+
+procedure TProcessRun.Execute;
+var
+  SA: TSecurityAttributes;
+  ReadPipe, WritePipe: THandle;
+  SI: TStartupInfo;
+  PI: TProcessInformation;
+  Env, Cmd, Text: String;
+  Buf: array[0..4095] of Byte;
+  Raw: TBytes;
+  Avail, Got, Code: DWORD;
+  Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+  Started, Done, Killed: Boolean;
+  I, Cut: integer;
+  Lines: TArray<String>;
+  OnDone: TRunDoneEvent;
+  WasCancelled: Boolean;
+
+  procedure EmitText(const T: String);
+  var
+    S: String;
+  begin
+    Lines := AdjustLineBreaks(T, tlbsLF).Split([#10]);
+    for S in Lines do
+      Emit(TrimRight(S));
+  end;
+
+begin
+  Code := DWORD(-1);
+  Killed := False;
+  SA.nLength := SizeOf(SA);
+  SA.bInheritHandle := True;
+  SA.lpSecurityDescriptor := nil;
+  if not CreatePipe(ReadPipe, WritePipe, @SA, 0) then
+    Emit('Could not create a pipe: ' + SysErrorMessage(GetLastError))
+  else try
+    SetHandleInformation(ReadPipe, HANDLE_FLAG_INHERIT, 0);
+    fJob := CreateJobObject(nil, nil);
+    if fJob <> 0 then begin
+      FillChar(Info, SizeOf(Info), 0);
+      Info.BasicLimitInformation.LimitFlags := JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(fJob, JobObjectExtendedLimitInformation, @Info, SizeOf(Info));
+    end;
+    FillChar(SI, SizeOf(SI), 0);
+    SI.cb := SizeOf(SI);
+    SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
+    SI.wShowWindow := SW_HIDE;
+    SI.hStdOutput := WritePipe;
+    SI.hStdError := WritePipe;
+    SI.hStdInput := 0;
+    Env := BuildEnvironment(fPathPrefix, fEnv);
+    Cmd := fCommand;
+    UniqueString(Cmd);
+    Started := not fCancel and CreateProcess(nil, PChar(Cmd), nil, nil, True,
+      CREATE_NO_WINDOW or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PChar(Env), PChar(fDir), SI, PI);
+    if not Started and not fCancel then
+      Emit('Could not start: ' + fCommand + ' (' + SysErrorMessage(GetLastError) + ')');
+    CloseHandle(WritePipe);
+    WritePipe := 0;
+    if Started then begin
+      if fJob <> 0 then
+        AssignProcessToJobObject(fJob, PI.hProcess);
+      ResumeThread(PI.hThread);
+      CloseHandle(PI.hThread);
+      Done := False;
+      repeat
+        if fCancel and not Killed then begin
+          Killed := True;
+          if fJob <> 0 then
+            TerminateJobObject(fJob, 1)
+          else
+            TerminateProcess(PI.hProcess, 1);
+        end;
+        Avail := 0;
+        if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
+          Done := True // the writing ends are closed: every process holding one has ended
+        else if Avail > 0 then begin
+          if ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
+            I := Length(Raw);
+            SetLength(Raw, I + integer(Got));
+            Move(Buf, Raw[I], Got);
+            // whole lines only, so that UTF-8 sequences are never split
+            Cut := -1;
+            for I := High(Raw) downto 0 do
+              if Raw[I] = 10 then begin
+                Cut := I;
+                Break;
+              end;
+            if Cut >= 0 then begin
+              Text := TEncoding.UTF8.GetString(Raw, 0, Cut);
+              Raw := Copy(Raw, Cut + 1, MaxInt);
+              EmitText(Text);
+            end;
+          end;
+        end else if WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0 then begin
+          // ended; a child that still holds the pipe is ended with the job
+          if Killed or not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) or (Avail = 0) then
+            Done := True;
+        end;
+      until Done;
+      if Length(Raw) > 0 then
+        EmitText(TEncoding.UTF8.GetString(Raw));
+      WaitForSingleObject(PI.hProcess, 5000);
+      if not GetExitCodeProcess(PI.hProcess, Code) then
+        Code := DWORD(-1);
+      CloseHandle(PI.hProcess);
+    end;
+  finally
+    CloseHandle(ReadPipe);
+    if WritePipe <> 0 then
+      CloseHandle(WritePipe);
+  end;
+  OnDone := fOnDone;
+  WasCancelled := fCancel;
+  if Assigned(OnDone) then
+    TThread.Queue(nil,
+      procedure
+      begin
+        OnDone(Code, WasCancelled);
+      end);
+end;
+
+end.

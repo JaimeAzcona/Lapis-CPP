@@ -30,6 +30,12 @@ type
     Text: String;
     MatchCase: boolean;
     WholeWord: boolean;
+    // When set, these files are searched instead of the Folder (no masks): the open files or a
+    // project's units. Texts[I] holds the editor's text of Files[I] when it is open (it may be
+    // unsaved); a file without one is read from disk.
+    Files: TArray<String>;
+    Texts: TArray<String>;
+    HasText: TArray<boolean>;
   end;
 
   TFolderSearchHit = record
@@ -46,6 +52,8 @@ const
 // Starts a search (cancelling one still running); results go to MainForm.FindOutput
 procedure StartFolderSearch(const Options: TFolderSearchOptions);
 procedure CancelFolderSearch;
+// The user's Stop: cancels the running search and says so in the Find results caption
+procedure StopFolderSearch;
 function FolderSearchRunning: boolean;
 
 // For tests and reuse: the columns (1-based) where Needle occurs in Line under the options
@@ -68,6 +76,7 @@ type
     fHits, fFiles: integer;
     procedure Flush(Final: boolean; const Note: String);
     procedure SearchFile(const FileName: String);
+    procedure SearchText(const FileName, Text: String);
     procedure Walk(const Dir: String);
     function Cancelled: boolean;
   protected
@@ -197,7 +206,7 @@ begin
       Caption := Lang[ID_SHEET_FIND] + ' (' + IntToStr(Total);
       if Final then begin
         Caption := Caption + ')';
-        MainForm.SetStatusbarMessage(Format('Find in folder: %d match(es) in %d file(s) searched.%s',
+        MainForm.SetStatusbarMessage(Format('Find in files: %d match(es) in %d file(s) searched.%s',
           [Total, Files, Note]));
       end else
         Caption := Caption + ', searching...)';
@@ -218,10 +227,6 @@ procedure TFolderSearchThread.SearchFile(const FileName: String);
 var
   B: TBytes;
   Text: String;
-  Lines: TArray<String>;
-  I: integer;
-  Col: integer;
-  H: TFolderSearchHit;
   F: TFileStream;
 begin
   try
@@ -240,6 +245,16 @@ begin
   end;
   if not DecodeText(B, Text) then
     Exit;
+  SearchText(FileName, Text);
+end;
+
+procedure TFolderSearchThread.SearchText(const FileName, Text: String);
+var
+  Lines: TArray<String>;
+  I: integer;
+  Col: integer;
+  H: TFolderSearchHit;
+begin
   Inc(fFiles);
   Lines := Text.Split([#10]);
   for I := 0 to High(Lines) do begin
@@ -295,10 +310,22 @@ begin
 end;
 
 procedure TFolderSearchThread.Execute;
+var
+  I: integer;
 begin
   fLastFlush := GetTickCount;
   try
-    Walk(ExcludeTrailingPathDelimiter(fOpt.Folder));
+    if Length(fOpt.Files) > 0 then begin
+      for I := 0 to High(fOpt.Files) do begin
+        if Cancelled or (fHits >= FOLDER_SEARCH_MAX_HITS) then
+          Break;
+        if (I <= High(fOpt.HasText)) and fOpt.HasText[I] then
+          SearchText(fOpt.Files[I], fOpt.Texts[I])
+        else if FileExists(fOpt.Files[I]) then
+          SearchFile(fOpt.Files[I]);
+      end;
+    end else
+      Walk(ExcludeTrailingPathDelimiter(fOpt.Folder));
   except
     on E: Exception do begin
       Flush(True, ' Stopped: ' + E.Message);
@@ -317,6 +344,18 @@ procedure CancelFolderSearch;
 begin
   // a running thread sees the new generation, stops and frees itself; its queued batches are ignored
   InterlockedIncrement(SearchGeneration);
+end;
+
+procedure StopFolderSearch;
+var
+  N: integer;
+begin
+  if not FolderSearchRunning then
+    Exit;
+  CancelFolderSearch;
+  N := MainForm.FindOutput.Items.Count;
+  MainForm.FindSheet.Caption := Lang[ID_SHEET_FIND] + ' (' + IntToStr(N) + ', stopped)';
+  MainForm.SetStatusbarMessage(Format('Find in files: stopped; %d match(es) found before stopping.', [N]));
 end;
 
 procedure StartFolderSearch(const Options: TFolderSearchOptions);

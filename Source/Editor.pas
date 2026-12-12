@@ -171,6 +171,11 @@ type
     fCompletionInitialPosition: TBufferCoord;
     fFunctionTipTimer: TTimer;
     fFunctionTip: TCodeToolTip;
+    // Lapis++: clangd's signatures for the call being typed (one call is remembered)
+    fSigKey: String;
+    fSigPending: boolean;
+    fSigTips: TArray<String>;
+    fClangdIncomplete: boolean; // the completion list shown is clangd's, and clangd cut it short
     fParenthCompleteState: TSymbolCompleteState;
     fArrayCompleteState: TSymbolCompleteState;
     fBraceCompleteState: TSymbolCompleteState;
@@ -192,6 +197,8 @@ type
     procedure EditorPaintTransient(Sender: TObject; Canvas: TCanvas; TransientType: TTransientType);
     procedure EditorEnter(Sender: TObject);
     procedure CompletionKeyPress(Sender: TObject; var Key: Char);
+    function FetchToolTips(const FuncName: String; ArgsStart: TBufferCoord; Tips: TStrings): boolean;
+    function RequestClangdCompletion(Refresh: boolean): boolean;
     procedure CompletionInsert(const append: String);
     procedure CompletionTimer(Sender: TObject);
     function FunctionTipAllowed: boolean;
@@ -586,6 +593,7 @@ begin
   fFunctionTip := TCodeToolTip.Create(Application);
   fFunctionTip.Editor := fText;
   fFunctionTip.Parser := MainForm.CppParser;
+  fFunctionTip.OnFetchToolTips := FetchToolTips;
 
   // Initialize code completion stuff
   InitCompletion;
@@ -1355,9 +1363,14 @@ begin
     if fText.IsIdentChar(Key) then begin // Continue filtering
       fText.SelText := Key;
       fCompletionBox.Search(GetWordAtPosition(fText.CaretXY, wpCompletion), fFileName);
+      // clangd sent only its best matches for the shorter word: ask again for this one
+      if fClangdIncomplete then
+        RequestClangdCompletion(True);
     end else if Key = Char(VK_BACK) then begin
       fText.ExecuteCommand(ecDeleteLastChar, #0, nil); // Simulate backspace in editor
       fCompletionBox.Search(GetWordAtPosition(fText.CaretXY, wpCompletion), fFileName);
+      if fClangdIncomplete then
+        RequestClangdCompletion(True);
     end else if Key = Char(VK_ESCAPE) then begin
       fCompletionBox.Hide;
     end else if CharInSet(Key, [Char(VK_RETURN), '(']) then begin // Ending chars, don't insert
@@ -1747,7 +1760,8 @@ end;
 
 // Lapis++: clangd's answer to a completion request made at Line/Char of Editor. Ignored if the
 // caret has left that line or moved before that point meanwhile, or the list is already up.
-procedure ShowClangdCompletion(Editor: TEditor; const Items: TClangdCompletionItems; Line, Char: integer);
+procedure ShowClangdCompletion(Editor: TEditor; const Items: TClangdCompletionItems; Incomplete: boolean;
+  Line, Char: integer; Refresh: boolean);
 var
   List: TList;
   Item: TClangdCompletionItem;
@@ -1756,8 +1770,13 @@ var
   Close: integer;
 begin
   with Editor do begin
-    if (Length(Items) = 0) or fCompletionBox.Visible or (fText.CaretY <> Line) or (fText.CaretX < Char) then
+    // A refresh replaces the list shown; otherwise the list must not be showing already
+    if (Length(Items) = 0) or (fCompletionBox.Visible <> Refresh) or (fText.CaretY <> Line) or (fText.CaretX < Char) then
       Exit;
+    // The caret moved on since the request: an answer for the current position will follow
+    if Refresh and (fText.CaretX <> Char) then
+      Exit;
+    fClangdIncomplete := Incomplete;
     List := TList.Create;
     try
       for Item in Items do begin
@@ -1787,14 +1806,70 @@ begin
   end;
 end;
 
+function TEditor.RequestClangdCompletion(Refresh: boolean): boolean;
+var
+  Src: String;
+  ReqLine, ReqChar: integer;
+begin
+  fClangdIncomplete := False;
+  Src := fFileName;
+  ReqLine := fText.CaretY;
+  ReqChar := fText.CaretX;
+  Result := (Clangd <> nil) and Clangd.Complete(Src, ReqLine, ReqChar,
+    procedure(const Items: TClangdCompletionItems; Incomplete: boolean)
+    var
+      Ed: TEditor;
+    begin
+      Ed := MainForm.EditorList.GetEditor;
+      if Assigned(Ed) and SameFileName(Ed.FileName, Src) then
+        ShowClangdCompletion(Ed, Items, Incomplete, ReqLine, ReqChar, Refresh);
+    end);
+end;
+
+function TEditor.FetchToolTips(const FuncName: String; ArgsStart: TBufferCoord; Tips: TStrings): boolean;
+var
+  Key, Src, T: String;
+begin
+  // clangd's signature help, when clangd has this file. The parser's list is used when clangd
+  // cannot answer, or answers with no signature.
+  Result := False;
+  if Clangd = nil then
+    Exit;
+  Key := Format('%s|%d|%d|%s', [fFileName, ArgsStart.Line, ArgsStart.Char, FuncName]);
+  if Key = fSigKey then begin
+    if fSigPending then
+      Exit(True); // shown when the answer comes
+    for T in fSigTips do
+      Tips.Add(T);
+    Exit(Length(fSigTips) > 0);
+  end;
+  Src := fFileName;
+  if not Clangd.SignatureHelp(Src, ArgsStart.Line, ArgsStart.Char,
+    procedure(const Labels: TArray<String>)
+    var
+      Ed: TEditor;
+    begin
+      Ed := MainForm.EditorList.GetEditor;
+      if not Assigned(Ed) or not SameFileName(Ed.FileName, Src) or (Ed.fSigKey <> Key) then
+        Exit;
+      Ed.fSigPending := False;
+      Ed.fSigTips := Labels;
+      if Ed.FunctionTipAllowed then
+        Ed.fFunctionTip.Refresh;
+    end) then
+    Exit;
+  fSigKey := Key;
+  fSigPending := True;
+  fSigTips := nil;
+  Result := True;
+end;
+
 procedure TEditor.ShowCompletion;
 var
   P: TPoint;
   M: TMemoryStream;
   s: String;
   attr: TSynHighlighterAttributes;
-  Src: String;
-  ReqLine, ReqChar: integer;
 begin
   fCompletionTimer.Enabled := False;
 
@@ -1811,19 +1886,8 @@ begin
       Exit;
 
   // Lapis++: clangd answers when it has this file open; the list appears when its answer comes.
-  // Its items are filtered further as the user types, like the built-in parser's.
-  Src := fFileName;
-  ReqLine := fText.CaretY;
-  ReqChar := fText.CaretX;
-  if (Clangd <> nil) and Clangd.Complete(Src, ReqLine, ReqChar,
-    procedure(const Items: TClangdCompletionItems)
-    var
-      Ed: TEditor;
-    begin
-      Ed := MainForm.EditorList.GetEditor;
-      if Assigned(Ed) and SameFileName(Ed.FileName, Src) then
-        ShowClangdCompletion(Ed, Items, ReqLine, ReqChar);
-    end) then
+  // Its items are filtered further as the user types (and asked for again if clangd cut them short).
+  if RequestClangdCompletion(False) then
     Exit;
 
   M := TMemoryStream.Create;

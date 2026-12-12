@@ -91,6 +91,7 @@ type
     procedure CreateFolderControls;
     procedure BrowseClick(Sender: TObject);
     function StartFolderFind: boolean;
+    procedure StartFileListFind;
     procedure LoadText;
     procedure FindAllAction(Sender: TObject; const aSearch, aReplace: String; Line, Column: integer; var Action:
       TSynReplaceAction);
@@ -240,6 +241,11 @@ begin
   // Lapis++: a folder on disk is searched on a worker thread
   if (actiontype = faFindFiles) and rbFolder.Checked then begin
     StartFolderFind;
+    Exit;
+  end;
+  // Lapis++: the open files and a project's files too (editor texts are copied first)
+  if (actiontype = faFindFiles) and (rbOpenFiles.Checked or (rbProjectFiles.Checked and Assigned(MainForm.Project))) then begin
+    StartFileListFind;
     Exit;
   end;
 
@@ -591,6 +597,45 @@ begin
   finally
     Dlg.Free;
   end;
+end;
+
+procedure TFindForm.StartFileListFind;
+var
+  Opt: TFolderSearchOptions;
+  I: integer;
+  e: TEditor;
+
+  procedure Add(const FileName: String; Ed: TEditor);
+  begin
+    Opt.Files := Opt.Files + [FileName];
+    if Assigned(Ed) then begin
+      Opt.Texts := Opt.Texts + [Ed.Text.Lines.Text];
+      Opt.HasText := Opt.HasText + [True];
+    end else begin
+      Opt.Texts := Opt.Texts + [''];
+      Opt.HasText := Opt.HasText + [False];
+    end;
+  end;
+
+begin
+  Opt := Default(TFolderSearchOptions);
+  Opt.Text := cboFindText.Text;
+  Opt.MatchCase := cbMatchCase.Checked;
+  Opt.WholeWord := cbWholeWord.Checked;
+  if rbOpenFiles.Checked then begin
+    for I := 0 to MainForm.EditorList.PageCount - 1 do begin
+      e := MainForm.EditorList[I];
+      if Assigned(e) then
+        Add(e.FileName, e);
+    end;
+  end else
+    for I := 0 to MainForm.Project.Units.Count - 1 do
+      Add(MainForm.Project.Units[I].FileName, MainForm.Project.Units[I].Editor);
+  MainForm.FindOutput.Clear;
+  MainForm.FindSheet.Caption := Lang[ID_SHEET_FIND] + ' (searching...)';
+  MainForm.MessageControl.ActivePageIndex := 4; // Find Tab
+  MainForm.OpenCloseMessageSheet(TRUE);
+  StartFolderSearch(Opt);
 end;
 
 function TFindForm.StartFolderFind: boolean;

@@ -43,6 +43,7 @@ type
     function Staged: boolean;
     function Unstaged: boolean;
     function Untracked: boolean;
+    function Conflicted: boolean; // unmerged (a merge, pull or stash apply stopped on it)
   end;
 
   TGitStatus = record
@@ -53,6 +54,8 @@ type
     Upstream: String;
     Ahead, Behind: integer;
     Initial: boolean; // no commit yet
+    Merging: boolean; // a merge stopped (MERGE_HEAD exists)
+    MergeMsg: String; // its prepared commit message
     Entries: TArray<TGitEntry>;
   end;
 
@@ -89,10 +92,12 @@ type
     fJob: TGitJob;
     fBusy: boolean;
     fPendingRefresh: boolean;
+    fDeferred: TNotifyEvent; // a button pressed while a job ran: done when it ends
     fDirFunc: TFunc<String>;
     function S(V: integer): integer;
     function MakeButton(const Caption, Hint: String; Handler: TNotifyEvent): TButton;
     procedure StartJob(Work, Done: TProc);
+    function Defer(Handler: TNotifyEvent): boolean;
     procedure ShowStatus;
     procedure SetOutput(const Text: String);
     function Selected: TArray<TGitEntry>;
@@ -108,6 +113,9 @@ type
     procedure BranchesClick(Sender: TObject);
     procedure NewBranchClick(Sender: TObject);
     procedure RunBranchCommand(const Args, What: String);
+    procedure RemoteClick(Sender: TObject);
+    procedure StashClick(Sender: TObject);
+    procedure MergeClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent; Pages: TPageControl; DirFunc: TFunc<String>); reintroduce;
     destructor Destroy; override;
@@ -126,11 +134,16 @@ var
 implementation
 
 uses
-  System.IOUtils, System.UITypes, StrUtils, Math, Dialogs, FormatSupport, main;
+  System.IOUtils, System.UITypes, StrUtils, Math, Dialogs, FormatSupport, main, GitDialogs;
 
 function TGitEntry.Untracked: boolean;
 begin
   Result := XY = '??';
+end;
+
+function TGitEntry.Conflicted: boolean;
+begin
+  Result := (Pos('U', XY) > 0) or (XY = 'AA') or (XY = 'DD');
 end;
 
 function TGitEntry.Staged: boolean;
@@ -316,13 +329,13 @@ begin
   fButtons.Parent := fSheet;
   fButtons.Align := alTop;
   fButtons.BevelOuter := bvNone;
-  fButtons.Height := S(108);
+  fButtons.Height := S(135);
   fButtons.ColumnCollection.Clear;
   fButtons.RowCollection.Clear;
   for var C := 1 to 2 do
     fButtons.ColumnCollection.Add.Value := 50;
-  for var R := 1 to 4 do
-    fButtons.RowCollection.Add.Value := 25;
+  for var R := 1 to 5 do
+    fButtons.RowCollection.Add.Value := 20;
   MakeButton('Stage', 'git add: the selected files', StageClick);
   MakeButton('Unstage', 'git restore --staged: the selected files', UnstageClick);
   MakeButton('Diff', 'Show the staged and unstaged changes of the selected file', DiffClick);
@@ -330,6 +343,10 @@ begin
   MakeButton('Discard...', 'git restore: throw away working-tree changes of the selected files (asks first)', DiscardClick);
   MakeButton('History', 'git log: the commits of the branch, or of the selected file', HistoryClick);
   MakeButton('Branches', 'The local branches: switch to one, make a new one, or delete a merged one', BranchesClick);
+  MakeButton('Remote...', 'Fetch, pull and push; add or remove remotes', RemoteClick);
+  MakeButton('Stash...', 'Put uncommitted changes aside and bring them back', StashClick);
+  MakeButton('Merge...', 'Merge another branch into the current one; or abort a merge that stopped on conflicts',
+    MergeClick);
 
   // bottom: commit message and button, then the output/diff view above it
   fCommitPanel := TPanel.Create(Self);
@@ -442,8 +459,20 @@ begin
       if fPendingRefresh then begin
         fPendingRefresh := False;
         Refresh;
+      end else if Assigned(fDeferred) then begin
+        var Handler := fDeferred;
+        fDeferred := nil;
+        Handler(nil);
       end;
     end);
+end;
+
+// While a job runs (e.g. the status refresh) a button's command waits for it instead of being lost
+function TGitPanel.Defer(Handler: TNotifyEvent): boolean;
+begin
+  Result := fBusy;
+  if Result then
+    fDeferred := Handler;
 end;
 
 procedure TGitPanel.SetOutput(const Text: String);
@@ -492,6 +521,18 @@ begin
         Exit;
       end;
       ParseGitStatus(R.Output, St);
+      // a merge that stopped on conflicts
+      R := RunGit(St.Root, 'rev-parse --git-path MERGE_HEAD');
+      if R.Ok and (R.ExitCode = 0) then begin
+        var MergeHead := TPath.Combine(St.Root, StringReplace(Trim(R.Output), '/', '\', [rfReplaceAll]));
+        St.Merging := FileExists(MergeHead);
+        if St.Merging and FileExists(ChangeFilePath('MERGE_MSG', ExtractFilePath(MergeHead))) then
+          try
+            St.MergeMsg := TFile.ReadAllText(ChangeFilePath('MERGE_MSG', ExtractFilePath(MergeHead)), TEncoding.UTF8);
+          except
+            St.MergeMsg := '';
+          end;
+      end;
       St.Ok := True;
     end,
     procedure
@@ -509,7 +550,7 @@ end;
 
 procedure TGitPanel.ShowStatus;
 var
-  I, NStaged, NChanged, NUntracked: integer;
+  I, NStaged, NChanged, NUntracked, NConflicts: integer;
   Item: TListItem;
   Branch: String;
 begin
@@ -552,6 +593,29 @@ begin
       Branch := Branch + Format(' (ahead %d, behind %d of %s)', [fStatus.Ahead, fStatus.Behind, fStatus.Upstream]);
     fSummary.Caption := 'Branch: ' + Branch + #13#10 +
       Format('%d staged, %d changed, %d untracked', [NStaged, NChanged, NUntracked]);
+    if fStatus.Merging then begin
+      NConflicts := 0;
+      for I := 0 to High(fStatus.Entries) do
+        if fStatus.Entries[I].Conflicted then
+          Inc(NConflicts);
+      if NConflicts > 0 then
+        fSummary.Caption := fSummary.Caption + #13#10 + Format('Merging: %d conflicted (U). Edit, Stage, then ' +
+          'Commit; or Merge... to abort.', [NConflicts])
+      else
+        fSummary.Caption := fSummary.Caption + #13#10 + 'Merging: conflicts resolved. Commit to finish.';
+      // the message git prepared, without its comment lines
+      if (Trim(fMessage.Text) = '') and (fStatus.MergeMsg <> '') then begin
+        var Lines := TStringList.Create;
+        try
+          for var L in AdjustLineBreaks(fStatus.MergeMsg, tlbsLF).Split([#10]) do
+            if not StartsStr('#', L) then
+              Lines.Add(L);
+          fMessage.Text := TrimRight(Lines.Text);
+        finally
+          Lines.Free;
+        end;
+      end;
+    end;
     fSummary.Hint := 'Repository: ' + fStatus.Root;
   end;
 end;
@@ -621,12 +685,31 @@ procedure TGitPanel.StageClick(Sender: TObject);
 var
   Sel, Use: TArray<TGitEntry>;
   E: TGitEntry;
+  Marked: String;
 begin
+  if Defer(StageClick) then
+    Exit;
   Sel := Selected;
   Use := nil;
+  Marked := '';
   for E in Sel do
-    if E.Unstaged then
+    if E.Unstaged then begin
       Use := Use + [E];
+      // staging a conflicted file marks it resolved: not while it still has conflict markers
+      if E.Conflicted then
+        try
+          if HasConflictMarkers(TFile.ReadAllText(TPath.Combine(fStatus.Root, StringReplace(E.Path, '/', '\',
+            [rfReplaceAll])))) then
+            Marked := Marked + #13#10 + E.Path;
+        except
+          // deleted on one side: nothing to read
+        end;
+    end;
+  if (Marked <> '') and (MessageDlg('These files still have conflict markers (<<<<<<<, =======, >>>>>>>):' + Marked +
+    #13#10#13#10'Stage them anyway (as resolved)?', mtWarning, [mbYes, mbNo], 0, mbNo) <> mrYes) then begin
+    SetOutput('Stage: cancelled. Edit the conflicts first.');
+    Exit;
+  end;
   RunOnPaths('add', 'Stage', Use);
 end;
 
@@ -635,6 +718,8 @@ var
   Sel, Use: TArray<TGitEntry>;
   E: TGitEntry;
 begin
+  if Defer(UnstageClick) then
+    Exit;
   Sel := Selected;
   Use := nil;
   for E in Sel do
@@ -654,6 +739,8 @@ var
   Names, Extra: String;
   I: integer;
 begin
+  if Defer(DiscardClick) then
+    Exit;
   Sel := Selected;
   Use := nil;
   Extra := '';
@@ -691,7 +778,7 @@ begin
     SetOutput('Diff: select a file first.');
     Exit;
   end;
-  if fBusy then
+  if Defer(DiffClick) then
     Exit;
   E := Sel[0];
   Root := fStatus.Root;
@@ -716,7 +803,12 @@ begin
     end,
     procedure
     begin
-      SetOutput(Text);
+      if Trim(StringReplace(StringReplace(Text, '=== Staged ===', '', []), '=== Not staged ===', '', [])) = '' then
+        SetOutput('Diff: no changes in ' + E.Path + '.')
+      else begin
+        SetOutput('Diff of ' + E.Path + ': shown in the Diff window.');
+        ShowGitDiff(E.Path, Text);
+      end;
     end);
 end;
 
@@ -727,7 +819,7 @@ var
   AnyStaged: boolean;
   Ok: boolean;
 begin
-  if fBusy or not fStatus.Ok then
+  if Defer(CommitClick) or not fStatus.Ok then
     Exit;
   Msg := Trim(fMessage.Text);
   if Msg = '' then begin
@@ -889,7 +981,7 @@ var
   Sel: TArray<TGitEntry>;
   Root, Args, Title, Text: String;
 begin
-  if fBusy then
+  if Defer(HistoryClick) then
     Exit;
   if not fStatus.Ok then begin
     SetOutput('History: ' + fStatus.Error);
@@ -930,7 +1022,7 @@ var
   Root, Current, Text: String;
   Branches: TArray<String>;
 begin
-  if fBusy then
+  if Defer(BranchesClick) then
     Exit;
   if not fStatus.Ok then begin
     SetOutput('Branches: ' + fStatus.Error);
@@ -994,7 +1086,7 @@ procedure TGitPanel.NewBranchClick(Sender: TObject);
 var
   Name, Root, Msg: String;
 begin
-  if fBusy then
+  if Defer(NewBranchClick) then
     Exit;
   if not fStatus.Ok then begin
     SetOutput('New branch: ' + fStatus.Error);
@@ -1033,6 +1125,213 @@ begin
     begin
       SetOutput(Msg);
       Refresh;
+    end);
+end;
+
+procedure TGitPanel.RemoteClick(Sender: TObject);
+var
+  F: TGitRemoteForm;
+begin
+  if Defer(RemoteClick) then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('Remote: ' + fStatus.Error);
+    Exit;
+  end;
+  F := TGitRemoteForm.CreateFor(nil, fStatus.Root, fStatus.Head, fStatus.Upstream);
+  try
+    F.ShowModal;
+  finally
+    F.Free;
+  end;
+  Refresh;
+end;
+
+procedure TGitPanel.StashClick(Sender: TObject);
+var
+  F: TGitStashForm;
+begin
+  if Defer(StashClick) then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('Stash: ' + fStatus.Error);
+    Exit;
+  end;
+  if fStatus.Initial then begin
+    SetOutput('Stash: make the first commit first.');
+    Exit;
+  end;
+  F := TGitStashForm.CreateFor(nil, fStatus.Root);
+  try
+    F.ShowModal;
+  finally
+    F.Free;
+  end;
+  Refresh;
+end;
+
+// A list of names with OK and Cancel; '' when cancelled
+function PickName(Owner: TGitPanel; const Title, Prompt: String; const Names: TArray<String>): String;
+var
+  Form: TGitBranchForm;
+  List: TGitBranchList;
+  Lbl: TLabel;
+  Bar: TPanel;
+  Btn: TButton;
+  N: String;
+begin
+  Result := '';
+  Form := TGitBranchForm.CreateNew(nil);
+  try
+    Form.Caption := Title;
+    Form.BorderStyle := bsDialog;
+    Form.Position := poMainFormCenter;
+    Form.ClientWidth := Owner.S(360);
+    Form.ClientHeight := Owner.S(320);
+    Form.Font.Assign(Application.MainForm.Font);
+    Lbl := TLabel.Create(Form);
+    Lbl.Parent := Form;
+    Lbl.Align := alTop;
+    Lbl.AlignWithMargins := True;
+    Lbl.WordWrap := True;
+    Lbl.Caption := Prompt;
+    Bar := TPanel.Create(Form);
+    Bar.Parent := Form;
+    Bar.Align := alBottom;
+    Bar.Height := Owner.S(41);
+    Bar.BevelOuter := bvNone;
+    Btn := TButton.Create(Form);
+    Btn.Parent := Bar;
+    Btn.Caption := 'OK';
+    Btn.ModalResult := mrOk;
+    Btn.Default := True;
+    Btn.SetBounds(Owner.S(196), Owner.S(8), Owner.S(76), Owner.S(25));
+    Btn := TButton.Create(Form);
+    Btn.Parent := Bar;
+    Btn.Caption := 'Cancel';
+    Btn.ModalResult := mrCancel;
+    Btn.Cancel := True;
+    Btn.SetBounds(Owner.S(278), Owner.S(8), Owner.S(76), Owner.S(25));
+    List := TGitBranchList.Create(Form);
+    List.Parent := Form;
+    List.Align := alClient;
+    List.AlignWithMargins := True;
+    for N in Names do
+      List.Items.Add(N);
+    if List.Items.Count > 0 then
+      List.ItemIndex := 0;
+    List.OnDblClick := Form.ListDblClick;
+    if (Form.ShowModal = mrOk) and (List.ItemIndex >= 0) then
+      Result := Names[List.ItemIndex];
+  finally
+    Form.Free;
+  end;
+end;
+
+procedure TGitPanel.MergeClick(Sender: TObject);
+var
+  Root, Current, Text: String;
+  Branches: TArray<String>;
+  E: TGitEntry;
+  Dirty: integer;
+begin
+  if Defer(MergeClick) then
+    Exit;
+  if not fStatus.Ok then begin
+    SetOutput('Merge: ' + fStatus.Error);
+    Exit;
+  end;
+  Root := fStatus.Root;
+  if fStatus.Merging then begin
+    if MessageDlg('A merge is in progress. Abort it?'#13#10#13#10'git merge --abort puts the branch back as it ' +
+      'was before the merge. Changes made while resolving the conflicts are lost.', mtWarning, [mbYes, mbNo], 0,
+      mbNo) = mrYes then
+      RunBranchCommand('merge --abort', 'Abort merge')
+    else
+      SetOutput('Merge: the merge goes on. Resolve the conflicts, Stage the files, then Commit.');
+    Exit;
+  end;
+  if fStatus.Initial then begin
+    SetOutput('Merge: make the first commit first.');
+    Exit;
+  end;
+  // a merge on top of uncommitted changes could mix them with the merge: not here
+  Dirty := 0;
+  for E in fStatus.Entries do
+    if not E.Untracked then
+      Inc(Dirty);
+  if Dirty > 0 then begin
+    SetOutput(Format('Merge: %d file(s) have uncommitted changes. Commit them, or put them aside with ' +
+      'Stash..., then merge.', [Dirty]));
+    Exit;
+  end;
+  Current := fStatus.Head;
+  Branches := nil;
+  Text := '';
+  StartJob(
+    procedure
+    var
+      R: TGitRun;
+      L: String;
+    begin
+      // full names and symbolic targets: origin/HEAD (a symbolic ref) is left out
+      R := RunGit(Root, 'for-each-ref "--format=%(refname)%09%(symref)" refs/heads refs/remotes');
+      if not R.Ok or (R.ExitCode <> 0) then begin
+        Text := 'Merge failed: ' + R.Error + R.Output;
+        Exit;
+      end;
+      for L in AdjustLineBreaks(R.Output, tlbsLF).Split([#10]) do begin
+        var F := L.Split([#9]);
+        if (Length(F) < 2) or (F[1] <> '') then
+          Continue;
+        var N := F[0];
+        if StartsStr('refs/heads/', N) then
+          N := Copy(N, 12, MaxInt)
+        else if StartsStr('refs/remotes/', N) then
+          N := Copy(N, 14, MaxInt);
+        if (N <> '') and (N <> Current) then
+          Branches := Branches + [N];
+      end;
+    end,
+    procedure
+    var
+      Name, Msg: String;
+    begin
+      if Text <> '' then begin
+        SetOutput(Text);
+        Exit;
+      end;
+      if Length(Branches) = 0 then begin
+        SetOutput('Merge: there is no other branch to merge.');
+        Exit;
+      end;
+      Name := PickName(Self, 'Merge', 'Merge which branch into ' + Current + '? (local branches, then remote ' +
+        'ones: Fetch first to see their newest commits)', Branches);
+      if Name = '' then
+        Exit;
+      Msg := '';
+      StartJob(
+        procedure
+        var
+          R: TGitRun;
+        begin
+          R := RunGit(Root, 'merge --no-edit "' + Name + '"', 120000);
+          if not R.Ok then
+            Msg := 'Merge failed: ' + R.Error
+          else if R.ExitCode = 0 then
+            Msg := 'Merge ' + Name + ' into ' + Current + ': done.'#10 + R.Output + R.Error
+          else if ContainsText(R.Output, 'CONFLICT') then
+            Msg := 'Merge ' + Name + ': stopped on conflicts. Edit the files marked U (look for <<<<<<<), Stage ' +
+              'them, then Commit. Merge... aborts the merge.'#10#10 + R.Output + R.Error
+          else
+            Msg := 'Merge failed (git exit code ' + IntToStr(R.ExitCode) + '); nothing was changed:'#10 + R.Error +
+              R.Output;
+        end,
+        procedure
+        begin
+          SetOutput(Msg);
+          Refresh;
+        end);
     end);
 end;
 

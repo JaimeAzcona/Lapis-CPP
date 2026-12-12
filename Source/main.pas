@@ -909,6 +909,7 @@ type
     fFirstShow: boolean; // true for first WM_SHOW, false for others
     fRunEndAction: TRunEndAction; // determines what to do when program execution finishes
     fCompSuccessAction: TCompSuccessAction; // determines what to do when compilation finishes
+    fDebugAfterBuild: boolean; // Lapis++: Debug runs again after the build it asked for
     fParseStartTime: Cardinal; // TODO: move to CppParser?
     fOldCompilerToolbarIndex: integer;
     fAutoSaveTimer: TTimer;
@@ -991,6 +992,15 @@ type
     // modified files of that tree first; False if one could not be saved.
     function SelectCMakeTarget(ForcedCompileTarget: TTarget; SaveFiles: boolean): boolean;
     procedure ClangdChanged(Sender: TObject);
+    procedure actPackagesExecute(Sender: TObject); // Lapis++: Project > Packages (vcpkg)
+    procedure CreatePackagesMenu;
+    procedure CreateClangdMenu;
+    procedure SyncLapisEditorColors(Dark: boolean);
+    procedure actClangdSymbolUpdate(Sender: TObject);
+    procedure actStopFolderSearchExecute(Sender: TObject);
+    procedure actStopFolderSearchUpdate(Sender: TObject);
+    procedure actFindReferencesExecute(Sender: TObject);
+    procedure actRenameSymbolExecute(Sender: TObject);
     procedure GotoWithParser(Sender: TObject); // the built-in parser's Goto Declaration/Implementation
 
     // Hide variables
@@ -1008,7 +1018,7 @@ var
 implementation
 
 uses
-  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, CMakeSupport, Recovery, FormatSupport, GitPanel, FolderSearch, LapisTheme,
+  System.Threading, System.Math, ShellAPI, IniFiles, Clipbrd, MultiLangSupport, version, ClangdSupport, ClangdActions, CMakeSupport, Recovery, FormatSupport, GitPanel, FolderSearch, LapisTheme, PackagesFrm,
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
@@ -1593,6 +1603,169 @@ begin
     Statusbar.Panels[3].Text := s;
 end;
 
+procedure TMainForm.CreateClangdMenu;
+
+  function NewAction(const Caption, Hint: String; Key: TShortCut; Handler: TNotifyEvent): TAction;
+  var
+    Item: TMenuItem;
+  begin
+    Result := TAction.Create(Self);
+    Result.ActionList := ActionList;
+    Result.Caption := Caption;
+    Result.Hint := Hint;
+    Result.ShortCut := Key;
+    Result.OnExecute := Handler;
+    Result.OnUpdate := actClangdSymbolUpdate;
+    Item := TMenuItem.Create(Self);
+    Item.Action := Result;
+    SearchMenu.Add(Item);
+    Item := TMenuItem.Create(Self);
+    Item.Action := Result;
+    EditorPopup.Items.Insert(EditorPopup.Items.IndexOf(GotoDefineEditor) + 1, Item);
+  end;
+
+var
+  Sep, Item: TMenuItem;
+  Act: TAction;
+begin
+  // Stop Find in Files (a folder search runs in the background); Esc in the results list does the same
+  Act := TAction.Create(Self);
+  Act.ActionList := ActionList;
+  Act.Caption := '&Stop Find in Folder';
+  Act.Hint := 'Stop the folder search that is running';
+  Act.OnExecute := actStopFolderSearchExecute;
+  Act.OnUpdate := actStopFolderSearchUpdate;
+  Item := TMenuItem.Create(Self);
+  Item.Action := Act;
+  SearchMenu.Add(Item);
+  Sep := TMenuItem.Create(Self);
+  Sep.Caption := '-';
+  SearchMenu.Add(Sep);
+  // Inserted after Goto Definition in the editor's menu, so the second one goes first
+  NewAction('Re&name Symbol...', 'Rename the symbol at the caret everywhere clangd finds it',
+    ShortCut(VK_F6, [ssShift]), actRenameSymbolExecute);
+  NewAction('Find &References', 'List every use of the symbol at the caret (clangd)',
+    ShortCut(VK_F12, [ssShift]), actFindReferencesExecute);
+  // the Search menu lists them in the other order: swap the last two
+  SearchMenu.Items[SearchMenu.Count - 1].MenuIndex := SearchMenu.Count - 2;
+end;
+
+procedure TMainForm.actStopFolderSearchExecute(Sender: TObject);
+begin
+  StopFolderSearch;
+end;
+
+procedure TMainForm.actStopFolderSearchUpdate(Sender: TObject);
+begin
+  TCustomAction(Sender).Enabled := FolderSearchRunning;
+end;
+
+procedure TMainForm.actClangdSymbolUpdate(Sender: TObject);
+begin
+  TCustomAction(Sender).Enabled := (Clangd <> nil) and (fEditorList.GetEditor <> nil);
+end;
+
+procedure TMainForm.actFindReferencesExecute(Sender: TObject);
+var
+  e: TEditor;
+  Name: String;
+begin
+  e := fEditorList.GetEditor;
+  if not Assigned(e) then
+    Exit;
+  Name := e.Text.GetWordAtRowCol(e.Text.CaretXY);
+  if Name = '' then begin
+    SetStatusbarMessage('Find References: put the caret on a name first.');
+    Exit;
+  end;
+  if (Clangd <> nil) and Clangd.References(e.FileName, e.Text.CaretY, e.Text.CaretX,
+    procedure(const Locations: TClangdLocations; const Error: String)
+    begin
+      ShowReferences(Name, Locations, Error);
+    end) then
+    SetStatusbarMessage(Format('Find References: looking for %s...', [Name]))
+  else
+    SetStatusbarMessage('Find References: clangd cannot answer for this file (is it a saved C/C++ file, ' +
+      'and clangd on in Tools > Environment Options > Tools?).');
+end;
+
+procedure TMainForm.actRenameSymbolExecute(Sender: TObject);
+var
+  e: TEditor;
+  OldName, NewName: String;
+  I: integer;
+  Valid: boolean;
+begin
+  e := fEditorList.GetEditor;
+  if not Assigned(e) then
+    Exit;
+  OldName := e.Text.GetWordAtRowCol(e.Text.CaretXY);
+  if OldName = '' then begin
+    SetStatusbarMessage('Rename Symbol: put the caret on a name first.');
+    Exit;
+  end;
+  if (Clangd = nil) or (Clangd.State <> csReady) then begin
+    SetStatusbarMessage('Rename Symbol needs clangd (Tools > Environment Options > Tools).');
+    Exit;
+  end;
+  NewName := OldName;
+  if not InputQuery('Rename Symbol', Format('New name for %s:', [OldName]), NewName) then
+    Exit;
+  NewName := Trim(NewName);
+  if (NewName = '') or (NewName = OldName) then
+    Exit;
+  Valid := CharInSet(NewName[1], ['A'..'Z', 'a'..'z', '_']);
+  for I := 2 to Length(NewName) do
+    Valid := Valid and CharInSet(NewName[I], ['A'..'Z', 'a'..'z', '0'..'9', '_']);
+  if not Valid then begin
+    MessageDlg(Format('"%s" is not a C/C++ identifier.', [NewName]), mtWarning, [mbOK], 0);
+    Exit;
+  end;
+  if Clangd.Rename(e.FileName, e.Text.CaretY, e.Text.CaretX, NewName,
+    procedure(const Changes: TClangdWorkspaceEdit; const Error: String)
+    begin
+      ApplyRename(OldName, NewName, Changes, Error);
+    end) then
+    SetStatusbarMessage(Format('Rename Symbol: asking clangd to rename %s...', [OldName]))
+  else
+    SetStatusbarMessage('Rename Symbol: clangd cannot answer for this file (is it a saved C/C++ file?).');
+end;
+
+procedure TMainForm.CreatePackagesMenu;
+var
+  Act: TAction;
+  Item: TMenuItem;
+begin
+  Act := TAction.Create(Self);
+  Act.ActionList := ActionList;
+  Act.Caption := 'Pac&kages (vcpkg)...';
+  Act.Hint := 'Find, add, remove and update the vcpkg packages of this project';
+  Act.OnExecute := actPackagesExecute;
+  Act.OnUpdate := actUpdateProject;
+  Item := TMenuItem.Create(Self);
+  Item.Action := Act;
+  ProjectMenu.Insert(ProjectMenu.IndexOf(ProjectoptionsItem), Item);
+end;
+
+procedure TMainForm.actPackagesExecute(Sender: TObject);
+var
+  ASet: TdevCompilerSet;
+begin
+  if not Assigned(fProject) then
+    Exit;
+  if fCompiler.Compiling then begin
+    MessageDlg('A build is running: open the package manager when it has ended.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if (fProject.Options.CompilerSet >= 0) and (fProject.Options.CompilerSet < devCompilerSets.Count) then
+    ASet := devCompilerSets[fProject.Options.CompilerSet]
+  else
+    ASet := devCompilerSets.CompilationSet;
+  // clangd finds the packages' headers once they are installed
+  if ShowPackageManager(fProject, ASet) and (Clangd <> nil) then
+    Clangd.SettingsChanged;
+end;
+
 procedure TMainForm.ClangdChanged(Sender: TObject);
 begin
   UpdateClangdStatus;
@@ -2005,7 +2178,12 @@ begin
         fCompiler.Run;
       end;
     csaDebug: begin
-        actDebug.Execute;
+        fDebugAfterBuild := True;
+        try
+          actDebug.Execute;
+        finally
+          fDebugAfterBuild := False;
+        end;
       end;
     csaProfile: begin
         actProfile.Execute
@@ -3467,7 +3645,25 @@ begin
         end;
 
         e := fEditorList.GetEditor;
-        if Assigned(e) then begin
+        if Assigned(e) and devData.UseCMake and (FindCMakeRoot(e.FileName) <> '') then begin
+          // Lapis++: a file of a CMake tree. Build first (CMake rebuilds only what changed, and
+          // reconfigures if the debug option changed), then debug the executable built from it.
+          if not fDebugAfterBuild then begin
+            fCompSuccessAction := csaDebug;
+            actCompileExecute(nil);
+            Exit;
+          end;
+          filepath := CMakeExecutableFor(CMakeBuildDir(FindCMakeRoot(e.FileName), devCompilerSets.CompilationSet),
+            e.FileName);
+          if (filepath = '') or not FileExists(filepath) then begin
+            MessageDlg('This CMake project has no executable to debug (no add_executable target was built).',
+              mtWarning, [mbOK], 0);
+            Exit;
+          end;
+          PrepareDebugger;
+          fDebugger.Start;
+          fDebugger.SendCommand('file', '"' + StringReplace(filepath, '\', '/', [rfReplaceAll]) + '"');
+        end else if Assigned(e) then begin
 
           // Did we compile?
           if not FileExists(ChangeFileExt(e.FileName, EXE_EXT)) then begin
@@ -3580,7 +3776,48 @@ begin
         end
         else
           Loadtheme;
+        // Lapis++: the Lapis styles bring their editor colours along
+        if devData.Style in [9, 10] then
+          SyncLapisEditorColors(devData.Style = 10);
       end;
+end;
+
+procedure TMainForm.SyncLapisEditorColors(Dark: boolean);
+var
+  Want, Other, I: integer;
+  e1, e2: TEditor;
+begin
+  if Dark then begin
+    Want := cLapisDarkColors;
+    Other := cLapisLightColors;
+  end else begin
+    Want := cLapisLightColors;
+    Other := cLapisDarkColors;
+  end;
+  if dmMain.UsesColorScheme(Want) then
+    Exit;
+  // The other Lapis scheme, unchanged, follows the style; any other colours are the user's: ask
+  if not dmMain.UsesColorScheme(Other) and (MessageDlg(Format('Use the %s editor colours with this style too?' +
+    #13#10#13#10'Your current editor colours are replaced (Tools > Editor Options > Colors can bring back ' +
+    'any built-in scheme).', [cLapisColorNames[Want]]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes) then
+    Exit;
+  dmMain.InitHighlighterFirstTime(Want);
+  if Dark then
+    devEditor.HighColor := $003D2416
+  else
+    devEditor.HighColor := $00FCF4EE;
+  dmMain.UpdateHighlighter;
+  for I := 0 to EditorList.PageCount - 1 do begin
+    e1 := EditorList.Editors[I];
+    if Assigned(e1) then
+      devEditor.AssignEditor(e1.Text, e1.FileName);
+  end;
+  fEditorList.GetVisibleEditors(e1, e2);
+  if Assigned(e1) then
+    e1.Text.Repaint;
+  if Assigned(e2) then
+    e2.Text.Repaint;
+  SaveOptions;
 end;
 
 procedure TMainForm.actUpdatePageCount(Sender: TObject);
@@ -5915,7 +6152,11 @@ end;
 procedure TMainForm.FindOutputKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
   if Key = VK_RETURN then
-    FindOutputDblClick(sender);
+    FindOutputDblClick(sender)
+  else if (Key = VK_ESCAPE) and FolderSearchRunning then begin
+    StopFolderSearch;
+    Key := 0;
+  end;
 end;
 
 procedure TMainForm.DebugViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -6392,6 +6633,9 @@ begin
       Enabled := devEditor.EnableAutoSave;
     end;
   end;
+
+  CreatePackagesMenu; // Lapis++: Project > Packages (vcpkg), before Project Options
+  CreateClangdMenu; // Lapis++: Search > Find References, Rename Symbol (clangd)
 
   // Lapis++: the Git tab, after Project, Classes and Debug so their saved page indices stay valid.
   // It works on the repository of the active file, else of the project.

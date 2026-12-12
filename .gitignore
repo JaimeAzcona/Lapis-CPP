@@ -71,3 +71,6 @@ devcpp.exe
 *.licence*.png
 *.form-error-*.png
 /tests/ide/out/
+
+# Lapis++: portable packages (scripts/make-portable.ps1)
+/dist/

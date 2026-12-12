@@ -59,6 +59,10 @@ type
     fCMakeRoot: String;
     fCMakeDbAge: TDateTime;
     fVcpkgManifest: String; // Lapis++: the CMake project's vcpkg.json when vcpkg installs its dependencies
+    fVcpkgInstalling: boolean; // Lapis++: a .dev project's packages are being installed (the build follows)
+    fVcpkgRoot, fVcpkgInstallRoot: String;
+    fRebuildAfterVcpkg: boolean;
+    fVcpkgCFlags, fVcpkgLibs: String; // Lapis++: flags for a .dev project's vcpkg packages
     procedure DoLogEntry(const msg: String);
     procedure DoOutput(const s1, s2, s3, s4: String);
     procedure DoResOutput(const s1, s2, s3, s4: String);
@@ -125,6 +129,9 @@ type
     function CMakeCommand(const BuildOptions: String): String;
     function CMakeDbFile: String;
     function ProcessCMakeLine(const Line: String): boolean;
+    // .dev project with vcpkg.json: False after an error (listed); otherwise either starts the
+    // install (fVcpkgInstalling; the build follows when it succeeds) or sets the packages' flags
+    function PrepareProjectVcpkg(Rebuild: boolean): boolean;
   public
     // Lapis++: the compiler command line (executable first) the IDE would use to compile FileName with
     // ASet, within AProject (or as a single file when AProject is nil). Used by the clangd client.
@@ -135,7 +142,7 @@ implementation
 
 uses
   System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils, CompileCommands,
-  CMakeSupport, ClangdSupport, System.RegularExpressions;
+  CMakeSupport, ClangdSupport, System.RegularExpressions, VcpkgSupport;
 
 procedure TCompiler.DoLogEntry(const msg: String);
 begin
@@ -590,7 +597,8 @@ begin
   if CMake = '' then begin
     Inc(fErrCount);
     DoOutput('', '', IncludeTrailingPathDelimiter(fCMakeRoot) + 'CMakeLists.txt',
-      '[Error] CMake (cmake.exe) was not found: put it on PATH, in the compiler''s bin folder, or set CMakePath in devcpp.ini.');
+      '[Error] CMake (cmake.exe) was not found: put it on PATH or in the compiler''s bin folder, or choose it in ' +
+      'Tools > Environment Options > Tools.');
     DoLogEntry('CMake (cmake.exe) was not found.');
     Exit;
   end;
@@ -617,6 +625,9 @@ begin
 
   BuildDir := CMakeBuildDir(fCMakeRoot, fCompilerSet);
   NeedConfigure := not FileExists(IncludeTrailingPathDelimiter(BuildDir) + 'CMakeCache.txt');
+  // The set's debug option changed since the folder was configured (e.g. Debug turned -g3 on)
+  if not NeedConfigure and not SameText(CMakeCacheValue(BuildDir, 'CMAKE_BUILD_TYPE'), BuildType) then
+    NeedConfigure := True;
   if not CMakeEnsureFileApiQuery(BuildDir) then
     NeedConfigure := True; // the IDE needs CMake's description of the targets to run them
 
@@ -631,7 +642,7 @@ begin
     if Vcpkg = '' then begin
       Inc(fErrCount);
       DoOutput('', '', fVcpkgManifest, '[Error] This project lists its dependencies in vcpkg.json, but vcpkg was not ' +
-        'found: set VCPKG_ROOT, or VcpkgPath in devcpp.ini, to a vcpkg folder that has vcpkg.exe.');
+        'found: choose the vcpkg folder in Tools > Environment Options > Tools, or set VCPKG_ROOT.');
       DoLogEntry('vcpkg was not found.');
       Exit;
     end;
@@ -727,6 +738,72 @@ begin
      StartsStr('ninja: ', Line) or StartsStr('Change Dir: ', Line) or (Trim(Line) = '') then
     Exit;
   Result := False; // a compiler or linker line: parsed as usual
+end;
+
+function TCompiler.PrepareProjectVcpkg(Rebuild: boolean): boolean;
+var
+  Manifest, Triplet, P: String;
+  Problems: TStringList;
+begin
+  Result := True;
+  fVcpkgInstalling := False;
+  fRebuildAfterVcpkg := Rebuild;
+  fVcpkgCFlags := '';
+  fVcpkgLibs := '';
+  fVcpkgManifest := '';
+  if not Assigned(fProject) then
+    Exit;
+  Manifest := IncludeTrailingPathDelimiter(fProject.Directory) + VCPKG_MANIFEST;
+  if not FileExists(Manifest) then
+    Exit;
+  fVcpkgManifest := Manifest;
+  fVcpkgRoot := FindVcpkgRoot(devData.VcpkgPath);
+  if fVcpkgRoot = '' then begin
+    Inc(fErrCount);
+    DoOutput('', '', Manifest, '[Error] This project lists packages in vcpkg.json, but vcpkg was not found: ' +
+      'choose the vcpkg folder in Tools > Environment Options > Tools, or set VCPKG_ROOT.');
+    DoLogEntry('vcpkg was not found.');
+    Exit(False);
+  end;
+  Triplet := VcpkgTriplet(fCompilerSet);
+  fVcpkgInstallRoot := VcpkgInstallRoot(fProject.Directory, fCompilerSet);
+  if VcpkgNeedsInstall(Manifest, fVcpkgInstallRoot, fVcpkgRoot) then begin
+    InitProgressForm;
+    DoLogEntry('Installing the packages in vcpkg.json');
+    DoLogEntry('--------');
+    DoLogEntry('- vcpkg: ' + fVcpkgRoot);
+    DoLogEntry('- Triplet: ' + Triplet + ', built with ' + fCompilerSet.Name);
+    DoLogEntry('- Install folder: ' + fVcpkgInstallRoot);
+    DoLogEntry('  (the first install of a package builds it, which can take minutes)');
+    DoLogEntry('');
+    SetEnvironmentVariable('VCPKG_DISABLE_METRICS', '1'); // inherited by vcpkg.exe: no telemetry
+    fVcpkgInstalling := True;
+    LaunchThread(VcpkgInstallCommand(fVcpkgRoot, fProject.Directory, fVcpkgInstallRoot, Triplet), fProject.Directory);
+    if not Assigned(fDevRun) then
+      fVcpkgInstalling := False; // another build is running (LaunchThread said so)
+    Exit(fVcpkgInstalling);
+  end;
+  Problems := TStringList.Create;
+  try
+    try
+      VcpkgBuildFlags(Manifest, fVcpkgInstallRoot, Triplet, fVcpkgCFlags, fVcpkgLibs, Problems);
+    except
+      on E: Exception do
+        Problems.Add(E.Message);
+    end;
+    for P in Problems do begin
+      Inc(fErrCount);
+      DoOutput('', '', Manifest, '[Error] vcpkg: ' + P);
+    end;
+    if Problems.Count > 0 then
+      Exit(False);
+    DoLogEntry('vcpkg packages (' + fVcpkgInstallRoot + ')');
+    DoLogEntry('- Compiler flags: ' + fVcpkgCFlags);
+    DoLogEntry('- Linker flags: ' + fVcpkgLibs);
+    DoLogEntry('');
+  finally
+    Problems.Free;
+  end;
 end;
 
 procedure TCompiler.WriteMakeClean(var F: TextFile);
@@ -1008,6 +1085,9 @@ begin
         LaunchThread(cmdline, ExtractFilePath(fSourceFile));
       end;
     ctProject: begin
+        // Lapis++: the packages in vcpkg.json first (installed in the background; the build follows)
+        if not PrepareProjectVcpkg(False) or fVcpkgInstalling then
+          Exit;
         InitProgressForm;
 
         DoLogEntry(Lang[ID_LOG_PROJECTCOMPILE]);
@@ -1275,6 +1355,8 @@ begin
         Compile;
       end;
     ctProject: begin
+        if not PrepareProjectVcpkg(True) or fVcpkgInstalling then
+          Exit;
         InitProgressForm;
 
         DoLogEntry(Lang[ID_LOG_REBUILDINGPROJECT]);
@@ -1359,6 +1441,26 @@ begin
   // output contained nothing the parser counts as an error (e.g. a crashed compiler, a missing tool,
   // or a make error). Previously such builds were reported as successful.
   ExitCode := (Sender as TDevRun).ProcessExitCode;
+
+  // Lapis++: the vcpkg packages of a .dev project are installed: now the build itself
+  if fVcpkgInstalling then begin
+    fVcpkgInstalling := False;
+    if (ExitCode = 0) and (fErrCount = 0) and not fAbortThread then begin
+      fDevRun := nil;
+      VcpkgMarkInstalled(fVcpkgManifest, fVcpkgInstallRoot, fVcpkgRoot);
+      DoLogEntry('');
+      case fTarget of
+        ctProject: if fRebuildAfterVcpkg then RebuildAll else Compile;
+      end;
+      if Assigned(fDevRun) then
+        Exit; // the build runs; its end is handled here again
+    end else if not fAbortThread and (fErrCount = 0) then begin
+      Inc(fErrCount);
+      DoOutput('', '', fVcpkgManifest, Format('[Error] vcpkg could not install the packages in vcpkg.json ' +
+        '(exit code %d). See the Compile Log.', [integer(ExitCode)]));
+    end;
+  end;
+
   if (ExitCode <> 0) and (fErrCount = 0) and not fAbortThread then begin
     Inc(fErrCount);
     if ExitCode = $FFFFFFFF then
@@ -1489,7 +1591,11 @@ begin
     (Pos(CLEAN_PROGRAM + ' ', Line) = 1) then
     Exit;
 
-  // Lapis++: CMake's and Ninja's own lines
+  // Lapis++: CMake's and Ninja's own lines; vcpkg's while it installs a .dev project's packages
+  if fVcpkgInstalling then begin
+    ProcessCMakeLine(Line);
+    Exit;
+  end;
   if (fTarget = ctCMake) and ProcessCMakeLine(Line) then
     Exit;
 
@@ -1576,7 +1682,11 @@ begin
 
     // Add project compiler linker extras
     if Length(fProject.Options.LinkerCmd) > 0 then
-      fLibrariesParams := fLibrariesParams + ' ' + StringReplace(fProject.Options.LinkerCmd, '_@@_', ' ', [rfReplaceAll])
+      fLibrariesParams := fLibrariesParams + ' ' + StringReplace(fProject.Options.LinkerCmd, '_@@_', ' ', [rfReplaceAll]);
+
+    // Lapis++: the vcpkg packages (after the project's own libraries, which may use them)
+    if fVcpkgLibs <> '' then
+      fLibrariesParams := fLibrariesParams + ' ' + fVcpkgLibs;
   end;
 
   fLibrariesParams := Trim(fLibrariesParams);
@@ -1619,6 +1729,17 @@ begin
         fIncludesParams := format(cAppendStr, [fIncludesParams, fProject.Options.Includes[i]]);
         fCppIncludesParams := format(cAppendStr, [fCppIncludesParams, fProject.Options.Includes[i]]);
       end;
+
+  // Lapis++: the vcpkg packages' headers (for clangd too, which does not prepare a build)
+  if (fTarget = ctProject) and Assigned(fProject) then begin
+    if fVcpkgCFlags <> '' then begin
+      fIncludesParams := fIncludesParams + ' ' + fVcpkgCFlags;
+      fCppIncludesParams := fCppIncludesParams + ' ' + fVcpkgCFlags;
+    end else if VcpkgProjectIncludeDir(fProject.Directory, fCompilerSet) <> '' then begin
+      fIncludesParams := format(cAppendStr, [fIncludesParams, VcpkgProjectIncludeDir(fProject.Directory, fCompilerSet)]);
+      fCppIncludesParams := format(cAppendStr, [fCppIncludesParams, VcpkgProjectIncludeDir(fProject.Directory, fCompilerSet)]);
+    end;
+  end;
 
   fIncludesParams := Trim(fIncludesParams);
   fCppIncludesParams := Trim(fCppIncludesParams);

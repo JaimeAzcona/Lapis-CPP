@@ -144,8 +144,36 @@ the IDE also sets `VCPKG_DISABLE_METRICS=1` for the processes it starts).
 The IDE looks for vcpkg in the folder set on Environment Options > Tools (`VcpkgPath`), then `%VCPKG_ROOT%`, then
 `<IDE folder>\vcpkg` and `<IDE folder>\third_party\vcpkg`. vcpkg keeps its binary cache in
 `%LOCALAPPDATA%\vcpkg\archives` unless `VCPKG_DEFAULT_BINARY_CACHE` says otherwise; the tests point
-it at `tests\ide\out`.
+it at `third_party\vcpkg-binary-cache` (kept between runs, so a package is built once per compiler).
 
 To update a toolchain, change its URL and SHA-256 in `fetch-toolchains.ps1`. Take the hash from the
 `digest` field of the GitHub release asset, or compute it with `Get-FileHash` on a download you
 trust. Then rerun both scripts.
+
+## 3. Portable package
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\make-portable.ps1 [-IncludeVcpkg] [-Zip] [-Force]
+```
+
+This assembles `dist\Lapis++` (git-ignored) from the built `devcpp.exe` and the project-local
+toolchains: the IDE and its data folders, `ConsolePauser.exe` (built with the bundled GCC),
+`Toolchains\winlibs-gcc` and `Toolchains\llvm-mingw` (x86_64 and i686 targets), `Tools\cmake`,
+`Tools\ninja`, with `-IncludeVcpkg` a `vcpkg` folder (ports and `vcpkg.exe`, no downloads or
+builds), `THIRD_PARTY_NOTICES.md` and a `licenses` folder. The file `lapis-portable.txt` makes the
+IDE keep its settings in `config` and new projects in `Projects` next to `devcpp.exe`. On first
+start the configuration wizard detects the sets in `Toolchains`; clangd comes from llvm-mingw,
+CMake and Ninja from `Tools`, vcpkg from `vcpkg`. Nothing is needed on PATH.
+
+To check a package without the developer machine's tools:
+
+```
+powershell -ExecutionPolicy Bypass -File tests\ide\test-ide.ps1 -Exe dist\Lapis++\devcpp.exe -CleanPath
+```
+
+`-CleanPath` gives the IDE only Windows' own folders on PATH and removes `VCPKG_ROOT`. The `git`
+groups still need Git for Windows installed (the IDE does not bundle Git).
+
+Before publishing a package, check the licences in `THIRD_PARTY_NOTICES.md`: GCC, binutils, GDB
+and make are GPL-licensed, so whoever distributes them must also offer their corresponding source
+(the notices point to the upstream and WinLibs sources).

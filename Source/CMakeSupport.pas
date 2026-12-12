@@ -49,6 +49,10 @@ function IsVcpkgRoot(const Dir: String): Boolean;
 // The vcpkg triplet matching a compiler set: x64-mingw-static, or x86-mingw-static for 32-bit sets.
 function VcpkgTriplet(ASet: TdevCompilerSet): String;
 
+// The executable CMake built from SourceFile: the target that lists it, else the first executable
+// target; '' if there is no File API reply or no executable target.
+function CMakeExecutableFor(const BuildDir, SourceFile: String): String;
+
 // A value from BuildDir\CMakeCache.txt, e.g. CMAKE_TOOLCHAIN_FILE; '' if absent.
 function CMakeCacheValue(const BuildDir, Name: String): String;
 
@@ -140,6 +144,7 @@ end;
 function FindCMakeTool(const ExeName, Configured: String; ASet: TdevCompilerSet): String;
 var
   I: integer;
+  Dir: String;
   Buf: array[0..MAX_PATH] of Char;
   FilePart: PChar;
 begin
@@ -149,6 +154,10 @@ begin
     for I := 0 to ASet.BinDir.Count - 1 do
       if FileExists(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + ExeName) then
         Exit(IncludeTrailingPathDelimiter(ASet.BinDir[I]) + ExeName);
+  // the portable package: <IDE folder>\Tools\cmake\bin and <IDE folder>\Tools\ninja
+  for Dir in ['Tools\cmake\bin\', 'Tools\ninja\'] do
+    if FileExists(ExtractFilePath(ParamStr(0)) + Dir + ExeName) then
+      Exit(ExtractFilePath(ParamStr(0)) + Dir + ExeName);
   if SearchPath(nil, PChar(ExeName), nil, MAX_PATH, Buf, FilePart) > 0 then
     Exit(Buf);
   Result := '';
@@ -181,6 +190,22 @@ begin
     Result := 'x86-mingw-static'
   else
     Result := 'x64-mingw-static';
+end;
+
+function CMakeExecutableFor(const BuildDir, SourceFile: String): String;
+var
+  Exes: TArray<TCMakeExecutable>;
+  I: integer;
+  S: String;
+begin
+  Result := '';
+  if not CMakeReadExecutables(BuildDir, Exes) or (Length(Exes) = 0) then
+    Exit;
+  Result := Exes[0].Path;
+  for I := 0 to High(Exes) do
+    for S in Exes[I].Sources do
+      if SameText(ExpandFileName(S), ExpandFileName(SourceFile)) then
+        Exit(Exes[I].Path);
 end;
 
 function CMakeCacheValue(const BuildDir, Name: String): String;

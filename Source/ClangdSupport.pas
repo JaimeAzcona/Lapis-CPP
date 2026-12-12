@@ -51,7 +51,30 @@ type
     SortText: String;
   end;
   TClangdCompletionItems = TArray<TClangdCompletionItem>;
-  TClangdCompletionProc = reference to procedure(const Items: TClangdCompletionItems);
+  // Incomplete: clangd sent only its best matches (it may send others once more text is typed)
+  TClangdCompletionProc = reference to procedure(const Items: TClangdCompletionItems; Incomplete: boolean);
+
+  // A range in a file (1-based lines and characters, like SynEdit's buffer coordinates)
+  TClangdLocation = record
+    FileName: String;
+    Line, Char, EndLine, EndChar: integer;
+  end;
+  TClangdLocations = TArray<TClangdLocation>;
+  TClangdLocationsProc = reference to procedure(const Locations: TClangdLocations; const Error: String);
+
+  TClangdTextEdit = record
+    StartLine, StartChar, EndLine, EndChar: integer; // 1-based
+    NewText: String;
+  end;
+  TClangdFileEdits = record
+    FileName: String;
+    Edits: TArray<TClangdTextEdit>;
+  end;
+  TClangdWorkspaceEdit = TArray<TClangdFileEdits>;
+  TClangdRenameProc = reference to procedure(const Changes: TClangdWorkspaceEdit; const Error: String);
+
+  // The signatures of the function being called, e.g. "max(int a, int b) -> int" (overloads too)
+  TClangdSignaturesProc = reference to procedure(const Labels: TArray<String>);
 
   TClangd = class
   private
@@ -77,6 +100,7 @@ type
     procedure HandleNotification(const Method: String; Params: TJSONValue);
     procedure HandleExit(Sender: TObject);
     procedure Changed(const FileName: String);
+    function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
   public
     constructor Create;
     destructor Destroy; override;
@@ -97,6 +121,15 @@ type
     // file. False if clangd cannot answer for this file now; otherwise OnResult is called later, on
     // the UI thread, with the items in clangd's order of relevance (possibly none).
     function Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
+    // Signature help at Line/Char (just after the opening parenthesis of a call). False if clangd
+    // cannot answer for this file now; otherwise OnResult is called later (no labels: none known).
+    function SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc): boolean;
+    // Every use of the symbol at Line/Char, its declaration included. clangd knows the files that
+    // are open and the headers they include (there is no background index).
+    function References(const FileName: String; Line, Char: integer; const OnResult: TClangdLocationsProc): boolean;
+    // The edits that rename the symbol at Line/Char to NewName; nothing is changed here
+    function Rename(const FileName: String; Line, Char: integer; const NewName: String;
+      const OnResult: TClangdRenameProc): boolean;
     // Short text for the status bar, e.g. "clangd: 1 error, 2 warnings"; '' when not applicable
     function StatusText(const FileName: String): String;
     property State: TClangdState read fState;
@@ -266,7 +299,7 @@ begin
     fClient.OnNotification := HandleNotification;
     fClient.OnExit := HandleExit;
   end;
-  if not fClient.Start(fExe, '--background-index=false --header-insertion=never --pch-storage=memory --log=error ' +
+  if not fClient.Start(fExe, '--background-index=false --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
     QueryDriverArg, ExtractFilePath(fExe), Err) then begin
     fState := csStopped;
     Changed('');
@@ -281,6 +314,9 @@ begin
   // Plain text only: the IDE inserts the name and adds "()" itself
   TextDoc.AddPair('completion', TJSONObject.Create.AddPair('completionItem',
     TJSONObject.Create.AddPair('snippetSupport', TJSONBool.Create(False))));
+  TextDoc.AddPair('signatureHelp', TJSONObject.Create);
+  TextDoc.AddPair('references', TJSONObject.Create);
+  TextDoc.AddPair('rename', TJSONObject.Create);
   Caps := TJSONObject.Create;
   Caps.AddPair('textDocument', TextDoc);
   Params := TJSONObject.Create;
@@ -663,14 +699,18 @@ begin
       Item: TClangdCompletionItem;
       L: String;
       I: integer;
+      Incomplete: boolean;
     begin
       Items := nil;
       Arr := nil;
+      Incomplete := False;
       if (Error = '') and Assigned(Res) then begin
         if Res is TJSONArray then
           Arr := TJSONArray(Res)
-        else if Res is TJSONObject then
+        else if Res is TJSONObject then begin
           Res.TryGetValue<TJSONArray>('items', Arr); // CompletionList
+          Res.TryGetValue<boolean>('isIncomplete', Incomplete);
+        end;
       end;
       if Assigned(Arr) then
         for I := 0 to Arr.Count - 1 do begin
@@ -697,9 +737,168 @@ begin
         begin
           Result := CompareStr(A.SortText, B.SortText);
         end));
-      OnResult(Items);
+      OnResult(Items, Incomplete);
     end);
   Result := True;
+end;
+
+function TClangd.PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
+var
+  K: String;
+  P: TJSONObject;
+begin
+  Result := nil;
+  K := Key(FileName);
+  if (fState <> csReady) or not fVersions.ContainsKey(K) then
+    Exit;
+  // Edits not sent yet go first, so the position refers to the text clangd has
+  if fDirty.Contains(K) then begin
+    fDirty.Remove(K);
+    SendChange(K);
+  end;
+  P := TJSONObject.Create;
+  P.AddPair('line', TJSONNumber.Create(Line - 1));
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // SynEdit and LSP both count UTF-16 units
+  Result := TJSONObject.Create;
+  Result.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
+  Result.AddPair('position', P);
+end;
+
+// LSP range (0-based) -> 1-based coordinates; False if V has none
+function ReadRange(V: TJSONValue; out StartLine, StartChar, EndLine, EndChar: integer): boolean;
+begin
+  Result := Assigned(V) and V.TryGetValue<integer>('range.start.line', StartLine) and
+    V.TryGetValue<integer>('range.start.character', StartChar) and
+    V.TryGetValue<integer>('range.end.line', EndLine) and V.TryGetValue<integer>('range.end.character', EndChar);
+  if Result then begin
+    Inc(StartLine);
+    Inc(StartChar);
+    Inc(EndLine);
+    Inc(EndChar);
+  end;
+end;
+
+function TClangd.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc): boolean;
+var
+  Params: TJSONObject;
+begin
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  fClient.Request('textDocument/signatureHelp', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    var
+      Arr: TJSONArray;
+      V: TJSONValue;
+      Labels: TArray<String>;
+      L: String;
+    begin
+      Labels := nil;
+      if (Error = '') and Assigned(Res) and Res.TryGetValue<TJSONArray>('signatures', Arr) then
+        for V in Arr do begin
+          L := Trim(V.GetValue<String>('label', ''));
+          if L <> '' then
+            Labels := Labels + [L];
+        end;
+      OnResult(Labels);
+    end);
+end;
+
+function TClangd.References(const FileName: String; Line, Char: integer; const OnResult: TClangdLocationsProc): boolean;
+var
+  Params: TJSONObject;
+begin
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  Params.AddPair('context', TJSONObject.Create.AddPair('includeDeclaration', TJSONBool.Create(True)));
+  fClient.Request('textDocument/references', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    var
+      V: TJSONValue;
+      Locs: TClangdLocations;
+      Loc: TClangdLocation;
+      Uri: String;
+    begin
+      Locs := nil;
+      if (Error = '') and (Res is TJSONArray) then
+        for V in TJSONArray(Res) do begin
+          Loc := Default(TClangdLocation);
+          if V.TryGetValue<String>('uri', Uri) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
+            Loc.FileName := UriToPath(Uri);
+            Locs := Locs + [Loc];
+          end;
+        end;
+      // In file order, then by position
+      TArray.Sort<TClangdLocation>(Locs, TComparer<TClangdLocation>.Construct(
+        function(const A, B: TClangdLocation): integer
+        begin
+          Result := CompareText(A.FileName, B.FileName);
+          if Result = 0 then
+            Result := A.Line - B.Line;
+          if Result = 0 then
+            Result := A.Char - B.Char;
+        end));
+      OnResult(Locs, Error);
+    end);
+end;
+
+// Adds the TextEdits of one file of a WorkspaceEdit to Changes
+procedure AddFileEdits(var Changes: TClangdWorkspaceEdit; const Uri: String; Edits: TJSONArray);
+var
+  F: TClangdFileEdits;
+  E: TClangdTextEdit;
+  V: TJSONValue;
+begin
+  F := Default(TClangdFileEdits);
+  F.FileName := UriToPath(Uri);
+  for V in Edits do begin
+    E := Default(TClangdTextEdit);
+    if ReadRange(V, E.StartLine, E.StartChar, E.EndLine, E.EndChar) then begin
+      E.NewText := V.GetValue<String>('newText', '');
+      F.Edits := F.Edits + [E];
+    end;
+  end;
+  if Length(F.Edits) > 0 then
+    Changes := Changes + [F];
+end;
+
+function TClangd.Rename(const FileName: String; Line, Char: integer; const NewName: String;
+  const OnResult: TClangdRenameProc): boolean;
+var
+  Params: TJSONObject;
+begin
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  Params.AddPair('newName', NewName);
+  fClient.Request('textDocument/rename', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    var
+      Changes: TClangdWorkspaceEdit;
+      Obj: TJSONObject;
+      Pair: TJSONPair;
+      Arr, Edits: TJSONArray;
+      V: TJSONValue;
+      Uri: String;
+    begin
+      Changes := nil;
+      if (Error = '') and (Res is TJSONObject) then begin
+        // WorkspaceEdit: "changes" {uri: TextEdit[]} or "documentChanges" [{textDocument, edits}]
+        if Res.TryGetValue<TJSONObject>('changes', Obj) then begin
+          for Pair in Obj do
+            if Pair.JsonValue is TJSONArray then
+              AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue));
+        end else if Res.TryGetValue<TJSONArray>('documentChanges', Arr) then
+          for V in Arr do
+            if V.TryGetValue<String>('textDocument.uri', Uri) and V.TryGetValue<TJSONArray>('edits', Edits) then
+              AddFileEdits(Changes, Uri, Edits);
+      end;
+      OnResult(Changes, Error);
+    end);
 end;
 
 function TClangd.StatusText(const FileName: String): String;

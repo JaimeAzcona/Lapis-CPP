@@ -133,6 +133,7 @@ type
     property DefInclude: TStringList read fDefInclude;
     property Defines: TStringList read fDefines;
     property IsClang: boolean read fIsClang;
+    property Version: String read fVersion;
 
     // Options
     property Options: TList read fOptions write fOptions;

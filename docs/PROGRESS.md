@@ -15,7 +15,7 @@ identical compiler warning/hint sets. `tests/ide/test-ide.ps1` runs the built ID
 | Pinned, SHA-256-verified, project-local toolchains: llvm-mingw 20261202 (Clang 23.1.7, clangd, lldb), WinLibs GCC 16.2.0, CMake 4.5.1, Ninja 1.13.2 | `scripts/fetch-toolchains.ps1`: all four hashes verified; `clangd --version`, `cmake --version` and `ninja --version` run |
 | Toolchain acceptance tests | `scripts/test-toolchains.ps1`: **24/24 PASS**, see the table below |
 | Unattended IDE build on Delphi 13 CE (`e71a419`): batch build with dialog handling and timeouts, package registration, resource compilation, Delphi 12+ fix for SVGIconImageList | Upstream baseline and branch both build; same warnings |
-| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **39/39 PASS** (full run at `524b146`) |
+| IDE acceptance tests (`6c6846f`), run against the built `devcpp.exe` | **47/47 PASS** (full run before the release-preparation commit after `f0bf468`); toolchain harness 24/24 |
 | Settings page (release prep a): Environment Options > **Tools** holds the former `devcpp.ini`-only settings: use clangd and its path, CMake builds and cmake.exe, the vcpkg folder, format on save, the crash-recovery interval. Empty paths mean "find it", and the page shows the program that would be used. At OK the entries are checked first (a changed clangd/cmake path must answer `--version` as clangd/CMake; a vcpkg folder needs vcpkg.exe and its CMake script; recovery 0 or 5-3600 s), nothing is stored while one is wrong; then they take effect at once (clangd restarts with the open files, recovery restarts on the new interval) and the settings are written to `devcpp.ini` immediately, not only at exit. Defaults button | IDE test `settings` |
 | Lapis++ styles (Phase 7): **Lapis++ Light** and **Lapis++ Dark** in Environment Options and the first-run wizard, which now starts from Lapis++ Light and the Lapis Light editor colours. `LapisTheme.pas` makes each style the first time it is chosen, from the Windows10 / Windows10 Dark styles that ship with Delphi, read with Delphi's own `Vcl.StyleAPI`: every bitmap, style colour, font colour and system colour keeps its lightness and takes the sapphire hue (Dark also lifts black to navy). Two editor colour schemes, **Lapis Light** and **Lapis Dark** (`DefaultFiles.rc` 14001-15022), with their current-line colour. Existing settings keep their style | IDE test `theme` |
 | Find in files over a folder (Phase 5): Search > Find in files > Where: Folder, with file masks. Runs on a worker thread; matches arrive in the Find results list in batches; the tab shows "searching..." and then the count. Skips folders starting with "." (such as .git), links, binary files and files over 32 MB; reads UTF-8, UTF-16 with BOM and ANSI. Stops after 20000 matches. A new search cancels the running one. Find only: Replace in files keeps the project/open/current scopes | IDE test `search-folder` |
@@ -79,6 +79,7 @@ toolchains found on PATH):
 | identity: the main window title is `Lapis++ 0.1.0` | PASS | `version.pas` |
 | gitbranch: branches main, merged-old, unmerged; History of the branch (2 commits in order) and of notes.txt; New... makes topic/x current; the list shows 4 branches with the current one selected; switching to unmerged is refused by git and the local edit stays; switching to main carries the edit; Delete merged-old after Yes removes it; Delete unmerged after Yes is refused by git; Delete on the current branch only explains | PASS | `GitPanel.pas` |
 | git: a throwaway repository with a changed, a to-be-discarded and an untracked file; the tab lists them; Stage, Unstage, Diff, Discard (No keeps the change, Yes restores it), Commit (git log shows the subject and the two files), checked against git; saves `out/git-tab.png` | PASS | `GitPanel.pas` |
+| gitremote: a bare origin and two clones. Fetch shows behind 1; Pull fast-forwards; Push publishes; a diverged Pull is refused (`--ff-only`); Merge lists the other branches (no `origin/HEAD`), stops on a conflict, the summary shows the merge and the message is prepared from MERGE_MSG; Stage of a file that still has conflict markers asks (No keeps it unresolved); Diff opens the diff window (coloured, line numbers, combined `--cc` diffs); Merge... while merging offers abort, which restores the branch; Stash saves (with untracked files) and Pop restores; Add/Remove remote (Remove asks) | PASS | `GitDialogs.pas`, `GitPanel.pas` |
 | settings: the page shows the ini values and the clangd/cmake that would be used; cmake.exe as clangd, a folder without vcpkg and a 3 s interval are each refused (the dialog stays, the ini is unchanged); good entries are in `devcpp.ini` right after OK and on the page after a restart; Defaults resets the page; Cancel stores nothing | PASS (full run: 39/40, the miss was this test reading `devcpp.ini` while the IDE rewrote it; the test now reads again until the key is there, then passed) | `ToolsOptions.pas` |
 | theme: a fresh configuration's wizard picks Lapis++ Light (`Style=9`) and the Lapis Light keywords (`ReservedWord=$00913D0B, ..., bold`); status bar colour: Windows10 #F3F3F3 (grey), Lapis++ Light #EFF2F7, Lapis++ Dark #0F1929; Tools > Editor Options sent as a command under the dark style, Lapis Dark chosen in the colour list, OK: editor background #0F1A2E, current line #16243D. Screenshots `out/theme-*.png` | PASS | `LapisTheme.pas` |
 | search-folder: 3000 files of 200 lines plus matches in nested folders, a UTF-8 file, and decoys (.git folder, binary file, file outside the masks); any case gives the 4 expected rows, Match case 3; the IDE answers WM_NULL within 1 s throughout (slowest 86 ms); Enter on a result opens the file at the line | PASS | `FolderSearch.pas` |
@@ -90,6 +91,14 @@ toolchains found on PATH):
 | cmake-compile-error: a C++ error is listed at `main.cpp` line 7, and nothing else is listed | PASS | `ProcessCMakeLine` filter |
 | cmake-configure-error: `add_executable` with a missing source is listed at its `CMakeLists.txt` line | PASS | `ProcessCMakeLine` |
 | clangd-{gcc,clang}-shutdown: one clangd per IDE, gone after the IDE closes; no files written next to the source | PASS | `TLspClient.Stop` |
+| clangdnav: main.cpp and shapes.h open; Search > Find References on `area` lists its declaration (shapes.h 4:9) and both uses (main.cpp 5:19, 5:30) in Find results; Rename Symbol to `surface` changes both editors and writes nothing to disk; typing `scale(` shows clangd's signature `scale(int value, int factor) -> int` in the argument tip | PASS | `ClangdActions.pas`, `TClangd.References/Rename/SignatureHelp` |
+| search-folder (Stop): Esc in Find results while a 3000-file search runs stops it; the tab says `(N, stopped)` and the list does not grow | PASS | `StopFolderSearch` |
+| themesync: choosing Lapis++ Dark in Environment Options gives the editor the Lapis Dark colours (#0F1A2E) at once, with no question (the colours were the unchanged Lapis Light scheme); the choice is saved; Lapis++ Light brings back the light colours | PASS | `TMainForm.SyncLapisEditorColors` |
+| debug-cmake: a CMake project (static library + executable), never built: Debug builds it with CMake (Debug build type) and stops in main; Next line; Into function opens calc.cpp in the library; Evaluate `v` = 14; Skip function returns to main; `y` = 42; Stop leaves no gdb or program | PASS | `actDebugExecute` (CMake branch), `CMakeExecutableFor` |
+| portable: `scripts/make-portable.ps1 -IncludeVcpkg` builds `dist\Lapis++` (1.65 GB: IDE, WinLibs GCC 16.2 with GDB, llvm-mingw Clang 23.1 with clangd, CMake 4.5.1, Ninja 1.13.2, vcpkg ports, `licenses\`, `THIRD_PARTY_NOTICES.md`, `lapis-portable.txt` so settings stay in the folder). `test-ide.ps1 -Exe dist\Lapis++\devcpp.exe -CleanPath` (PATH = Windows system folders only, no `VCPKG_ROOT`): the first run finds the four bundled compiler sets, and the build, abort, clangd, cmake, vcpkg, format and debug groups pass, **34/34** | PASS | `make-portable.ps1`, `FindCMakeTool`, portable marker in `devcpp.dpr` |
+| vcpkg-dev-{gcc,clang}: a `.dev` project with `vcpkg.json` (fmt, nlohmann-json, OpenSSL): Compile installs the three packages with that set's compiler (triplet `x64-mingw-static`) into `vcpkg_installed\<gcc-16.2.0|clang-23.1.7>-<hash>`, adds their include/lib flags and libraries (in vcpkg's link order, with OpenSSL's Windows libraries) and builds; the program prints `lapis: 19 + 23 = 42` (fields parsed by nlohmann-json, printed by fmt), `sha256(abc) = ba7816bf...` and `openssl major = 3`; no error rows | PASS | `PrepareProjectVcpkg`, `VcpkgBuildFlags` |
+| packages-dialog: a second build installs nothing; Project > Packages lists the project's packages with available and installed versions; the vcpkg port list loads in the background; a search puts the exact name first; Add puts zlib in `vcpkg.json` and installs it; Remove asks, then takes it out of `vcpkg.json` and uninstalls it; Close closes | PASS | `PackagesFrm.pas`, `ProcessRun.pas` |
+| search-folder (open files): Find in files with the Open Files scope runs on the worker thread with the editors' text (unsaved changes included) and lists only the open files' matches | PASS | `TFindForm.StartFileListFind` |
 
 ## Verified by the IDE tests (formerly UNVERIFIED)
 
@@ -134,23 +143,29 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
 - CMake: Run is not tested by the suite, because it would open a console window. The executable it
   starts was checked by the tests running it directly. Programs built by Clang need llvm-mingw's
   `bin` folder on PATH for `libc++`/`libunwind` DLLs; the IDE adds the set's bin folder when it
-  builds. Debug and Profile on a CMake file still compile that file alone (as before). Settings
+  builds. Debug on a CMake file builds the project with CMake (it reconfigures when the set's
+  debug option changes the build type) and debugs the executable built from that file, else the
+  first executable target. Profile on a CMake file still compiles that file alone. Settings
   are on Environment Options > Tools. Log texts for CMake are
   English-only.
 - clangd: Diagnostics are not shown in the messages list. Unsaved new files
   are sent to clangd only after they are first saved. The class browser still uses the old parser.
-- Folder search: no way to stop a long search other than starting another one or closing the IDE;
-  Find in files still needs an open editor (the menu item is disabled otherwise); no regular
-  expressions; the old project/open/current-file scopes still search on the UI thread.
-- Git tab: no blame, stash, merge/rebase, conflict resolution or remote operations
-  (fetch/pull/push) yet; History only covers files in the changed list (or the whole branch); the diff is plain text in the tab, not in an editor. It does not refresh
+- Folder search: Esc in the Find results list or Search > Stop Find in Folder stops it. Find in files still needs an open editor (the menu item is disabled otherwise); no regular
+  expressions. The folder, open-files and project scopes search on a worker thread (editor text is
+  copied first); the current-file scope and Replace in files still run on the UI thread.
+- Git tab: fetch, pull (fast-forward only), push (never forced; asks before setting an upstream),
+  remotes, stash, merge with conflict handling and a diff window are done. No blame or rebase; conflicts
+  are resolved by editing the file (no three-way merge view); pushing asks for no credentials (git's
+  prompt is off, so a remote that needs a password fails with git's message; a credential helper
+  works). History only covers files in the changed list (or the whole branch). It does not refresh
   when another program changes the repository (use Refresh), nor when switching editor tabs. Not
   tested: a failing commit (no user.name, a rejecting hook), repositories with submodules, a
   missing git.exe. The left panel's tabs now wrap onto two rows when they do not fit.
 - Identity: the splash/banner images, the
   language files and the installer still say Dev-C++.
 - Lapis styles: the first-run wizard has no preview picture for them; choosing a Lapis interface
-  style does not change the editor colours (pick Lapis Dark in Editor Options > Colors). Under any
+  style brings the matching Lapis editor colours when the editor uses the other Lapis scheme
+  unchanged; with other colours it asks first. Under any
   VCL style (Lapis or upstream) the main window has no Win32 menu, because the style draws the menu
   bar; the IDE tests therefore run with the classic look, except `theme`. Not tested: high-DPI
   monitors other than the test machine's, every dialog in the dark style.
@@ -171,29 +186,43 @@ style. Install them in Delphi (Tools > GetIt) and restore the `Custom_Styles` en
   question is English only. Restoring a file that no longer exists opens its text as an untitled
   buffer. Not tested: Cancel, two IDE instances at once (the lock), a read-only config folder.
   The old AutoSave (off by default) is unchanged.
-- vcpkg: only CMake projects (a `vcpkg.json` next to the top `CMakeLists.txt`). `.dev` projects,
-  a search/install dialog and Conan are not done. The MinGW triplets are vcpkg community triplets;
-  only fmt was tested (nlohmann-json and OpenSSL, named in the plan, were not). The first
+- vcpkg: CMake projects (a `vcpkg.json` next to the top `CMakeLists.txt`) and `.dev` projects (a
+  `vcpkg.json` next to the `.dev` file). Packages are built with the compiler set's own compiler, so a
+  GCC build (libstdc++) and a Clang build (libc++) never share binaries: each set has its own install
+  folder, named after compiler, version and a hash of its paths. The package manager (Project >
+  Packages) searches the ports, adds, removes, and installs/updates to the versions of the bundled
+  vcpkg; there is no per-package version pinning in the dialog (vcpkg.json `overrides` work).
+  Conan is not done. The MinGW triplets are vcpkg community triplets. fmt, nlohmann-json and OpenSSL
+  are tested; the first build of OpenSSL takes several minutes per compiler. The first
   configure of a project runs vcpkg's install and can take minutes; the IDE shows the output in the
   Compile Log as it comes. Not tested: changing `vcpkg.json` in an existing build folder (CMake
   reruns the install then), and the `--fresh` path for a build folder configured without vcpkg.
-- clangd completion: clangd returns at most 100 proposals (its default); typing narrows that first
-  list and does not ask clangd again, so a proposal beyond the first 100 is not offered. Function
-  argument tips still come from the old parser. Not tested: `->` and `::` triggers (same code path
-  as `.`), Ctrl+Space, whether the old parser alone would have failed the test.
+- clangd completion: clangd sends up to 300 proposals; when it says the list is incomplete, typing
+  asks it again. Typed text filters the list by prefix (exact case first) and then by fuzzy match
+  (`pb` finds `push_back`). Argument tips come from clangd's signature help (the old parser when
+  clangd has no answer). Find References and Rename Symbol know only what clangd knows without a
+  background index: the open files and the headers they include. Rename therefore changes a use
+  in a file that is not open only if clangd reports it; open the files that use a symbol before
+  renaming it. Rename edits open editors (files it changes are opened) and saves nothing; Ctrl+Z
+  undoes it per file. The class browser still uses the old parser. Not tested: `->` and `::`
+  triggers (same code path as `.`), Ctrl+Space, the fuzzy filter by the suite.
 
 ## Pending (prioritised)
 
-See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Done since the last list: GDB/MI (Phase 6), folder-wide
-Find in files on a worker thread (Phase 5), the Lapis++ Light/Dark styles and editor colours (Phase 7),
-Git history and branches (Phase 8). Next, in order:
+See [MODERNIZATION_PLAN.md](MODERNIZATION_PLAN.md). Done for the release preparation: the Tools settings page;
+vcpkg for `.dev` projects and the package manager; Git fetch/pull/push/remotes/stash/merge/conflicts and
+the diff window; clangd fuzzy filtering, re-query, signature help, Find References and Rename Symbol;
+CMake project debugging; stopping Find in files and moving the open-files/project scopes off the UI
+thread; style/editor colour sync; the portable package. Next, in order:
 
-1. Debugger: tests for signals, stepping into/over functions and instructions, the stack and threads
-   views; `-var-create` variable objects for large structures; an LLDB path through `lldb-mi`.
-2. Find in files: a Stop button, regular expressions, folder search without an open editor; move the
-   project/open-file scopes off the UI thread.
-3. Interface: Lapis images and language files, a live preview of the Lapis styles in the wizard,
-   a high-DPI review, dockable panels, a terminal (ConPTY). Exe/config renames need a migration.
-4. Git: file decorations in the editor tabs, the diff in an editor, stash, merge; remotes later.
-5. Editor (Phase 5): remaining items in the plan.
-Phase 4 leftovers: vcpkg for `.dev` projects, a package search/install dialog, Conan.
+1. Debugger: tests for signals, instruction stepping, the stack and threads views, changing a
+   variable; `-var-create` variable objects for large structures; an LLDB path through `lldb-mi`.
+2. UI thread: the current-file scope and Replace in files, clang-format, and the old parser
+   (class browser) still run on it.
+3. High-DPI: the manifest declares per-monitor v2, and the new dialogs built in code scale their sizes,
+   but only the test machine's scaling was checked; other scale factors need a manual pass.
+4. Interface: Lapis images and language files, a preview of the Lapis styles in the wizard,
+   dockable panels, a terminal (ConPTY). Exe/config renames need a migration.
+5. Git: file decorations in the editor tabs, blame, rebase, a three-way merge view.
+
+Phase 4 leftovers: Conan.

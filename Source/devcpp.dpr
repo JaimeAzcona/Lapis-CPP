@@ -53,6 +53,11 @@ uses
   FolderSearch in 'FolderSearch.pas',
   LapisTheme in 'LapisTheme.pas',
   ToolsOptions in 'ToolsOptions.pas',
+  ProcessRun in 'ProcessRun.pas',
+  VcpkgSupport in 'VcpkgSupport.pas',
+  GitDialogs in 'GitDialogs.pas',
+  PackagesFrm in 'PackagesFrm.pas',
+  ClangdActions in 'ClangdActions.pas',
   devrun in 'devrun.pas',
   ProjectOptionsFrm in 'ProjectOptionsFrm.pas' {ProjectOptionsForm},
   ToolFrm in 'ToolFrm.pas' {ToolFrom},
@@ -161,9 +166,11 @@ begin
     Exit;
   end;}
 
+  // Lapis++: the portable package carries a marker file next to the exe
   devData.IsPortable := TPath.GetFileNameWithoutExtension(ParamStr(0)).EndsWith('portable', True)
                         or FindCmdLineSwitch('portable', True)
-                        or FindCmdLineSwitch('-portable', True);
+                        or FindCmdLineSwitch('-portable', True)
+                        or FileExists(ExtractFilePath(ParamStr(0)) + 'lapis-portable.txt');
 
   // Read INI filename
   INIFileName := ChangeFileExt(ExtractFileName(Application.ExeName), INI_EXT);

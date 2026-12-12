@@ -98,4 +98,11 @@ needed. See [BUILDING.md](BUILDING.md).
 | `Source/CMakeSupport.pas` | CMake projects: finds the source root, the tools and the build folder; reads the File API reply (executables) and CMake's `compile_commands.json` (for clangd) |
 | `TCompiler` target `ctCMake` | Compile, Rebuild, Clean and Run of a file in a CMake tree. `TMainForm.SelectCMakeTarget` switches to it in `PrepareFor*`, and `GetCompileTarget` never returns it, so Debug and Profile still treat the file on its own |
 | `TEditor` (`Editor.pas`) | Lapis++ hooks: `TDiagnosticsPainter` draws wavy underlines, a hover shows the message, and every text change goes to clangd |
+| `Source/ToolsOptions.pas` | Environment Options > Tools: clangd, CMake, vcpkg, format on save, crash recovery; checks each path (`--version`) before saving |
+| `Source/ProcessRun.pas` | `TProcessRun`: runs a console tool on a worker thread in a job object (killed with the IDE or on Stop), streams whole UTF-8 lines to the UI thread; extra PATH folders and environment variables per run |
+| `Source/VcpkgSupport.pas` | vcpkg for `.dev` projects: reads the ports tree and the installed database, edits `vcpkg.json`, builds the install command, and turns the installed packages' pkg-config files (or, without one, their `lib*.a` files) into compiler and linker flags. Packages go to `vcpkg_installed\<compiler key>` next to the project, one folder per compiler, version and target |
+| `Source/PackagesFrm.pas` | Project > Packages: search the ports, add, remove, install/update, with vcpkg's output shown as it runs |
+| `Source/ClangdActions.pas` | Find References (results in the Find tab) and Rename Symbol (checks every range, edits open editors in one undo step each, saves nothing) on clangd's answers |
+| `Source/GitPanel.pas` | The Git tab: status, stage, unstage, discard (asks), commit, history, branches, merge (refuses with tracked changes; conflict state shown), all git calls on worker threads |
+| `Source/GitDialogs.pas` | The diff window (coloured, line numbers, combined diffs of conflicts), the remotes dialog (add, remove, fetch, `pull --ff-only`, push; never forced), the stash dialog |
 | `docs/` | These documents |
