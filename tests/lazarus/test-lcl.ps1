@@ -87,6 +87,28 @@ try {
     if ((Get-FileHash $src).Hash -ne $before) { throw 'Source changed on disk' }
     if ($Fixture -eq 'Dev') {
         $foreign = ConvertTo-Json -InputObject @(@{ directory=$out; file='foreign.cpp'; arguments=@('clang++','-c','foreign.cpp') })
+        Invoke-IdeMenu $main '^Search > Find in Files'
+        $deadline = (Get-Date).AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $dialog = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|Find in Files$' } | Select-Object -First 1
+        } until ($dialog -or (Get-Date) -gt $deadline)
+        if (!$dialog) { throw 'Find in Files did not open' }
+        $handle = [IntPtr][long]($dialog -split '\|')[0]
+        $controls = [LapisIde]::Children($handle)
+        $field = $controls | Where-Object { $_ -match '\|Edit\|$' } | Select-Object -First 1
+        $find = $controls | Where-Object { $_ -match '\|Button\|Find All$' } | Select-Object -First 1
+        if (!$field -or !$find) { throw "Find dialog missing required controls. $controls" }
+        [LapisIde]::SetText([IntPtr][long]($field -split '\|')[0], 'geometry.h')
+        [void][LapisIde]::PostMessage([IntPtr][long]($find -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $list = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLListBox\|' } | Select-Object -First 1
+        $deadline = (Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 200
+            $matchesFound = [LapisIde]::SendMessage([IntPtr][long]($list -split '\|')[0], 0x18b, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+        } until ($matchesFound -eq 2 -or (Get-Date) -gt $deadline)
+        if ($matchesFound -ne 2) { throw "Expected 2 header includes in Find results, found $matchesFound. $controls" }
+        Write-Host '[PASS] background Find in Files returned both includes'
         [IO.File]::WriteAllText($db, $foreign)
         $foreignHash = (Get-FileHash $db).Hash
         Invoke-IdeMenu $main '^Execute > Compile +Run$'

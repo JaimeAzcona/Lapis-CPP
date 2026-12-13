@@ -43,7 +43,7 @@ type
 
 implementation
 
-uses LclMain, EditorPositions, SynEdit;
+uses LclMain, EditorPositions, SynEdit, FolderSearch;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -171,6 +171,7 @@ begin
     end;
     6: begin
       FLocations := nil;
+      CancelFolderSearch;
       MainForm.FindOutput.Clear;
       for D in FServer.Diagnostics(FRequested) do begin
         SetLength(FLocations, Length(FLocations) + 1);
@@ -245,6 +246,7 @@ var Loc: TClangdLocation;
 begin
   FBusy := False;
   if not Current then Exit;
+  CancelFolderSearch;
   FLocations := Locations;
   MainForm.FindOutput.Clear;
   for Loc in Locations do

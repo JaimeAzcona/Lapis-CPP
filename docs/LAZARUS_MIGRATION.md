@@ -145,19 +145,28 @@ of C++ dependencies per checkout as described in BUILDING.md.
   diagnostics and unchanged SHA-256 for a foreign database. An empty JSON array
   is replaceable under the original ownership rules. The test uses a different
   source file for an actual foreign database.
-  Packages.dev passed with GCC. The first Clang run is still building OpenSSL.
+  Packages.dev passed with both GCC and Clang including separate install markers,
+  fmt output, nlohmann-json, the full SHA-256 digest, OpenSSL 3 and clean diagnostics.
+  The first Clang run built OpenSSL from cached sources.
   Ordinary executable projects compile sequentially. Custom makefiles are
   supported by the reader but unverified. Non-default option indices, resources,
   per-unit build overrides and libraries need further work. The selected profile
   takes precedence over the project index. Project editing and saving remain open.
 
+* FolderSearch runs the existing worker in FPC, handing off batches to the LCL
+  results tab through Synchronize. Use Ctrl+Shift+F for folders, open files or
+  project units. The editor suite passed 40 checks including Unicode case, UTF-16
+  offsets, mask and binary exclusion, whole words, unsaved content, cancellation
+  and immediate restart. The native dialog found exactly both includes of
+  geometry.h in the mixed project. Result navigation for unnamed files is pending.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, debugger UI, Git, folder search, crash recovery, formatter preferences,
+interactive console, debugger UI, Git, crash recovery, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to bind the original FolderSearch worker to the Find results tab and verify cancellation, Unicode positions and unsaved edits.
+Next step is to port Recovery.pas to the LCL editor list, verify restored untitled and named buffers, preserve disk content and test session cleanup.

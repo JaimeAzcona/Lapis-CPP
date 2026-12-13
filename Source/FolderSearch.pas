@@ -17,6 +17,7 @@
 // binary, and sends the matches to the Find results list in batches. Starting a new search, or
 // closing the IDE, cancels the running one. Only finds; nothing is written.
 unit FolderSearch;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
@@ -44,6 +45,13 @@ type
     LineText: String;
   end;
 
+{$IFDEF FPC}
+  TSearchBatch = procedure(const Hits: TArray<TFolderSearchHit>; Final: Boolean;
+    Total, Files: Integer; const Note: String) of object;
+var
+  OnSearchBatch: TSearchBatch;
+{$ENDIF}
+
 const
   FOLDER_SEARCH_MAX_HITS = 20000;
   FOLDER_SEARCH_MAX_FILE = 32 * 1024 * 1024;
@@ -62,7 +70,11 @@ function FindInLine(const Line, Needle: String; MatchCase, WholeWord: boolean): 
 implementation
 
 uses
+  {$IFDEF FPC}
+  Masks, Character, Generics.Collections, StrUtils, LConvEncoding;
+  {$ELSE}
   System.Masks, System.Character, System.Generics.Collections, StrUtils, MultiLangSupport, main;
+  {$ENDIF}
 
 type
   TFolderSearchThread = class(TThread)
@@ -74,6 +86,11 @@ type
     fBatch: TList<TFolderSearchHit>;
     fLastFlush: Cardinal;
     fHits, fFiles: integer;
+    {$IFDEF FPC}
+    fFinal: Boolean;
+    fNote: String;
+    procedure Deliver;
+    {$ENDIF}
     procedure Flush(Final: boolean; const Note: String);
     procedure SearchFile(const FileName: String);
     procedure SearchText(const FileName, Text: String);
@@ -95,19 +112,33 @@ begin
   Result := ActiveThreads > 0;
 end;
 
+{$IFDEF FPC}
+function IsWordChar(C: WideChar): boolean;
+{$ELSE}
 function IsWordChar(C: Char): boolean;
+{$ENDIF}
 begin
-  Result := C.IsLetterOrDigit or (C = '_');
+  Result := TCharacter.IsLetterOrDigit(C) or (C = '_');
 end;
 
 function FindInLine(const Line, Needle: String; MatchCase, WholeWord: boolean): TArray<integer>;
 var
-  Hay, Ndl: String;
+  Hay, Ndl: {$IFDEF FPC}UnicodeString{$ELSE}String{$ENDIF};
   P: integer;
 begin
   Result := nil;
   if (Needle = '') or (Length(Needle) > Length(Line)) then
     Exit;
+  {$IFDEF FPC}
+  // Search and report columns in UTF-16, as in the original Delphi editor.
+  Hay := UTF8Decode(Line);
+  Ndl := UTF8Decode(Needle);
+  if not MatchCase then begin
+    CharLowerBuffW(PWideChar(Hay), Length(Hay));
+    CharLowerBuffW(PWideChar(Ndl), Length(Ndl));
+  end;
+  P := System.Pos(Ndl, Hay);
+  {$ELSE}
   if MatchCase then begin
     Hay := Line;
     Ndl := Needle;
@@ -117,12 +148,17 @@ begin
     Ndl := AnsiLowerCase(Needle);
   end;
   P := PosEx(Ndl, Hay, 1);
+  {$ENDIF}
   while P > 0 do begin
     if not WholeWord or
       (((P = 1) or not IsWordChar(Hay[P - 1]) or not IsWordChar(Ndl[1])) and
        ((P + Length(Ndl) > Length(Hay)) or not IsWordChar(Hay[P + Length(Ndl)]) or not IsWordChar(Ndl[Length(Ndl)]))) then
       Result := Result + [P];
+    {$IFDEF FPC}
+    P := System.Pos(Ndl, Hay, P + Length(Ndl));
+    {$ELSE}
     P := PosEx(Ndl, Hay, P + Length(Ndl));
+    {$ENDIF}
   end;
 end;
 
@@ -147,9 +183,21 @@ begin
       (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, PAnsiChar(@B[0]), Length(B), nil, 0) > 0) then
       Enc := TEncoding.UTF8
     else
+      {$IFDEF FPC}
+      begin
+        SetString(Text, PAnsiChar(@B[0]), Length(B));
+        Text := CP1252ToUTF8(Text);
+        Exit(True);
+      end;
+      {$ELSE}
       Enc := TEncoding.Default;
+      {$ENDIF}
   end;
+  {$IFDEF FPC}
+  Text := UTF8Encode(Enc.GetString(B, Skip, Length(B) - Skip));
+  {$ELSE}
   Text := Enc.GetString(B, Skip, Length(B) - Skip);
+  {$ENDIF}
   Result := True;
 end;
 
@@ -164,6 +212,7 @@ constructor TFolderSearchThread.Create(const Opt: TFolderSearchOptions; Generati
 var
   M: String;
 begin
+  {$IFDEF FPC}inherited Create(True);{$ENDIF}
   fOpt := Opt;
   fGeneration := Generation;
   fNeedle := Opt.Text;
@@ -175,7 +224,7 @@ begin
   fBatch := TList<TFolderSearchHit>.Create;
   FreeOnTerminate := True;
   InterlockedIncrement(ActiveThreads);
-  inherited Create(False);
+  {$IFDEF FPC}Start;{$ELSE}inherited Create(False);{$ENDIF}
 end;
 
 destructor TFolderSearchThread.Destroy;
@@ -185,6 +234,13 @@ begin
   inherited;
 end;
 
+{$IFDEF FPC}
+procedure TFolderSearchThread.Deliver;
+begin
+  if not Cancelled and Assigned(OnSearchBatch) then
+    OnSearchBatch(fBatch.ToArray, fFinal, fHits, fFiles, fNote);
+end;
+{$ELSE}
 function MakeBatchProc(Generation: integer; const Hits: TArray<TFolderSearchHit>; const Needle: String;
   Final: boolean; Total, Files: integer; const Note: String): TThreadProcedure;
 begin
@@ -214,11 +270,19 @@ begin
     end;
 end;
 
+{$ENDIF}
+
 procedure TFolderSearchThread.Flush(Final: boolean; const Note: String);
 begin
   if not Final and (fBatch.Count = 0) then
     Exit;
+  {$IFDEF FPC}
+  fFinal := Final;
+  fNote := Note;
+  Synchronize(Deliver);
+  {$ELSE}
   TThread.Queue(nil, MakeBatchProc(fGeneration, fBatch.ToArray, fNeedle, Final, fHits, fFiles, Note));
+  {$ENDIF}
   fBatch.Clear;
   fLastFlush := GetTickCount;
 end;
@@ -269,6 +333,7 @@ begin
       H.LineText := Lines[I];
       fBatch.Add(H);
       Inc(fHits);
+      {$IFDEF FPC}if fHits >= FOLDER_SEARCH_MAX_HITS then Break;{$ENDIF}
     end;
   end;
   if (fBatch.Count >= 200) or ((fBatch.Count > 0) and (GetTickCount - fLastFlush > 150)) then
@@ -353,9 +418,11 @@ begin
   if not FolderSearchRunning then
     Exit;
   CancelFolderSearch;
+  {$IFNDEF FPC}
   N := MainForm.FindOutput.Items.Count;
   MainForm.FindSheet.Caption := Lang[ID_SHEET_FIND] + ' (' + IntToStr(N) + ', stopped)';
   MainForm.SetStatusbarMessage(Format('Find in files: stopped; %d match(es) found before stopping.', [N]));
+  {$ENDIF}
 end;
 
 procedure StartFolderSearch(const Options: TFolderSearchOptions);

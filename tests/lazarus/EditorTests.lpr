@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, LclMain;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain;
 
 var
   Host: TForm;
@@ -183,10 +183,69 @@ begin
   finally Server.Free end;
 end;
 
+type
+  TSearchTests = class
+    Matches, Count, LastColumn: Integer;
+    procedure Batch(const Hits: TArray<TFolderSearchHit>; Final: Boolean; Total, Files: Integer; const Note: String);
+    procedure Wait;
+    procedure Run;
+  end;
+
+procedure TSearchTests.Batch(const Hits: TArray<TFolderSearchHit>; Final: Boolean; Total, Files: Integer; const Note: String);
+begin
+  Inc(Matches, Length(Hits));
+  if Length(Hits) > 0 then LastColumn := Hits[0].Col;
+  if Final then begin
+    Inc(Count);
+    Check((Note = '') and (Total = Matches) and (Files = 1), 'complete search batch');
+  end;
+end;
+
+procedure TSearchTests.Wait;
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 5000;
+  while FolderSearchRunning and (GetTickCount64 < Deadline) do begin
+    Application.ProcessMessages;
+    Sleep(5);
+  end;
+  Check(not FolderSearchRunning, 'search worker exit');
+end;
+
+procedure TSearchTests.Run;
+var Opt: TFolderSearchOptions;
+begin
+  OnSearchBatch := Batch;
+  try
+    TFile.WriteAllBytes(Path, BytesOf(UTF8String('😀 Écho échos écho')));
+    TFile.WriteAllBytes(Path + '.cpp', BytesOf('écho'#0'echo'));
+    TFile.WriteAllBytes(Path + '.log', BytesOf('écho'));
+    Opt := Default(TFolderSearchOptions);
+    Opt.Text := UTF8String('écho');
+    Opt.WholeWord := True;
+    Opt.Folder := ExtractFileDir(Path);
+    Opt.Masks := '*.cpp';
+    StartFolderSearch(Opt);
+    Wait;
+    Check((Matches = 2) and (LastColumn = 4) and (Count = 1), 'folder masks, binary skip, whole words and UTF-16 offsets');
+    Matches := 0;
+    Opt.Files := [Path];
+    Opt.HasText := [True];
+    Opt.Texts := [UTF8String('Écho écho')];
+    Opt.MatchCase := True;
+    StartFolderSearch(Opt);
+    StopFolderSearch;
+    StartFolderSearch(Opt);
+    Wait;
+    Check((Matches = 1) and (LastColumn = 6) and (Count = 2), 'cancel, restart and case-sensitive unsaved buffer');
+  finally OnSearchBatch := nil end;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String;
 begin
-  D := ExtractFilePath(Path);
+  D := ExtractFilePath(Path) + 'project\';
+  ForceDirectories(D);
   for I := 0 to 4 do begin
     case I of
       0: Source := 'LegacyProject.dev';
@@ -230,6 +289,7 @@ begin
     RoundTrip('BOM', #$EF#$BB#$BF'abc'#10);
     RoundTrip('Windows-1252', 'caf'#$E9#13#10);
     Edit;
+    with TSearchTests.Create do try Run finally Free end;
     ProjectTree;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;

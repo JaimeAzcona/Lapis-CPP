@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind;
 
 type
   TMainForm = class(TForm)
@@ -31,6 +31,7 @@ type
     procedure ProjectViewDblClick(Sender: TObject);
   private
     FProject: TDevProject;
+    FFind: TFindFiles;
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
@@ -48,6 +49,7 @@ type
     function SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
     function ConfirmClose(E: TEditor): Boolean;
   public
+    property Project: TDevProject read FProject;
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
@@ -107,6 +109,8 @@ begin
   Item('&Paste', 'Ctrl+V', 4, EditAction);
   Item('Select &All', 'Ctrl+A', 5, EditAction);
   Category('&Search');
+  Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
+  Item('Stop Search', '', 1, FFind.Execute);
   Item('Goto Implementation', 'Shift+F12', 0, FLanguage.Execute);
   Item('Goto Declaration', 'Ctrl+Shift+F12', 1, FLanguage.Execute);
   Item('Code Completion', 'Ctrl+Space', 2, FLanguage.Execute);
@@ -159,6 +163,7 @@ begin
   FLanguage := TLanguageActions.Create(Tools, nil);
   ProfileChanged(Self);
   cmbCompilers.OnChange := ProfileChanged;
+  FFind := TFindFiles.Create;
   CreateMenus;
   I := 1;
   while I <= ParamCount do begin
@@ -172,6 +177,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  FreeAndNil(FFind);
   FreeAndNil(FLanguage);
   FBuild.Free;
   FProject.Free;
