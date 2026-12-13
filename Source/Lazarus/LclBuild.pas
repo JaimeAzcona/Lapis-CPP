@@ -104,6 +104,10 @@ begin
   FProject := Project;
   if Assigned(FProject) then begin
     FRoot := '';
+    with Profile.Flags(Project.Options.CompilerOptions, Action = baDebug) do
+      if not Project.Options.UseCustomMakefile and (SyntaxOnly or Assembly) and
+        (Action in [baRun, baCompileRun, baDebug]) then
+        raise Exception.Create('Syntax-only and assembly builds have no executable. Use Compile.');
     FExe := Project.Target;
     FWork := Project.Root;
     if Action = baRun then begin Run; Exit end;

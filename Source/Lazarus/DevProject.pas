@@ -158,17 +158,16 @@ var
   Cmd: TCompileCommand;
   Entries: TArray<TCompileCommand>;
   Problems: TStringList;
-  I: Integer;
+  Settings: TCompilerFlags;
 begin
+  Settings := Profile.Flags(FOptions.CompilerOptions, Debug);
   if FOptions.UseCustomMakefile then begin
     if not FileExists(Resolve(FOptions.CustomMakefile)) then raise Exception.Create('Missing custom makefile.');
-    Commands.Add(Quote(Profile.BinDir[0] + '\mingw32-make.exe') + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
+    Commands.Add(Quote(Profile.BinDir[0] + '\mingw32-make.exe') + Settings.Make + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
     Exit;
   end;
   if not (FOptions.typ in [dptGUI, dptCon]) then
     raise Exception.Create('Library projects require the Delphi build at this checkpoint.');
-  for I in FOptions.CompilerOptions do
-    if I <> 0 then raise Exception.Create('Non-default compiler option indices are not yet mapped.');
   CFlags := '';
   LibFlags := '';
   Manifest := Resolve(VCPKG_MANIFEST);
@@ -196,10 +195,10 @@ begin
     if not IsSource(U.Path) then Continue;
     if U.Cpp then begin
       Driver := Profile.CXX;
-      Flags := FOptions.CppCompilerCmd;
+      Flags := Settings.Cpp + ' ' + FOptions.CppCompilerCmd;
     end else begin
       Driver := Profile.CC;
-      Flags := FOptions.CompilerCmd;
+      Flags := Settings.C + ' ' + FOptions.CompilerCmd;
     end;
     Flags := Trim(CFlags + ' ' + Flags);
     if Debug then Flags := Flags + ' -g3 -O0 -D__DEBUG__';
@@ -207,6 +206,7 @@ begin
     Cmd.FileName := U.Path;
     Cmd.Output := IncludeTrailingPathDelimiter(ObjDir) + IntToStr(Length(Entries)) + '-' +
       ChangeFileExt(ExtractFileName(U.Path), '.o');
+    if Settings.Assembly then Cmd.Output := ChangeFileExt(Cmd.Output, '.s');
     Cmd.Arguments := [Driver, '-c', Cmd.FileName, '-o', Cmd.Output];
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];
@@ -216,7 +216,8 @@ begin
   if Length(Entries) = 0 then raise Exception.Create('No compilable source in project.');
   for S in FOptions.Objfiles do Link := Link + ' ' + Quote(Resolve(S));
   for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
-  Commands.Add(Link + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + ' ' + LibFlags);
+  if not Settings.SyntaxOnly and not Settings.Assembly then
+    Commands.Add(Link + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags);
   case WriteCompileCommands(FRoot, Entries, DB, Err) of
     ccrWritten, ccrUnchanged: Log.Add('Compilation database: ' + DB);
     ccrForeignFileKept: Log.Add('Kept foreign compilation database: ' + DB);

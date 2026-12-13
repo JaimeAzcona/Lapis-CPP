@@ -1,5 +1,5 @@
 # Run the native LCL build against a fresh fixture copy.
-param([string]$Exe, [ValidateSet('CMake','Dev','Packages')][string]$Fixture = 'CMake')
+param([string]$Exe, [ValidateSet('CMake','Dev','Packages')][string]$Fixture = 'CMake', [switch]$WithCompilerOptions)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
@@ -27,6 +27,12 @@ Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $out -Recurse
 $src = Join-Path $out 'main.cpp'
 $open = Join-Path $out $open
 if ($Fixture -eq 'CMake') { $src = $open }
+if ($WithCompilerOptions) {
+    if ($Fixture -ne 'Dev') { throw 'Compiler settings fixture requires -Fixture Dev' }
+    $options = '0;0;0;0;0;0;2;2;18;0;1;1;0;0;0;0;0;0;1;0;0;0;0;0;0;1'
+    $data = [IO.File]::ReadAllText($open) -replace 'CompilerSettings=0+', ('CompilerSettings=' + $options)
+    [IO.File]::WriteAllText($open,$data)
+}
 $before = (Get-FileHash $src).Hash
 $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
@@ -67,6 +73,14 @@ try {
                 $driver = $entry.arguments[0]
                 if (!(Test-Path -LiteralPath $driver) -or $driver -notmatch $compiler) { throw "Bad driver $driver" }
                 if (($entry.file -match '\.cpp$') -ne ($driver -match '\+\+\.exe$')) { throw "Wrong language for $($entry.file)" }
+                if ($WithCompilerOptions) {
+                    foreach ($flag in '-O2','-m64','-Wall','-Wextra','-g3','-pipe') {
+                        if ($entry.arguments -cnotcontains $flag) { throw "Missing $flag in $($entry.arguments)" }
+                    }
+                    if (($entry.file -match '\.cpp$') -ne ($entry.arguments -ccontains '-std=c++17')) {
+                        throw "Dialect selected for the wrong unit. $($entry.arguments)"
+                    }
+                }
                 if (!(Test-Path -LiteralPath $entry.output)) { throw "Missing object $($entry.output)" }
             }
         }

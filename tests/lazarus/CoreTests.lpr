@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess;
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess;
 
 var
   Checks: Integer;
@@ -284,6 +284,8 @@ begin
   end;
 end;
 
+procedure ProfileOptions(Profile: TdevCompilerSet); forward;
+
 procedure BuildFixture(Clang: Boolean);
 var
   Compiler: TdevCompilerSet;
@@ -294,6 +296,7 @@ begin
   if Clang then Bin := 'llvm-mingw' else Bin := 'winlibs-gcc';
   Compiler := TdevCompilerSet.Create(Root + Bin + '\bin', Clang);
   try
+    ProfileOptions(Compiler);
     Check(VcpkgTriplet(Compiler) = 'x64-mingw-static', 'target architecture');
     Check(Pos(Compiler.Version, VcpkgCompilerKey(Compiler)) > 0, 'compiler key');
     Source := ExpandFileName('tests\cmake\project\src\main.cpp');
@@ -315,6 +318,28 @@ begin
     Check(RunCommand(Target, [], Output, [poNoConsole]) and
       (Trim(Output) = '3x4 area=12 checksum=102740997'), 'fixture output ' + Output);
   finally Compiler.Free end;
+end;
+
+procedure ProfileOptions(Profile: TdevCompilerSet);
+var Flags: TCompilerFlags; Values: TCompilerOptionsValues; Bad: Boolean;
+begin
+  Values := TCompilerOptionsValues.FromString('0000002200100000000000000');
+  Flags := Profile.Flags(Values, False);
+  Check((Flags.C = ' -O2 -m64 -Wall') and (Flags.Cpp = Flags.C) and
+    (Flags.Link = ' -m64'), 'legacy options');
+  Values := TCompilerOptionsValues.FromString('0;0;0;0;0;0;3;2;18;0;1;1;0;0;0;0;0;0;1;0;0;1;1;0;0;1');
+  Flags := Profile.Flags(Values, False);
+  Check((Pos('-std=c++17', Flags.Cpp) <> 0) and (Pos('-std=', Flags.C) = 0)
+    and (Pos('-Wextra', Flags.C) <> 0) and (Pos('-pipe', Flags.Cpp) <> 0), 'C++ dialect and common flags');
+  Check((Flags.Make = ' -j1') and (Flags.Link = ' -m64 -g3 -s'), 'make and link flags');
+  Values[8] := 13;
+  Flags := Profile.Flags(Values, True);
+  Check((Pos('-std=c17', Flags.C) <> 0) and (Pos('-std=', Flags.Cpp) = 0)
+    and (Pos('-O3', Flags.Cpp) = 0) and (Pos(' -s', Flags.Link) = 0), 'C dialect, debug preserves symbols');
+  Bad := False;
+  Values[8] := 999;
+  try Profile.Flags(Values, False) except on E: Exception do Bad := True end;
+  Check(Bad, 'bad compiler option rejected');
 end;
 
 procedure MI;

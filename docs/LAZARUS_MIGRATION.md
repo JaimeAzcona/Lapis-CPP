@@ -29,6 +29,7 @@ Use the following additional commands to verify the port and stage a development
 .\scripts\build-lazarus.ps1 -Target Core -Toolchains
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev -WithCompilerOptions
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-options.ps1
@@ -156,7 +157,7 @@ of C++ dependencies per checkout as described in BUILDING.md.
   fmt output, nlohmann-json, the full SHA-256 digest, OpenSSL 3 and clean diagnostics.
   The first Clang run built OpenSSL from cached sources.
   Ordinary executable projects compile sequentially. Custom makefiles are
-  supported by the reader but unverified. Non-default option indices, resources,
+  supported by the reader but unverified. Resources,
   per-unit build overrides and libraries need further work. The selected profile
   takes precedence over the project index. Project editing and saving remain open.
 
@@ -221,6 +222,16 @@ of C++ dependencies per checkout as described in BUILDING.md.
   CMakeLists.txt. The Git regression also passed with the new output control.
   Navigation to non-ASCII compiler display columns still needs a specific test.
 
+* Extracted SetOptions from devCFG into shared CompilerOptions.inc. All 26
+  AddOption calls are in the original order, with the same 163 choice additions.
+  Both index formats are supported. C and C++ dialect flags apply only to matching
+  units. FPC core passed 109 checked assertions. Both native mixed-project runs
+  verified the driver, -O2, -Wall, -Wextra, -m64, -pipe, -g3 and C++17 selection
+  in the compilation database and the actual program output. Invalid choices
+  report an error instead of silently selecting a different option. No Delphi
+  compiler was run to verify the include. A custom makefile receives the jobs
+  flag. Ordinary direct builds are still sequential.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -230,4 +241,4 @@ automatic clangd triggers, language features and dialogs, complete themes and ad
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to share the devCFG compiler option table with FPC, map both legacy and delimited indices and verify compiler arguments for mixed-language projects.
+Next step is to expose the shared compiler choices in Project Options, save only the requested .dev settings, and verify reopen and cancel.
