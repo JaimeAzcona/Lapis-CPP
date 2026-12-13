@@ -44,6 +44,12 @@ powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture CMakePackage
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Exe dist\Lapis++-Lazarus\devcpp.exe
 ```
 
+For the combined Lazarus tests run `powershell.exe -NoProfile -File
+tests\lazarus\test-migration.ps1 -IncludeVcpkg`. Add `-Portable` to test the staged
+package instead of rebuilding the IDE. The core and widget targets are built
+in both modes. Omit -IncludeVcpkg to skip both package fixtures. Per-group
+logs and results.txt are in third_party/out/regression-<id>.
+
 The package target requires a fresh dist/Lapis++-Lazarus directory name.
 For optional vcpkg use fetch-vcpkg.ps1 first and add -IncludeVcpkg.
 Keep this local until corresponding sources and all license notices are assembled.
@@ -274,7 +280,12 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   noninteractive capture to Compile Log. The console fixture exercised Windows
   console input and output, cancellation during pause and exit code 23 in both
   modes. The portable copy passed these checks as well as CMake, both mixed
-  project configurations, core and widgets. The broader package run is ongoing.
+  project configurations, core and widgets.
+
+* The full test-migration.ps1 -Portable -IncludeVcpkg run against the bc143f6
+  binaries passed all 14 groups, including 110 core checks, 71 widget checks
+  and 12 application scenarios. This run predates the separate CPU window.
+  These groups do not correspond one for one to the original 47 IDE cases.
 
 ## Remaining work
 

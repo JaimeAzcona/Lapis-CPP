@@ -1,0 +1,63 @@
+# Run from PowerShell 5.1. The portable option tests an already staged distribution.
+param([switch]$IncludeVcpkg, [switch]$Portable)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$logs = Join-Path $root ('third_party\out\regression-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($logs)
+$results = Join-Path $logs 'results.txt'
+Write-Host "Logs in $logs"
+$failed = [Collections.Generic.List[string]]::new()
+function Invoke-Scenario([string]$name, [string]$file, [string[]]$options) {
+    $path = Join-Path $logs ($name + '.log')
+    $scriptPath = Join-Path $root $file
+    if (!(Test-Path -LiteralPath $scriptPath)) { throw "Missing $scriptPath" }
+    # Preserve native stderr in the log. Assertions fail the child shell.
+    $ErrorActionPreference = 'Continue'
+    & powershell.exe -NoProfile -NonInteractive -File $scriptPath @options *> $path
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) {
+        $failed.Add($name)
+        $line = "FAIL $name (exit $code)"
+        Get-Content -LiteralPath $path -Tail 12 | Out-Host
+    } else {
+        $line = "PASS $name"
+    }
+    Add-Content -LiteralPath $results -Value $line
+    Write-Host $line
+}
+$build = 'scripts\build-lazarus.ps1'
+Invoke-Scenario 'core' $build @('-Target','Core','-Toolchains')
+$oldTrace = $env:LAPIS_LSP_LOG
+try {
+    $env:LAPIS_LSP_LOG = Join-Path $logs 'clangd.log'
+    Invoke-Scenario 'widgets' $build @('-Target','EditorTests','-Toolchains')
+} finally {
+    $env:LAPIS_LSP_LOG = $oldTrace
+}
+if ($Portable) {
+    $ide = Join-Path $root 'dist\Lapis++-Lazarus\devcpp.exe'
+} else {
+    Invoke-Scenario 'build' $build @('-Target','IDE')
+    if ($failed.Contains('build')) { throw 'IDE build failed. Refusing to test a stale binary.' }
+    $ide = Join-Path $root 'third_party\out\IDE\devcpp.exe'
+}
+$exe = @('-Exe', (Resolve-Path -LiteralPath $ide).Path)
+$ui = 'tests\lazarus\test-lcl.ps1'
+Invoke-Scenario 'cmake' $ui $exe
+Invoke-Scenario 'project' $ui ($exe + @('-Fixture','Dev'))
+Invoke-Scenario 'project-options' $ui ($exe + @('-Fixture','Dev','-WithCompilerOptions'))
+foreach ($case in 'console','recovery','git','options','diagnostics','debug') {
+    if ($case -eq 'recovery' -and $failed.Contains('widgets')) {
+        $failed.Add('recovery (needs widget build)')
+        continue
+    }
+    Invoke-Scenario $case "tests\lazarus\test-$case.ps1" $exe
+}
+Invoke-Scenario 'debug-cmake' 'tests\lazarus\test-debug.ps1' ($exe + @('-CMake'))
+if ($IncludeVcpkg) {
+    Invoke-Scenario 'cmake-packages' $ui ($exe + @('-Fixture','CMakePackages'))
+    Invoke-Scenario 'project-packages' $ui ($exe + @('-Fixture','Packages'))
+}
+if ($failed.Count) { throw "Failed scenarios in $logs. $($failed -join ', ')" }
+Write-Host "All $(@(Get-Content -LiteralPath $results).Count) selected scenarios passed."
