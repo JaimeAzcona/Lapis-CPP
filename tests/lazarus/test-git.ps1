@@ -88,6 +88,14 @@ function Invoke-GitButton([IntPtr]$win, [string]$caption) {
     $field = Get-GitField $win "\|Button\|&?$caption$"
     [void][LapisIde]::PostMessage($field,0xf5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
+function Set-GitInput([string]$caption, [string]$value) {
+    $dialog = Wait-GitWindow $caption
+    [LapisIde]::SetText((Get-GitField $dialog '\|Edit\|'), $value)
+    $ok = [LapisIde]::Children($dialog) | Where-Object { $_ -match '\|Button\|(&?OK)?$' } |
+        Sort-Object { [LclLayout]::Left([IntPtr][long]($_ -split '\|')[0]) } | Select-Object -First 1
+    if (!$ok) { throw 'Missing branch input OK button' }
+    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0],0xf5,[IntPtr]::Zero,[IntPtr]::Zero)
+}
 function Invoke-BranchChoice([string]$action, [int]$row, [int]$current, [int]$count) {
     Invoke-GitAction 'Branches$'
     $win = Wait-GitWindow 'Branches'
@@ -121,6 +129,12 @@ try {
     Invoke-GitAction Diff @(0)
     $diff = Wait-Output '\+\s*return 42;'
     if ($diff -notmatch '-\s*return 0;') { throw "Missing old diff line. $diff" }
+    $viewer = Wait-GitWindow 'Diff - .*'
+    $lines = Get-GitField $viewer '\|LCLListBox\|'
+    if ([LapisIde]::SendMessage($lines,0x18b,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -lt 7) {
+        throw 'Diff window has too few lines'
+    }
+    [void][LapisIde]::PostMessage($viewer,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
     Write-Host '[PASS] multi-select staging, unstage and staged diff'
     foreach ($answer in 'No','Yes') {
         Invoke-GitAction Discard @(1)
@@ -148,12 +162,7 @@ try {
     # Only fixture branches below. "old" points at the first commit.
     Invoke-FixtureGit branch old 'HEAD^'
     Invoke-BranchChoice 'New\.\.\.' 0 0 2
-    $dialog = Wait-GitWindow 'Git'
-    [LapisIde]::SetText((Get-GitField $dialog '\|Edit\|'), 'topic/x')
-    $ok = [LapisIde]::Children($dialog) | Where-Object { $_ -match '\|Button\|(&?OK)?$' } |
-        Sort-Object { [LclLayout]::Left([IntPtr][long]($_ -split '\|')[0]) } | Select-Object -First 1
-    if (!$ok) { throw 'Missing branch input OK button' }
-    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0],0xf5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Set-GitInput 'Git' 'topic/x'
     [void](Wait-Output "Switched to a new branch 'topic/x'")
     if ((Invoke-FixtureGit branch --show-current) -ne 'topic/x') { throw 'Wrong new branch' }
     Invoke-BranchChoice 'Delete\.\.\.' 2 2 3
@@ -190,6 +199,64 @@ try {
         throw 'Merged branch delete failed or dirty tree'
     }
     Write-Host '[PASS] branch deletion checks and confirmation'
+    [IO.File]::WriteAllText($other, "stash fixture$lf")
+    Invoke-GitAction 'Stashes$'
+    $stash = Wait-GitWindow 'Stash - .*'
+    Invoke-GitButton $stash 'Save\.\.\.'
+    Set-GitInput 'Stash' 'stash from Lapis'
+    $list = Get-GitField $stash '\|SysListView32\|'
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 180
+        $rows = @([LapisIde]::ListViewRows($list,3))
+    } until ($rows.Count -or (Get-Date) -gt $deadline)
+    if ($rows.Count -ne 1 -or $rows[0] -notmatch 'stash@\{0\} .*stash from Lapis' -or
+        [IO.File]::ReadAllText($other) -ne "original$lf") { throw "Stash save failed. $rows" }
+    Invoke-GitButton $stash 'Pop'
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 180
+        $rows = @([LapisIde]::ListViewRows($list,3))
+    } until (!$rows.Count -or (Get-Date) -gt $deadline)
+    if ($rows.Count -or (Invoke-FixtureGit stash list) -or
+        [IO.File]::ReadAllText($other) -ne "stash fixture$lf") { throw 'Stash pop failed' }
+    Invoke-GitButton $stash 'Close'
+    Wait-Rows '-M | b.txt'
+    Write-Host '[PASS] stash save, list, pop and refreshed working changes'
+    # All remote operations are between directories beneath this test's random root.
+    $origin = Join-Path $base 'local origin.git'
+    & git clone --quiet --bare --no-hardlinks -- $repo $origin
+    if ($LASTEXITCODE) { throw 'Could not create local bare fixture' }
+    Invoke-GitAction 'Remotes$'
+    $remote = Wait-GitWindow 'Remote - .*'
+    Invoke-GitButton $remote 'Add\.\.\.'
+    Set-GitInput 'Add remote' 'origin'
+    Set-GitInput 'Remote URL' $origin
+    $list = Get-GitField $remote '\|SysListView32\|'
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 180
+        $rows = @([LapisIde]::ListViewRows($list,2))
+    } until ($rows.Count -or (Get-Date) -gt $deadline)
+    if ($rows.Count -ne 1 -or $rows[0] -notmatch '^origin \| .*local origin\.git' -or
+        (Invoke-FixtureGit remote get-url origin) -ne $origin) { throw "Invalid local remote. $rows" }
+    Invoke-GitButton $remote 'Fetch'
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        Start-Sleep -Milliseconds 200
+        $trace = (Get-IdeControlTexts $remote 'Edit') -join [Environment]::NewLine
+    } until ($trace -match 'Fetch: done|Fetch failed' -or (Get-Date) -gt $deadline)
+    if ($trace -notmatch 'Fetch: done' -or
+        (Invoke-FixtureGit rev-parse origin/main) -ne (Invoke-FixtureGit rev-parse HEAD)) { throw "Local fetch failed. $trace" }
+    foreach ($answer in 'No','Yes') {
+        Invoke-GitButton $remote 'Remove\.\.\.'
+        Invoke-LclAnswer $p $answer 10
+        Start-Sleep -Milliseconds 450
+        if ([bool](Invoke-FixtureGit remote) -ne ($answer -eq 'No')) { throw "Remove ignored $answer" }
+    }
+    Invoke-GitButton $remote 'Close'
+    Start-Sleep -Milliseconds 750
+    Write-Host '[PASS] add, fetch and confirmed removal of a local remote'
     Invoke-IdeMenu $main '^File > Exit$'
     if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw "IDE exit failed. Code $($p.ExitCode) $([LapisIde]::TopWindows($p.Id)) $([LapisIde]::Children($main))" }
 } finally {

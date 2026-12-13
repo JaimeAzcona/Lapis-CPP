@@ -18,6 +18,7 @@
 // that drops something asks first. git's own refusals (a change that would be overwritten) are
 // shown as git words them. Network commands run in the background and can be stopped.
 unit GitDialogs;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
@@ -60,6 +61,12 @@ type
     fFetch, fPull, fPush, fAdd, fRemove, fStop, fClose: TButton;
     fRun: TProcessRun;
     fChanged: boolean;
+    {$IFDEF FPC}
+    fWhat: String;
+    fCloseAfter: Boolean;
+    procedure NetworkLine(const Line: String);
+    procedure NetworkDone(ExitCode: DWORD; Cancelled: Boolean);
+    {$ENDIF}
     function S(V: integer): integer;
     procedure LoadRemotes;
     procedure UpdateButtons;
@@ -110,7 +117,7 @@ function HasConflictMarkers(const Text: String): boolean;
 implementation
 
 uses
-  StrUtils, Math, Clipbrd, System.UITypes, Vcl.Themes, GitPanel;
+  StrUtils, Math, Clipbrd, {$IFDEF FPC}LCLType,{$ELSE}System.UITypes, Vcl.Themes,{$ENDIF} GitPanel;
 
 var
   DiffForm: TGitDiffForm = nil;
@@ -119,16 +126,22 @@ var
 function Scale(V: integer): integer;
 begin
   if Assigned(Application.MainForm) then
-    Result := MulDiv(V, Application.MainForm.CurrentPPI, 96)
+    Result := MulDiv(V, Application.MainForm.{$IFDEF FPC}PixelsPerInch{$ELSE}CurrentPPI{$ENDIF}, 96)
   else
     Result := MulDiv(V, Screen.PixelsPerInch, 96);
+end;
+
+function GitColor(Value: TColor): TColor;
+begin
+  {$IFDEF FPC}Result := ColorToRGB(Value);
+  {$ELSE}Result := StyleServices.GetSystemColor(Value);{$ENDIF}
 end;
 
 function IsDark: boolean;
 var
   C: TColor;
 begin
-  C := ColorToRGB(StyleServices.GetSystemColor(clWindow));
+  C := ColorToRGB(GitColor(clWindow));
   Result := (GetRValue(C) * 299 + GetGValue(C) * 587 + GetBValue(C) * 114) div 1000 < 128;
 end;
 
@@ -282,7 +295,8 @@ begin
     fList.Items.EndUpdate;
   end;
   W := fGutter + fList.Canvas.TextWidth(StringReplace(Longest, #9, '    ', [rfReplaceAll])) + Scale(16);
-  fList.ScrollWidth := W;
+  {$IFDEF FPC}fList.Perform(LB_SETHORIZONTALEXTENT, W, 0);
+  {$ELSE}fList.ScrollWidth := W;{$ENDIF}
   if not Visible then
     Show;
   BringToFront;
@@ -301,22 +315,22 @@ begin
     Exit;
   D := fLines[Index];
   Dark := IsDark;
-  Bg := StyleServices.GetSystemColor(clWindow);
-  Fg := StyleServices.GetSystemColor(clWindowText);
+  Bg := GitColor(clWindow);
+  Fg := GitColor(clWindowText);
   C.Font.Style := [];
   case D.Kind of
     '+': if Dark then Bg := $00244A24 else Bg := $00DDFFDD;
     '-': if Dark then Bg := $0024245A else Bg := $00DDDDFF;
     '@': if Dark then Fg := $00F0C080 else Fg := $00A05000;
     'h': begin
-        Fg := StyleServices.GetSystemColor(clGrayText);
+        Fg := GitColor(clGrayText);
         C.Font.Style := [fsBold];
       end;
     's': C.Font.Style := [fsBold];
   end;
-  if odSelected in State then begin
-    Bg := StyleServices.GetSystemColor(clHighlight);
-    Fg := StyleServices.GetSystemColor(clHighlightText);
+  if {$IFDEF FPC}LCLType.{$ENDIF}odSelected in State then begin
+    Bg := GitColor(clHighlight);
+    Fg := GitColor(clHighlightText);
   end;
   C.Brush.Color := Bg;
   C.FillRect(Rect);
@@ -332,8 +346,8 @@ begin
     else
       Nums := Nums + '     ';
   end;
-  C.Font.Color := StyleServices.GetSystemColor(clGrayText);
-  if odSelected in State then
+  C.Font.Color := GitColor(clGrayText);
+  if {$IFDEF FPC}LCLType.{$ENDIF}odSelected in State then
     C.Font.Color := Fg;
   C.TextOut(Rect.Left + Scale(2), Rect.Top + Scale(1), Nums);
   C.Font.Color := Fg;
@@ -383,7 +397,8 @@ begin
   Result.WordWrap := False;
   Result.Font.Name := 'Consolas';
   Result.Font.Size := 9;
-  Result.AlignWithMargins := True;
+  {$IFDEF FPC}Result.BorderSpacing.Around := Scale(4);
+  {$ELSE}Result.AlignWithMargins := True;{$ENDIF}
 end;
 
 function GitResultText(const R: TGitRun; const What: String): String;
@@ -491,8 +506,10 @@ destructor TGitRemoteForm.Destroy;
 begin
   if ActiveRemoteForm = Self then
     ActiveRemoteForm := nil;
-  if Assigned(fRun) then
+  if Assigned(fRun) then begin
     fRun.Cancel;
+    {$IFDEF FPC}while Assigned(fRun) do CheckSynchronize(20);{$ENDIF}
+  end;
   inherited;
 end;
 
@@ -556,7 +573,7 @@ end;
 
 procedure TGitRemoteForm.RunNetwork(const Args, What: String);
 var
-  Me: TGitRemoteForm;
+  {$IFNDEF FPC}Me: TGitRemoteForm;{$ENDIF}
   Exe: String;
 begin
   if Assigned(fRun) then
@@ -566,13 +583,15 @@ begin
     Log('git.exe was not found on PATH.');
     Exit;
   end;
-  Me := Self;
+  {$IFDEF FPC}fWhat := What;{$ELSE}Me := Self;{$ENDIF}
   Log('> git ' + Args);
   fStatus.Caption := What + '...';
   // GIT_TERMINAL_PROMPT=0: there is no console to answer a prompt; git fails instead of waiting.
   // HTTPS sign-in still works through Git Credential Manager's own window.
   fRun := TProcessRun.Create('"' + Exe + '" -c core.quotepath=false -c color.ui=false ' + Args, fRoot, '',
     ['GIT_TERMINAL_PROMPT=0'],
+    {$IFDEF FPC}NetworkLine, NetworkDone);
+    {$ELSE}
     procedure(const Line: String)
     begin
       if ActiveRemoteForm = Me then
@@ -594,9 +613,31 @@ begin
       Me.Log('');
       Me.UpdateButtons;
     end);
+    {$ENDIF}
   UpdateButtons;
   fRun.Start;
 end;
+
+{$IFDEF FPC}
+procedure TGitRemoteForm.NetworkLine(const Line: String);
+begin
+  if ActiveRemoteForm = Self then fLog.Lines.Add(Line);
+end;
+
+procedure TGitRemoteForm.NetworkDone(ExitCode: DWORD; Cancelled: Boolean);
+begin
+  fRun := nil;
+  if ActiveRemoteForm <> Self then Exit;
+  fChanged := True;
+  if Cancelled then fStatus.Caption := fWhat + ': stopped.'
+  else if ExitCode = 0 then fStatus.Caption := fWhat + ': done.'
+  else fStatus.Caption := Format('%s failed (git exit code %d). See the output.', [fWhat, ExitCode]);
+  Log(fStatus.Caption);
+  Log('');
+  UpdateButtons;
+  if fCloseAfter then ModalResult := mrOK;
+end;
+{$ENDIF}
 
 procedure TGitRemoteForm.FetchClick(Sender: TObject);
 begin
@@ -636,7 +677,12 @@ var
 begin
   Values[0] := IfThen(fRemotes.Items.Count = 0, 'origin', '');
   Values[1] := '';
+  {$IFDEF FPC}
+  if not InputQuery('Add remote', 'Name', Values[0]) or
+     not InputQuery('Remote URL', 'URL or folder', Values[1]) then
+  {$ELSE}
   if not InputQuery('Add remote', ['Name', 'URL (https://..., git@host:path, or a folder)'], Values) then
+  {$ENDIF}
     Exit;
   Values[0] := Trim(Values[0]);
   Values[1] := Trim(Values[1]);
@@ -691,8 +737,12 @@ begin
   if not CanClose and (MessageDlg('git is still running. Stop it and close?', mtConfirmation, [mbYes, mbNo], 0,
     mbNo) = mrYes) then begin
     fRun.Cancel;
+    {$IFDEF FPC}
+    fCloseAfter := True;
+    {$ELSE}
     fRun := nil;
     CanClose := True;
+    {$ENDIF}
   end;
 end;
 

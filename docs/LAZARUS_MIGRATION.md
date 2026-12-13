@@ -305,6 +305,13 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   passed 89 checks, including initial, saved and externally edited disk states
   for every existing round-trip case. History still uses the output tab.
 
+* Original GitDialogs diff, remote and stash forms now build with LCL. The
+  native Git fixture passed owner-drawn diff list population, previous Git
+  scenarios, stash save and pop with file contents checked, remote addition,
+  fetch and both removal responses using a second local repository. There was
+  no external remote or push in the fixture. Pull, push and cancellation during
+  remote work have not been exercised through these dialogs.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -314,4 +321,4 @@ remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port GitDialogs for colored diffs, remotes and stashes and extend the isolated Git fixture.
+Next step is to restore the original merge chooser, dirty-file refusal and conflict-message handling. Test selection and cancellation without merging branches.

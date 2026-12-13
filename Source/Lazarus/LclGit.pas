@@ -52,7 +52,7 @@ type
 
 implementation
 
-uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils;
+uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs;
 
 const
   BranchQuery = 'for-each-ref --format=%(refname:short) refs/heads';
@@ -111,6 +111,7 @@ begin
   if (FArgs <> '') and not ((FArgs = BranchQuery) and FSuccess) then begin
     FTab.FOutput.Text := FText;
     FTab.FLog.PageControl.ActivePage := FTab.FLog;
+    if FSuccess and StartsStr('diff ', FArgs) then ShowGitDiff(FDir, FText);
   end;
   FTab.FStatus := FStatus;
   FTab.ShowStatus;
@@ -350,6 +351,8 @@ var
   E: TGitEntry;
   Args, Files, MessageText, Name, FileName: String;
   Conflicted: Boolean;
+  Remotes: TGitRemoteForm;
+  Stash: TGitStashForm;
   function Confirm(const Question: String): Boolean;
   begin
     Result := MessageDlg(Question, mtWarning, [mbYes, mbNo], 0, mbNo) = mrYes;
@@ -402,6 +405,7 @@ begin
         FileName := TPath.Combine(FStatus.Root, E.Path);
         FOutput.Text := TFile.ReadAllText(FileName);
         FLog.PageControl.ActivePage := FLog;
+        ShowGitDiff(E.Path, FOutput.Text);
         Exit;
       end;
       Args := 'diff --no-ext-diff';
@@ -438,8 +442,30 @@ begin
       if not Ask('Branch to merge') or not Confirm('Merge ' + Name + ' into ' + FStatus.Head + '?') then Exit;
       Args := 'merge --no-edit ' + GitArgument(Name);
     end;
-    12: Args := 'remote -v';
-    13: Args := 'stash list';
+    12: begin
+      if not CanChangeFiles then Exit;
+      Remotes := TGitRemoteForm.CreateFor(MainForm, FStatus.Root, FStatus.Head, FStatus.Upstream);
+      try
+        Remotes.ShowModal;
+        if Remotes.RepoChanged then begin
+          ReloadChanged(FStatus.Root);
+          RefreshIfVisible;
+        end;
+      finally Remotes.Free end;
+      Exit;
+    end;
+    13: begin
+      if not CanChangeFiles then Exit;
+      Stash := TGitStashForm.CreateFor(MainForm, FStatus.Root);
+      try
+        Stash.ShowModal;
+        if Stash.RepoChanged then begin
+          ReloadChanged(FStatus.Root);
+          RefreshIfVisible;
+        end;
+      finally Stash.Free end;
+      Exit;
+    end;
     14: begin
       if not Confirm('Stash working changes, including untracked files?') then Exit;
       Args := 'stash push --include-untracked';
