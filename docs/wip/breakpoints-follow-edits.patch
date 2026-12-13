@@ -1,0 +1,366 @@
+diff --git a/Source/Lazarus/LclDebug.pas b/Source/Lazarus/LclDebug.pas
+index 367a83d..51d5272 100644
+--- a/Source/Lazarus/LclDebug.pas
++++ b/Source/Lazarus/LclDebug.pas
+@@ -7,7 +7,7 @@ unit LclDebug;
+ interface
+ 
+ uses Windows, Classes, SysUtils, Forms, ComCtrls, StdCtrls, Controls, Graphics,
+-  SynEdit, SynEditMiscClasses, SynEditMarks, CompilerProfile, LclEditor, DebugReader, LclCPU;
++  SynEdit, SynEditMiscClasses, SynEditMarks, LazSynEditText, Generics.Collections, CompilerProfile, LclEditor, DebugReader, LclCPU;
+ 
+ type
+   TCommandEdit = class(TEdit)
+@@ -17,8 +17,22 @@ type
+     OnSubmit: TNotifyEvent;
+   end;
+ 
++  TBreakpoint = class
++    Id, Line: Integer;   // Line is the current one-based editor line
++    Path, Number: String; // Number is GDB's, empty until inserted
++  end;
++
++  // Current editor line of every line GDB knows (the lines when debugging started).
++  TLineMap = class
++    Lines: TList<Integer>;
++    constructor Create(Count: Integer);
++    destructor Destroy; override;
++  end;
++
+   TDebugController = class
+   private
++    FNextId: Integer;
++    FMaps: TStringList;   // path -> TLineMap, only for files edited during a session
+     FCPU: TCPUForm;
+     FConsoleText: String;
+     FProcess, FInput, FJob: THandle;
+@@ -29,7 +43,13 @@ type
+     FOutput: TMemo;
+     FField: TCommandEdit;
+     FWatchList: TListBox;
+-    FPending, FBreakpoints, FWatches: TStringList;
++    FPending, FWatches: TStringList;
++    FBreakpoints: TObjectList<TBreakpoint>;
++    function Find(const Path: String; Line: Integer): TBreakpoint;
++    procedure LinesEdited(Sender: TSynEditStrings; aLinePos, aBytePos, aCount, aLineBrkCnt: Integer; aText: String);
++    function CurrentLine(const Path: String; GdbLine: Integer): Integer;
++    function GdbLine(const Path: String; Line: Integer): Integer;
++    function GdbLocation(const Path: String; Line: Integer): String;
+     procedure RefreshCPU(Sender: TObject);
+     function Active: Boolean;
+     procedure Receive(R: TMIRecord; Session: Integer);
+@@ -49,6 +69,11 @@ type
+     constructor Create(Left, Bottom: TPageControl);
+     destructor Destroy; override;
+     procedure Bind(E: TEditor);
++    // Breakpoint lines in a file, in ascending order (tests and persistence).
++    function BreakpointLines(const Path: String): TArray<Integer>;
++    procedure ToggleBreakpoint(const Path: String; Line: Integer);
++    // The current editor line of the execution point, 0 when not stopped there.
++    function ExecutionLine(const Path: String): Integer;
+     procedure Start(Profile: TdevCompilerSet; const Target, Dir, Args: String);
+     procedure Execute(Sender: TObject);
+     property Running: Boolean read Active;
+@@ -58,6 +83,19 @@ implementation
+ 
+ uses JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain;
+ 
++type TSynEditAccess = class(TSynEdit);
++
++// The editor's line view, whose edit events report line breaks inserted and removed.
++function View(E: TEditor): TSynEditStringsLinked;
++begin
++  Result := TSynEditAccess(E.Text).TextView;
++end;
++
++function IsEditorText(E: TEditor; Sender: TObject): Boolean;
++begin
++  Result := (Sender = View(E)) or (Sender = TSynEditAccess(E.Text).TextBuffer);
++end;
++
+ procedure CloseObject(var H: THandle);
+ begin
+   if H <> 0 then CloseHandle(H);
+@@ -79,8 +117,10 @@ constructor TDebugController.Create(Left, Bottom: TPageControl);
+ begin
+   inherited Create;
+   FPending := TStringList.Create;
+-  FBreakpoints := TStringList.Create;
+-  FBreakpoints.NameValueSeparator := #9;
++  FBreakpoints := TObjectList<TBreakpoint>.Create(True);
++  FMaps := TStringList.Create;
++  FMaps.OwnsObjects := True;
++  FMaps.CaseSensitive := False;
+   FWatches := TStringList.Create;
+   FWatchPane := TTabSheet.Create(Left);
+   FWatchPane.Caption := 'Debug';
+@@ -112,6 +152,7 @@ begin
+   FCPU.Free;
+   FPending.Free;
+   FBreakpoints.Free;
++  FMaps.Free;
+   FWatches.Free;
+   inherited;
+ end;
+@@ -124,26 +165,141 @@ begin
+     TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text.Invalidate;
+ end;
+ 
++constructor TLineMap.Create(Count: Integer);
++var I: Integer;
++begin
++  inherited Create;
++  Lines := TList<Integer>.Create;
++  for I := 0 to Count do Lines.Add(I); // index 0 unused: lines are one-based
++end;
++
++destructor TLineMap.Destroy;
++begin
++  Lines.Free;
++  inherited;
++end;
++
+ procedure TDebugController.Bind(E: TEditor);
+ begin
+   E.Text.OnGutterClick := Gutter;
+   E.Text.OnSpecialLineMarkup := MarkLine;
++  View(E).AddEditHandler(LinesEdited);
++end;
++
++function TDebugController.Find(const Path: String; Line: Integer): TBreakpoint;
++var B: TBreakpoint;
++begin
++  for B in FBreakpoints do
++    if (B.Line = Line) and SameFileName(B.Path, Path) then Exit(B);
++  Result := nil;
++end;
++
++function TDebugController.BreakpointLines(const Path: String): TArray<Integer>;
++var B: TBreakpoint; I, J, T: Integer;
++begin
++  Result := nil;
++  for B in FBreakpoints do
++    if SameFileName(B.Path, Path) then Result := Result + [B.Line];
++  for I := 1 to High(Result) do
++    for J := I downto 1 do
++      if Result[J - 1] > Result[J] then begin
++        T := Result[J]; Result[J] := Result[J - 1]; Result[J - 1] := T;
++      end;
+ end;
+ 
+-function Location(E: TEditor; Line: Integer): String;
++function TDebugController.ExecutionLine(const Path: String): Integer;
+ begin
+-  Result := UnixPath(E.FileName) + ':' + IntToStr(Line);
++  Result := 0;
++  if FStopped and (FLine > 0) and SameFileName(FSource, Path) then Result := CurrentLine(Path, FLine);
++end;
++
++// Same rules as TSynEditMarkList.DoLinesEdited for a mark at column 1: a line break moves
++// the lines after it, and the line itself when the break is at its start; joined lines
++// move onto the line they join.
++function MoveLine(Line, LinePos, BytePos, Breaks: Integer): Integer;
++begin
++  Result := Line;
++  if Breaks > 0 then begin
++    if (Line > LinePos) or ((Line = LinePos) and (BytePos <= 1)) then Inc(Result, Breaks);
++  end else if Breaks < 0 then begin
++    if Line > LinePos - Breaks then Inc(Result, Breaks)
++    else if Line > LinePos then Result := LinePos;
++  end;
++end;
++
++procedure TDebugController.LinesEdited(Sender: TSynEditStrings; aLinePos, aBytePos, aCount,
++  aLineBrkCnt: Integer; aText: String);
++var
++  I, J: Integer; E: TEditor; Path: String; B, Other: TBreakpoint; Map: TLineMap;
++begin
++  if (aLineBrkCnt = 0) or not Assigned(MainForm) then Exit;
++  E := nil;
++  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
++    if IsEditorText(TEditor(MainForm.EditorPageControlLeft.Pages[I]), Sender) then
++      E := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
++  if (E = nil) or (E.FileName = '') then Exit;
++  Path := E.FileName;
++  for B in FBreakpoints do
++    if SameFileName(B.Path, Path) then B.Line := MoveLine(B.Line, aLinePos, aBytePos, aLineBrkCnt);
++  // Two breakpoints joined onto one line: keep one.
++  for I := FBreakpoints.Count - 1 downto 1 do begin
++    B := FBreakpoints[I];
++    if not SameFileName(B.Path, Path) then Continue;
++    for J := 0 to I - 1 do begin
++      Other := FBreakpoints[J];
++      if (Other.Line = B.Line) and SameFileName(Other.Path, Path) then begin
++        if Active and (B.Number <> '') then Send('-break-delete ' + B.Number);
++        FBreakpoints.Delete(I);
++        Break;
++      end;
++    end;
++  end;
++  if Active then begin
++    I := FMaps.IndexOf(Path);
++    if I < 0 then I := FMaps.AddObject(Path, TLineMap.Create(Sender.Count - aLineBrkCnt));
++    Map := TLineMap(FMaps.Objects[I]);
++    for J := 1 to Map.Lines.Count - 1 do
++      Map.Lines[J] := MoveLine(Map.Lines[J], aLinePos, aBytePos, aLineBrkCnt);
++  end;
++end;
++
++function TDebugController.CurrentLine(const Path: String; GdbLine: Integer): Integer;
++var I: Integer; Map: TLineMap;
++begin
++  Result := GdbLine;
++  I := FMaps.IndexOf(Path);
++  if I < 0 then Exit;
++  Map := TLineMap(FMaps.Objects[I]);
++  if (GdbLine >= 1) and (GdbLine < Map.Lines.Count) then Result := Map.Lines[GdbLine];
++end;
++
++// The line GDB knows for an editor line: the first original line now at or below it.
++function TDebugController.GdbLine(const Path: String; Line: Integer): Integer;
++var I, J: Integer; Map: TLineMap;
++begin
++  Result := Line;
++  I := FMaps.IndexOf(Path);
++  if I < 0 then Exit;
++  Map := TLineMap(FMaps.Objects[I]);
++  for J := 1 to Map.Lines.Count - 1 do
++    if Map.Lines[J] >= Line then Exit(J);
++  Result := Map.Lines.Count - 1;
++end;
++
++function TDebugController.GdbLocation(const Path: String; Line: Integer): String;
++begin
++  Result := UnixPath(Path) + ':' + IntToStr(GdbLine(Path, Line));
+ end;
+ 
+ procedure TDebugController.MarkLine(Sender: TObject; Line: Integer; var Special: Boolean; Markup: TSynSelectedColor);
+ var E: TEditor;
+ begin
+   E := TEditor(TSynEdit(Sender).Parent);
+-  if FStopped and (FLine = Line) and SameFileName(FSource, E.FileName) then begin
++  if (E.FileName <> '') and (ExecutionLine(E.FileName) = Line) then begin
+     Special := True;
+     Markup.Background := $0088E8FF;
+     Markup.Foreground := clBlack;
+-  end else if FBreakpoints.IndexOfName(Location(E, Line)) >= 0 then begin
++  end else if (E.FileName <> '') and Assigned(Find(E.FileName, Line)) then begin
+     Special := True;
+     Markup.Background := $003C329C;
+     Markup.Foreground := clWhite;
+@@ -156,20 +312,28 @@ begin
+ end;
+ 
+ procedure TDebugController.Toggle(E: TEditor; Line: Integer);
+-var I: Integer; Key, Number: String;
+ begin
+   if (E.FileName = '') or (Line < 1) or (Line > E.Text.Lines.Count) then Exit;
+-  Key := Location(E, Line);
+-  I := FBreakpoints.IndexOfName(Key);
+-  if I < 0 then begin
+-    FBreakpoints.Add(Key + #9);
+-    if Active then Send('-break-insert ' + MIQuote(Key), 'B' + Key);
++  ToggleBreakpoint(E.FileName, Line);
++end;
++
++procedure TDebugController.ToggleBreakpoint(const Path: String; Line: Integer);
++var B: TBreakpoint;
++begin
++  B := Find(Path, Line);
++  if B = nil then begin
++    B := TBreakpoint.Create;
++    Inc(FNextId);
++    B.Id := FNextId;
++    B.Path := ExpandFileName(Path);
++    B.Line := Line;
++    FBreakpoints.Add(B);
++    if Active then Send('-break-insert ' + MIQuote(GdbLocation(B.Path, Line)), 'B' + IntToStr(B.Id));
+   end else begin
+-    Number := FBreakpoints.ValueFromIndex[I];
+-    if Active and (Number <> '') then Send('-break-delete ' + Number);
+-    FBreakpoints.Delete(I);
++    if Active and (B.Number <> '') then Send('-break-delete ' + B.Number);
++    FBreakpoints.Remove(B);
+   end;
+-  E.Text.Invalidate;
++  UpdateEditors;
+ end;
+ 
+ procedure TDebugController.Launch(const Gdb, Dir, Bin: String);
+@@ -249,9 +413,11 @@ begin
+ end;
+ 
+ procedure TDebugController.Start(Profile: TdevCompilerSet; const Target, Dir, Args: String);
+-var Gdb, Key, Bin: String; I: Integer;
++var Gdb, Bin: String; B: TBreakpoint;
+ begin
+   if Active then Exit;
++  // The program was just built from the saved files: GDB's lines are the editor's lines.
++  FMaps.Clear;
+   FPane.PageControl.ActivePage := FPane;
+   FOutput.Clear;
+   Bin := Profile.BinDir[0];
+@@ -270,10 +436,9 @@ begin
+     Send('-file-exec-and-symbols ' + MIQuote(UnixPath(Target)));
+     if Args <> '' then Send('-exec-arguments ' + Args);
+     Send('-break-insert -t main');
+-    for I := 0 to FBreakpoints.Count - 1 do begin
+-      Key := FBreakpoints.Names[I];
+-      FBreakpoints[I] := Key + #9;
+-      Send('-break-insert ' + MIQuote(Key), 'B' + Key);
++    for B in FBreakpoints do begin
++      B.Number := '';
++      Send('-break-insert ' + MIQuote(UnixPath(B.Path) + ':' + IntToStr(B.Line)), 'B' + IntToStr(B.Id));
+     end;
+     Send('-exec-run');
+   except
+@@ -299,6 +464,7 @@ begin
+   FStopped := False;
+   FStopping := False;
+   FPending.Clear;
++  FMaps.Clear;
+   UpdateEditors;
+ end;
+ 
+@@ -322,7 +488,7 @@ begin
+     WriteLine(Format('%s in %s at %s:%d', [Reason, Frame.S('func'), FSource, FLine]));
+     if (FLine > 0) and FileExists(FSource) then begin
+       MainForm.OpenFile(FSource);
+-      MainForm.Editor.SetLspCaret(FLine - 1, 0);
++      MainForm.Editor.SetLspCaret(CurrentLine(FSource, FLine) - 1, 0);
+     end;
+   end;
+   if Reason = 'signal-received' then
+@@ -348,7 +514,7 @@ begin
+ end;
+ 
+ procedure TDebugController.Receive(R: TMIRecord; Session: Integer);
+-var Tag, Key, Value, Console: String; I: Integer; BP, Frame: TMIValue;
++var Tag, Key, Value, Console: String; I: Integer; BP, Frame: TMIValue; B, Found: TBreakpoint;
+ begin
+   if not Active or (Session <> FSession) then Exit;
+   case R.Kind of
+@@ -391,8 +557,10 @@ begin
+         'B': begin
+           BP := R.Results.Get('bkpt');
+           if Assigned(BP) then begin
+-            if FBreakpoints.IndexOfName(Key) < 0 then Send('-break-delete ' + BP.S('number'))
+-            else FBreakpoints.Values[Key] := BP.S('number');
++            Found := nil;
++            for B in FBreakpoints do if IntToStr(B.Id) = Key then Found := B;
++            if Found = nil then Send('-break-delete ' + BP.S('number'))
++            else Found.Number := BP.S('number');
+           end;
+         end;
+         'W': begin
+@@ -458,8 +626,8 @@ begin
+     4: Send('-exec-next');
+     5: Send('-exec-step');
+     6: Send('-exec-finish');
+-    7: if Assigned(MainForm.Editor) then Send('-exec-until ' +
+-      MIQuote(Location(MainForm.Editor, MainForm.Editor.Text.CaretY)));
++    7: if Assigned(MainForm.Editor) and (MainForm.Editor.FileName <> '') then Send('-exec-until ' +
++      MIQuote(GdbLocation(MainForm.Editor.FileName, MainForm.Editor.Text.CaretY)));
+     8: begin
+       Expr := '';
+       if Assigned(MainForm.Editor) then Expr := MainForm.Editor.Text.SelText;

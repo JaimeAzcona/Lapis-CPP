@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 program EditorTests;
 
-{$mode delphi}{$H+}{$codepage utf8}
+{$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
 uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus;
 
@@ -528,6 +528,88 @@ begin
   end;
 end;
 
+var
+  PromptCount: Integer;
+  PromptMissing, PromptModified: Boolean;
+  PromptAnswer: TModalResult;
+
+type TDone = function: Boolean is nested;
+
+function TestDiskPrompt(const Path: String; Missing, Modified: Boolean): TModalResult;
+begin
+  Inc(PromptCount);
+  PromptMissing := Missing;
+  PromptModified := Modified;
+  Result := PromptAnswer;
+end;
+
+// Pump messages (and so the IDE's file monitor) until Done or the timeout.
+function WaitFor(Done: TDone; Seconds: Integer = 4): Boolean;
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + QWord(Seconds) * 1000;
+  repeat
+    Application.ProcessMessages;
+    Sleep(20);
+    Result := Assigned(Done) and Done();
+  until Result or (GetTickCount64 > Deadline);
+end;
+
+procedure ExternalChanges(const D: String);
+var A, B: String; Ed: TEditor; OldPrompt: TDiskPrompt;
+  function Line0(const S: String): Boolean;
+  begin
+    Result := Ed.Text.Lines[0] = S;
+  end;
+  function Reloaded: Boolean; begin Result := Line0('int changed_outside;') end;
+  function Third: Boolean; begin Result := Line0('int third_outside_edit;') end;
+  function Asked: Boolean; begin Result := PromptCount > 0 end;
+  function AskedThree: Boolean; begin Result := PromptCount = 3 end;
+  function SecondClosed: Boolean; begin Result := not Assigned(MainForm.FindEditor(B)) end;
+begin
+  OldPrompt := DiskPrompt;
+  DiskPrompt := TestDiskPrompt;
+  A := D + 'external.cpp';
+  B := D + 'second.cpp';
+  TFile.WriteAllText(A, 'int a;'#13#10);
+  TFile.WriteAllText(B, 'int b;'#13#10);
+  MainForm.OpenFile(B);
+  MainForm.OpenFile(A);
+  Ed := MainForm.Editor;
+  PromptCount := 0;
+  TFile.WriteAllText(A, 'int changed_outside;'#13#10);
+  Check(WaitFor(Reloaded) and not Ed.Text.Modified and (PromptCount = 0),
+    'clean buffer reloads after an external change');
+  TFile.WriteAllText(A, 'int changed_outside;'#13#10);
+  WaitFor(nil, 2);
+  Check((PromptCount = 0) and not Ed.Text.Modified, 'rewriting identical bytes is not a change');
+  Ed.Text.LogicalCaretXY := Point(1, 1);
+  TypeText(Ed, '//');
+  PromptAnswer := mrNo;
+  TFile.WriteAllText(A, 'int second_outside_edit;'#13#10);
+  Check(WaitFor(Asked) and PromptModified and not PromptMissing and
+    (Ed.Text.Lines[0] = '//int changed_outside;') and Ed.Text.Modified, 'modified buffer asks and keeps mine');
+  WaitFor(nil, 2);
+  Check(PromptCount = 1, 'the same disk change is asked about once');
+  Check(Ed.ChangedOnDisk, 'saving after keep mine still asks before overwriting');
+  PromptAnswer := mrYes;
+  TFile.WriteAllText(A, 'int third_outside_edit;'#13#10);
+  Check(WaitFor(Third) and (PromptCount = 2) and not Ed.Text.Modified, 'reload answer replaces the modified buffer');
+  PromptAnswer := mrNo;
+  RenameFile(A, D + 'renamed.cpp');
+  Check(WaitFor(AskedThree) and PromptMissing and Assigned(MainForm.FindEditor(A)) and Ed.Text.Modified,
+    'renamed file kept open as unsaved');
+  WaitFor(nil, 2);
+  Check(PromptCount = 3, 'a removed file is reported once');
+  PromptAnswer := mrYes;
+  DeleteFile(B);
+  Check(WaitFor(SecondClosed) and (PromptCount = 4), 'deleted clean file closed on request');
+  Ed.Text.Modified := False;
+  MainForm.EditorPageControlLeft.ActivePage := Ed;
+  MenuPath('File|Close').Click;
+  DiskPrompt := OldPrompt;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -576,7 +658,9 @@ begin
     Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click opens a unit inside a folder');
     MainForm.ProjectView.Selected := MainForm.ProjectView.Items.FindNodeWithText('Sources');
     MainForm.ProjectViewDblClick(nil);
-    Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');  finally MainForm.Free; MainForm := nil end;
+    Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');
+    ExternalChanges(D);
+  finally MainForm.Free; MainForm := nil end;
 end;
 
 // Used only by test-recovery.ps1. The harness terminates this process while

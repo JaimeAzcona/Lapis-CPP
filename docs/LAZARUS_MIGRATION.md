@@ -6,7 +6,30 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** item 1 of the daily-use limitations pass, external file change detection (reload, ask, removed files).
+**Daily-use limitations pass (started 2026-12-13), stopped early for budget.**
+Done: item 1, external file changes (see [External file changes](#external-file-changes)).
+Next, in this order:
+
+1. **Breakpoints follow edits (item 2).** An untested implementation is in
+   `docs/wip/breakpoints-follow-edits.patch` (applies to `Source/Lazarus/LclDebug.pas`
+   with `git apply`; it compiled in this session, but no test was run with it). It
+   replaces the `file:line` string list with `TBreakpoint` objects (Id, Path,
+   current Line, GDB Number) and moves them from the SynEdit `TextView` edit events
+   with the TSynEditMarkList rules. During a session a per-file `TLineMap` maps GDB's
+   lines to current lines, used for the execution marker, new breakpoints and Run to
+   Cursor. To finish it, apply the patch and add widget tests that use the new
+   `BreakpointLines`, `ToggleBreakpoint` and `ExecutionLine` methods: Enter at column 1,
+   Enter at line end, deleting and joining lines above, two breakpoints joined into
+   one line. Then add a `test-debug.ps1` step that inserts a line above the stop
+   line while stopped and checks the marker. Run widgets, debug and debug-cmake.
+   Before applying, check that the patch still applies cleanly.
+2. Then items 3 to 8 of the pass: persist breakpoints, watches and GDB history;
+   close a removed unit's editor; cycle signature overloads; save Find defaults
+   and make bracket matching the default for new settings; Git pull, push, merge,
+   conflict and abort tests with a local bare remote; full dark styling (ask before
+   adding any dependency).
+3. At the end: full regression, rebuild the portable package from scratch (the
+   package in `dist` predates item 1), portable regression, doc, commit, push.
 
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
@@ -566,6 +589,35 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   against it (the IDE build group is skipped in portable mode). The packaged
   devcpp.exe is byte-identical to the tested development build.
 
+### External file changes
+
+* Every open file is checked once a second and when Lapis++ is activated
+  (`TMainForm.CheckDiskChanges`). The check reads size and write time, and hashes
+  the file only when they change, so rewriting identical bytes is not a change.
+  Checks are skipped while a modal dialog is open.
+* A clean buffer reloads silently, keeping the caret and scroll position. A
+  modified buffer asks "File changed" with Reload or Keep mine. After Keep mine,
+  that disk version is not asked about again, and saving still asks before
+  overwriting it. A deleted or renamed file asks "File removed" with Keep open as
+  unsaved (the tab is marked modified, so Save writes it back) or Close (asks to
+  save first if modified). A rename is handled as a removal: the editor does not
+  follow the file to its new name. The Git panel's reload after Git commands is
+  unchanged.
+* Tests: widget `ExternalChanges` (8 checks; all 7 behaviour checks failed with the
+  monitor disabled) covers reload, identical rewrite, Keep mine asked once, save
+  protection, Reload, rename kept and delete closed through a prompt hook
+  (`DiskPrompt`). The new regression group `external` (`test-external.ps1`)
+  drives the real dialogs in the IDE: silent reload, Keep open as unsaved, Close,
+  the overwrite warning and saving the kept buffer back. The modified-buffer
+  prompt is only tested through the hook, because the UI test cannot type into
+  SynEdit.
+* Verification: the full regression with the new `external` group passed 17 of 18.
+  `git` failed because a silent reload called `EditorPageChanged`, which restarted
+  the Git status refresh, so the test's Branches command found Git busy. The monitor
+  now updates the page only after closing an editor. After that fix, `git` (9
+  checks), `external` and widgets (94) passed on their own. The full regression was
+  not repeated after the fix, and the portable package was not rebuilt.
+
 ## Known limitations
 
 Things a daily user will notice, in rough order of impact:
@@ -591,7 +643,8 @@ Things a daily user will notice, in rough order of impact:
   has no replace mode. The replace confirmation prompt is not driven by a UI test.
 * **Git.** Pull, push, merge execution, conflict resolution and abort are wired up
   but not exercised by tests (only local disposable repositories are used).
-  Reopen editors after external file changes.
+* **External changes.** A file renamed outside the IDE is treated as removed;
+  the editor does not follow the new name.
 * **Not ported.** Translations (English only), the Delphi help, the update
   checker, profiling and the class browser. No Python support or Spiderweb.
 * **Distribution.** The portable package is a development stage: review the

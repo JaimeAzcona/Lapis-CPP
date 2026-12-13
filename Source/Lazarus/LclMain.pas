@@ -11,6 +11,10 @@ uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
   Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
 
 type
+  // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
+  // removed file), mrNo keeps the buffer. Replaceable for tests.
+  TDiskPrompt = function(const Path: String; Missing, Modified: Boolean): TModalResult;
+
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
     FindSheet: TTabSheet;
@@ -43,8 +47,11 @@ type
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
+    FDiskTimer: TTimer;
+    FCheckingDisk: Boolean;
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
+    procedure DiskTimer(Sender: TObject);
     procedure FolderAction(Sender: TObject);
     function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
@@ -73,6 +80,8 @@ type
     function SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
     function ConfirmClose(E: TEditor): Boolean;
   public
+    // Look for open files changed, deleted or renamed outside the IDE.
+    procedure CheckDiskChanges;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     function Editor: TEditor;
@@ -81,7 +90,9 @@ type
     procedure SaveAssemblySyntax(UseATT: Boolean);
   end;
 
-var MainForm: TMainForm;
+var
+  MainForm: TMainForm;
+  DiskPrompt: TDiskPrompt;
 
 implementation
 
@@ -241,6 +252,10 @@ var
 begin
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   FUnitNodes := TFPList.Create;
+  FDiskTimer := TTimer.Create(Self);
+  FDiskTimer.Interval := 1000;
+  FDiskTimer.OnTimer := DiskTimer;
+  Application.AddOnActivateHandler(DiskTimer);
   FFolderNodes := TStringList.Create;
   ProjectView.PopupMenu := TPopupMenu.Create(Self);
   for I := 0 to 6 do begin
@@ -500,6 +515,8 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
   Screen.RemoveHandlerFormVisibleChanged(FormVisible);
+  Application.RemoveOnActivateHandler(DiskTimer);
+  FDiskTimer.Enabled := False;
   FreeAndNil(FUnitNodes);
   FreeAndNil(FFolderNodes);
   FreeAndNil(EditorRecovery);
@@ -698,6 +715,73 @@ begin
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
+end;
+
+function AskAboutDisk(const Path: String; Missing, Modified: Boolean): TModalResult;
+begin
+  if Missing then
+    Result := QuestionDlg('File removed', Path + LineEnding + LineEnding +
+      'This file was deleted or renamed outside Lapis++.', mtWarning,
+      [mrNo, 'Keep open as unsaved', mrYes, 'Close'], 0)
+  else
+    Result := QuestionDlg('File changed', Path + LineEnding + LineEnding +
+      'This file was changed outside Lapis++ and has unsaved changes here.', mtWarning,
+      [mrYes, 'Reload', mrNo, 'Keep mine'], 0);
+end;
+
+procedure TMainForm.DiskTimer(Sender: TObject);
+begin
+  CheckDiskChanges;
+end;
+
+// Like the Delphi IDE's file monitor (devFileMonitor):
+// a clean buffer reloads silently, a modified one asks, a removed file asks to close or keep it.
+procedure TMainForm.CheckDiskChanges;
+var I: Integer; E: TEditor; Status: TDiskStatus; Answer: TModalResult; Path: String; Acted: Boolean;
+begin
+  if FCheckingDisk or not Assigned(EditorPageControlLeft) then Exit;
+  if Assigned(Screen.ActiveCustomForm) and (fsModal in Screen.ActiveCustomForm.FormState) then Exit;
+  FCheckingDisk := True;
+  Acted := False;
+  try
+    I := EditorPageControlLeft.PageCount - 1;
+    while I >= 0 do begin
+      if I < EditorPageControlLeft.PageCount then begin
+        E := TEditor(EditorPageControlLeft.Pages[I]);
+        Path := E.FileName;
+        Status := E.DiskStatus;
+        try
+          if (Status = dsChanged) and not E.Text.Modified then begin
+            E.Reload;
+            if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
+            if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
+            Statusbar.SimpleText := 'Reloaded ' + Path;
+          end else if Status <> dsSame then begin
+            Answer := DiskPrompt(Path, Status = dsMissing, E.Text.Modified);
+            if Status = dsMissing then begin
+              if Answer = mrYes then begin
+                // Close it: nothing on disk to save it back to unless the user asks.
+                if (not E.Text.Modified) or ConfirmClose(E) then begin
+                  CloseEditor(E);
+                  Acted := True;
+                end
+                else E.KeepBuffer;
+              end else E.KeepBuffer;
+            end else if Answer = mrYes then begin
+              E.Reload;
+              if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
+              if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
+            end else E.KeepBuffer;
+          end;
+        except
+          on Err: Exception do Statusbar.SimpleText := 'Could not reload ' + Path + '. ' + Err.Message;
+        end;
+      end;
+      Dec(I);
+    end;
+  finally FCheckingDisk := False end;
+  // Only a closed editor changes the active page (a reload must not restart Git or clangd work).
+  if Acted then EditorPageChanged(Self);
 end;
 
 function TMainForm.ConfirmClose(E: TEditor): Boolean;
@@ -1037,4 +1121,6 @@ begin
   end;
 end;
 
+initialization
+  DiskPrompt := AskAboutDisk;
 end.

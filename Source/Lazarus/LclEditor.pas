@@ -9,12 +9,19 @@ interface
 uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, SynHighlighterCpp;
 
 type
+  TDiskStatus = (dsSame, dsChanged, dsMissing);
+
   TEditor = class(TTabSheet)
   private
     FName, FEol, FDiskHash: String;
+    // Size and write time seen at the last open, save or check; a hash is only read when they change.
+    FDiskSize, FDiskTime: Int64;
+    FDeclinedHash: String;   // disk content the user chose not to load
+    FMissingSeen: Boolean;   // the user has been told the file is gone
     FBom, FAnsi: Boolean;
     FText: TSynEdit;
     FCpp: TSynCppSyn;
+    procedure Stamp;
     procedure Changed(Sender: TObject);
     procedure MatchBrackets(Sender: TObject; AfterProcessing: Boolean; var Handled: Boolean;
       var Command: TSynEditorCommand; var AChar: TUtf8Char; Data, HandlerData: Pointer);
@@ -27,6 +34,12 @@ type
     procedure OpenFile(const Path: String);
     function BufferText: String;
     function ChangedOnDisk: Boolean;
+    // External change detection: dsChanged and dsMissing are reported once per new disk state.
+    function DiskStatus: TDiskStatus;
+    // Reload from disk, keeping the caret and scroll position.
+    procedure Reload;
+    // The user keeps this buffer: it becomes unsaved, and this disk state is not reported again.
+    procedure KeepBuffer;
     procedure Save(const Path: String);
     procedure SetTheme(Dark: Boolean);
     procedure SetScheme(Index: Integer);
@@ -89,12 +102,15 @@ begin
     S := CP1252ToUTF8(S);
   end;
   FDiskHash := Hash;
+  FDeclinedHash := '';
+  FMissingSeen := False;
   FBom := Bom;
   FAnsi := Ansi;
   if Pos(#13#10, S) > 0 then FEol := #13#10
   else if Pos(#10, S) > 0 then FEol := #10
   else if Pos(#13, S) > 0 then FEol := #13;
   FName := ExpandFileName(Path);
+  Stamp;
   // SynEdit's Text setter consumes a trailing line ending. Supply one
   // terminator per logical line, including the final empty line.
   FText.Text := S + FEol;
@@ -111,6 +127,71 @@ begin
   Data := TFile.ReadAllBytes(FName);
   if Length(Data) = 0 then Result := FDiskHash <> MD5Print(MD5String(''))
   else Result := FDiskHash <> MD5Print(MD5Buffer(Data[0], Length(Data)));
+end;
+
+procedure TEditor.Stamp;
+var Info: TWin32FileAttributeData;
+begin
+  FDiskSize := -1;
+  FDiskTime := -1;
+  if GetFileAttributesExW(PWideChar(UTF8Decode(FName)), GetFileExInfoStandard, @Info) then begin
+    FDiskSize := Int64(Info.nFileSizeHigh) shl 32 or Info.nFileSizeLow;
+    FDiskTime := Int64(Info.ftLastWriteTime.dwHighDateTime) shl 32 or Info.ftLastWriteTime.dwLowDateTime;
+  end;
+end;
+
+function TEditor.DiskStatus: TDiskStatus;
+var OldSize, OldTime: Int64; Data: TBytes; Hash: String;
+begin
+  Result := dsSame;
+  if (FName = '') or (FDiskHash = '') then Exit;
+  OldSize := FDiskSize;
+  OldTime := FDiskTime;
+  Stamp;
+  if FDiskSize < 0 then begin
+    if not FMissingSeen then Result := dsMissing;
+    Exit;
+  end;
+  if (FDiskSize = OldSize) and (FDiskTime = OldTime) and not FMissingSeen then Exit;
+  try
+    Data := TFile.ReadAllBytes(FName);
+  except
+    // Still being written or locked: look again next time.
+    FDiskSize := OldSize;
+    FDiskTime := OldTime;
+    Exit;
+  end;
+  if Length(Data) = 0 then Hash := MD5Print(MD5String(''))
+  else Hash := MD5Print(MD5Buffer(Data[0], Length(Data)));
+  if (Hash = FDiskHash) or (Hash = FDeclinedHash) then begin
+    if Hash = FDiskHash then FMissingSeen := False;
+    Exit;
+  end;
+  Result := dsChanged;
+end;
+
+procedure TEditor.Reload;
+var P: TPoint; Top: Integer;
+begin
+  P := FText.LogicalCaretXY;
+  Top := FText.TopLine;
+  OpenFile(FName);
+  if P.Y > FText.Lines.Count then P.Y := FText.Lines.Count;
+  FText.LogicalCaretXY := P;
+  FText.TopLine := Top;
+end;
+
+procedure TEditor.KeepBuffer;
+var Data: TBytes;
+begin
+  if FileExists(FName) then begin
+    FMissingSeen := False;
+    Data := TFile.ReadAllBytes(FName);
+    if Length(Data) = 0 then FDeclinedHash := MD5Print(MD5String(''))
+    else FDeclinedHash := MD5Print(MD5Buffer(Data[0], Length(Data)));
+  end else FMissingSeen := True;
+  FText.Modified := True;
+  Changed(Self);
 end;
 
 function TEditor.BufferText: String;
@@ -169,7 +250,10 @@ begin
     if FileExists(Temp) then SysUtils.DeleteFile(Temp);
   end;
   FDiskHash := MD5Print(MD5String(Data));
+  FDeclinedHash := '';
+  FMissingSeen := False;
   FName := ExpandFileName(Path);
+  Stamp;
   FText.Modified := False;
   Changed(Self);
 end;
