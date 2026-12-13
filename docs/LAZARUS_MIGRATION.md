@@ -232,6 +232,13 @@ of C++ dependencies per checkout as described in BUILDING.md.
   compiler was run to verify the include. A custom makefile receives the jobs
   flag. Ordinary direct builds are still sequential.
 
+* Project Options exposes the shared switches, compiler and linker arguments
+  and program arguments. It updates the affected project keys via a temporary
+  file, preserving unrelated bytes and refusing detected concurrent changes.
+  The widget suite passed 47 checks, including reopen and external edits. Both
+  compiler profiles passed the native dialog, cancel, save, flag and run checks.
+  This is not a complete port of all Delphi project property pages.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -241,4 +248,4 @@ automatic clangd triggers, language features and dialogs, complete themes and ad
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to expose the shared compiler choices in Project Options, save only the requested .dev settings, and verify reopen and cancel.
+Next step is to port PackagesFrm, replace its anonymous worker callbacks, and test add, remove and install against the isolated vcpkg cache.

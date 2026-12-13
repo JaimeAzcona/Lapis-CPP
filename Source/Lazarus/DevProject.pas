@@ -20,7 +20,7 @@ type
   private
     FOptions: TProjOptions;
     FUnits: array of TUnitInfo;
-    FFile, FRoot, FTarget: String;
+    FFile, FRoot, FTarget, FOriginal: String;
     function Resolve(const Name: String): String;
     procedure Load;
   public
@@ -29,6 +29,8 @@ type
     function HasFile(const Path: String): Boolean;
     function Source: String;
     function UnitFiles: TArray<String>;
+    procedure SaveSettings(const Values: TCompilerOptionsValues;
+      const CFlags, CppFlags, LinkFlags, Arguments: String);
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     property FileName: String read FFile;
     property Root: String read FRoot;
@@ -38,7 +40,7 @@ type
 
 implementation
 
-uses IniFiles, StrUtils, FpcFiles, CMakeSupport, VcpkgSupport;
+uses Windows, IniFiles, StrUtils, FpcFiles, CMakeSupport, VcpkgSupport;
 
 function Quote(const S: String): String;
 begin
@@ -50,12 +52,93 @@ begin
   Result := ExpandFileName(TPath.Combine(FRoot, Name));
 end;
 
+function RawProject(const Path: String): String;
+var Data: TBytes;
+begin
+  Data := TFile.ReadAllBytes(Path);
+  SetLength(Result, Length(Data));
+  if Length(Data) > 0 then Move(Data[0], Result[1], Length(Data));
+end;
+
+// Modify only the named ASCII settings. Unknown keys, original encoding and
+// whitespace in other sections must survive editing through either IDE.
+procedure SetProjectKey(var Data: String; const Key, Value: String);
+var P, Start, AfterSection, Equal: Integer; S, Eol: String; Found: Boolean;
+begin
+  if (Pos(#13, Value) > 0) or (Pos(#10, Value) > 0) or (Pos(#0, Value) > 0) then
+    raise Exception.Create('Project settings must be on one line.');
+  P := 1;
+  if Copy(Data, 1, 3) = #$EF#$BB#$BF then Inc(P, 3);
+  AfterSection := 0;
+  Found := False;
+  Eol := #13#10;
+  while P <= Length(Data) do begin
+    Start := P;
+    while (P <= Length(Data)) and not (Data[P] in [#10,#13]) do Inc(P);
+    S := Copy(Data, Start, P - Start);
+    if StartsStr('[', Trim(S)) then begin
+      if Found then Break;
+      if SameText(Trim(S), '[Project]') then begin
+        Found := True;
+        AfterSection := P;
+        if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
+      end;
+    end else if Found then begin
+      Equal := Pos('=', S);
+      if (Equal > 0) and SameText(Trim(Copy(S, 1, Equal - 1)), Key) then begin
+        Delete(Data, Start + Equal, Length(S) - Equal);
+        Insert(Value, Data, Start + Equal);
+        Exit;
+      end;
+    end;
+    if (P <= Length(Data)) and (Data[P] = #13) then Inc(P);
+    if (P <= Length(Data)) and (Data[P] = #10) then Inc(P);
+  end;
+  if not Found or (Eol = '') then raise Exception.Create('Missing project section.');
+  Insert(Eol + Key + '=' + Value, Data, AfterSection);
+end;
+
+procedure TDevProject.SaveSettings(const Values: TCompilerOptionsValues;
+  const CFlags, CppFlags, LinkFlags, Arguments: String);
+var Data, Tmp: String; Id: TGUID;
+  procedure Changed(const Key, OldValue, NewValue: String);
+  begin
+    if OldValue <> NewValue then SetProjectKey(Data, Key, NewValue);
+  end;
+begin
+  Data := FOriginal;
+  Changed('CompilerSettings', FOptions.CompilerOptions.ToString, Values.ToString);
+  Changed('Compiler', FOptions.CompilerCmd, CFlags);
+  Changed('CppCompiler', FOptions.CppCompilerCmd, CppFlags);
+  Changed('Linker', FOptions.LinkerCmd, LinkFlags);
+  Changed('CommandLine', FOptions.CmdLineArgs, Arguments);
+  if Data = FOriginal then Exit;
+  CreateGUID(Id);
+  Tmp := FFile + GUIDToString(Id) + '.tmp';
+  try
+    TFile.WriteAllText(Tmp, Data);
+    if RawProject(FFile) <> FOriginal then
+      raise Exception.Create('The project was changed externally. Reopen it before saving settings.');
+    if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(FFile)),
+      MOVEFILE_REPLACE_EXISTING or $8) then RaiseLastOSError;
+  finally
+    if FileExists(Tmp) then SysUtils.DeleteFile(Tmp);
+  end;
+  FOriginal := Data;
+  FOptions.CompilerOptions := Copy(Values);
+  FOptions.CompilerCmd := CFlags;
+  FOptions.CppCompilerCmd := CppFlags;
+  FOptions.LinkerCmd := LinkFlags;
+  FOptions.CmdLineArgs := Arguments;
+end;
+
 constructor TDevProject.Create(const Path: String);
 begin
   inherited Create;
   FOptions := TProjOptions.Create;
   FFile := ExpandFileName(Path);
   FRoot := ExtractFileDir(FFile);
+  FOriginal := RawProject(FFile);
   Load;
 end;
 

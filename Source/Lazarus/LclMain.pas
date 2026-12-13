@@ -44,6 +44,7 @@ type
     procedure RestoreSession(Sender: TObject);
     procedure GoLine(Sender: TObject);
     procedure RefreshTree;
+    procedure ProjectAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     procedure ApplyTheme;
@@ -71,7 +72,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery;
+uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions;
 
 procedure TMainForm.CreateMenus;
 var
@@ -137,6 +138,8 @@ begin
   Item('Format on Save', '', 1, FormatAction);
   FFormatOnSave := Group.Items[1];
   Item('Format Options...', '', 1, OptionsAction);
+  Category('&Project');
+  Item('Project Options...', 'Alt+P', 0, ProjectAction);
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
   Category('E&xecute');
@@ -250,6 +253,25 @@ begin
   ApplyTheme;
   if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
   else if FPrefs.Recovery > 0 then EditorRecovery := TRecovery.Create(FPrefs.Recovery);
+end;
+
+procedure TMainForm.ProjectAction(Sender: TObject);
+var D: TProjectDialog; I: Integer;
+begin
+  if not Assigned(FProject) then begin
+    Statusbar.SimpleText := 'Open a .dev project first.';
+    Exit;
+  end;
+  if (FBuild.Stage <> bsIdle) or FDebug.Running then begin
+    Statusbar.SimpleText := 'Wait until building and debugging finish.';
+    Exit;
+  end;
+  I := cmbCompilers.ItemIndex;
+  if I < 0 then raise Exception.Create('No compiler profile available.');
+  D := TProjectDialog.CreateFor(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]));
+  try
+    if D.ShowModal = mrOK then Statusbar.SimpleText := 'Project options saved. Compile to refresh the database.';
+  finally D.Free end;
 end;
 
 procedure TMainForm.OptionsAction(Sender: TObject);

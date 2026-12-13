@@ -9,6 +9,7 @@ uses Classes, SysUtils;
 
 type
   TCompilerOption = record
+    NameID: Integer;
     Setting: String;
     IsC, IsCpp, IsLinker: Boolean;
     Choices: TStringList;
@@ -30,6 +31,8 @@ type
     Name, Version, DumpMachine, CC, CXX: String;
     BinDir: TStringList;
     IsClang: Boolean;
+    function OptionCount: Integer;
+    function OptionAt(Index: Integer): TCompilerOption;
     function Flags(const Values: TArray<Integer>; Debug: Boolean): TCompilerFlags;
     constructor Create(const Bin: String; Clang: Boolean);
     destructor Destroy; override;
@@ -46,12 +49,24 @@ procedure TdevCompilerSet.AddOption(Name, Section: Integer; IsC, IsCpp, IsLinker
   Value: Integer; const Setting: String; Choices: TStringList);
 var Option: TCompilerOption;
 begin
+  Option.NameID := Name;
   Option.Setting := Setting;
   Option.IsC := IsC;
   Option.IsCpp := IsCpp;
   Option.IsLinker := IsLinker;
   Option.Choices := Choices;
   FOptions := FOptions + [Option];
+end;
+
+function TdevCompilerSet.OptionCount: Integer;
+begin
+  Result := Length(FOptions);
+end;
+
+function TdevCompilerSet.OptionAt(Index: Integer): TCompilerOption;
+begin
+  if (Index < 0) or (Index >= OptionCount) then raise ERangeError.Create('Invalid option index');
+  Result := FOptions[Index];
 end;
 
 function TdevCompilerSet.Flags(const Values: TArray<Integer>; Debug: Boolean): TCompilerFlags;

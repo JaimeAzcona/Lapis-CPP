@@ -31,6 +31,7 @@ if ($WithCompilerOptions) {
     if ($Fixture -ne 'Dev') { throw 'Compiler settings fixture requires -Fixture Dev' }
     $options = '0;0;0;0;0;0;2;2;18;0;1;1;0;0;0;0;0;0;1;0;0;0;0;0;0;1'
     $data = [IO.File]::ReadAllText($open) -replace 'CompilerSettings=0+', ('CompilerSettings=' + $options)
+    $data = $data.Replace('CppCompiler=', 'CppCompiler=-DCPP_BEFORE=1')
     [IO.File]::WriteAllText($open,$data)
 }
 $before = (Get-FileHash $src).Hash
@@ -51,6 +52,31 @@ try {
     $combo = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
     $combo = [IntPtr][long]($combo -split '\|')[0]
     if ([LapisIde]::SendMessage($combo,0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2) { throw 'Missing compiler profiles' }
+    if ($WithCompilerOptions) {
+        $projectHash = (Get-FileHash $open).Hash
+        foreach ($button in 'Cancel','OK') {
+            Invoke-IdeMenu $main '^Project > Project Options'
+            $deadline = (Get-Date).AddSeconds(8)
+            do {
+                Start-Sleep -Milliseconds 150
+                $win = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|Project Options$' } | Select-Object -First 1
+            } until ($win -or (Get-Date) -gt $deadline)
+            if (!$win) { throw "No Project Options window. $([LapisIde]::TopWindows($p.Id))" }
+            $fields = [LapisIde]::Children([IntPtr][long]($win -split '\|')[0])
+            $editor = $fields | Where-Object { $_ -match '\|Edit\|-DCPP_BEFORE=1$' } | Select-Object -First 1
+            $accept = $fields | Where-Object { $_ -match "\|Button\|$button$" } | Select-Object -First 1
+            $options = $fields | Where-Object { $_ -match '\|LCLListBox\|' } | Select-Object -First 1
+            if (!$editor -or !$accept -or !$options) { throw "Missing project fields. $fields" }
+            if ([LapisIde]::SendMessage([IntPtr][long]($options -split '\|')[0], 0x18b, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 26) {
+                throw 'Expected all 26 compiler options'
+            }
+            [LapisIde]::SetText([IntPtr][long]($editor -split '\|')[0], '-DCPP_AFTER=2')
+            [void][LapisIde]::PostMessage([IntPtr][long]($accept -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 550
+            if (($button -eq 'Cancel') -ne ((Get-FileHash $open).Hash -eq $projectHash)) { throw "Unexpected project change with $button" }
+        }
+        Write-Host '[PASS] all compiler settings, cancel and save'
+    }
     foreach ($index in 0,1) {
         [void][LapisIde]::SendMessage($combo,0x14e,[IntPtr]$index,[IntPtr]::Zero)
         Invoke-IdeMenu $main '^Execute > Compile +Run$'
@@ -74,6 +100,9 @@ try {
                 if (!(Test-Path -LiteralPath $driver) -or $driver -notmatch $compiler) { throw "Bad driver $driver" }
                 if (($entry.file -match '\.cpp$') -ne ($driver -match '\+\+\.exe$')) { throw "Wrong language for $($entry.file)" }
                 if ($WithCompilerOptions) {
+                    if (($entry.file -match '\.cpp$') -ne ($entry.arguments -ccontains '-DCPP_AFTER=2')) {
+                        throw "Edited settings did not reach the selected driver"
+                    }
                     foreach ($flag in '-O2','-m64','-Wall','-Wextra','-g3','-pipe') {
                         if ($entry.arguments -cnotcontains $flag) { throw "Missing $flag in $($entry.arguments)" }
                     }

@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
 
 var
   Host: TForm;
@@ -241,6 +241,31 @@ begin
   finally OnSearchBatch := nil end;
 end;
 
+procedure SaveOptions(const D: String);
+var P: TDevProject; A: TCompilerOptionsValues; ProjectPath, Data: String; Refused: Boolean;
+begin
+  ProjectPath := D + 'LegacyProject.dev';
+  Data := TFile.ReadAllText(ProjectPath) + LineEnding + '[Other]' + LineEnding + 'Keep = 123' + LineEnding;
+  TFile.WriteAllText(ProjectPath, Data);
+  P := TDevProject.Create(ProjectPath);
+  try
+    A := Copy(P.Options.CompilerOptions);
+    A[8] := 18;
+    P.SaveSettings(A, '-DFLAG=42', '-Wall', '', 'one two');
+  finally P.Free end;
+  P := TDevProject.Create(ProjectPath);
+  try
+    Check((P.Options.CompilerOptions[8] = 18) and (P.Options.CompilerCmd = '-DFLAG=42') and
+      (P.Options.CppCompilerCmd = '-Wall') and (P.Options.CmdLineArgs = 'one two') and
+      (Pos('Keep = 123', TFile.ReadAllText(ProjectPath)) > 0), 'save and reopen project options');
+    Data := TFile.ReadAllText(ProjectPath) + ';external change' + LineEnding;
+    TFile.WriteAllText(ProjectPath, Data);
+    Refused := False;
+    try P.SaveSettings(A, '', '', '', '') except on E: Exception do Refused := True end;
+    Check(Refused and (TFile.ReadAllText(ProjectPath) = Data), 'project changed externally');
+  finally P.Free end;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String;
 begin
@@ -256,6 +281,7 @@ begin
     end;
     TFile.WriteAllBytes(D + Source, TFile.ReadAllBytes('tests\toolchain\devproject\' + Source));
   end;
+  SaveOptions(D);
   Application.CreateForm(TMainForm, MainForm);
   try
     MainForm.MainMenu.Items[0].Items[4].Click;
