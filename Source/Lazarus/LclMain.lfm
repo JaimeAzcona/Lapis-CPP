@@ -6,11 +6,16 @@ object MainForm: TMainForm
   OnCreate = FormCreate
   OnDestroy = FormDestroy
   OnCloseQuery = FormCloseQuery
-  object Statusbar: TStatusBar
+  object Statusbar: TLapisStatusBar
+    Top = 668
     Align = alBottom
-    SimplePanel = True
+    AutoSize = False
+    Height = 22
+    Caption = '  Ready'
+    ShowAccelChar = False
   end
   object MessageControl: TPageControl
+    Top = 492
     Align = alBottom
     Height = 176
     TabPosition = tpBottom

@@ -74,7 +74,9 @@ function Copy-Tree([string]$From, [string]$To, [string[]]$ExcludeDirs = @()) {
 Write-Host 'IDE files...'
 Copy-Item $exe $Output
 foreach ($f in @('devcpp.exe.manifest', 'COPYING.txt', 'LICENSE', 'NEWS.txt', 'README.md')) {
-    if (Test-Path (Join-Path $Root $f)) { Copy-Item (Join-Path $Root $f) $Output }
+    if ($Lazarus -and $f -eq 'devcpp.exe.manifest') {
+        Copy-Item (Join-Path $Root 'Source\Lazarus\Lapis.manifest') (Join-Path $Output $f)
+    } elseif (Test-Path (Join-Path $Root $f)) { Copy-Item (Join-Path $Root $f) $Output }
 }
 foreach ($d in @('AStyle', 'ClangFormat', 'Help', 'Icons', 'Lang', 'Templates')) {
     if (Test-Path (Join-Path $Root $d)) { Copy-Tree (Join-Path $Root $d) (Join-Path $Output $d) }

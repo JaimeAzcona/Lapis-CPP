@@ -15,8 +15,12 @@ const
 type
   TPreferences = record
     UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
+    EditorFont: String;
+    EditorSize, EditorTab, Scheme, Ruler: Integer;
+    Spaces, AutoIndent, SystemStyle: Boolean;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
+    function InterfaceStyle: Integer;
     procedure Defaults;
     procedure Read(const FileName: String);
     procedure Save(const FileName: String);
@@ -26,26 +30,41 @@ type
   TOptionsDialog = class(TForm)
   private
     Pages: TPageControl;
-    Tools, FormatPage: TTabSheet;
+    Tools, FormatPage, EditorPage: TTabSheet;
+    Appearance, Scheme, Face: TComboBox;
+    SizeEdit, TabEdit, EdgeEdit: TEdit;
+    IndentAuto, UseSpaces: TCheckBox;
     Capture, Pause, Clangd, CMake, OnSave, Braced: TCheckBox;
     ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
     Style, Bracket: TComboBox;
     FOptions: TPreferences;
     procedure SetValues(const Value: TPreferences);
+    procedure ChangeStyle(Sender: TObject);
     procedure DefaultsClick(Sender: TObject);
     procedure Accept(Sender: TObject);
   public
     constructor Create(AOwner: TComponent); override;
-    function Edit(var Value: TPreferences; Formatting: Boolean): Boolean;
+    function Edit(var Value: TPreferences; Page: Integer): Boolean;
   end;
 
 implementation
 
-uses IniFiles, Dialogs, Math, Windows, CMakeSupport;
+uses LapisTheme, LclPalette, IniFiles, Dialogs, Math, Windows, CMakeSupport;
+
+function TPreferences.InterfaceStyle: Integer;
+begin
+  if SystemStyle then Result := 1 else Result := 9 + Ord(Dark);
+end;
 
 procedure TPreferences.Defaults;
 begin
   Self := Default(TPreferences);
+  EditorFont := 'Consolas';
+  EditorSize := 11;
+  EditorTab := 4;
+  Ruler := 80;
+  AutoIndent := True;
+  Scheme := 14;
   UseATTSyntax := True;
   ConsolePause := True;
   UseClangd := True;
@@ -55,6 +74,7 @@ begin
 end;
 
 procedure TPreferences.Read(const FileName: String);
+var Appearance: Integer;
 begin
   Defaults;
   if not FileExists(FileName) then Exit;
@@ -64,7 +84,16 @@ begin
     CaptureOutput := ReadBool('Options', 'CaptureOutput', False);
     UseClangd := ReadBool('Options', 'UseClangd', True);
     UseCMake := ReadBool('Options', 'UseCMake', True);
-    Dark := ReadBool('Options', 'Dark', False);
+    Appearance := ReadInteger('Options', 'Style', 9 + Ord(ReadBool('Options', 'Dark', False)));
+    Dark := Appearance = 10;
+    SystemStyle := not (Appearance in [9, 10]);
+    Scheme := EnsureRange(ReadInteger('Editor', 'ColorScheme', 14 + Ord(Dark)), 0, 15);
+    EditorFont := ReadString('Editor', 'Font', EditorFont);
+    EditorSize := EnsureRange(ReadInteger('Editor', 'FontSize', EditorSize), 6, 72);
+    EditorTab := EnsureRange(ReadInteger('Editor', 'TabSize', EditorTab), 1, 32);
+    Ruler := EnsureRange(ReadInteger('Editor', 'RightEdge', Ruler), 0, 1000);
+    Spaces := ReadBool('Editor', 'TabsToSpaces', False);
+    AutoIndent := ReadBool('Editor', 'AutoIndent', True);
     Profile := ReadInteger('Options', 'CompilerSet', 0);
     Recovery := EnsureRange(ReadInteger('Options', 'RecoveryInterval', 15), 0, 86400);
     ClangdPath := AnsiDequotedStr(ReadString('Options', 'ClangdPath', ''), '"');
@@ -99,6 +128,15 @@ begin
       WriteInteger('Options', 'UseClangd', Ord(UseClangd));
       WriteInteger('Options', 'UseCMake', Ord(UseCMake));
       WriteInteger('Options', 'Dark', Ord(Dark));
+      WriteInteger('Options', 'Style', InterfaceStyle);
+      WriteInteger('Editor', 'ColorScheme', Scheme);
+      WriteString('Editor', 'Font', EditorFont);
+      WriteInteger('Editor', 'FontSize', EditorSize);
+      WriteInteger('Editor', 'TabSize', EditorTab);
+      WriteInteger('Editor', 'RightEdge', Ruler);
+      WriteInteger('Editor', 'TabsToSpaces', Ord(Spaces));
+      WriteInteger('Editor', 'AutoIndent', Ord(AutoIndent));
+      WriteString('Editor', 'ReservedWord', LclPalette.PaletteEntry(Scheme, 11));
       WriteInteger('Options', 'CompilerSet', Profile);
       WriteInteger('Options', 'RecoveryInterval', Recovery);
       WriteString('Options', 'ClangdPath', '"' + ClangdPath + '"');
@@ -172,10 +210,10 @@ begin
   Position := poOwnerFormCenter;
   BorderStyle := bsDialog;
   ClientWidth := 538;
-  ClientHeight := 422;
+  ClientHeight := 462;
   Pages := TPageControl.Create(Self);
   Pages.Parent := Self;
-  Pages.SetBounds(6, 6, 526, 362);
+  Pages.SetBounds(6, 6, 526, 402);
   Tools := TTabSheet.Create(Self);
   Tools.PageControl := Pages;
   Tools.Caption := 'Tools';
@@ -192,6 +230,34 @@ begin
   LabelAt(Tools, 'Use 0 to turn recovery off, or 5 to 86400 seconds.', 235);
   Pause := Toggle(Tools, 'Pause console programs after exit', 268);
   Capture := Toggle(Tools, 'Send output to Compile Log instead of opening a console (no input)', 295);
+  LabelAt(Tools, 'Interface style', 327);
+  Appearance := TComboBox.Create(Self);
+  Appearance.Parent := Tools;
+  Appearance.SetBounds(202, 327, 303, 26);
+  Appearance.Style := csDropDownList;
+  Appearance.Items.Add('Windows');
+  Appearance.Items.Add(LAPIS_LIGHT_STYLE);
+  Appearance.Items.Add(LAPIS_DARK_STYLE);
+  Appearance.OnChange := ChangeStyle;
+  EditorPage := TTabSheet.Create(Self);
+  EditorPage.PageControl := Pages;
+  EditorPage.Caption := 'Editor';
+  LabelAt(EditorPage, 'Color scheme', 12);
+  Scheme := TComboBox.Create(Self);
+  Scheme.Parent := EditorPage;
+  Scheme.SetBounds(202, 12, 303, 26);
+  Scheme.Style := csDropDownList;
+  for I := Low(SchemeNames) to High(SchemeNames) do Scheme.Items.Add(SchemeNames[I]);
+  LabelAt(EditorPage, 'Font', 52);
+  Face := TComboBox.Create(Self);
+  Face.Parent := EditorPage;
+  Face.SetBounds(202, 52, 303, 26);
+  Face.Items.Assign(Screen.Fonts);
+  SizeEdit := Field(EditorPage, 'Font size (pt)', 92);
+  TabEdit := Field(EditorPage, 'Tab size', 132);
+  EdgeEdit := Field(EditorPage, 'Right margin (0 hides)', 172);
+  IndentAuto := Toggle(EditorPage, 'Auto indent', 214);
+  UseSpaces := Toggle(EditorPage, 'Use spaces for tabs', 244);
   Style := Choice('Base style', 12);
   for I := Low(BaseStyles) to High(BaseStyles) do Style.Items.Add(BaseStyles[I]);
   Bracket := Choice('Open bracket alignment', 47);
@@ -205,20 +271,20 @@ begin
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Defaults';
-    SetBounds(12, 378, 94, 32);
+    SetBounds(12, 418, 94, 32);
     OnClick := DefaultsClick;
   end;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'OK';
-    SetBounds(326, 378, 94, 32);
+    SetBounds(326, 418, 94, 32);
     Default := True;
     OnClick := Accept;
   end;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Cancel';
-    SetBounds(432, 378, 94, 32);
+    SetBounds(432, 418, 94, 32);
     Cancel := True;
     ModalResult := mrCancel;
   end;
@@ -230,6 +296,15 @@ procedure TOptionsDialog.SetValues(const Value: TPreferences);
     if N = 0 then Result := '' else Result := IntToStr(N);
   end;
 begin
+  if Value.SystemStyle then Appearance.ItemIndex := 0
+  else Appearance.ItemIndex := 1 + Ord(Value.Dark);
+  Scheme.ItemIndex := Value.Scheme;
+  Face.Text := Value.EditorFont;
+  SizeEdit.Text := IntToStr(Value.EditorSize);
+  TabEdit.Text := IntToStr(Value.EditorTab);
+  EdgeEdit.Text := IntToStr(Value.Ruler);
+  IndentAuto.Checked := Value.AutoIndent;
+  UseSpaces.Checked := Value.Spaces;
   Pause.Checked := Value.ConsolePause;
   Capture.Checked := Value.CaptureOutput;
   Clangd.Checked := Value.UseClangd;
@@ -245,6 +320,11 @@ begin
   Limit.Text := Optional(Value.Limit);
   Braced.Checked := Value.BracedLists;
   OnSave.Checked := Value.FormatOnSave;
+end;
+
+procedure TOptionsDialog.ChangeStyle(Sender: TObject);
+begin
+  if Appearance.ItemIndex > 0 then Scheme.ItemIndex := 13 + Appearance.ItemIndex;
 end;
 
 procedure TOptionsDialog.DefaultsClick(Sender: TObject);
@@ -277,6 +357,18 @@ procedure TOptionsDialog.Accept(Sender: TObject);
       Invalid(Field, Format('Enter 1 to %d or leave this setting blank.', [Max]));
   end;
 begin
+  FOptions.SystemStyle := Appearance.ItemIndex = 0;
+  FOptions.Dark := Appearance.ItemIndex = 2;
+  FOptions.Scheme := Scheme.ItemIndex;
+  FOptions.EditorFont := Trim(Face.Text);
+  if FOptions.EditorFont = '' then FOptions.EditorFont := 'Consolas';
+  FOptions.EditorSize := Number(SizeEdit, 72);
+  if FOptions.EditorSize < 6 then Invalid(SizeEdit, 'Use a font size from 6 to 72.');
+  FOptions.EditorTab := Number(TabEdit, 32);
+  if FOptions.EditorTab = 0 then Invalid(TabEdit, 'Use a tab width from 1 to 32.');
+  if Trim(EdgeEdit.Text) = '0' then FOptions.Ruler := 0 else FOptions.Ruler := Number(EdgeEdit, 1000);
+  FOptions.AutoIndent := IndentAuto.Checked;
+  FOptions.Spaces := UseSpaces.Checked;
   FOptions.ConsolePause := Pause.Checked;
   FOptions.CaptureOutput := Capture.Checked;
   FOptions.UseClangd := Clangd.Checked;
@@ -302,11 +394,12 @@ begin
   ModalResult := mrOK;
 end;
 
-function TOptionsDialog.Edit(var Value: TPreferences; Formatting: Boolean): Boolean;
+function TOptionsDialog.Edit(var Value: TPreferences; Page: Integer): Boolean;
 begin
   FOptions := Value;
   SetValues(Value);
-  if Formatting then Pages.ActivePage := FormatPage else Pages.ActivePage := Tools;
+  Pages.ActivePageIndex := Page;
+  if Page = 2 then Caption := 'Editor Options';
   Result := ShowModal = mrOK;
   if Result then Value := FOptions;
 end;

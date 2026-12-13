@@ -16,6 +16,10 @@ Push-Location $root
 try {
     $env:Path = "$bin;$sdk;$oldPath"
     if ($Target -ne 'Core') {
+        # FPC 3.2.2 quotes a trailing backslash in windres's include path on Windows.
+        # Supply the SDK preprocessor explicitly so cpp reads the file, not stdin.
+        & "$bin\windres.exe" --preprocessor=cpp.exe -I Source/Lazarus -O res -o third_party/out/LapisPalette.res Source/Lazarus/LapisPalette.rc
+        if ($LASTEXITCODE) { throw 'Editor palette resource compilation failed' }
         $project = if ($Target -eq 'IDE') { 'Source\Lazarus\Lapis.lpi' } else { 'tests\lazarus\EditorTests.lpi' }
         New-Item -ItemType Directory -Force -Path "$out\units" | Out-Null
         $arguments = @("--pcp=$root\third_party\lazarus\config", "--lazarusdir=$sdk",

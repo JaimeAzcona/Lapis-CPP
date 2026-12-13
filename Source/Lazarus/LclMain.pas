@@ -8,14 +8,14 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
+  Graphics, Dialogs, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
 
 type
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
     FindSheet: TTabSheet;
     FindOutput: TListBox;
-    Statusbar: TStatusBar;
+    Statusbar: TLapisStatusBar;
     MessageControl, LeftPageControl, EditorPageControlLeft: TPageControl;
     LeftProjectSheet, LogSheet: TTabSheet;
     ProjectView: TTreeView;
@@ -37,7 +37,6 @@ type
     FBuild: TBuild;
     FMessages: TBuildMessages;
     FLanguage: TLanguageActions;
-    FDark: Boolean;
     FPrefs: TPreferences;
     FSettings: String;
     FFormatOnSave: TMenuItem;
@@ -48,6 +47,8 @@ type
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     procedure ApplyTheme;
+    procedure StyleEditor(E: TEditor);
+    procedure FormVisible(Sender: TObject; Form: TCustomForm);
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
@@ -74,7 +75,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm;
+uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm;
 
 procedure TMainForm.CreateMenus;
 var
@@ -145,6 +146,7 @@ begin
   Item('Packages...', '', 1, ProjectAction);
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
+  Item('Editor Options...', '', 2, OptionsAction);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
   Item('&Run', 'F10', 2, ExecuteActionClick);
@@ -223,6 +225,8 @@ begin
     if ParamStr(I) = '-c' then RecoveryConfig := ExpandFileName(ParamStr(I+1));
   FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
   FPrefs.Read(FSettings);
+  if not FileExists(FSettings) then FPrefs.Save(FSettings);
+  Screen.AddHandlerFormVisibleChanged(FormVisible);
   if cmbCompilers.Items.Count > 0 then begin
     if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
     cmbCompilers.ItemIndex := FPrefs.Profile;
@@ -235,6 +239,7 @@ begin
   FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
+  Statusbar.Top := ClientHeight;
   ApplySettings;
   if Assigned(EditorRecovery) then OnShow := RestoreSession;
   I := 1;
@@ -256,7 +261,6 @@ begin
   FFormatOnSave.Checked := FPrefs.FormatOnSave;
   DefaultFormatStyle := FPrefs.Command;
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
-  FDark := FPrefs.Dark;
   ApplyTheme;
   if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
   else if FPrefs.Recovery > 0 then EditorRecovery := TRecovery.Create(FPrefs.Recovery);
@@ -292,7 +296,7 @@ begin
   Value := FPrefs;
   D := TOptionsDialog.Create(Self);
   try
-    if not D.Edit(Value, TComponent(Sender).Tag = 1) then Exit;
+    if not D.Edit(Value, TComponent(Sender).Tag) then Exit;
     Value.Save(FSettings);
     FPrefs := Value;
     ApplySettings;
@@ -308,6 +312,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  Screen.RemoveHandlerFormVisibleChanged(FormVisible);
   FreeAndNil(EditorRecovery);
   FreeAndNil(FDebug);
   FreeAndNil(FGit);
@@ -379,7 +384,7 @@ begin
   E := TEditor.Create(EditorPageControlLeft);
   try
     if Path <> '' then E.OpenFile(Path);
-    E.SetTheme(FDark);
+    StyleEditor(E);
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
     FDebug.Bind(E);
@@ -566,29 +571,39 @@ end;
 
 procedure TMainForm.ThemeAction(Sender: TObject);
 begin
+  FPrefs.SystemStyle := False;
   FPrefs.Dark := TComponent(Sender).Tag = 1;
+  FPrefs.Scheme := 14 + Ord(FPrefs.Dark);
   FPrefs.Save(FSettings);
-  FDark := FPrefs.Dark;
   ApplyTheme;
+end;
+
+procedure TMainForm.StyleEditor(E: TEditor);
+begin
+  E.SetScheme(FPrefs.Scheme);
+  E.Text.Font.Name := FPrefs.EditorFont;
+  E.Text.Font.Size := FPrefs.EditorSize;
+  E.Text.TabWidth := FPrefs.EditorTab;
+  E.Text.RightEdge := FPrefs.Ruler;
+  if FPrefs.AutoIndent then E.Text.Options := E.Text.Options + [eoAutoIndent]
+  else E.Text.Options := E.Text.Options - [eoAutoIndent];
+  if FPrefs.Spaces then E.Text.Options := E.Text.Options + [eoTabsToSpaces]
+  else E.Text.Options := E.Text.Options - [eoTabsToSpaces];
+end;
+
+procedure TMainForm.FormVisible(Sender: TObject; Form: TCustomForm);
+begin
+  if Form.Visible then ThemeControls(Form, FPrefs.InterfaceStyle);
 end;
 
 procedure TMainForm.ApplyTheme;
 var I: Integer;
 begin
   for I := 0 to EditorPageControlLeft.PageCount - 1 do
-    TEditor(EditorPageControlLeft.Pages[I]).SetTheme(FDark);
-  if FDark then begin
-    Color := $0029190F;
-    Font.Color := $00EBDED6;
-  end else begin
-    Color := $00F7F2EF;
-    Font.Color := clWindowText;
-  end;
-  CompilerBar.Color := Color;
-  ProjectView.Color := Color;
-  LogOutput.Color := Color;
-  ProjectView.Font.Color := Font.Color;
-  LogOutput.Font.Color := Font.Color;
+    StyleEditor(TEditor(EditorPageControlLeft.Pages[I]));
+  ThemeControls(Self, FPrefs.InterfaceStyle);
+  for I := 0 to Screen.CustomFormCount - 1 do
+    if Screen.CustomForms[I] <> Self then FormVisible(Self, Screen.CustomForms[I]);
 end;
 
 procedure TMainForm.ExecuteActionClick(Sender: TObject);

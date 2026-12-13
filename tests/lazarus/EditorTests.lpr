@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
 
 var
   Host: TForm;
@@ -38,6 +38,25 @@ begin
     Check(not E.ChangedOnDisk, Name + ' saved disk state');
     TFile.WriteAllBytes(Path, BytesOf('external change'));
     Check(E.ChangedOnDisk, Name + ' external edit detected');
+  finally E.Free end;
+end;
+
+procedure TestPalettes;
+var I, J: Integer; Complete: Boolean;
+begin
+  E := TEditor.Create(Tabs);
+  try
+    E.PageControl := Tabs;
+    for I := Low(SchemeNames) to High(SchemeNames) do begin
+      Complete := True;
+      for J := 1 to 22 do Complete := Complete and (PaletteEntry(I, J) <> '');
+      E.SetScheme(I);
+      Check(Complete, 'palette ' + SchemeNames[I]);
+    end;
+    Check(E.Text.Color = $002E1A0F, 'Lapis Dark background');
+    E.SetTheme(False);
+    Check((E.Text.Color = clWhite) and (PaletteEntry(14, 11) = '$00913D0B, clNone, 1, 0, 0'),
+      'Lapis Light background and keyword');
   finally E.Free end;
 end;
 
@@ -524,6 +543,7 @@ begin
     RoundTrip('CRLF final newline', 'abc'#13#10'xyz'#13#10);
     RoundTrip('BOM', #$EF#$BB#$BF'abc'#10);
     RoundTrip('Windows-1252', 'caf'#$E9#13#10);
+    TestPalettes;
     Edit;
     with TSearchTests.Create do try Run finally Free end;
     ProjectTree;

@@ -19,29 +19,37 @@
 // and gets the Lapis hue (sapphire) with at least a minimum saturation. The result is registered
 // with TStyleManager under the Lapis name, so the rest of the IDE selects it like any other style.
 unit LapisTheme;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
+  {$IFDEF FPC}Windows, SysUtils, Classes, Math, Graphics;
+  {$ELSE}
   Winapi.Windows, System.SysUtils, System.Classes, System.Math,
   Vcl.Graphics, Vcl.Themes;
+  {$ENDIF}
 
 const
   LAPIS_LIGHT_STYLE = 'Lapis++ Light';
   LAPIS_DARK_STYLE = 'Lapis++ Dark';
 
+{$IFNDEF FPC}
 // Registers the named style if it is a Lapis style that is not registered yet; True if the style
 // is available afterwards (Lapis or not).
 function EnsureIdeStyle(const Name: string): boolean;
 // EnsureIdeStyle, then TStyleManager.TrySetStyle
 function TrySetIdeStyle(const Name: string): boolean;
+{$ENDIF}
 // The Lapis tint of one colour (system colours, clNone and clDefault are returned unchanged)
 function LapisTint(Color: TColor; Hue, MinSat, Lift: Double): TColor;
 
 implementation
 
+{$IFNDEF FPC}
 uses
   Vcl.StyleAPI, Vcl.StyleBitmap, Vcl.Styles, version;
+{$ENDIF}
 
 procedure ToHSL(R, G, B: integer; out H, S, L: Double);
 var
@@ -126,6 +134,7 @@ begin
   Result := TColor(RGB(R, G, B));
 end;
 
+{$IFNDEF FPC}
 procedure TintBitmap(Bmp: TBitmap; Hue, MinSat, Lift: Double);
 var
   X, Y, R, G, B: integer;
@@ -286,5 +295,6 @@ begin
   EnsureIdeStyle(Name);
   Result := TStyleManager.TrySetStyle(Name);
 end;
+{$ENDIF}
 
 end.

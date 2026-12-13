@@ -24,6 +24,7 @@ type
     function ChangedOnDisk: Boolean;
     procedure Save(const Path: String);
     procedure SetTheme(Dark: Boolean);
+    procedure SetScheme(Index: Integer);
     function LspCaret(out Line, Offset: Integer): Boolean;
     function SetLspCaret(Line, Offset: Integer): Boolean;
     property FileName: String read FName;
@@ -32,7 +33,7 @@ type
 
 implementation
 
-uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5;
+uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5, LclPalette;
 
 constructor TEditor.Create(AOwner: TComponent);
 begin
@@ -167,31 +168,12 @@ end;
 
 procedure TEditor.SetTheme(Dark: Boolean);
 begin
-  // Palette from DefaultFiles.rc, entries 14001..14022 and 15001..15022.
-  if Dark then begin
-    FText.Color := $002E1A0F;
-    FText.Font.Color := $00EBDED6;
-    FText.LineHighlightColor.Background := $003D2416;
-    FCpp.KeyAttri.Foreground := $00FF9D5C;
-    FCpp.CommentAttri.Foreground := $009E7F6A;
-    FCpp.StringAttri.Foreground := $00A7D6A5;
-    FCpp.NumberAttri.Foreground := $0080B8F2;
-    FCpp.DirecAttri.Foreground := $00FFAA82;
-  end else begin
-    FText.Color := clWhite;
-    FText.Font.Color := $0033241B;
-    FText.LineHighlightColor.Background := $00F7F2EF;
-    FCpp.KeyAttri.Foreground := $00913D0B;
-    FCpp.CommentAttri.Foreground := $00907A6B;
-    FCpp.StringAttri.Foreground := $003E7B0F;
-    FCpp.NumberAttri.Foreground := $00005AB3;
-    FCpp.DirecAttri.Foreground := $00BA520F;
-  end;
-  FText.Gutter.Color := FText.LineHighlightColor.Background;
-  FCpp.KeyAttri.Style := [fsBold];
-  FCpp.CommentAttri.Style := [fsItalic];
-  FCpp.IdentifierAttri.Foreground := FText.Font.Color;
-  FCpp.SymbolAttri.Foreground := FText.Font.Color;
+  SetScheme(14 + Ord(Dark));
+end;
+
+procedure TEditor.SetScheme(Index: Integer);
+begin
+  ApplyPalette(FText, FCpp, Index);
 end;
 
 function TEditor.LspCaret(out Line, Offset: Integer): Boolean;

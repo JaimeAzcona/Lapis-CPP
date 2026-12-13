@@ -1,0 +1,3 @@
+#define LAPIS_PALETTE_ONLY
+#include "../DefaultFiles.rc"
+1 24 "Lapis.manifest"

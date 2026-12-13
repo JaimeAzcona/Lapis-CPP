@@ -4,6 +4,23 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
+## Resume here after the theme checkpoint
+
+Use the attached `lazarus-migration` worktree. On the development PC the sibling
+`Lapis-CPP-Lazarus` junction points to that worktree. Keep `modernization` and
+the Delphi distribution separate. The earlier test counts below are historical.
+See [Remaining work](#remaining-work) for gaps and the next implementation.
+
+1. From the worktree root check `git status -sb` and `git log -1 --oneline`.
+   The existing SDK and isolated portable stage are ready on this PC.
+2. Run `powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -Portable -IncludeVcpkg`.
+   Check `third_party\out\regression-<id>\results.txt` and individual logs.
+   Rerun failing groups separately, checking DPI-sensitive UI automation first.
+   The comprehensive run predates the CPU, Git and theme updates.
+3. Once green, resume at File > New Project as described below. For rebuilds
+   use `scripts\build-lazarus.ps1` so windres generates
+   `third_party\out\LapisPalette.res` before Lazarus compiles the IDE or widgets.
+
 ## Local Windows x64 build
 
 Run in a short, writable checkout using Windows PowerShell 5.1 and curl.exe.
@@ -34,6 +51,7 @@ powershell.exe -NoProfile -File tests\lazarus\test-console.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-options.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-theme.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-diagnostics.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1 -CMake
@@ -319,13 +337,42 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   abort with confirmation. No merge or abort was performed. These final paths
   remain unverified.
 
+### Theme checkpoint
+
+* LclPalette loads all 16 original palettes with 22 entries each from
+  DefaultFiles.rc via LapisPalette.rc. The resource guard keeps the Delphi
+  defaults intact. The build passes cpp explicitly to windres to avoid a
+  stalled preprocessor. The IDE embeds a DPI-aware common controls manifest.
+* Environment Options synchronizes styles 9 and 10 with the editor and status
+  colors. Editor Options allows an independent palette, font size, right edge,
+  tab width, spaces and auto-indent. A static text status control avoids the
+  intermittent gray background seen with native owner drawing.
+* The Win64 build, 107 widget checks and test-options.ps1 passed. The new
+  test-theme.ps1 shares the Delphi driver's ThemeShot helper. All six pixel
+  checks passed on both the development and portable executables, covering
+  initial light colors, an independent dark editor, dark UI, restart, return
+  to light and neutral Windows colors. The regression runner includes this test.
+* Only the changed executables, manifest and notes were refreshed in the
+  existing `dist\Lapis++-Lazarus` stage. Binary and manifest hashes matched.
+  All six changed PowerShell scripts parsed cleanly. A fresh package build,
+  the full updated regression run and a Delphi rerun remain unverified.
+
 ## Remaining work
 
-This is not a release. The Delphi implementation remains in Source. Outstanding
-items include .dev project and compiler options, wizard, remaining editor and compiler preferences,
-Git dialogs,
-remaining language features and dialogs, complete themes and adapting
-the full IDE driver to LCL.
-No parity claim is made for these features or the supplied package.
-
-Next step is to restore Style 9/10 synchronization, editor color choices, tinted status bar and theme tests using the existing palettes.
+* Next implement File > New Project in `Source/Lazarus/LclMain.pas`. Start
+  with `Templates/2-ConsoleApp.template` and the existing `DevProject.pas`
+  model. Extend `tests/lazarus/test-lcl.ps1` to create, reopen, build and run
+  the generated .dev project with GCC and Clang, including cancellation and
+  existing-file protection. Continue project management and compiler options.
+* Finish in-editor Find/Replace, remaining editor and compiler preferences,
+  language features (signature help currently shows the first signature),
+  remaining dialogs and translations. Menus, buttons and tabs still use native
+  Windows rendering. Full visual parity is pending.
+* Verify CPU entry, navigation and clipboard actions. Git merge execution,
+  conflict handling and abort remain untested. Keep destructive scenarios
+  confined to disposable fixtures and avoid network writes in tests.
+* Map remaining Delphi IDE cases to LCL, rerun the original driver after the
+  shared helper extraction, rebuild the isolated portable package from scratch
+  with `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` and repeat portable
+  testing. Review redistribution licenses before release. This is a development
+  checkpoint with incomplete feature parity.
