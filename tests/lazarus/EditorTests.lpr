@@ -610,6 +610,56 @@ begin
   DiskPrompt := OldPrompt;
 end;
 
+function LinesText(const A: TArray<Integer>): String;
+var I: Integer;
+begin
+  Result := '';
+  for I in A do Result := Result + IntToStr(I) + ' ';
+  Result := Trim(Result);
+end;
+
+// Breakpoints move with lines inserted, deleted and joined above or on them (TSynEditMarkList rules).
+procedure BreakpointEdits(const D: String);
+var Src: String; Ed: TEditor; I: Integer; Body: String;
+  procedure Key(Line, Col: Integer; Cmd: TSynEditorCommand);
+  begin
+    Ed.Text.LogicalCaretXY := Point(Col, Line);
+    Ed.Text.CommandProcessor(Cmd, #0, nil);
+  end;
+  function Lines: String;
+  begin
+    Result := LinesText(MainForm.Debugger.BreakpointLines(Src));
+  end;
+begin
+  Src := D + 'breakpoints.cpp';
+  Body := '';
+  for I := 1 to 10 do Body := Body + 'int l' + IntToStr(I) + ';'#13#10;
+  TFile.WriteAllText(Src, Body);
+  MainForm.OpenFile(Src);
+  Ed := MainForm.Editor;
+  MainForm.Debugger.ToggleBreakpoint(Src, 5);
+  MainForm.Debugger.ToggleBreakpoint(Src, 8);
+  Check(Lines = '5 8', 'breakpoints set ' + Lines);
+  Key(3, 8, ecLineBreak);
+  Check(Lines = '6 9', 'Enter at the end of a line above moves both ' + Lines);
+  Key(6, 1, ecLineBreak);
+  Check(Lines = '7 10', 'Enter at the start of a breakpoint line moves it ' + Lines);
+  Key(7, 3, ecLineBreak);
+  Check(Lines = '7 11', 'Enter inside a breakpoint line keeps it ' + Lines);
+  Key(2, 1, ecDeleteLine);
+  Check(Lines = '6 10', 'deleting a line above moves both up ' + Lines);
+  Key(6, 1, ecDeleteLastChar);
+  Check(Lines = '5 9', 'Backspace joins a breakpoint line onto the line above ' + Lines);
+  MainForm.Debugger.ToggleBreakpoint(Src, 6);
+  Key(6, 1, ecDeleteLastChar);
+  Check(Lines = '5 8', 'two breakpoints joined onto one line keep one ' + Lines);
+  Ed.Text.Undo;
+  Check(Lines = '5 9', 'undo of the join moves the breakpoint below back ' + Lines);
+  Ed.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  Check(Lines = '5 9', 'breakpoints of a closed file keep their lines');
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -660,6 +710,7 @@ begin
     MainForm.ProjectViewDblClick(nil);
     Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');
     ExternalChanges(D);
+    BreakpointEdits(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 

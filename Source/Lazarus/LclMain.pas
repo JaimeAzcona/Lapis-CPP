@@ -84,6 +84,7 @@ type
     procedure CheckDiskChanges;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
+    property Debugger: TDebugController read FDebug;
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);

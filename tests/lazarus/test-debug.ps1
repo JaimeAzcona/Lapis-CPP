@@ -45,6 +45,18 @@ function Invoke-DebugInput([string]$item, [string]$title, [string]$value) {
     [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 250
 }
+Add-Type -Name FocusInfo -Namespace Lapis -MemberDefinition @"
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct GUITHREADINFO {
+        public int cbSize; public int flags; public System.IntPtr hwndActive; public System.IntPtr hwndFocus;
+        public System.IntPtr hwndCapture; public System.IntPtr hwndMenuOwner; public System.IntPtr hwndMoveSize;
+        public System.IntPtr hwndCaret; public int left, top, right, bottom;
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(System.IntPtr hwnd, System.IntPtr pid);
+"@
 Add-Type -Name DebugEdit -Namespace Lapis -MemberDefinition @"
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="GetWindowLongW")]
     public static extern int GetStyle(IntPtr hwnd, int index);
@@ -127,6 +139,47 @@ foreach ($index in 0,1) {
         } until (($address -and $address -ne $pc) -or (Get-Date) -gt $deadline)
         if (!$address -or $address -eq $pc) { throw "CPU window did not follow instruction pointer $pc" }
         Write-Host '[PASS] single instruction refreshes the CPU window'
+        # Insert a line above main while stopped: a new breakpoint and the execution point
+        # must use the edited line numbers in the editor and the built ones in GDB.
+        # The focused control of the IDE's UI thread: the source editor after Go to Line.
+        function Get-SourceEditor {
+            $info = New-Object Lapis.FocusInfo+GUITHREADINFO
+            $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($info)
+            $thread = [Lapis.FocusInfo]::GetWindowThreadProcessId($main, [IntPtr]::Zero)
+            if (![Lapis.FocusInfo]::GetGUIThreadInfo($thread, [ref]$info) -or $info.hwndFocus -eq [IntPtr]::Zero) { throw 'No focused control' }
+            if ([LapisIde]::Cls($info.hwndFocus) -ne 'Window') { throw "Focus is on $([LapisIde]::Cls($info.hwndFocus))" }
+            $info.hwndFocus
+        }
+        function Get-GotoLine {
+            Invoke-IdeMenu $main '^Search > Go to Line' | Out-Null
+            $deadline = (Get-Date).AddSeconds(6)
+            do {
+                Start-Sleep -Milliseconds 100
+                $win = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|Go to Line$' } | Select-Object -First 1
+            } until ($win -or (Get-Date) -gt $deadline)
+            $controls = [LapisIde]::Children([IntPtr][long]($win -split '\|')[0])
+            $value = [LapisIde]::Text([IntPtr][long](($controls | Where-Object { $_ -match '\|Edit\|' } | Select-Object -First 1) -split '\|')[0])
+            $cancel = $controls | Where-Object { $_ -match '\|Button\|&?Cancel$' } | Select-Object -First 1
+            [void][LapisIde]::PostMessage([IntPtr][long]($cancel -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 250
+            $value
+        }
+        Invoke-DebugInput '^Search > Go to Line' 'Go to Line' '4'
+        $editor = Get-SourceEditor
+        [void][LapisIde]::PostMessage($editor, 0x100, [IntPtr]0x0D, [IntPtr]0x001C0001)
+        [void][LapisIde]::PostMessage($editor, 0x101, [IntPtr]0x0D, [IntPtr]0xC01C0001)
+        Start-Sleep -Milliseconds 400
+
+        Invoke-DebugInput '^Search > Go to Line' 'Go to Line' '10'
+        Invoke-IdeMenu $main '^Debug > Toggle Breakpoint'
+        Invoke-IdeMenu $main '^Debug > Continue'
+        [void](Wait-Debug 'breakpoint-hit in main at .*dbg.cpp:9\b')
+        $at = Get-GotoLine
+        if ($at -ne '10') { throw "Execution point shown at editor line $at instead of 10" }
+        # Undo leaves the buffer unmodified, so the clean exit below also checks it.
+        Invoke-IdeMenu $main '^Edit > Undo'
+        Start-Sleep -Milliseconds 300
+        Write-Host '[PASS] breakpoint added after an edit and the execution point follow the edited lines'
         $gdb = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })
         $target = @(Get-CimInstance Win32_Process -Filter "Name='dbg.exe'" | Where-Object { $_.ParentProcessId -eq $gdb[0].ProcessId })
         if ($gdb.Count -ne 1 -or $target.Count -ne 1) { throw 'Expected GDB and its child' }

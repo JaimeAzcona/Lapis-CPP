@@ -6,34 +6,19 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 1, breakpoints follow edits (integrating docs/wip/breakpoints-follow-edits.patch). The full regression passed 18/18 at 3da9942.
+**Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
+(external file changes included). Task status:
 
-**Daily-use limitations pass (started 2026-12-13), stopped early for budget.**
-Done: item 1, external file changes (see [External file changes](#external-file-changes)).
-Next, in this order:
-
-1. **Breakpoints follow edits (item 2).** An untested implementation is in
-   `docs/wip/breakpoints-follow-edits.patch` (applies to `Source/Lazarus/LclDebug.pas`
-   with `git apply`; it compiled in this session, but no test was run with it). It
-   replaces the `file:line` string list with `TBreakpoint` objects (Id, Path,
-   current Line, GDB Number) and moves them from the SynEdit `TextView` edit events
-   with the TSynEditMarkList rules. During a session a per-file `TLineMap` maps GDB's
-   lines to current lines, used for the execution marker, new breakpoints and Run to
-   Cursor. To finish it, apply the patch and add widget tests that use the new
-   `BreakpointLines`, `ToggleBreakpoint` and `ExecutionLine` methods: Enter at column 1,
-   Enter at line end, deleting and joining lines above, two breakpoints joined into
-   one line. Then add a `test-debug.ps1` step that inserts a line above the stop
-   line while stopped and checks the marker. Run widgets, debug and debug-cmake.
-   Before applying, check that the patch still applies cleanly.
-2. Then items 3 to 8 of the pass: persist breakpoints, watches and GDB history;
-   close a removed unit's editor; cycle signature overloads; save Find defaults
-   and make bracket matching the default for new settings; Git pull, push, merge,
-   conflict and abort tests with a local bare remote; full dark styling (ask before
-   adding any dependency).
-3. At the end: full regression, rebuild the portable package from scratch (the
-   package in `dist` predates item 1), portable regression, doc, commit, push.
-   Not done in this session: the full regression after the last `CheckDiskChanges`
-   fix, and the portable rebuild. Run both first next time.
+1. Done: breakpoints follow edits (see [Breakpoints follow edits](#breakpoints-follow-edits)).
+2. Next: persist breakpoints, watches and GDB history (project sidecar, per-file
+   state in the config folder, never in the .dev).
+3. Then: removing a unit closes its editor (asks if modified, Cancel keeps both);
+   signature overload cycling; Find defaults in devcpp.ini and bracket matching
+   on for new settings only; Git pull, push, merge, conflict and abort tests with a
+   local bare remote; safe dark-theme improvements (ask before adding any dependency).
+4. At the end: full regression, rebuild the portable package from scratch (the
+   package in `dist` predates the external file changes), portable regression,
+   check the packaged exe hash, doc, commit, push.
 
 Handoff notes (things this session had to discover):
 
@@ -48,9 +33,11 @@ Handoff notes (things this session had to discover):
   that UI tests drive call `HandleNeeded` on every page (Environment and Project
   Options). Tab sheets have no window text: find controls by parent
   (`[LclLayout]::GetParent`) and position (`[LclLayout]::Top`).
-* UI tests must not use the clipboard. SynEdit has no distinct window class, so
-  typing into it from PowerShell is not set up yet. Test editor behaviour in
+* UI tests must not use the clipboard. Prefer testing editor behaviour in
   EditorTests, through hooks such as `DiskPrompt`.
+* SynEdit's window text is not its buffer. To type into it from PowerShell,
+  focus it first (Go to Line does), get the focused window with GetGUIThreadInfo,
+  and post WM_KEYDOWN/WM_KEYUP (see 	est-debug.ps1).
 * Anything that calls `EditorPageChanged` also refreshes the Git panel. Avoid
   calling it from background or timer work, because the Git regression's next
   command then finds Git busy.
@@ -284,7 +271,7 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   native tests with both compiler profiles verified stops at main and line 7,
   print, evaluation, a structure watch, next line, registers, assembly, backtrace
   and process cleanup. Clang borrowed the WinLibs GDB. CPU information is text in
-  the debug pane. Breakpoints use file and line keys and do not move with edits.
+  the debug pane. Breakpoints now follow edits (see below).
   Watches, marks and the command history are not persisted.
 
 * Environment Options and Format Options persist the tool toggles and overrides,
@@ -644,17 +631,40 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   checks), `external` and widgets (94) passed on their own. The full regression was
   not repeated after the fix, and the portable package was not rebuilt.
 
-## Known limitations
+### Breakpoints follow edits
 
+* `TDebugController` keeps `TBreakpoint` objects (Id, Path, current Line, GDB
+  Number) instead of `file:line` keys. Each editor's `TextView` edit events move
+  them with the TSynEditMarkList rules: a line break moves the lines below it, and
+  the line itself when the break is at column 1; a deleted or joined line moves
+  its breakpoint onto the line it joins; two breakpoints that end up on one line
+  are merged. Undo and redo send the same events.
+* While debugging, the binary keeps the line numbers it was built with. For each
+  file edited during the session, `TLineMap` maps GDB lines to current lines. The
+  execution point and caret use it after each stop, and new breakpoints and Run to
+  Cursor send the GDB line. The maps are cleared at Start (the program was just
+  built from the saved files) and at Stop.
+* Edit events may come from any view in the editor's chain (the trailing-space
+  trimmer sends line breaks itself), so `IsEditorText` walks `NextLines` down to
+  the buffer.
+* Tests: widget `BreakpointEdits` (9 checks: Enter above, Enter at column 1,
+  Enter inside, delete line, Backspace join, two joined, undo, closed file; 8
+  failed with the edit handler disabled). `test-debug.ps1`, standalone and CMake
+  with GCC and Clang: while stopped, press Enter above `main` (a real key
+  sent to the focused SynEdit), set a breakpoint on editor line 10, continue, and
+  check that GDB reports line 9, Go to Line offers 10 (the execution point), and
+  Undo leaves a clean buffer.
+
+## Known limitations
 Things a daily user will notice, in rough order of impact:
 
 * **Look and feel.** Menus, tabs and buttons use native Windows rendering, so
   the dark style only fully covers the editor, lists and status bar. Code
   completion is a popup menu, and the signature tip shows the first overload only.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
-  font styles. Bracket matching is off by default. Breakpoints are kept by file
-  and line and do not move with edits. Watches, breakpoints and the GDB history
-  are not saved between sessions.
+  font styles. Bracket matching is off by default. Watches, breakpoints and the
+  GDB history are not saved between sessions. Breakpoints in files closed and then
+  edited outside the IDE keep their old line numbers.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and
   drop. Removing a unit leaves its editor open. Project icons, 32-bit targets
   and debugging a DLL through its host application are built but not tested.
