@@ -263,6 +263,115 @@ try {
     } until ($trace -match 'Fetch: done|Fetch failed' -or (Get-Date) -gt $deadline)
     if ($trace -notmatch 'Fetch: done' -or
         (Invoke-FixtureGit rev-parse origin/main) -ne (Invoke-FixtureGit rev-parse HEAD)) { throw "Local fetch failed. $trace" }
+    # Push, pull, merge, conflict resolution and merge abort, all against the local bare
+    # origin and a second local clone of it (no network).
+    function Wait-Remote([IntPtr]$dialog, [string]$what) {
+        $before = ([regex]::Matches(((Get-IdeControlTexts $dialog 'Edit') -join "`n"), "$what(: done| failed)")).Count
+        Invoke-GitButton $dialog $what
+        if ($what -eq 'Push' -and $script:publish) { Invoke-LclAnswer $p Yes 10; $script:publish = $false }
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 200
+            $trace = (Get-IdeControlTexts $dialog 'Edit') -join "`n"
+            $found = [regex]::Matches($trace, "$what(: done| failed)")
+        } until ($found.Count -gt $before -or $p.HasExited -or (Get-Date) -gt $deadline)
+        if ($found.Count -le $before) { throw "$what did not finish. $trace" }
+        return $found[$found.Count - 1].Groups[1].Value
+    }
+    function Get-OriginHead { & git -C $origin rev-parse main }
+    $peer = Join-Path $base 'peer clone'
+    function Invoke-PeerGit {
+        $r = & git -C $peer @args
+        if ($LASTEXITCODE) { throw "peer git $args failed" }
+        return $r
+    }
+    function Set-PeerFile([string]$text, [string]$message) {
+        [IO.File]::WriteAllText((Join-Path $peer 'c.txt'), $text)
+        Invoke-PeerGit add c.txt
+        Invoke-PeerGit commit -qm $message
+        Invoke-PeerGit push --quiet origin main
+    }
+    function Invoke-MergePick {
+        Invoke-GitAction 'Merge'
+        $picker = Wait-GitWindow 'Merge'
+        $list = Get-GitField $picker '\|LCLListBox\|'
+        # Local branches, then remote ones: old, origin/main, origin/old (origin/HEAD, a symbolic ref, is left out).
+        $n = [LapisIde]::SendMessage($list,0x18b,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+        if ($n -ne 3) {
+            throw "Merge picker should list old, origin/main and origin/old, not $n. $(Invoke-FixtureGit for-each-ref --format='%(refname)')"
+        }
+        [void][LapisIde]::SendMessage($list,0x186,[IntPtr]1,[IntPtr]::Zero)
+        Invoke-GitButton $picker 'OK'
+        Invoke-LclAnswer $p Yes 10   # Merge origin/main into main?
+    }
+    $merged = Join-Path $repo 'c.txt'
+    Invoke-FixtureGit commit -qam 'Local before push'
+    # The remote form was opened while main tracked nothing: Push asks to publish it.
+    $script:publish = $true
+    if ((Wait-Remote $remote 'Push') -ne ': done' -or (Get-OriginHead) -ne (Invoke-FixtureGit rev-parse HEAD) -or
+        (Invoke-FixtureGit rev-parse --abbrev-ref '@{u}') -ne 'origin/main') { throw 'Publishing push failed' }
+    Write-Host '[PASS] push publishes the branch to the local bare remote and tracks it'
+    & git clone --quiet --no-hardlinks -- $origin $peer
+    if ($LASTEXITCODE) { throw 'Could not clone the local origin' }
+    Invoke-PeerGit config user.name 'Lapis peer'
+    Invoke-PeerGit config user.email 'peer@example.invalid'
+    Invoke-PeerGit config core.autocrlf false
+    Set-PeerFile "peer$lf" 'Peer adds c.txt'
+    if ((Wait-Remote $remote 'Pull') -ne ': done' -or (Invoke-FixtureGit rev-parse HEAD) -ne (Get-OriginHead) -or
+        [IO.File]::ReadAllText($merged) -cne "peer$lf") { throw 'Fast-forward pull failed' }
+    Write-Host '[PASS] pull fast-forwards to the remote branch'
+    Set-PeerFile "remote change$lf" 'Peer changes c.txt'
+    [IO.File]::WriteAllText($merged, "local change$lf")
+    Invoke-FixtureGit commit -qam 'Local changes c.txt'
+    $local = Invoke-FixtureGit rev-parse HEAD
+    if ((Wait-Remote $remote 'Pull') -ne ' failed' -or (Invoke-FixtureGit rev-parse HEAD) -ne $local -or
+        [IO.File]::ReadAllText($merged) -cne "local change$lf" -or (Invoke-FixtureGit status --porcelain)) {
+        throw 'Pull on diverged branches changed the branch'
+    }
+    Write-Host '[PASS] pull refuses diverged branches without touching them'
+    Invoke-GitButton $remote 'Close'
+    Start-Sleep -Milliseconds 750
+    $mergeHead = Join-Path $repo '.git\MERGE_HEAD'
+    Invoke-MergePick
+    [void](Wait-Output '(?s)Merge stopped on conflicts\..*CONFLICT \(content\)')
+    Wait-Rows 'UU | c.txt'
+    if (!(Test-Path $mergeHead) -or [IO.File]::ReadAllText($merged) -notmatch '<<<<<<<') { throw 'Conflict not left for editing' }
+    Invoke-GitAction 'Merge'
+    Invoke-LclAnswer $p No 10
+    [void](Wait-Output 'the merge goes on')
+    if (!(Test-Path $mergeHead)) { throw 'Declining the abort ended the merge' }
+    Invoke-GitAction 'Merge'
+    Invoke-LclAnswer $p Yes 10
+    Wait-Rows ''
+    if ((Test-Path $mergeHead) -or (Invoke-FixtureGit rev-parse HEAD) -ne $local -or
+        [IO.File]::ReadAllText($merged) -cne "local change$lf") { throw 'Merge abort did not restore the branch' }
+    Write-Host '[PASS] merge stops on a conflict; abort asks, and restores the branch'
+    Invoke-MergePick
+    [void](Wait-Output '(?s)Merge stopped on conflicts\..*CONFLICT \(content\)')
+    Wait-Rows 'UU | c.txt'
+    Invoke-GitAction Stage @(0)
+    Invoke-LclAnswer $p No 10
+    [void](Wait-Output 'Stage: cancelled')
+    Wait-Rows 'UU | c.txt'
+    [IO.File]::WriteAllText($merged, "resolved$lf")
+    Invoke-GitAction Stage @(0)
+    Wait-Rows 'M- | c.txt'
+    # The commit message is prefilled from MERGE_MSG.
+    Invoke-GitAction Commit
+    Wait-Rows ''
+    if ((Test-Path $mergeHead) -or (Invoke-FixtureGit rev-parse 'HEAD^1') -ne $local -or
+        (Invoke-FixtureGit rev-parse 'HEAD^2') -ne (Invoke-FixtureGit rev-parse origin/main) -or
+        (Invoke-FixtureGit log -1 --format=%s) -notmatch "^Merge (remote-tracking )?branch 'origin/main'") {
+        throw "Resolved merge commit is wrong. $(Invoke-FixtureGit log -1 --format=%s)"
+    }
+    Invoke-GitAction 'Remotes$'
+    $remote = Wait-GitWindow 'Remote - .*'
+    if ((Wait-Remote $remote 'Push') -ne ': done' -or (Get-OriginHead) -ne (Invoke-FixtureGit rev-parse HEAD)) {
+        throw 'Push of the merge failed'
+    }
+    Invoke-PeerGit pull --quiet --ff-only
+    if ([IO.File]::ReadAllText((Join-Path $peer 'c.txt')) -cne "resolved$lf") { throw 'Peer did not receive the merge' }
+    Write-Host '[PASS] conflict resolved, staged with a marker check, committed and pushed'
     foreach ($answer in 'No','Yes') {
         Invoke-GitButton $remote 'Remove\.\.\.'
         Invoke-LclAnswer $p $answer 10

@@ -101,6 +101,10 @@ begin
     R := RunGit(FStatus.Root, 'rev-parse --path-format=absolute --git-path MERGE_MSG');
     if R.Ok and (R.ExitCode = 0) and FileExists(Trim(R.Output)) then
       FStatus.MergeMsg := TFile.ReadAllText(Trim(R.Output));
+    // A merge (or pull) that stopped on conflicts is not a plain failure: say what to do next.
+    if not FSuccess and (Arg <> '') then
+      FText := 'Merge stopped on conflicts. Edit the files marked UU (look for <<<<<<<), Stage them, ' +
+        'then Commit. Git > Merge aborts the merge.' + LineEnding + LineEnding + FText;
   end;
 end;
 
@@ -326,7 +330,8 @@ var Names: TArray<String>; Line, Name: String; E: TGitEntry;
 begin
   if FStatus.Merging then begin
     if CanChangeFiles and (MessageDlg('Abort the current merge? Edits made while resolving conflicts will be lost.',
-      mtWarning, [mbYes, mbNo], 0, mbNo) = mrYes) then Start(FStatus.Root, 'merge --abort');
+      mtWarning, [mbYes, mbNo], 0, mbNo) = mrYes) then Start(FStatus.Root, 'merge --abort')
+    else FOutput.Text := 'Merge: the merge goes on. Resolve the conflicts, Stage the files, then Commit.';
     Exit;
   end;
   if FStatus.Initial then begin FOutput.Text := 'Merge: make the first commit first.'; Exit end;
@@ -444,7 +449,10 @@ begin
   end;
   case Id of
     1: begin
-      if Conflicted and not Confirm('Conflict markers remain. Stage these files and mark them resolved?') then Exit;
+      if Conflicted and not Confirm('Conflict markers remain. Stage these files and mark them resolved?') then begin
+    FOutput.Text := 'Stage: cancelled. Edit the conflicts first.';
+    Exit;
+  end;
       Args := 'add --' + Files;
     end;
     2: if FStatus.Initial then Args := 'rm --cached --' + Files else Args := 'restore --staged --' + Files;

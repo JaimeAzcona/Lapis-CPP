@@ -6,8 +6,6 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 6, Git remote, merge and conflict tests.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
@@ -24,9 +22,16 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    not the scope) are saved in `[Find]` of devcpp.ini when the dialog changes them.
    Insert matching brackets is on in new settings files; an existing file without the
    key keeps it off, and Defaults in Environment Options turns it on.
-6. Next: Git pull, push, merge, conflict and abort tests with a
-   local bare remote; safe dark-theme improvements (ask before adding any dependency).
-7. At the end: full regression, rebuild the portable package from scratch (the
+6. Done: `test-git.ps1` now also publishes with Push (upstream set), fast-forwards with
+   Pull from a second local clone, checks that Pull refuses diverged branches, merges
+   `origin/main` into a conflict, declines and then confirms Merge > abort, refuses to
+   stage a file with markers, resolves, commits the merge (two parents) and pushes it.
+   All repositories are under the test's own folder with no global Git config.
+   Fixed in `LclGit.pas` (the Lazarus Git tab; `GitPanel.pas` is the Delphi one): a
+   merge that stops on conflicts said only "Git failed (1)"; it now says what to do
+   next. Declining the abort or the marker check now says so.
+7. Next: safe dark-theme improvements (ask before adding any dependency).
+8. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates the external file changes), portable regression,
    check the packaged exe hash, doc, commit, push.
 
