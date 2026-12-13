@@ -6,22 +6,25 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 3, removing a unit closes its editor.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
 1. Done: breakpoints follow edits (see [Breakpoints follow edits](#breakpoints-follow-edits)).
 2. Done: breakpoints, watches and GDB history are saved (see [Debugger session state](#debugger-session-state)).
-3. Next: removing a unit closes its editor (asks if modified, Cancel keeps both);
-   signature overload cycling; Find defaults in devcpp.ini and bracket matching
+3. Done: removing a unit closes its editor (`TMainForm.RemoveProjectUnits`: every
+   modified editor is asked first through the `SavePrompt` hook; Cancel or a failed
+   save changes nothing; widget `RemoveUnits` and the new-project UI test).
+4. Next: signature overload cycling; Find defaults in devcpp.ini and bracket matching
    on for new settings only; Git pull, push, merge, conflict and abort tests with a
    local bare remote; safe dark-theme improvements (ask before adding any dependency).
-4. At the end: full regression, rebuild the portable package from scratch (the
+5. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates the external file changes), portable regression,
    check the packaged exe hash, doc, commit, push.
 
 Handoff notes (things this session had to discover):
+
+* The new-project UI group once failed with `Missing compiler profiles` and passed
+  on the next two runs; watch for it in full regressions.
 
 * FPC 3.2.2 has no anonymous functions. EditorTests uses
   `{$modeswitch nestedprocvars}` and `TDone = function: Boolean is nested`.
@@ -691,7 +694,7 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   outside the IDE keep their saved line numbers; saved lines past the end of the file
   are dropped. Up/Down recall in the GDB field has no automated test.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and
-  drop. Removing a unit leaves its editor open. Project icons, 32-bit targets
+  drop. Project icons, 32-bit targets
   and debugging a DLL through its host application are built but not tested.
   In Makefile mode (custom unit commands or make includes) syntax-only and
   assembly output are refused, and the generated Makefile.win is always rebuilt

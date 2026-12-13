@@ -742,6 +742,65 @@ begin
   MenuPath('File|Close Project').Click;
 end;
 
+var SaveAnswers: array of TModalResult; SaveAsked: Integer;
+
+// Answers the save prompts in order; a prompt past the list is a test failure (Cancel).
+function AnswerSave(const Caption: String): TModalResult;
+begin
+  if SaveAsked < Length(SaveAnswers) then Result := SaveAnswers[SaveAsked] else Result := mrAbort;
+  Inc(SaveAsked);
+end;
+
+// Removing units closes their editors; a modified one asks first and Cancel keeps all.
+procedure RemoveUnits(const D: String);
+var Dev, A, B, C, DevText: String; E: TEditor; Old: TSavePrompt;
+begin
+  Dev := D + 'RemoveProject.dev';
+  A := D + 'rm_a.cpp'; B := D + 'rm_b.cpp'; C := D + 'rm_c.cpp';
+  TFile.WriteAllText(A, 'int a;'#13#10);
+  TFile.WriteAllText(B, 'int b;'#13#10);
+  TFile.WriteAllText(C, 'int c;'#13#10);
+  TFile.WriteAllText(Dev, '[Project]'#13#10'Name=RemoveProject'#13#10'UnitCount=4'#13#10'Type=1'#13#10#13#10 +
+    '[Unit1]'#13#10'FileName=rm_a.cpp'#13#10#13#10'[Unit2]'#13#10'FileName=rm_b.cpp'#13#10#13#10 +
+    '[Unit3]'#13#10'FileName=rm_c.cpp'#13#10#13#10'[Unit4]'#13#10'FileName=rm_d.cpp'#13#10);
+  TFile.WriteAllText(D + 'rm_d.cpp', 'int d;'#13#10);
+  Old := SavePrompt;
+  SavePrompt := AnswerSave;
+  try
+    MainForm.OpenFile(Dev);
+    MainForm.OpenFile(A);
+    MainForm.OpenFile(B);
+    MainForm.OpenFile(C);
+    for E in [MainForm.FindEditor(A), MainForm.FindEditor(B)] do begin
+      E.Text.LogicalCaretXY := Point(1, 2);
+      E.Text.SelText := StringReplace(ExtractFileName(E.FileName), 'rm_', 'int ', []).Replace('.cpp', '2;');
+    end;
+    // Cancel on the second modified editor: nothing is removed, closed or discarded.
+    DevText := TFile.ReadAllText(Dev);
+    SaveAnswers := [mrNo, mrCancel]; SaveAsked := 0;
+    Check(not MainForm.RemoveProjectUnits([A, B, C]) and (SaveAsked = 2) and
+      Assigned(MainForm.FindEditor(A)) and MainForm.FindEditor(A).Text.Modified and
+      Assigned(MainForm.FindEditor(B)) and MainForm.FindEditor(B).Text.Modified and
+      Assigned(MainForm.FindEditor(C)) and MainForm.Project.HasFile(A) and MainForm.Project.HasFile(B) and
+      MainForm.Project.HasFile(C) and (TFile.ReadAllText(Dev) = DevText) and
+      (TFile.ReadAllText(A) = 'int a;'#13#10), 'cancel keeps every editor, its changes and the project');
+    // Yes saves before closing; the unmodified editor closes without a prompt.
+    SaveAnswers := [mrYes]; SaveAsked := 0;
+    Check(MainForm.RemoveProjectUnits([B, C]) and (SaveAsked = 1) and
+      not Assigned(MainForm.FindEditor(B)) and not Assigned(MainForm.FindEditor(C)) and
+      not MainForm.Project.HasFile(B) and not MainForm.Project.HasFile(C) and MainForm.Project.HasFile(A) and
+      (Pos('int b2;', TFile.ReadAllText(B)) > 0) and (Pos('rm_b.cpp', TFile.ReadAllText(Dev)) = 0),
+      'Yes saves, then the units are removed and their editors closed');
+    // No closes and discards, as the user chose; the file on disk is unchanged.
+    E := MainForm.FindEditor(A);
+    SaveAnswers := [mrNo]; SaveAsked := 0;
+    Check(Assigned(E) and E.Text.Modified and MainForm.RemoveProjectUnits([A]) and (SaveAsked = 1) and
+      not Assigned(MainForm.FindEditor(A)) and not MainForm.Project.HasFile(A) and
+      (TFile.ReadAllText(A) = 'int a;'#13#10), 'No closes the editor without saving');
+    MenuPath('File|Close Project').Click;
+  finally SavePrompt := Old end;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -794,6 +853,7 @@ begin
     ExternalChanges(D);
     BreakpointEdits(D);
     DebugPersistence(D);
+    RemoveUnits(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 

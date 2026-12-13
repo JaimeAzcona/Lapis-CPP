@@ -169,6 +169,9 @@ foreach ($line in '[Unit2]', 'FileName=helper.h', 'Name=Lapis New') {
     if ($ini -notcontains $line) { throw "Missing $line after adding a unit. $ini" }
 }
 Write-Host '[PASS] Add to Project writes a second unit'
+Invoke-IdeMenu $Main '^File > Open'
+Invoke-FileDialog $p 'Open.*' $header
+Wait-Title ('^' + [regex]::Escape($header) + ' - ')
 Invoke-IdeMenu $Main '^Project > Remove from Project'
 $dialog = Wait-LclWindow $p '\|Window\|Remove from project$'
 $list = Get-Handle $dialog '\|LCLListBox\|'
@@ -185,8 +188,9 @@ $ini = Get-Content -LiteralPath $dev
 if ($ini -contains 'FileName=helper.h' -or $ini -notcontains 'FileName=main.cpp' -or !(Test-Path -LiteralPath $header)) {
     throw "Remove from Project removed the wrong unit or the file. $ini"
 }
+Wait-Title ('^' + [regex]::Escape($unit) + ' - ')
 Remove-Item -LiteralPath $header
-Write-Host '[PASS] Remove from Project keeps the file on disk'
+Write-Host '[PASS] Remove from Project keeps the file on disk and closes its editor'
 
 # Execute > Parameters stores the project's arguments; the host field is only for DLL projects.
 Invoke-IdeMenu $Main '^Execute > Parameters'

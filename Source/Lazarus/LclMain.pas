@@ -14,6 +14,8 @@ type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
   // removed file), mrNo keeps the buffer. Replaceable for tests.
   TDiskPrompt = function(const Path: String; Missing, Modified: Boolean): TModalResult;
+  // Save changes to a modified editor before closing it: mrYes, mrNo or mrCancel.
+  TSavePrompt = function(const Caption: String): TModalResult;
 
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
@@ -90,6 +92,9 @@ type
     procedure SaveDebugState;    property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     property Debugger: TDebugController read FDebug;
+    // Remove units from the project and close their editors. Modified editors ask first;
+    // Cancel (or a failed save) leaves every editor and the project unchanged.
+    function RemoveProjectUnits(const Files: TArray<String>): Boolean;
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
@@ -99,6 +104,7 @@ type
 var
   MainForm: TMainForm;
   DiskPrompt: TDiskPrompt;
+  SavePrompt: TSavePrompt;
 
 implementation
 
@@ -389,11 +395,43 @@ begin
     if Length(Chosen) = 0 then Exit;
     if Length(Chosen) >= Length(Names) then raise Exception.Create('A project needs at least one unit.');
     for I := 0 to High(Chosen) do Files := Files + [FProject.UnitFiles[Chosen[I]]];
-    for I := 0 to High(Files) do FProject.RemoveUnit(Files[I]);
-    Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
+    if not RemoveProjectUnits(Files) then Exit;
   end;
   FLanguage.Server.SettingsChanged;
   RefreshTree;
+end;
+
+function TMainForm.RemoveProjectUnits(const Files: TArray<String>): Boolean;
+var Editors: array of TEditor; E: TEditor; F: String;
+  function Listed(X: TEditor): Boolean;
+  var Y: TEditor;
+  begin
+    for Y in Editors do if Y = X then Exit(True);
+    Result := False;
+  end;
+begin
+  Result := False;
+  Editors := nil;
+  for F in Files do begin
+    E := FindEditor(F);
+    if Assigned(E) and not Listed(E) then Editors := Editors + [E];
+  end;
+  for E in Editors do
+    if not ConfirmClose(E) then begin
+      Statusbar.SimpleText := 'Remove from Project cancelled.';
+      Exit;
+    end;
+  SaveDebugState;
+  for F in Files do FProject.RemoveUnit(F);
+  for E in Editors do begin
+    E.Text.Modified := False; // already saved or discarded by the user above
+    CloseEditor(E);
+  end;
+  Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
+  Result := True;
+  FLanguage.Server.SettingsChanged;
+  RefreshTree;
+  EditorPageChanged(Self);
 end;
 // The virtual folder of the selected tree node (or of the selected unit), '' for the root.
 function TMainForm.SelectedFolder: String;
@@ -726,6 +764,11 @@ begin
   Result := True;
 end;
 
+function AskToSave(const Caption: String): TModalResult;
+begin
+  Result := MessageDlg('Save changes to ' + Caption + '?', mtConfirmation, [mbYes, mbNo, mbCancel], 0);
+end;
+
 function AskAboutDisk(const Path: String; Missing, Modified: Boolean): TModalResult;
 begin
   if Missing then
@@ -882,8 +925,7 @@ function TMainForm.ConfirmClose(E: TEditor): Boolean;
 begin
   Result := True;
   if E.Text.Modified then
-    case MessageDlg('Save changes to ' + E.Caption + '?', mtConfirmation,
-        [mbYes, mbNo, mbCancel], 0) of
+    case SavePrompt(E.Caption) of
       mrYes: Result := SaveEditor(E, False);
       mrNo: Result := True;
       else Result := False;
@@ -1221,4 +1263,5 @@ end;
 
 initialization
   DiskPrompt := AskAboutDisk;
+  SavePrompt := AskToSave;
 end.
