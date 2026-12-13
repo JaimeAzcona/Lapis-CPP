@@ -91,7 +91,7 @@ type
 
 // Opens the package manager for AProject (built with ASet). Messages when vcpkg is missing.
 // True if packages were installed or removed.
-function ShowPackageManager(AProject: TProject; ASet: TdevCompilerSet): boolean;
+function ShowPackageManager(AProject: TProject; ASet: TdevCompilerSet{$IFDEF FPC}; const VcpkgRoot: String{$ENDIF}): boolean;
 
 implementation
 
@@ -102,7 +102,7 @@ var
   // the open dialog; queued results for a closed one are dropped
   ActivePackagesForm: TPackagesForm = nil;
 
-function ShowPackageManager(AProject: TProject; ASet: TdevCompilerSet): boolean;
+function ShowPackageManager(AProject: TProject; ASet: TdevCompilerSet{$IFDEF FPC}; const VcpkgRoot: String{$ENDIF}): boolean;
 var
   Root: String;
   F: TPackagesForm;
@@ -111,7 +111,7 @@ begin
   if not Assigned(AProject) or not Assigned(ASet) then
     Exit;
   {$IFDEF FPC}
-  Root := FindVcpkgRoot(ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\vcpkg'));
+  Root := VcpkgRoot;
   {$ELSE}
   Root := FindVcpkgRoot(devData.VcpkgPath);
   {$ENDIF}

@@ -247,6 +247,7 @@ procedure TMainForm.ApplySettings;
 begin
   FBuild.UseCMake := FPrefs.UseCMake;
   FBuild.CMakePath := FPrefs.CMakePath;
+  FBuild.VcpkgPath := FPrefs.VcpkgPath;
   FFormatOnSave.Checked := FPrefs.FormatOnSave;
   DefaultFormatStyle := FPrefs.Command;
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
@@ -270,7 +271,7 @@ begin
   I := cmbCompilers.ItemIndex;
   if I < 0 then raise Exception.Create('No compiler profile available.');
   if TComponent(Sender).Tag = 1 then begin
-    if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I])) then
+    if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]), FBuild.VcpkgRoot) then
       FLanguage.Server.SettingsChanged;
     Exit;
   end;

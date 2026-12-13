@@ -10,7 +10,10 @@ $dir = Join-Path $root ('third_party\out\options-' + [guid]::NewGuid().ToString(
 $ini = Join-Path $dir 'devcpp.ini'
 $src = Join-Path $dir 'main.cpp'
 [IO.File]::WriteAllText($src, 'int main(){return 0;}')
+$vcpkg = Join-Path $root 'third_party\vcpkg'
+$usePackages = Test-Path "$vcpkg\vcpkg.exe"
 [IO.File]::WriteAllLines($ini, @('[Other]', 'keep=1','[Options]','RecoveryInterval=15'))
+if ($usePackages) { [IO.File]::AppendAllText($ini, ('VcpkgPath="' + $vcpkg + '"' + [Environment]::NewLine)) }
 function Wait-Window([string]$pattern) {
     $deadline = (Get-Date).AddSeconds(10)
     do {
@@ -49,6 +52,11 @@ foreach ($pass in 1,2) {
         $dlg = Open-Options
         $before = (Get-FileHash $ini).Hash
         if ($pass -eq 1) {
+            if ($usePackages) {
+                $folder = Get-Field $dlg '\|Edit\|.*\\vcpkg$'
+                Assert-Invalid $folder $dir
+                [LapisIde]::SetText($folder, $vcpkg)
+            }
             $recovery = Get-Field $dlg '\|Edit\|15$'
             Assert-Invalid $recovery '3'
             [LapisIde]::SetText($recovery, '30')
@@ -66,6 +74,7 @@ foreach ($pass in 1,2) {
             foreach ($entry in 'keep=1','RecoveryInterval=30','UseClangd=0','UseCMake=0','FormatOnSave=1','Dark=1') {
                 if ($settings -notcontains $entry) { throw "Missing $entry. $settings" }
             }
+            if ($usePackages -and $settings -notcontains ('VcpkgPath="' + $vcpkg + '"')) { throw 'vcpkg folder was lost' }
             Write-Host '[PASS] preference changes saved to the selected folder'
         } else {
             $recovery = Get-Field $dlg '\|Edit\|30$'
@@ -90,6 +99,7 @@ foreach ($pass in 1,2) {
             if (!(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })) {
                 throw 'Enabling clangd failed'
             }
+            if ($settings -notcontains 'VcpkgPath=""') { throw 'Defaults did not clear vcpkg path' }
             Write-Host '[PASS] restart, cancel, format on save, defaults and live clangd restart'
         }
         Invoke-IdeMenu $main '^File > Exit$'

@@ -38,6 +38,7 @@ powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1 -CMake
 # With vcpkg and the package cache available
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Packages
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture CMakePackages
 .\scripts\make-portable.ps1 -Lazarus
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Exe dist\Lapis++-Lazarus\devcpp.exe
 ```
@@ -248,6 +249,12 @@ of C++ dependencies per checkout as described in BUILDING.md.
   the lookup. The new failing regression now passes with all 110 core checks.
   Stop during installation and closing during catalog load need separate tests.
 
+* Environment Options validates a vcpkg folder and saves the VcpkgPath key.
+  The dialog and both builders share the same resolver. Invalid path, restart,
+  Cancel and Defaults passed. The CMake manifest fixture built and ran with
+  GCC and Clang under a Windows-only PATH, producing separate CMake caches,
+  compile databases, fmt headers and greet.exe, with clean clangd diagnostics.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -257,4 +264,4 @@ automatic clangd triggers, language features and dialogs, complete themes and ad
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to connect the vcpkg root preference to the dialog and both build paths, then verify CMake manifest builds.
+Next step is to restore automatic member completion and signature help and exercise the clangd navigation scenarios against real SynEdit buffers.

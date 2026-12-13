@@ -16,7 +16,7 @@ type
   TPreferences = record
     UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
-    ClangdPath, CMakePath: String;
+    ClangdPath, CMakePath, VcpkgPath: String;
     procedure Defaults;
     procedure Read(const FileName: String);
     procedure Save(const FileName: String);
@@ -28,7 +28,7 @@ type
     Pages: TPageControl;
     Tools, FormatPage: TTabSheet;
     Clangd, CMake, OnSave, Braced: TCheckBox;
-    ClangdExe, CMakeExe, RecoveryTime, Indent, TabWidth, Limit: TEdit;
+    ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
     Style, Bracket: TComboBox;
     FOptions: TPreferences;
     procedure SetValues(const Value: TPreferences);
@@ -41,7 +41,7 @@ type
 
 implementation
 
-uses IniFiles, Dialogs, Math, Windows;
+uses IniFiles, Dialogs, Math, Windows, CMakeSupport;
 
 procedure TPreferences.Defaults;
 begin
@@ -64,6 +64,7 @@ begin
     Recovery := EnsureRange(ReadInteger('Options', 'RecoveryInterval', 15), 0, 86400);
     ClangdPath := AnsiDequotedStr(ReadString('Options', 'ClangdPath', ''), '"');
     CMakePath := AnsiDequotedStr(ReadString('Options', 'CMakePath', ''), '"');
+    VcpkgPath := AnsiDequotedStr(ReadString('Options', 'VcpkgPath', ''), '"');
     FormatOnSave := ReadBool('FormatterClang', 'FormatOnSave', False);
     Self.Style := EnsureRange(ReadInteger('FormatterClang', 'BasedOnStyle', 1), 1, 7);
     Bracket := EnsureRange(ReadInteger('FormatterClang', 'BracketAlignmentStyle', 0), 0, 3);
@@ -94,6 +95,7 @@ begin
       WriteInteger('Options', 'RecoveryInterval', Recovery);
       WriteString('Options', 'ClangdPath', '"' + ClangdPath + '"');
       WriteString('Options', 'CMakePath', '"' + CMakePath + '"');
+      WriteString('Options', 'VcpkgPath', '"' + VcpkgPath + '"');
       WriteInteger('FormatterClang', 'FormatOnSave', Ord(FormatOnSave));
       WriteInteger('FormatterClang', 'BasedOnStyle', Style);
       WriteInteger('FormatterClang', 'BracketAlignmentStyle', Bracket);
@@ -176,9 +178,10 @@ begin
   ClangdExe := Field(Tools, 'clangd executable', 42);
   CMake := Toggle(Tools, 'Build the files of a CMake project with CMake', 83);
   CMakeExe := Field(Tools, 'CMake executable', 114);
-  LabelAt(Tools, 'Leave executable paths blank to use the bundled tools.', 149);
-  RecoveryTime := Field(Tools, 'Recovery interval (s)', 192);
-  LabelAt(Tools, 'Use 0 to turn recovery off, or 5 to 86400 seconds.', 224);
+  VcpkgDir := Field(Tools, 'vcpkg folder', 148);
+  LabelAt(Tools, 'Leave paths blank for automatic detection.', 173);
+  RecoveryTime := Field(Tools, 'Recovery interval (s)', 206);
+  LabelAt(Tools, 'Use 0 to turn recovery off, or 5 to 86400 seconds.', 235);
   Style := Choice('Base style', 12);
   for I := Low(BaseStyles) to High(BaseStyles) do Style.Items.Add(BaseStyles[I]);
   Bracket := Choice('Open bracket alignment', 47);
@@ -221,6 +224,7 @@ begin
   CMake.Checked := Value.UseCMake;
   ClangdExe.Text := Value.ClangdPath;
   CMakeExe.Text := Value.CMakePath;
+  VcpkgDir.Text := Value.VcpkgPath;
   RecoveryTime.Text := IntToStr(Value.Recovery);
   Style.ItemIndex := Value.Style - 1;
   Bracket.ItemIndex := Value.Bracket;
@@ -265,6 +269,12 @@ begin
   FOptions.UseCMake := CMake.Checked;
   FOptions.ClangdPath := Tool(ClangdExe);
   FOptions.CMakePath := Tool(CMakeExe);
+  FOptions.VcpkgPath := Trim(VcpkgDir.Text);
+  if FOptions.VcpkgPath <> '' then begin
+    if not IsVcpkgRoot(FOptions.VcpkgPath) then
+      Invalid(VcpkgDir, 'Choose a folder containing vcpkg.exe and the vcpkg CMake toolchain.');
+    FOptions.VcpkgPath := ExpandFileName(FOptions.VcpkgPath);
+  end;
   FOptions.Recovery := StrToIntDef(RecoveryTime.Text, -1);
   if (FOptions.Recovery <> 0) and ((FOptions.Recovery < 5) or (FOptions.Recovery > 86400)) then
     Invalid(RecoveryTime, 'Use 0 or an interval of 5 to 86400 seconds.');

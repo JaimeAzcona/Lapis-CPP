@@ -31,7 +31,8 @@ type
     procedure Finished(Code: DWORD; Cancelled: Boolean);
   public
     UseCMake: Boolean;
-    CMakePath: String;
+    CMakePath, VcpkgPath: String;
+    function VcpkgRoot: String;
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
     destructor Destroy; override;
     procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
@@ -70,6 +71,14 @@ destructor TBuild.Destroy;
 begin
   FCommands.Free;
   inherited;
+end;
+
+function TBuild.VcpkgRoot: String;
+begin
+  // Prefer the configured folder, VCPKG_ROOT or the portable installation.
+  Result := FindVcpkgRoot(VcpkgPath);
+  if (Result = '') and not DirectoryExists(ExtractFilePath(ParamStr(0)) + 'Tools') then
+    Result := FindVcpkgRoot(ExtractFileDir(ExcludeTrailingPathDelimiter(FTools)) + '\vcpkg');
 end;
 
 procedure TBuild.ProjectBuild;
@@ -113,7 +122,7 @@ begin
     if Action = baRun then begin Run; Exit end;
     FManifest := FWork + '\' + VCPKG_MANIFEST;
     if FileExists(FManifest) then begin
-      FVcpkg := FindVcpkgRoot(ExtractFileDir(ExcludeTrailingPathDelimiter(FTools)) + '\vcpkg');
+      FVcpkg := VcpkgRoot;
       if FVcpkg = '' then raise Exception.Create('Cannot find vcpkg for this project.');
       FInstallDir := VcpkgInstallRoot(FWork, Profile);
       if VcpkgNeedsInstall(FManifest, FInstallDir, FVcpkg) then begin
@@ -151,7 +160,7 @@ begin
     Q('-DCMAKE_C_COMPILER=' + Profile.CC) + ' ' + Q('-DCMAKE_CXX_COMPILER=' + Profile.CXX) +
     ' ' + Q('-DCMAKE_MAKE_PROGRAM=' + Ninja) + ' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON';
   if FileExists(FRoot + '\' + VCPKG_MANIFEST) then begin
-    Vcpkg := FindVcpkgRoot(ExtractFileDir(ExcludeTrailingPathDelimiter(FTools)) + '\vcpkg');
+    Vcpkg := VcpkgRoot;
     if Vcpkg = '' then raise Exception.Create('Cannot find vcpkg for this manifest.');
     Configure := Configure + ' ' + Q('-DCMAKE_TOOLCHAIN_FILE=' + Vcpkg + 'scripts\buildsystems\vcpkg.cmake') +
       ' -DVCPKG_TARGET_TRIPLET=' + VcpkgTriplet(Profile) + ' -DVCPKG_HOST_TRIPLET=' + VcpkgTriplet(Profile);

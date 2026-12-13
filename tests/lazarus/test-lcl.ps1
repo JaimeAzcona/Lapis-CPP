@@ -1,5 +1,5 @@
 # Run the native LCL build against a fresh fixture copy.
-param([string]$Exe, [ValidateSet('CMake','Dev','Packages')][string]$Fixture = 'CMake', [switch]$WithCompilerOptions)
+param([string]$Exe, [ValidateSet('CMake','Dev','Packages','CMakePackages')][string]$Fixture = 'CMake', [switch]$WithCompilerOptions)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
@@ -11,6 +11,8 @@ if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
     [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) { throw 'Expected AMD64 PE32+' }
 Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
 $out = Join-Path $root ('third_party\out\ui-' + [guid]::NewGuid().ToString('N'))
+$useCMake = $Fixture -in 'CMake','CMakePackages'
+$useVcpkg = $Fixture -in 'Packages','CMakePackages'
 switch ($Fixture) {
     CMake    { $folder = 'tests\cmake\project'; $open = 'src\main.cpp'; $expected = '3x4 area=12 checksum=102740997' }
     Dev      { $folder = 'tests\toolchain\devproject'; $open = 'LegacyProject.dev'; $expected = 'multifile area=12 perimeter=14 square=25' }
@@ -18,15 +20,22 @@ switch ($Fixture) {
         $folder = 'tests\vcpkg\devproject'
         $open = 'Packages.dev'
         $expected = 'lapis: 19 \+ 23 = 42'
-        $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $root 'third_party\vcpkg-binary-cache'
-        [void][IO.Directory]::CreateDirectory($env:VCPKG_DEFAULT_BINARY_CACHE)
-        $env:VCPKG_DISABLE_METRICS = '1'
     }
+    CMakePackages {
+        $folder = 'tests\vcpkg\project'
+        $open = 'src\main.cpp'
+        $expected = '19 \+ 23 =   42'
+    }
+}
+if ($useVcpkg) {
+    $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $root 'third_party\vcpkg-binary-cache'
+    [void][IO.Directory]::CreateDirectory($env:VCPKG_DEFAULT_BINARY_CACHE)
+    $env:VCPKG_DISABLE_METRICS = '1'
 }
 Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $out -Recurse
 $src = Join-Path $out 'main.cpp'
 $open = Join-Path $out $open
-if ($Fixture -eq 'CMake') { $src = $open }
+if ($useCMake) { $src = $open }
 if ($WithCompilerOptions) {
     if ($Fixture -ne 'Dev') { throw 'Compiler settings fixture requires -Fixture Dev' }
     $options = '0;0;0;0;0;0;2;2;18;0;1;1;0;0;0;0;0;0;1;0;0;0;0;0;0;1'
@@ -38,6 +47,11 @@ $before = (Get-FileHash $src).Hash
 $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:VCPKG_ROOT = $null
+if ($Fixture -eq 'CMakePackages') {
+    $vcpkg = Join-Path $root 'third_party\vcpkg'
+    [void][IO.Directory]::CreateDirectory("$out\config")
+    [IO.File]::WriteAllLines("$out\config\devcpp.ini", @('[Options]', ('VcpkgPath="' + $vcpkg + '"')))
+}
 $env:LAPIS_LSP_LOG = Join-Path $out 'clangd.log'
 $p = Start-Process -FilePath $Exe -ArgumentList ('-c "' + $out + '\config" "' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
 $env:Path = $originalPath
@@ -80,9 +94,9 @@ try {
     foreach ($index in 0,1) {
         [void][LapisIde]::SendMessage($combo,0x14e,[IntPtr]$index,[IntPtr]::Zero)
         Invoke-IdeMenu $main '^Execute > Compile +Run$'
-        $deadline = (Get-Date).AddSeconds($(if ($Fixture -eq "Packages") { 900 } else { 90 }))
+        $deadline = (Get-Date).AddSeconds($(if ($useVcpkg) { 900 } else { 90 }))
         $compiler = @('MinGW-GCC','Clang')[$index]
-        if ($Fixture -ne 'CMake') { $compiler = @('winlibs-gcc','llvm-mingw')[$index] }
+        if (!$useCMake) { $compiler = @('winlibs-gcc','llvm-mingw')[$index] }
         do {
             Start-Sleep -Milliseconds 250
             $log = (Get-IdeControlTexts $main 'Edit') -join [Environment]::NewLine
@@ -90,7 +104,7 @@ try {
         if ($log -notmatch $compiler -or $log -notmatch $expected -or $log -notmatch 'Exit code 0') {
             throw "Failed $compiler build or run. $log"
         }
-        if ($Fixture -ne 'CMake') {
+        if (!$useCMake) {
             $db = Join-Path $out 'compile_commands.json'
             $entries = Get-Content -LiteralPath $db -Raw | ConvertFrom-Json
             $count = if ($Fixture -eq 'Dev') { 3 } else { 1 }
@@ -111,6 +125,15 @@ try {
                     }
                 }
                 if (!(Test-Path -LiteralPath $entry.output)) { throw "Missing object $($entry.output)" }
+            }
+        }
+        if ($Fixture -eq 'CMakePackages') {
+            $build = Get-ChildItem "$out\build" -Directory | Where-Object { $_.Name -match $compiler } | Select-Object -ExpandProperty FullName
+            if (!$build -or !(Test-Path "$build\vcpkg_installed\x64-mingw-static\include\fmt\format.h") -or
+                !(Test-Path "$build\compile_commands.json") -or !(Test-Path "$build\greet.exe") -or
+                !(Select-String -LiteralPath "$build\CMakeCache.txt" -Pattern '^CMAKE_TOOLCHAIN_FILE:.*vcpkg\.cmake$') -or
+                !(Select-String -LiteralPath "$build\CMakeCache.txt" -Pattern '^VCPKG_TARGET_TRIPLET:.*=x64-mingw-static$')) {
+                throw "Missing CMake vcpkg artifacts in $build. $log"
             }
         }
         if ($Fixture -eq 'Packages') {
