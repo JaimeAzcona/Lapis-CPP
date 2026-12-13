@@ -57,7 +57,8 @@ type
     procedure DiskTimer(Sender: TObject);
     function DebugStore(const Owner: String): String;
     procedure SetDebugOwner(const Owner: String);
-    procedure LoadFileDebugState(const Path: String);    procedure FolderAction(Sender: TObject);
+    procedure LoadFileDebugState(const Path: String);
+    procedure FolderAction(Sender: TObject);
     function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
     function CloseProject: Boolean;
@@ -89,7 +90,8 @@ type
     procedure CheckDiskChanges;
     // Write breakpoints, watches and GDB history: the project's to its .layout sidecar,
     // single files' to the config folder (LclDebugState).
-    procedure SaveDebugState;    property Language: TLanguageActions read FLanguage;
+    procedure SaveDebugState;
+    property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     property Debugger: TDebugController read FDebug;
     // Remove units from the project and close their editors. Modified editors ask first;
@@ -290,6 +292,11 @@ begin
   FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
   FPrefs.Read(FSettings);
   if not FileExists(FSettings) then FPrefs.Save(FSettings);
+  FSearch.MatchCase := FPrefs.FindCase;
+  FSearch.WholeWord := FPrefs.FindWords;
+  FSearch.Prompt := FPrefs.FindPrompt;
+  FSearch.Backward := FPrefs.FindBackward;
+  FSearch.EntireScope := FPrefs.FindEntire;
   Screen.AddHandlerFormVisibleChanged(FormVisible);
   if cmbCompilers.Items.Count > 0 then begin
     if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
@@ -1014,6 +1021,21 @@ begin
     Remember(FFindHistory, S.Find);
     if Id = 1 then Remember(FReplaceHistory, S.Replace);
     FSearch := S;
+    // The dialog's options become the defaults for the next session.
+    if (FPrefs.FindCase <> S.MatchCase) or (FPrefs.FindWords <> S.WholeWord) or
+       ((Id = 1) and (FPrefs.FindPrompt <> S.Prompt)) or (FPrefs.FindBackward <> S.Backward) or
+       (FPrefs.FindEntire <> S.EntireScope) then begin
+      FPrefs.FindCase := S.MatchCase;
+      FPrefs.FindWords := S.WholeWord;
+      if Id = 1 then FPrefs.FindPrompt := S.Prompt;
+      FPrefs.FindBackward := S.Backward;
+      FPrefs.FindEntire := S.EntireScope;
+      try
+        FPrefs.Save(FSettings);
+      except
+        on E: Exception do Statusbar.SimpleText := 'Could not save the Find options. ' + E.Message;
+      end;
+    end;
   end;
   try
     Count := RunSearch(Ed, S, Id = 1, R = mrAll);

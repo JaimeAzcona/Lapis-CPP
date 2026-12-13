@@ -105,7 +105,7 @@ foreach ($pass in 1,2) {
             Invoke-Button (Get-Field $dlg '\|Button\|OK$')
             Start-Sleep -Milliseconds 1200
             $settings = Get-Content -LiteralPath $ini
-            foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0','AddToCompiler=','AddToLinker=','InsertMatchingBracket=0') {
+            foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0','AddToCompiler=','AddToLinker=','InsertMatchingBracket=1') {
                 if ($settings -notcontains $entry) { throw "Defaults missing $entry. $settings" }
             }
             if (!(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })) {

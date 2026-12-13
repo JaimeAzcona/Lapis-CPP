@@ -6,8 +6,6 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 5, Find defaults and bracket matching default.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
@@ -20,10 +18,13 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    cycle through all overloads while the tip is shown (caret unchanged). Replies are
    still checked by `Current` (file, change stamp, caret), and Dismiss drops a pending
    one. Widget checks in the clangd run.
-5. Next: Find defaults in devcpp.ini and bracket matching
-   on for new settings only; Git pull, push, merge, conflict and abort tests with a
+5. Done: the Find and Replace options (case, whole words, prompt, direction, origin;
+   not the scope) are saved in `[Find]` of devcpp.ini when the dialog changes them.
+   Insert matching brackets is on in new settings files; an existing file without the
+   key keeps it off, and Defaults in Environment Options turns it on.
+6. Next: Git pull, push, merge, conflict and abort tests with a
    local bare remote; safe dark-theme improvements (ask before adding any dependency).
-6. At the end: full regression, rebuild the portable package from scratch (the
+7. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates the external file changes), portable regression,
    check the packaged exe hash, doc, commit, push.
 
@@ -31,7 +32,6 @@ Handoff notes (things this session had to discover):
 
 * The new-project UI group once failed with `Missing compiler profiles` and passed
   on the next two runs; watch for it in full regressions.
-
 * FPC 3.2.2 has no anonymous functions. EditorTests uses
   `{$modeswitch nestedprocvars}` and `TDone = function: Boolean is nested`.
   In a class section, fields must come before methods.
@@ -696,7 +696,7 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   the dark style only fully covers the editor, lists and status bar. Code
   completion is a popup menu.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
-  font styles. Bracket matching is off by default. Breakpoints in files edited
+  font styles. Breakpoints in files edited
   outside the IDE keep their saved line numbers; saved lines past the end of the file
   are dropped. Up/Down recall in the GDB field has no automated test.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and

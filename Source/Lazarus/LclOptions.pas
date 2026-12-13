@@ -19,6 +19,8 @@ type
     EditorSize, EditorTab, Scheme, Ruler: Integer;
     Spaces, AutoIndent, SystemStyle, DefCpp: Boolean;
     LineNumbers, HighlightLine, CloseBrackets: Boolean;
+    // Find and Replace option defaults ([Find] in devcpp.ini); the scope is not kept.
+    FindCase, FindWords, FindPrompt, FindBackward, FindEntire: Boolean;
     AddCompiler, AddLinker: String;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
@@ -70,6 +72,8 @@ begin
   AutoIndent := True;
   LineNumbers := True;
   HighlightLine := True;
+  // On for new settings only: Read keeps False when an existing file lacks the key.
+  CloseBrackets := True;
   Scheme := 14;
   UseATTSyntax := True;
   ConsolePause := True;
@@ -105,6 +109,11 @@ begin
     LineNumbers := ReadBool('Editor', 'ShowLineNumbers', True);
     HighlightLine := ReadBool('Editor', 'HighCurrLine', True);
     CloseBrackets := ReadBool('Editor', 'InsertMatchingBracket', False);
+    FindCase := ReadBool('Find', 'MatchCase', False);
+    FindWords := ReadBool('Find', 'WholeWord', False);
+    FindPrompt := ReadBool('Find', 'PromptOnReplace', False);
+    FindBackward := ReadBool('Find', 'Backward', False);
+    FindEntire := ReadBool('Find', 'EntireScope', False);
     AddCompiler := ReadString('Compiler', 'AddToCompiler', '');
     AddLinker := ReadString('Compiler', 'AddToLinker', '');
     Profile := ReadInteger('Options', 'CompilerSet', 0);
@@ -153,6 +162,11 @@ begin
       WriteInteger('Editor', 'ShowLineNumbers', Ord(LineNumbers));
       WriteInteger('Editor', 'HighCurrLine', Ord(HighlightLine));
       WriteInteger('Editor', 'InsertMatchingBracket', Ord(CloseBrackets));
+      WriteInteger('Find', 'MatchCase', Ord(FindCase));
+      WriteInteger('Find', 'WholeWord', Ord(FindWords));
+      WriteInteger('Find', 'PromptOnReplace', Ord(FindPrompt));
+      WriteInteger('Find', 'Backward', Ord(FindBackward));
+      WriteInteger('Find', 'EntireScope', Ord(FindEntire));
       WriteString('Compiler', 'AddToCompiler', AddCompiler);
       WriteString('Compiler', 'AddToLinker', AddLinker);
       WriteString('Editor', 'ReservedWord', LclPalette.PaletteEntry(Scheme, 11));

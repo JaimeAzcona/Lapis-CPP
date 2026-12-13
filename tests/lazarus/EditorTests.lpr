@@ -935,8 +935,16 @@ begin
   Ini := ExtractFilePath(Path) + 'settings folder\devcpp.ini';
   A.Read(Ini);
   Check(A.UseClangd and A.UseCMake and (A.Recovery = 15) and not A.FormatOnSave, 'default tools');
+  Check(A.CloseBrackets and not A.FindCase and not A.FindWords and not A.FindPrompt and not A.FindBackward and
+    not A.FindEntire, 'new settings: bracket matching on, Find options off');
   ForceDirectories(ExtractFileDir(Ini));
   TFile.WriteAllText(Ini, '[Other]' + LineEnding + 'keep=1' + LineEnding);
+  A.Read(Ini);
+  Check(not A.CloseBrackets, 'existing settings without the key keep bracket matching off');
+  A.FindCase := True;
+  A.FindWords := True;
+  A.FindPrompt := True;
+  A.FindEntire := True;
   A.ClangdPath := UTF8String('C:\路径 with spaces\clangd.exe');
   A.CMakePath := 'C:\tools\cmake.exe';
   A.UseCMake := False;
@@ -956,7 +964,8 @@ begin
   B.Read(Ini);
   Check((B.ClangdPath = A.ClangdPath) and (B.CMakePath = A.CMakePath) and B.Dark and
     not B.UseCMake and not B.UseClangd and B.FormatOnSave and (B.Profile = 1) and (B.Recovery = 30) and
-    B.CloseBrackets and not B.LineNumbers and B.HighlightLine and (B.AddCompiler = '-Wall -std=c++20') and
+    B.CloseBrackets and not B.LineNumbers and B.HighlightLine and B.FindCase and B.FindWords and B.FindPrompt and
+    not B.FindBackward and B.FindEntire and (B.AddCompiler = '-Wall -std=c++20') and
     (B.AddLinker = '-static'),
     'settings round trip with Unicode and spaces');
   Check((Pos('keep=1', TFile.ReadAllText(Ini)) > 0) and (Pos('BasedOnStyle: Google', B.Command) > 0)

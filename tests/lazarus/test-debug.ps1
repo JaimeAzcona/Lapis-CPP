@@ -197,8 +197,10 @@ foreach ($index in 0,1) {
         $saved = Get-Content $state[0].FullName
         $expected = '[Debugger]', "Breakpoint0=7,$file", "Breakpoint1=9,$file", 'Watch0=p', 'Command0=print x'
         if (($saved -join '|') -ne ($expected -join '|')) { throw "Saved debugger state: $($saved -join ' ; ')" }
-        Write-Host "[PASS] breakpoints (as moved by the edit and undo), watch and GDB history saved for profile $index"        # The next profile starts from a fresh session.
-        Remove-Item (Join-Path $dir 'debug') -Recurse -Force    } finally {
+        Write-Host "[PASS] breakpoints (as moved by the edit and undo), watch and GDB history saved for profile $index"
+        # The next profile starts from a fresh session.
+        Remove-Item (Join-Path $dir 'debug') -Recurse -Force
+    } finally {
         if (!$p.HasExited) { $p.Kill() }
     }
 }

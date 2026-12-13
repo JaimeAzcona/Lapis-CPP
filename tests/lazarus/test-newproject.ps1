@@ -96,6 +96,13 @@ if ($Stage -eq 'Search') {
         Start-Sleep -Milliseconds 150
     }
     Write-Host '[PASS] Replace All changed the buffer'
+    # The dialog's options (here Entire scope) become the defaults in devcpp.ini.
+    $ini = Get-Content -LiteralPath (Join-Path $Dir 'config\devcpp.ini')
+    $find = $ini[([array]::IndexOf($ini, '[Find]') + 1)..($ini.Count - 1)]
+    if ($ini -notcontains '[Find]' -or $find -notcontains 'EntireScope=1' -or $find -notcontains 'MatchCase=0') {
+        throw "Find options not saved. $ini"
+    }
+    Write-Host '[PASS] Find options saved as defaults'
     return
 }
 Invoke-NewProject 'Cancel'
