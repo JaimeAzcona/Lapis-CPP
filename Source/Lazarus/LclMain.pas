@@ -460,6 +460,9 @@ begin
     finally D.Free end;
   end;
   OldPath := E.FileName;
+  if SameFilePath(Path, OldPath) and E.ChangedOnDisk and
+    (MessageDlg('This file changed or was removed on disk. Overwrite it?' + LineEnding +
+      Path, mtWarning, [mbYes, mbNo], 0, mbNo) <> mrYes) then Exit;
   if Assigned(FindEditor(Path)) and (FindEditor(Path) <> E) then
     raise Exception.Create('This file is already open in another tab.');
   if FFormatOnSave.Checked and SameText(Path, OldPath) and

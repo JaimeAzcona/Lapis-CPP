@@ -70,6 +70,34 @@ function Wait-Output([string]$pattern) {
     } until ($p.HasExited -or (Get-Date) -gt $deadline)
     throw "Missing $pattern from Git output. $output"
 }
+function Wait-GitWindow([string]$caption) {
+    $deadline = (Get-Date).AddSeconds(12)
+    do {
+        Start-Sleep -Milliseconds 140
+        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match "\|$caption$" } | Select-Object -First 1
+        if ($window) { return [IntPtr][long]($window -split '\|')[0] }
+    } until ($p.HasExited -or (Get-Date) -gt $deadline)
+    throw "No $caption dialog. $([LapisIde]::TopWindows($p.Id)) $(Get-IdeControlTexts $main 'Edit')"
+}
+function Get-GitField([IntPtr]$win, [string]$pattern) {
+    $field = [LapisIde]::Children($win) | Where-Object { $_ -match $pattern } | Select-Object -First 1
+    if (!$field) { throw "Missing $pattern. $([LapisIde]::Children($win))" }
+    return [IntPtr][long]($field -split '\|')[0]
+}
+function Invoke-GitButton([IntPtr]$win, [string]$caption) {
+    $field = Get-GitField $win "\|Button\|&?$caption$"
+    [void][LapisIde]::PostMessage($field,0xf5,[IntPtr]::Zero,[IntPtr]::Zero)
+}
+function Invoke-BranchChoice([string]$action, [int]$row, [int]$current, [int]$count) {
+    Invoke-GitAction 'Branches$'
+    $win = Wait-GitWindow 'Branches'
+    $list = Get-GitField $win '\|LCLListBox\|'
+    $n = [LapisIde]::SendMessage($list,0x18b,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+    $idx = [LapisIde]::SendMessage($list,0x188,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+    if ($n -ne $count -or $idx -ne $current) { throw "Wrong branch count $n or current selection $idx" }
+    [void][LapisIde]::SendMessage($list,0x186,[IntPtr]$row,[IntPtr]::Zero)
+    Invoke-GitButton $win $action
+}
 $p = Start-Process $Exe -ArgumentList ('-c "' + $base + '" "' + $source + '"') -WindowStyle Hidden -WorkingDirectory $base -PassThru
 try {
     $deadline = (Get-Date).AddSeconds(15)
@@ -117,6 +145,51 @@ try {
     Invoke-GitAction History
     [void](Wait-Output '(?s)\(HEAD -> main\) Second commit from Lapis.*[a-f0-9]{7,} First')
     Write-Host '[PASS] commit, clean status, message clearing and history'
+    # Only fixture branches below. "old" points at the first commit.
+    Invoke-FixtureGit branch old 'HEAD^'
+    Invoke-BranchChoice 'New\.\.\.' 0 0 2
+    $dialog = Wait-GitWindow 'Git'
+    [LapisIde]::SetText((Get-GitField $dialog '\|Edit\|'), 'topic/x')
+    $ok = [LapisIde]::Children($dialog) | Where-Object { $_ -match '\|Button\|(&?OK)?$' } |
+        Sort-Object { [LclLayout]::Left([IntPtr][long]($_ -split '\|')[0]) } | Select-Object -First 1
+    if (!$ok) { throw 'Missing branch input OK button' }
+    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0],0xf5,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void](Wait-Output "Switched to a new branch 'topic/x'")
+    if ((Invoke-FixtureGit branch --show-current) -ne 'topic/x') { throw 'Wrong new branch' }
+    Invoke-BranchChoice 'Delete\.\.\.' 2 2 3
+    [void](Wait-Output 'topic/x is the current branch')
+    $original = [IO.File]::ReadAllText($source)
+    [IO.File]::WriteAllText($source, "int local_edit;$lf")
+    Invoke-BranchChoice Switch 1 2 3
+    [void](Wait-Output 'Git failed')
+    if ((Invoke-FixtureGit branch --show-current) -ne 'topic/x' -or
+        [IO.File]::ReadAllText($source) -cne "int local_edit;$lf") { throw 'Conflicting switch lost data' }
+    [IO.File]::WriteAllText($source, $original)
+    Invoke-BranchChoice Switch 1 2 3
+    [void](Wait-Output "Switched to branch 'old'")
+    # Saving the open buffer must retain the checked-out version, including its LF ending.
+    Invoke-IdeMenu $main '^File > Save$'
+    Start-Sleep -Milliseconds 500
+    if ((Invoke-FixtureGit status --porcelain) -or [IO.File]::ReadAllText($source) -cne "int main() {$lf  return 0;$lf}$lf" -or
+        ([LapisIde]::TopWindows($p.Id) -match '\|Warning$')) { throw 'Open editor held stale branch text' }
+    Write-Host '[PASS] current branch, creation, switch refusal, disk edits and editor reload'
+    Invoke-BranchChoice 'Delete\.\.\.' 2 1 3
+    Invoke-LclAnswer $p Yes 10
+    [void](Wait-Output 'Git failed')
+    if (!(Invoke-FixtureGit branch --list 'topic/x')) { throw 'Removed unmerged branch' }
+    Invoke-BranchChoice Switch 0 1 3
+    [void](Wait-Output "Switched to branch 'main'")
+    Invoke-BranchChoice 'Delete\.\.\.' 2 0 3
+    Invoke-LclAnswer $p No 10
+    Start-Sleep -Milliseconds 350
+    if (!(Invoke-FixtureGit branch --list 'topic/x')) { throw 'Deleted despite No' }
+    Invoke-BranchChoice 'Delete\.\.\.' 2 0 3
+    Invoke-LclAnswer $p Yes 10
+    [void](Wait-Output 'Deleted branch topic/x')
+    if ((Invoke-FixtureGit branch --list 'topic/x') -or (Invoke-FixtureGit status --porcelain)) {
+        throw 'Merged branch delete failed or dirty tree'
+    }
+    Write-Host '[PASS] branch deletion checks and confirmation'
     Invoke-IdeMenu $main '^File > Exit$'
     if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw "IDE exit failed. Code $($p.ExitCode) $([LapisIde]::TopWindows($p.Id)) $([LapisIde]::Children($main))" }
 } finally {

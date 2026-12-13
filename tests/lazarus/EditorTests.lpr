@@ -30,10 +30,14 @@ begin
   try
     E.PageControl := Tabs;
     E.OpenFile(Path);
+    Check(not E.ChangedOnDisk, Name + ' initial disk state');
     E.Save(Path);
     Output := TFile.ReadAllBytes(Path);
     Check((Length(B) = Length(Output)) and
       ((Length(B) = 0) or CompareMem(@B[0], @Output[0], Length(B))), Name);
+    Check(not E.ChangedOnDisk, Name + ' saved disk state');
+    TFile.WriteAllBytes(Path, BytesOf('external change'));
+    Check(E.ChangedOnDisk, Name + ' external edit detected');
   finally E.Free end;
 end;
 

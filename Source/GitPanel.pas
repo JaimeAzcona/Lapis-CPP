@@ -32,13 +32,11 @@ type
   TGitOutput = class(TMemo);
   TGitMessage = class(TMemo);
   TGitBranchList = class(TListBox);
-  {$IFNDEF FPC}
   TGitBranchForm = class(TForm)
   public
     procedure ListDblClick(Sender: TObject);
   end;
 
-  {$ENDIF}
   TGitEntry = record
     XY: String; // porcelain v2 status letters: X = staged, Y = working tree, '.' = unchanged; '??' untracked
     Path: String; // relative to the repository root, '/' separated
@@ -128,6 +126,9 @@ type
     property Sheet: TTabSheet read fSheet;
   end;
 
+  {$ELSE}
+function ChooseBranch(const Branches: TArray<String>; const Current: String;
+  out Name: String): TModalResult;
   {$ENDIF}
 function GitExe: String;
 function RunGit(const Dir, Args: String; TimeoutMs: DWORD = 30000): TGitRun;
@@ -895,6 +896,7 @@ begin
     end);
 end;
 
+{$ENDIF}
 { TGitBranchForm }
 
 procedure TGitBranchForm.ListDblClick(Sender: TObject);
@@ -905,7 +907,7 @@ end;
 
 // The local branches in a list; Switch (mrOk) or Delete (mrAbort) the selected one, or New (mrRetry).
 // Name is the selected branch.
-function ChooseBranch(Owner: TGitPanel; const Branches: TArray<String>; const Current: String;
+function ChooseBranch({$IFNDEF FPC}Owner: TGitPanel;{$ENDIF} const Branches: TArray<String>; const Current: String;
   out Name: String): TModalResult;
 var
   Form: TGitBranchForm;
@@ -914,13 +916,19 @@ var
   Bar: TPanel;
   I: integer;
 
+  function Scale(V: integer): integer;
+  begin
+    {$IFDEF FPC}Result := MulDiv(V, Screen.PixelsPerInch, 96);
+    {$ELSE}Result := Owner.S(V);{$ENDIF}
+  end;
+
   function AddButton(const Caption: String; MR: TModalResult; Left: integer): TButton;
   begin
     Result := TButton.Create(Form);
     Result.Parent := Bar;
     Result.Caption := Caption;
     Result.ModalResult := MR;
-    Result.SetBounds(Left, Owner.S(8), Owner.S(72), Owner.S(25));
+    Result.SetBounds(Left, Scale(8), Scale(72), Scale(25));
   end;
 
 begin
@@ -930,15 +938,19 @@ begin
     Form.Caption := 'Branches';
     Form.BorderStyle := bsDialog;
     Form.Position := poMainFormCenter;
-    Form.ClientWidth := Owner.S(320);
-    Form.ClientHeight := Owner.S(300);
+    Form.ClientWidth := Scale(320);
+    Form.ClientHeight := Scale(300);
     Form.Font.Assign(Application.MainForm.Font);
     Form.ShowHint := True;
 
     Lbl := TLabel.Create(Form);
     Lbl.Parent := Form;
     Lbl.Align := alTop;
-    Lbl.AlignWithMargins := True;
+    {$IFDEF FPC}
+    Lbl.AutoSize := False;
+    Lbl.Height := Scale(50);
+    Lbl.BorderSpacing.Around := Scale(6);
+    {$ELSE}Lbl.AlignWithMargins := True;{$ENDIF}
     Lbl.Caption := 'Local branches (* = current). Switching keeps your changes; git refuses ' +
       'if a change would be overwritten.';
     Lbl.WordWrap := True;
@@ -946,17 +958,18 @@ begin
     Bar := TPanel.Create(Form);
     Bar.Parent := Form;
     Bar.Align := alBottom;
-    Bar.Height := Owner.S(41);
+    Bar.Height := Scale(41);
     Bar.BevelOuter := bvNone;
-    AddButton('Switch', mrOk, Owner.S(8)).Default := True;
-    AddButton('New...', mrRetry, Owner.S(84)).Hint := 'git switch -c: a new branch at the current commit';
-    AddButton('Delete...', mrAbort, Owner.S(160));
-    AddButton('Cancel', mrCancel, Owner.S(236)).Cancel := True;
+    AddButton('Switch', mrOk, Scale(8)).Default := True;
+    AddButton('New...', mrRetry, Scale(84)).Hint := 'git switch -c: a new branch at the current commit';
+    AddButton('Delete...', mrAbort, Scale(160));
+    AddButton('Cancel', mrCancel, Scale(236)).Cancel := True;
 
     List := TGitBranchList.Create(Form);
     List.Parent := Form;
     List.Align := alClient;
-    List.AlignWithMargins := True;
+    {$IFDEF FPC}List.BorderSpacing.Around := Scale(6);
+    {$ELSE}List.AlignWithMargins := True;{$ENDIF}
     for I := 0 to High(Branches) do
       if Branches[I] = Current then
         List.Items.Add('* ' + Branches[I])
@@ -976,6 +989,7 @@ begin
     Form.Free;
   end;
 end;
+{$IFNDEF FPC}
 
 // Runs one git command that changes the branch or the repository, shows its output, refreshes
 procedure TGitPanel.RunBranchCommand(const Args, What: String);

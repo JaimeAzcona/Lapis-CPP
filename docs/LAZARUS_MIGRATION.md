@@ -295,6 +295,16 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   a missing preference save, now fixed. Named function entry, frame clicks and
   clipboard actions need further coverage. The code view is read-only.
 
+* Shared the GitPanel branch chooser with LCL. History includes decorations,
+  subject, author, date and --follow for a single selected tracked file.
+  A disposable local repo passed branch selection, creation, refusal to
+  overwrite a conflicting edit, switching, reload of an open source, current
+  and unmerged branch protection, cancellation and merged branch deletion.
+  Changed files reload after Git operations when the buffer is clean. Save
+  checks for external modifications before replacing a file. The widget suite
+  passed 89 checks, including initial, saved and externally edited disk states
+  for every existing round-trip case. History still uses the output tab.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -304,4 +314,4 @@ remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to restore the Git branch and history dialogs and ensure file changes from Git cannot silently leave stale editor text.
+Next step is to port GitDialogs for colored diffs, remotes and stashes and extend the isolated Git fixture.

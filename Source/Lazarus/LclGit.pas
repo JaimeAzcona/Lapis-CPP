@@ -16,7 +16,7 @@ type
     FTab: TGitTab;
     FDir, FArgs, FText, FMessage: String;
     FStatus: TGitStatus;
-    FSuccess: Boolean;
+    FSuccess, FWorktree: Boolean;
     procedure Query;
     procedure Done;
   protected
@@ -37,6 +37,9 @@ type
     procedure Open(Sender: TObject);
     procedure TabChanged(Sender: TObject);
     procedure ShowStatus;
+    function CanChangeFiles: Boolean;
+    procedure ReloadChanged(const Root: String);
+    procedure Branches(const Data: String);
     procedure Start(const Dir, Args: String; const MessageText: String = '');
     function Directory: String;
     function Busy: Boolean;
@@ -49,7 +52,10 @@ type
 
 implementation
 
-uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor;
+uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils;
+
+const
+  BranchQuery = 'for-each-ref --format=%(refname:short) refs/heads';
 
 function GitArgument(const S: String): String;
 begin
@@ -101,7 +107,8 @@ procedure TGitWorker.Done;
 begin
   FTab.FWorker := nil;
   if FSuccess and (FMessage <> '') and (FTab.FMessage.Text = FMessage) then FTab.FMessage.Clear;
-  if FArgs <> '' then begin
+  if FWorktree then FTab.ReloadChanged(FDir);
+  if (FArgs <> '') and not ((FArgs = BranchQuery) and FSuccess) then begin
     FTab.FOutput.Text := FText;
     FTab.FLog.PageControl.ActivePage := FTab.FLog;
   end;
@@ -111,7 +118,9 @@ begin
     FTab.FPending := False;
     FTab.FAfterRefresh := nil;
     FTab.RefreshIfVisible;
-  end else if Assigned(FTab.FAfterRefresh) then begin
+  end else if (FArgs = BranchQuery) and FSuccess and FStatus.Ok then
+    FTab.Branches(FText)
+  else if Assigned(FTab.FAfterRefresh) then begin
     if FStatus.Ok then FTab.Execute(FTab.FAfterRefresh);
     FTab.FAfterRefresh := nil;
   end;
@@ -208,6 +217,9 @@ begin
   FWorker.FDir := Dir;
   FWorker.FArgs := Args;
   FWorker.FMessage := MessageText;
+  FWorker.FWorktree := StartsStr('switch ', Args) or StartsStr('merge ', Args) or
+    StartsStr('stash push ', Args) or StartsStr('stash apply ', Args) or
+    StartsStr('pull ', Args);
   FWorker.FreeOnTerminate := True;
   FWorker.Start;
 end;
@@ -255,6 +267,81 @@ begin
     FSummary.Caption := S + LineEnding +
       Format('%d staged, %d changed, %d untracked', [Staged, Changed, NewFiles]);
   finally FFiles.Items.EndUpdate end;
+end;
+
+function TGitTab.CanChangeFiles: Boolean;
+var I: Integer;
+begin
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
+    if TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text.Modified then begin
+      FSummary.Caption := 'Save your edits before changing the working tree.';
+      Exit(False);
+    end;
+  Result := True;
+end;
+
+procedure TGitTab.ReloadChanged(const Root: String);
+var I: Integer; Ed: TEditor; P: TPoint; Top: Integer; Prefix, Path: String;
+begin
+  Prefix := IncludeTrailingPathDelimiter(ExpandFileName(Root));
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do begin
+    Ed := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
+    Path := Ed.FileName;
+    if not StartsText(Prefix, Path) then Continue;
+    try
+      if not Ed.ChangedOnDisk then Continue;
+      if Ed.Text.Modified or not FileExists(Path) then begin
+        MainForm.Statusbar.SimpleText := 'Kept the editor buffer for ' + Path + ' after Git changed the file.';
+        Continue;
+      end;
+      P := Ed.Text.LogicalCaretXY;
+      Top := Ed.Text.TopLine;
+      Ed.OpenFile(Path);
+      Ed.Text.LogicalCaretXY := P;
+      Ed.Text.TopLine := Top;
+      MainForm.Language.Server.DocumentSaved(Path);
+    except
+      on Err: Exception do MainForm.Statusbar.SimpleText := 'Could not reload ' + Path + '. ' + Err.Message;
+    end;
+  end;
+end;
+
+procedure TGitTab.Branches(const Data: String);
+var Names: TArray<String>; S, Name, Args: String; Choice: TModalResult;
+begin
+  Names := nil;
+  for S in AdjustLineBreaks(Data, tlbsLF).Split([#10]) do
+    if (Trim(S) <> '') and (S <> 'Completed.') then Names := Names + [Trim(S)];
+  if Length(Names) = 0 then begin
+    FSummary.Caption := 'Make the first commit to create a branch.';
+    Exit;
+  end;
+  Choice := ChooseBranch(Names, FStatus.Head, Name);
+  case Choice of
+    mrRetry: begin
+      Name := '';
+      if not InputQuery('Git', 'Create and switch to branch', Name) then Exit;
+      Name := Trim(Name);
+      if (Name = '') or (Name[1] = '-') then Exit;
+      Args := 'switch -c ' + GitArgument(Name);
+    end;
+    mrOK, mrAbort: begin
+      if Name = FStatus.Head then begin
+        FOutput.Text := Name + ' is the current branch.';
+        FLog.PageControl.ActivePage := FLog;
+        Exit;
+      end;
+      if Choice = mrOK then Args := 'switch ' + GitArgument(Name)
+      else begin
+        if MessageDlg('Delete the merged branch ' + Name + '?', mtConfirmation,
+          [mbYes, mbNo], 0, mbNo) <> mrYes then Exit;
+        Args := 'branch -d -- ' + GitArgument(Name);
+      end;
+    end;
+    else Exit;
+  end;
+  if (Choice <> mrAbort) and not CanChangeFiles then Exit;
+  Start(FStatus.Root, Args);
 end;
 
 procedure TGitTab.Execute(Sender: TObject);
@@ -330,8 +417,15 @@ begin
       if Trim(MessageText) = '' then begin FSummary.Caption := 'Enter a commit message.'; Exit end;
       Args := 'commit --cleanup=strip';
     end;
-    6: Args := 'log --oneline --decorate -100 --' + Files;
-    7: Args := 'branch -avv';
+    6: begin
+      if FStatus.Initial then begin FSummary.Caption := 'History: no commits yet.'; Exit end;
+      Args := 'log --max-count=200 --date=short --decorate --format="%h%d %s%n    %ad %an"';
+      if (FFiles.SelCount = 1) and Assigned(FFiles.Selected) then begin
+        E := FStatus.Entries[FFiles.Selected.Index];
+        if not E.Untracked then Args := Args + ' --follow -- ' + GitArgument(E.Path);
+      end;
+    end;
+    7: Args := BranchQuery;
     8: begin if not Ask('Create and switch to branch') then Exit; Args := 'switch -c ' + GitArgument(Name) end;
     9: begin if not Ask('Switch to branch') then Exit; Args := 'switch ' + GitArgument(Name) end;
     10: begin
@@ -365,12 +459,7 @@ begin
     else Exit;
   end;
   if (Id in [18..20]) and not Confirm('Run git ' + Args + ' in ' + FStatus.Root + '?') then Exit;
-  if Id in [8,9,11,14,16,19] then
-    for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
-      if TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text.Modified then begin
-        FSummary.Caption := 'Save your edits before changing the working tree.';
-        Exit;
-      end;
+  if (Id in [8,9,11,14,16,19]) and not CanChangeFiles then Exit;
   Start(FStatus.Root, Args, MessageText);
 end;
 

@@ -11,7 +11,7 @@ uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynHighlighterCpp
 type
   TEditor = class(TTabSheet)
   private
-    FName, FEol: String;
+    FName, FEol, FDiskHash: String;
     FBom, FAnsi: Boolean;
     FText: TSynEdit;
     FCpp: TSynCppSyn;
@@ -21,6 +21,7 @@ type
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
     function BufferText: String;
+    function ChangedOnDisk: Boolean;
     procedure Save(const Path: String);
     procedure SetTheme(Dark: Boolean);
     function LspCaret(out Line, Offset: Integer): Boolean;
@@ -31,7 +32,7 @@ type
 
 implementation
 
-uses Windows, FpcFiles, EditorPositions, LConvEncoding;
+uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5;
 
 constructor TEditor.Create(AOwner: TComponent);
 begin
@@ -62,20 +63,25 @@ end;
 procedure TEditor.OpenFile(const Path: String);
 var
   Data: TBytes;
-  S: String;
+  S, Hash: String;
+  Bom, Ansi: Boolean;
   Offset: Integer;
 begin
   Data := TFile.ReadAllBytes(Path);
   SetLength(S, Length(Data));
   if Length(Data) > 0 then Move(Data[0], S[1], Length(Data));
   if Pos(#0, S) <> 0 then raise Exception.Create('Binary or UTF-16 file. Cannot open safely.');
-  FBom := Copy(S, 1, 3) = #$EF#$BB#$BF;
-  if FBom then Delete(S, 1, 3);
-  FAnsi := not TryLspOffset(S, Length(S) + 1, Offset);
-  if FAnsi then begin
-    if FBom then raise Exception.Create('Invalid UTF-8 after byte order mark');
+  Hash := MD5Print(MD5String(S));
+  Bom := Copy(S, 1, 3) = #$EF#$BB#$BF;
+  if Bom then Delete(S, 1, 3);
+  Ansi := not TryLspOffset(S, Length(S) + 1, Offset);
+  if Ansi then begin
+    if Bom then raise Exception.Create('Invalid UTF-8 after byte order mark');
     S := CP1252ToUTF8(S);
   end;
+  FDiskHash := Hash;
+  FBom := Bom;
+  FAnsi := Ansi;
   if Pos(#13#10, S) > 0 then FEol := #13#10
   else if Pos(#10, S) > 0 then FEol := #10
   else if Pos(#13, S) > 0 then FEol := #13;
@@ -86,6 +92,16 @@ begin
   FText.ClearUndo;
   FText.Modified := False;
   Changed(Self);
+end;
+
+function TEditor.ChangedOnDisk: Boolean;
+var Data: TBytes;
+begin
+  if (FName = '') or (FDiskHash = '') then Exit(False);
+  if not FileExists(FName) then Exit(True);
+  Data := TFile.ReadAllBytes(FName);
+  if Length(Data) = 0 then Result := FDiskHash <> MD5Print(MD5String(''))
+  else Result := FDiskHash <> MD5Print(MD5Buffer(Data[0], Length(Data)));
 end;
 
 function TEditor.BufferText: String;
@@ -143,6 +159,7 @@ begin
   finally
     if FileExists(Temp) then SysUtils.DeleteFile(Temp);
   end;
+  FDiskHash := MD5Print(MD5String(Data));
   FName := ExpandFileName(Path);
   FText.Modified := False;
   Changed(Self);
