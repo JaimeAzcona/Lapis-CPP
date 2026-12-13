@@ -14,6 +14,7 @@ $src = Join-Path $dir 'theme.cpp'
 Add-Type -Name ThemeControl -Namespace Lapis -MemberDefinition @"
     [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
     [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
 "@
 function Find-Window([string]$pattern) {
     $until = (Get-Date).AddSeconds(16)
@@ -40,7 +41,12 @@ function Test-Colors([string]$name, [int]$style, [int]$background) {
         ($style -eq 1 -and [Math]::Abs($b-$r) -gt 3) -or $ec -ne $background) {
         throw "$detail. Snapshot at $shot"
     }
-    Write-Host "[PASS] $detail"
+    # The title bar follows the dark style (DWMWA_USE_IMMERSIVE_DARK_MODE) where Windows supports it.
+    $dark = 0
+    if ([Lapis.ThemeControl]::DwmGetWindowAttribute($main, 20, [ref]$dark, 4) -eq 0 -and ($dark -ne 0) -ne ($style -eq 10)) {
+        throw "$detail. Dark title bar is $dark"
+    }
+    Write-Host "[PASS] $detail, dark title $dark"
 }
 function Select-Setting([string]$title, [int]$count, [int]$index) {
     Invoke-IdeMenu $main "^Tools > $title"

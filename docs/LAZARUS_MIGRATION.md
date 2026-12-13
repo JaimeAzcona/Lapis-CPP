@@ -6,8 +6,6 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 7, dark theme coverage.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
@@ -32,7 +30,13 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    Fixed in `LclGit.pas` (the Lazarus Git tab; `GitPanel.pas` is the Delphi one): a
    merge that stops on conflicts said only "Git failed (1)"; it now says what to do
    next. Declining the abort or the marker check now says so.
-7. Next: safe dark-theme improvements (ask before adding any dependency).
+7. Done (time-boxed): the dark style now darkens window and dialog title bars
+   (DWMWA_USE_IMMERSIVE_DARK_MODE), scroll bars of the editor, lists, trees and logs, and
+   push buttons and check boxes off tab pages (SetWindowTheme DarkMode_Explorer). Both are
+   documented Win32 calls loaded at run time, and light styles undo exactly what was set.
+   Fixed: labels on tab pages (Editor Options, the Git summary) were light text on the
+   light native page. `test-theme.ps1` checks the title bar in every style. No new
+   dependency. Remaining gaps are under Known limitations.
 8. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates the external file changes), portable regression,
    check the packaged exe hash, doc, commit, push.
@@ -701,9 +705,10 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 
 ## Known limitationsThings a daily user will notice, in rough order of impact:
 
-* **Look and feel.** Menus, tabs and buttons use native Windows rendering, so
-  the dark style only fully covers the editor, lists and status bar. Code
-  completion is a popup menu.
+* **Look and feel.** In the dark style the menu bar and menus, tab headers, tab page
+  backgrounds and combo boxes stay light: they need owner drawing or undocumented
+  uxtheme calls (SetPreferredAppMode), which were left out for stability. Captions on
+  tab pages keep dark text for that reason. Code completion is a popup menu.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
   font styles. Breakpoints in files edited
   outside the IDE keep their saved line numbers; saved lines past the end of the file

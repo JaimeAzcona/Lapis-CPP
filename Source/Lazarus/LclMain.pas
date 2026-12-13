@@ -74,6 +74,7 @@ type
     procedure ApplyTheme;
     procedure StyleEditor(E: TEditor);
     procedure FormVisible(Sender: TObject; Form: TCustomForm);
+    procedure ThemeShownForm(Data: PtrInt);
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
@@ -1198,7 +1199,21 @@ end;
 
 procedure TMainForm.FormVisible(Sender: TObject; Form: TCustomForm);
 begin
-  if Form.Visible then ThemeControls(Form, FPrefs.InterfaceStyle);
+  if not Form.Visible then Exit;
+  ThemeControls(Form, FPrefs.InterfaceStyle);
+  // The window (and its title bar) usually exists only after this event: theme it again then.
+  if not Form.HandleAllocated then Application.QueueAsyncCall(ThemeShownForm, PtrInt(Form));
+end;
+
+procedure TMainForm.ThemeShownForm(Data: PtrInt);
+var I: Integer;
+begin
+  // Only a form that still exists: a dialog may have closed before this runs.
+  for I := 0 to Screen.CustomFormCount - 1 do
+    if PtrInt(Screen.CustomForms[I]) = Data then begin
+      if Screen.CustomForms[I].Visible then ThemeControls(Screen.CustomForms[I], FPrefs.InterfaceStyle);
+      Exit;
+    end;
 end;
 
 procedure TMainForm.ApplyTheme;
