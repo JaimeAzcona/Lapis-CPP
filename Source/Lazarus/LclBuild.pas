@@ -7,11 +7,11 @@ unit LclBuild;
 
 interface
 
-uses Windows, Classes, SysUtils, CompilerProfile, ProcessRun;
+uses Windows, Classes, SysUtils, CompilerProfile, ProcessRun, DevProject;
 
 type
   TBuildAction = (baCompile, baRun, baCompileRun, baRebuild);
-  TBuildStage = (bsIdle, bsConfigure, bsCompile, bsRun);
+  TBuildStage = (bsIdle, bsInstall, bsProject, bsConfigure, bsCompile, bsRun);
   TBuild = class
   private
     FWorker: TProcessRun;
@@ -19,15 +19,20 @@ type
     FAction: TBuildAction;
     FProfile: TdevCompilerSet;
     FFile, FRoot, FBuild, FExe, FCMake, FTools, FWork: String;
+    FProject: TDevProject;
+    FCommands: TStringList;
+    FManifest, FInstallDir, FVcpkg: String;
     FLog: TRunLineEvent;
     FDone: TRunDoneEvent;
     procedure StartTool(Stage: TBuildStage; const Command: String);
+    procedure ProjectBuild;
     procedure Build;
     procedure Run;
     procedure Finished(Code: DWORD; Cancelled: Boolean);
   public
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
-    procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction);
+    destructor Destroy; override;
+    procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
     procedure Cancel;
     property Stage: TBuildStage read FStage;
   end;
@@ -47,8 +52,27 @@ begin
   FTools := IncludeTrailingPathDelimiter(Tools);
   if DirectoryExists(ExtractFilePath(ParamStr(0)) + 'Tools') then
     FTools := ExtractFilePath(ParamStr(0)) + 'Tools\';
+  FCommands := TStringList.Create;
   FLog := Log;
   FDone := Done;
+end;
+
+destructor TBuild.Destroy;
+begin
+  FCommands.Free;
+  inherited;
+end;
+
+procedure TBuild.ProjectBuild;
+var Logs: TStringList; S: String;
+begin
+  Logs := TStringList.Create;
+  try
+    FCommands.Clear;
+    FProject.Plan(FProfile, FCommands, Logs);
+    for S in Logs do FLog(S);
+    StartTool(bsProject, FCommands[0]);
+  finally Logs.Free end;
 end;
 
 procedure TBuild.StartTool(Stage: TBuildStage; const Command: String);
@@ -60,7 +84,7 @@ begin
   FWorker.Start;
 end;
 
-procedure TBuild.Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction);
+procedure TBuild.Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
 var
   Ninja, Configure, Vcpkg: String;
 begin
@@ -68,6 +92,26 @@ begin
   FProfile := Profile;
   FFile := FileName;
   FAction := Action;
+  FProject := Project;
+  if Assigned(FProject) then begin
+    FRoot := '';
+    FExe := Project.Target;
+    FWork := Project.Root;
+    if Action = baRun then begin Run; Exit end;
+    FManifest := FWork + '\' + VCPKG_MANIFEST;
+    if FileExists(FManifest) then begin
+      FVcpkg := FindVcpkgRoot(ExtractFileDir(ExcludeTrailingPathDelimiter(FTools)) + '\vcpkg');
+      if FVcpkg = '' then raise Exception.Create('Cannot find vcpkg for this project.');
+      FInstallDir := VcpkgInstallRoot(FWork, Profile);
+      if VcpkgNeedsInstall(FManifest, FInstallDir, FVcpkg) then begin
+        FLog('Installing the packages in vcpkg.json');
+        StartTool(bsInstall, VcpkgInstallCommand(FVcpkg, FWork, FInstallDir, VcpkgTriplet(Profile)));
+        Exit;
+      end;
+    end;
+    ProjectBuild;
+    Exit;
+  end;
   FRoot := FindCMakeRoot(FFile);
   FWork := ExtractFileDir(FFile);
   if FRoot = '' then begin
@@ -119,7 +163,8 @@ end;
 procedure TBuild.Run;
 begin
   if not FileExists(FExe) then raise Exception.Create('Compile the program before running it.');
-  StartTool(bsRun, Q(FExe));
+  if Assigned(FProject) then StartTool(bsRun, Q(FExe) + ' ' + FProject.Options.CmdLineArgs)
+  else StartTool(bsRun, Q(FExe));
 end;
 
 procedure TBuild.Finished(Code: DWORD; Cancelled: Boolean);
@@ -130,6 +175,19 @@ begin
   FWorker := nil;
   if (Code = 0) and not Cancelled then
     try
+      if Previous = bsInstall then begin
+        VcpkgMarkInstalled(FManifest, FInstallDir, FVcpkg);
+        ProjectBuild;
+        Exit;
+      end;
+      if Previous = bsProject then begin
+        FCommands.Delete(0);
+        if FCommands.Count > 0 then begin
+          StartTool(bsProject, FCommands[0]);
+          Exit;
+        end;
+        Previous := bsCompile;
+      end;
       if Previous = bsConfigure then begin
         Build;
         Exit;

@@ -18,11 +18,12 @@
 }
 
 unit ProjectTypes;
+{$IFDEF FPC}{$mode delphi}{$H+}{$modeswitch typehelpers}{$ENDIF}
 
 interface
 
 uses
-  Classes, editor, ComCtrls, Windows;
+  Classes{$IFNDEF FPC}, editor, ComCtrls, Windows{$ENDIF};
 
 const
   dptGUI = 0;
@@ -97,20 +98,20 @@ type
   end;
 
 
-  TCompilerOptionsValuesHelper = record helper for TCompilerOptionsValues
+  TCompilerOptionsValuesHelper = {$IFDEF FPC}type{$ELSE}record{$ENDIF} helper for TCompilerOptionsValues
   private
     function GetOptionValue(const Index: Integer): Integer;
   public
     function ToString: string;
     property OptionValue[const Index: Integer]: Integer read GetOptionValue;
-    class function FromString(const AStr: string): TArray<Integer>;
+    class function FromString(const AStr: string): TArray<Integer>; {$IFDEF FPC}static;{$ENDIF}
   end;
 
 
 implementation
 
 uses
-  devcfg, SysUtils;
+  {$IFNDEF FPC}devcfg, {$ENDIF}SysUtils;
 
 constructor TProjVersionInfo.Create;
 begin
@@ -181,11 +182,15 @@ begin
   ObjectOutput := '';
   HostApplication := '';
   SupportXPThemes := False;
+  {$IFDEF FPC}
+  CompilerSet := 0;
+  {$ELSE}
   CompilerSet := devCompilerSets.DefaultSetIndex;
   if (CompilerSet < devCompilerSets.Count) and (CompilerSet >= 0) then
     CompilerOptions := devCompilerSets[CompilerSet].INIOptions
   else
     CompilerOptions := [];
+  {$ENDIF}
   VersionInfo := TProjVersionInfo.Create;
   IncludeVersionInfo := False;
 end;
@@ -241,19 +246,20 @@ end;
 { TCompilerOptionsHelper }
 
 class function TCompilerOptionsValuesHelper.FromString(const AStr: string): TArray<Integer>;
+var OV: String; C: Char;
 begin
   Result := [];
   if AStr.IndexOf(';')>-1 then
   begin
     // read compiler options with a ; delimiter
-    for var OV in AStr.Split([';']) do
+    for OV in AStr.Split([';']) do
       Result := Result + [StrToIntDef(OV.Trim, 0)];
   end
   else
   begin
     // read compiler options that have no delimiter
-    for var OV in AStr do
-      Result := Result + [StrToIntDef(OV, 0)];
+    for C in AStr do
+      Result := Result + [StrToIntDef(C, 0)];
   end;
 end;
 
@@ -266,9 +272,10 @@ begin
 end;
 
 function TCompilerOptionsValuesHelper.ToString: string;
+var OV: Integer;
 begin
   Result := '';
-  for var OV in Self do
+  for OV in Self do
     if Result = '' then
       Result := OV.ToString
     else

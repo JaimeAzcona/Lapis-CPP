@@ -28,6 +28,9 @@ Use the following additional commands to verify the port and stage a development
 .\scripts\build-lazarus.ps1 -Target EditorTests -Toolchains
 .\scripts\build-lazarus.ps1 -Target Core -Toolchains
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
+# With vcpkg and the package cache available
+powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Packages
 .\scripts\make-portable.ps1 -Lazarus
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Exe dist\Lapis++-Lazarus\devcpp.exe
 ```
@@ -134,14 +137,27 @@ of C++ dependencies per checkout as described in BUILDING.md.
   A transient Windows access-denied error occurred during replacement in one run.
   Temporary locks are retried briefly before reporting a failed save.
 
+* ProjectTypes and the LCL .dev reader now drive the existing compiler profiles,
+  vcpkg metadata, database writer, clangd and process jobs. The tree lists project
+  units and opens them on double-click. Verified header and C source navigation
+  on the main form (34 widget checks total), then GCC and Clang builds and runs of LegacyProject.dev via
+  the IDE menus. Verified three object files, C and C++ drivers, output, clean
+  diagnostics and unchanged SHA-256 for a foreign database. An empty JSON array
+  is replaceable under the original ownership rules. The test uses a different
+  source file for an actual foreign database.
+  Packages.dev passed with GCC. The first Clang run is still building OpenSSL.
+  Ordinary executable projects compile sequentially. Custom makefiles are
+  supported by the reader but unverified. Non-default option indices, resources,
+  per-unit build overrides and libraries need further work. The selected profile
+  takes precedence over the project index. Project editing and saving remain open.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
 interactive console, debugger UI, Git, folder search, crash recovery, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
-the full IDE driver to LCL. The current left tree lists open files only.
+the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to connect ProjectTypes and the .dev unit list to the LCL build
-coordinator, verify mixed C and C++ compilation and protect foreign databases.
+Next step is to bind the original FolderSearch worker to the Find results tab and verify cancellation, Unicode positions and unsaved edits.

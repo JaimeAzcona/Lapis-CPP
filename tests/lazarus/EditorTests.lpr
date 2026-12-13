@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, LclMain;
 
 var
   Host: TForm;
@@ -183,6 +183,33 @@ begin
   finally Server.Free end;
 end;
 
+procedure ProjectTree;
+var D: String; I: Integer; Source: String;
+begin
+  D := ExtractFilePath(Path);
+  for I := 0 to 4 do begin
+    case I of
+      0: Source := 'LegacyProject.dev';
+      1: Source := 'main.cpp';
+      2: Source := 'geometry.cpp';
+      3: Source := 'geometry.h';
+      4: Source := 'util.c';
+    end;
+    TFile.WriteAllBytes(D + Source, TFile.ReadAllBytes('tests\toolchain\devproject\' + Source));
+  end;
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.MainMenu.Items[0].Items[4].Click;
+    MainForm.OpenFile(D + 'LegacyProject.dev');
+    Check((MainForm.ProjectView.Items.Count = 4) and
+      (MainForm.ProjectView.Items[2].Text = 'geometry.h'), 'all four project units including header');
+    MainForm.ProjectView.Selected := MainForm.ProjectView.Items[3];
+    MainForm.ProjectViewDblClick(nil);
+    Check(SameFileName(MainForm.Editor.FileName, D + 'util.c') and (MainForm.ProjectView.Items.Count = 4),
+      'tree opens C source without duplicating node');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure RunSuite;
 begin
   Application.Initialize;
@@ -203,6 +230,7 @@ begin
     RoundTrip('BOM', #$EF#$BB#$BF'abc'#10);
     RoundTrip('Windows-1252', 'caf'#$E9#13#10);
     Edit;
+    ProjectTree;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;

@@ -1,5 +1,5 @@
-# Run the native LCL build against a fresh copy of the CMake fixture.
-param([string]$Exe)
+# Run the native LCL build against a fresh fixture copy.
+param([string]$Exe, [ValidateSet('CMake','Dev','Packages')][string]$Fixture = 'CMake')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
@@ -11,14 +11,28 @@ if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
     [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x20b) { throw 'Expected AMD64 PE32+' }
 Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
 $out = Join-Path $root ('third_party\out\ui-' + [guid]::NewGuid().ToString('N'))
-Copy-Item -LiteralPath (Join-Path $root 'tests\cmake\project') -Destination $out -Recurse
-$src = Join-Path $out 'src\main.cpp'
+switch ($Fixture) {
+    CMake    { $folder = 'tests\cmake\project'; $open = 'src\main.cpp'; $expected = '3x4 area=12 checksum=102740997' }
+    Dev      { $folder = 'tests\toolchain\devproject'; $open = 'LegacyProject.dev'; $expected = 'multifile area=12 perimeter=14 square=25' }
+    Packages {
+        $folder = 'tests\vcpkg\devproject'
+        $open = 'Packages.dev'
+        $expected = 'lapis: 19 \+ 23 = 42'
+        $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $root 'third_party\vcpkg-binary-cache'
+        [void][IO.Directory]::CreateDirectory($env:VCPKG_DEFAULT_BINARY_CACHE)
+        $env:VCPKG_DISABLE_METRICS = '1'
+    }
+}
+Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $out -Recurse
+$src = Join-Path $out 'main.cpp'
+$open = Join-Path $out $open
+if ($Fixture -eq 'CMake') { $src = $open }
 $before = (Get-FileHash $src).Hash
 $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:VCPKG_ROOT = $null
 $env:LAPIS_LSP_LOG = Join-Path $out 'clangd.log'
-$p = Start-Process -FilePath $Exe -ArgumentList ('"' + $src + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
+$p = Start-Process -FilePath $Exe -ArgumentList ('"' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
 $env:Path = $originalPath
 try {
     $deadline = (Get-Date).AddSeconds(30)
@@ -34,25 +48,57 @@ try {
     foreach ($index in 0,1) {
         [void][LapisIde]::SendMessage($combo,0x14e,[IntPtr]$index,[IntPtr]::Zero)
         Invoke-IdeMenu $main '^Execute > Compile +Run$'
-        $deadline = (Get-Date).AddSeconds(90)
+        $deadline = (Get-Date).AddSeconds($(if ($Fixture -eq "Packages") { 900 } else { 90 }))
         $compiler = @('MinGW-GCC','Clang')[$index]
+        if ($Fixture -ne 'CMake') { $compiler = @('winlibs-gcc','llvm-mingw')[$index] }
         do {
             Start-Sleep -Milliseconds 250
             $log = (Get-IdeControlTexts $main 'Edit') -join [Environment]::NewLine
         } until (($log -match $compiler -and $log -match 'Exit code|Failed') -or $p.HasExited -or (Get-Date) -gt $deadline)
-        if ($log -notmatch $compiler -or $log -notmatch '3x4 area=12 checksum=102740997' -or $log -notmatch 'Exit code 0') {
+        if ($log -notmatch $compiler -or $log -notmatch $expected -or $log -notmatch 'Exit code 0') {
             throw "Failed $compiler build or run. $log"
         }
-        $deadline = (Get-Date).AddSeconds(20)
+        if ($Fixture -ne 'CMake') {
+            $db = Join-Path $out 'compile_commands.json'
+            $entries = Get-Content -LiteralPath $db -Raw | ConvertFrom-Json
+            $count = if ($Fixture -eq 'Dev') { 3 } else { 1 }
+            if (@($entries).Count -ne $count) { throw 'Wrong unit count' }
+            foreach ($entry in $entries) {
+                $driver = $entry.arguments[0]
+                if (!(Test-Path -LiteralPath $driver) -or $driver -notmatch $compiler) { throw "Bad driver $driver" }
+                if (($entry.file -match '\.cpp$') -ne ($driver -match '\+\+\.exe$')) { throw "Wrong language for $($entry.file)" }
+                if (!(Test-Path -LiteralPath $entry.output)) { throw "Missing object $($entry.output)" }
+            }
+        }
+        if ($Fixture -eq 'Packages') {
+            if ($log -notmatch 'openssl major = 3' -or
+                $log -notmatch 'sha256\(abc\) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' -or
+                @(Get-ChildItem "$out\vcpkg_installed\*\lapis-installed.txt").Count -ne ($index + 1)) { throw "Package test failed. $log" }
+        }
+        $deadline = (Get-Date).AddSeconds(40)
         do {
             Start-Sleep -Milliseconds 200
             $trace = @(Get-Content -LiteralPath $env:LAPIS_LSP_LOG -Encoding UTF8)
             $updates = @($trace | Where-Object { $_ -match 'publishDiagnostics' -and $_ -match '"version":1' -and $_ -match '"diagnostics":\[\]' })
         } until ($updates.Count -gt $index -or (Get-Date) -gt $deadline)
         if ($updates.Count -le $index) { throw "Missing clean clangd diagnostics after $compiler build" }
-        Write-Host "[PASS] $compiler CMake compile and run with clean diagnostics"
+        Write-Host "[PASS] $compiler $Fixture compile and run with clean diagnostics"
     }
     if ((Get-FileHash $src).Hash -ne $before) { throw 'Source changed on disk' }
+    if ($Fixture -eq 'Dev') {
+        $foreign = ConvertTo-Json -InputObject @(@{ directory=$out; file='foreign.cpp'; arguments=@('clang++','-c','foreign.cpp') })
+        [IO.File]::WriteAllText($db, $foreign)
+        $foreignHash = (Get-FileHash $db).Hash
+        Invoke-IdeMenu $main '^Execute > Compile +Run$'
+        $deadline = (Get-Date).AddSeconds(45)
+        do {
+            Start-Sleep -Milliseconds 200
+            $log = (Get-IdeControlTexts $main 'Edit') -join [Environment]::NewLine
+        } until (($log -match 'Kept foreign' -and $log -match 'Exit code') -or $p.HasExited -or (Get-Date) -gt $deadline)
+        if ($log -notmatch 'Kept foreign' -or $log -notmatch $expected -or $log -notmatch 'Exit code 0' -or
+            (Get-FileHash $db).Hash -ne $foreignHash) { throw "Foreign database preservation failed. $log" }
+        Write-Host '[PASS] foreign compilation database preserved'
+    }
     [IO.File]::WriteAllText((Join-Path $out '.clang-format'), "BasedOnStyle: LLVM" + [Environment]::NewLine + "IndentWidth: 8")
     Invoke-IdeMenu $main '^Format > Format Current File'
     Start-Sleep -Milliseconds 500

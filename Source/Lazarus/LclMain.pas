@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject;
 
 type
   TMainForm = class(TForm)
@@ -30,10 +30,12 @@ type
     procedure EditorPageChanged(Sender: TObject);
     procedure ProjectViewDblClick(Sender: TObject);
   private
+    FProject: TDevProject;
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
     FFormatOnSave: TMenuItem;
+    procedure RefreshTree;
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
@@ -172,6 +174,7 @@ var I: Integer;
 begin
   FreeAndNil(FLanguage);
   FBuild.Free;
+  FProject.Free;
   for I := 0 to cmbCompilers.Items.Count - 1 do cmbCompilers.Items.Objects[I].Free;
 end;
 
@@ -199,8 +202,22 @@ begin
 end;
 
 procedure TMainForm.OpenFile(const Path: String);
-var E: TEditor;
+var E: TEditor; Project: TDevProject;
 begin
+  if SameText(ExtractFileExt(Path), '.dev') then begin
+    if FBuild.Stage <> bsIdle then raise Exception.Create('Wait for the current task to finish.');
+    Project := TDevProject.Create(Path);
+    try
+      OpenFile(Project.Source);
+    except Project.Free; raise end;
+    FProject.Free;
+    FProject := Project;
+    FLanguage.Server.ProjectDir := Project.Root;
+    FLanguage.Server.SettingsChanged;
+    LeftProjectSheet.Caption := ExtractFileName(Path);
+    RefreshTree;
+    Exit;
+  end;
   E := FindEditor(Path);
   if Assigned(E) then begin
     EditorPageControlLeft.ActivePage := E;
@@ -214,7 +231,7 @@ begin
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
     FLanguage.Attach(E);
-    ProjectView.Items.AddObject(nil, E.Caption, E);
+    RefreshTree;
   except
     E.Free;
     raise;
@@ -228,18 +245,39 @@ begin
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   if Editor = nil then Exit;
   if Editor.FileName <> '' then Caption := Editor.FileName + ' - ' + Caption;
-  if Editor.Text.CanFocus then Editor.Text.SetFocus;
+  if Showing and Editor.Text.CanFocus then Editor.Text.SetFocus;
+end;
+
+procedure TMainForm.RefreshTree;
+var I: Integer; E: TEditor; Path: String;
+begin
+  ProjectView.Items.BeginUpdate;
+  try
+    ProjectView.Items.Clear;
+    if Assigned(FProject) then
+      for Path in FProject.UnitFiles do
+        ProjectView.Items.Add(nil, ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Path));
+    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if not Assigned(FProject) or not FProject.HasFile(E.FileName) then
+        ProjectView.Items.AddObject(nil, E.Caption, E);
+    end;
+  finally ProjectView.Items.EndUpdate end;
 end;
 
 procedure TMainForm.ProjectViewDblClick(Sender: TObject);
 begin
   if ProjectView.Selected = nil then Exit;
+  if ProjectView.Selected.Data = nil then begin
+    OpenFile(FProject.UnitFiles[ProjectView.Selected.Index]);
+    Exit;
+  end;
   EditorPageControlLeft.ActivePage := TEditor(ProjectView.Selected.Data);
   EditorPageChanged(Self);
 end;
 
 function TMainForm.SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
-var Path, OldPath, Err: String; D: TSaveDialog; N: TTreeNode;
+var Path, OldPath, Err: String; D: TSaveDialog;
 begin
   Result := False;
   Path := E.FileName;
@@ -264,8 +302,7 @@ begin
   E.Save(Path);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
   FLanguage.Server.DocumentSaved(E.FileName);
-  N := ProjectView.Items.FindNodeWithData(E);
-  if Assigned(N) then N.Text := E.Caption;
+  RefreshTree;
   EditorPageChanged(Self);
   Result := True;
 end;
@@ -299,7 +336,7 @@ begin
 end;
 
 procedure TMainForm.FileAction(Sender: TObject);
-var D: TOpenDialog; E: TEditor; N: TTreeNode;
+var D: TOpenDialog; E: TEditor;
 begin
   E := Editor;
   case TComponent(Sender).Tag of
@@ -313,10 +350,9 @@ begin
     end;
     2, 3: if E <> nil then SaveEditor(E, TComponent(Sender).Tag = 3);
     4: if (E <> nil) and ConfirmClose(E) then begin
-      N := ProjectView.Items.FindNodeWithData(E);
       FLanguage.Server.DocumentClosed(E.FileName);
-      N.Free;
       E.Free;
+      RefreshTree;
       EditorPageChanged(Self);
     end;
     5: Close;
@@ -368,7 +404,7 @@ begin
 end;
 
 procedure TMainForm.ExecuteActionClick(Sender: TObject);
-var Id, I: Integer; E: TEditor;
+var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
@@ -378,10 +414,19 @@ begin
   E := Editor;
   if (E.FileName = '') or E.Text.Modified then
     if not SaveEditor(E, False) then Exit;
+  Project := nil;
+  if Assigned(FProject) and FProject.HasFile(E.FileName) then begin
+    Project := FProject;
+    for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      Other := TEditor(EditorPageControlLeft.Pages[J]);
+      if Other.Text.Modified and Project.HasFile(Other.FileName) and not SaveEditor(Other, False) then Exit;
+    end;
+  end;
   MessageControl.ActivePage := LogSheet;
   LogOutput.Clear;
   try
-    FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1));
+    if FLanguage.Server.Profile <> cmbCompilers.Items.Objects[I] then ProfileChanged(Self);
+    FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1), Project);
     Statusbar.SimpleText := 'Running...';
   except
     on Err: Exception do begin

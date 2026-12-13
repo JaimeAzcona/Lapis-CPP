@@ -113,6 +113,7 @@ type
     {$IFDEF FPC}
     ReadBuffer: TBufferReader;
     Profile: TdevCompilerSet;
+    ProjectDir: String;
     ServerPath, DriverPaths: String;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
@@ -429,7 +430,8 @@ begin
   if not ReadBuffer(FileName, Buffer) then Exit;
   Root := FindCMakeRoot(FileName);
   Args := nil;
-  if Root <> '' then
+  if ProjectDir <> '' then CMakeCompileCommandFor(ProjectDir, FileName, Dir, Args);
+  if (Length(Args) = 0) and (Root <> '') then
     CMakeCompileCommandFor(CMakeBuildDir(Root, Profile), FileName, Dir, Args);
   if (Length(Args) = 0) and Assigned(Profile) then begin
     Dir := ExtractFileDir(FileName);
