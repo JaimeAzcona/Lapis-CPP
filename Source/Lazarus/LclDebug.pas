@@ -13,8 +13,10 @@ type
   TCommandEdit = class(TEdit)
   protected
     procedure KeyUpAfterInterface(var Key: Word; Shift: TShiftState); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
   public
     OnSubmit: TNotifyEvent;
+    OnRecall: procedure(Delta: Integer) of object; // Up and Down walk the command history
   end;
 
   TBreakpoint = class
@@ -43,13 +45,15 @@ type
     FOutput: TMemo;
     FField: TCommandEdit;
     FWatchList: TListBox;
-    FPending, FWatches: TStringList;
+    FPending, FWatches, FHistory: TStringList;
+    FHistoryPos: Integer;
     FBreakpoints: TObjectList<TBreakpoint>;
     function Find(const Path: String; Line: Integer): TBreakpoint;
     procedure LinesEdited(Sender: TSynEditStrings; aLinePos, aBytePos, aCount, aLineBrkCnt: Integer; aText: String);
     function CurrentLine(const Path: String; GdbLine: Integer): Integer;
     function GdbLine(const Path: String; Line: Integer): Integer;
     function GdbLocation(const Path: String; Line: Integer): String;
+    procedure Recall(Delta: Integer);
     procedure RefreshCPU(Sender: TObject);
     function Active: Boolean;
     procedure Receive(R: TMIRecord; Session: Integer);
@@ -74,6 +78,17 @@ type
     procedure ToggleBreakpoint(const Path: String; Line: Integer);
     // The current editor line of the execution point, 0 when not stopped there.
     function ExecutionLine(const Path: String): Integer;
+    procedure AddWatch(const Expr: String);
+    // Commands typed in the GDB field, oldest first, at most HistoryLimit.
+    procedure RememberCommand(const S: String);
+    // Session state as Key=Value lines (LclDebugState): breakpoints of the files in Files,
+    // relative to Root when inside it, plus watches and command history if WithSession.
+    procedure ExportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
+    // Replace the breakpoints of Files (and the watches and history if WithSession) with
+    // saved ones. Entries for other or missing files, bad lines and duplicates are skipped.
+    procedure ImportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
+    property Watches: TStringList read FWatches;
+    property History: TStringList read FHistory;
     procedure Start(Profile: TdevCompilerSet; const Target, Dir, Args: String);
     procedure Execute(Sender: TObject);
     property Running: Boolean read Active;
@@ -121,6 +136,18 @@ begin
   inherited;
 end;
 
+procedure TCommandEdit.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  if (Key in [VK_UP, VK_DOWN]) and (Shift = []) and Assigned(OnRecall) then begin
+    if Key = VK_UP then OnRecall(-1) else OnRecall(1);
+    Key := 0;
+    Exit;
+  end;
+  inherited;
+end;
+
+const HistoryLimit = 50;
+
 constructor TDebugController.Create(Left, Bottom: TPageControl);
 begin
   inherited Create;
@@ -130,6 +157,7 @@ begin
   FMaps.OwnsObjects := True;
   FMaps.CaseSensitive := False;
   FWatches := TStringList.Create;
+  FHistory := TStringList.Create;
   FWatchPane := TTabSheet.Create(Left);
   FWatchPane.Caption := 'Debug';
   FWatchPane.PageControl := Left;
@@ -145,6 +173,7 @@ begin
   FField.Text := '';
   FField.TextHint := 'GDB command';
   FField.OnSubmit := Command;
+  FField.OnRecall := Recall;
   FOutput := TMemo.Create(FPane);
   FOutput.Parent := FPane;
   FOutput.ReadOnly := True;
@@ -162,6 +191,7 @@ begin
   FBreakpoints.Free;
   FMaps.Free;
   FWatches.Free;
+  FHistory.Free;
   inherited;
 end;
 
@@ -582,6 +612,113 @@ begin
   end;
 end;
 
+procedure TDebugController.AddWatch(const Expr: String);
+begin
+  if (Trim(Expr) = '') or (FWatches.IndexOf(Expr) >= 0) then Exit;
+  FWatches.Add(Expr);
+  FWatchList.Items.Add(Expr);
+end;
+
+procedure TDebugController.RememberCommand(const S: String);
+var I: Integer;
+begin
+  if Trim(S) = '' then Exit;
+  I := FHistory.IndexOf(S);
+  if I >= 0 then FHistory.Delete(I);
+  FHistory.Add(S);
+  while FHistory.Count > HistoryLimit do FHistory.Delete(0);
+  FHistoryPos := FHistory.Count;
+end;
+
+procedure TDebugController.Recall(Delta: Integer);
+begin
+  if FHistory.Count = 0 then Exit;
+  FHistoryPos := FHistoryPos + Delta;
+  if FHistoryPos < 0 then FHistoryPos := 0;
+  if FHistoryPos >= FHistory.Count then begin
+    FHistoryPos := FHistory.Count;
+    FField.Text := '';
+  end else FField.Text := FHistory[FHistoryPos];
+  FField.SelStart := Length(FField.Text);
+end;
+
+function InFiles(Files: TStrings; const Path: String): Boolean;
+var F: String;
+begin
+  Result := False;
+  if Files = nil then Exit;
+  for F in Files do
+    if SameFileName(ExpandFileName(F), Path) then Exit(True);
+end;
+
+procedure TDebugController.ExportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
+var B: TBreakpoint; N, I: Integer; Path: String;
+begin
+  N := 0;
+  for B in FBreakpoints do
+    if InFiles(Files, B.Path) then begin
+      Path := B.Path;
+      if (Root <> '') and StartsText(IncludeTrailingPathDelimiter(Root), Path) then
+        Path := ExtractRelativePath(IncludeTrailingPathDelimiter(Root), Path);
+      Values.Add('Breakpoint' + IntToStr(N) + '=' + IntToStr(B.Line) + ',' + Path);
+      Inc(N);
+    end;
+  if not WithSession then Exit;
+  for I := 0 to FWatches.Count - 1 do Values.Add('Watch' + IntToStr(I) + '=' + FWatches[I]);
+  for I := 0 to FHistory.Count - 1 do Values.Add('Command' + IntToStr(I) + '=' + FHistory[I]);
+end;
+
+procedure TDebugController.ImportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
+var
+  I, J, Line, Comma, Count: Integer;
+  Key, Value, Path: String;
+  B: TBreakpoint;
+  E: TEditor;
+begin
+  for I := FBreakpoints.Count - 1 downto 0 do
+    if InFiles(Files, FBreakpoints[I].Path) then begin
+      if Active and (FBreakpoints[I].Number <> '') then Send('-break-delete ' + FBreakpoints[I].Number);
+      FBreakpoints.Delete(I);
+    end;
+  if WithSession then begin
+    FWatches.Clear;
+    FWatchList.Items.Clear;
+    FHistory.Clear;
+  end;
+  for I := 0 to Values.Count - 1 do begin
+    Key := Values.Names[I];
+    Value := Values.ValueFromIndex[I];
+    if StartsText('Breakpoint', Key) then begin
+      Comma := Pos(',', Value);
+      Line := StrToIntDef(Copy(Value, 1, Comma - 1), 0);
+      Path := Trim(Copy(Value, Comma + 1, MaxInt));
+      if (Comma < 2) or (Line < 1) or (Path = '') then Continue;
+      if (Root <> '') and not ((Length(Path) > 1) and ((Path[2] = ':') or StartsStr('\\', Path))) then
+        Path := IncludeTrailingPathDelimiter(Root) + Path;
+      Path := ExpandFileName(Path);
+      if not InFiles(Files, Path) or not FileExists(Path) or Assigned(Find(Path, Line)) then Continue;
+      // A line past the end of an open buffer is stale.
+      Count := MaxInt;
+      if Assigned(MainForm) then begin
+        E := MainForm.FindEditor(Path);
+        if Assigned(E) then Count := E.Text.Lines.Count;
+      end;
+      if Line > Count then Continue;
+      B := TBreakpoint.Create;
+      Inc(FNextId);
+      B.Id := FNextId;
+      B.Path := Path;
+      B.Line := Line;
+      FBreakpoints.Add(B);
+      if Active then Send('-break-insert ' + MIQuote(GdbLocation(Path, Line)), 'B' + IntToStr(B.Id));
+    end else if WithSession and StartsText('Watch', Key) then AddWatch(Value)
+    else if WithSession and StartsText('Command', Key) then RememberCommand(Value);
+  end;
+  J := FHistory.Count;
+  FHistoryPos := J;
+  UpdateEditors;
+end;
+
 procedure TDebugController.RefreshWatches;
 var Expr: String;
 begin
@@ -595,6 +732,7 @@ begin
   S := Trim(FField.Text);
   if (S = '') or not Active then Exit;
   WriteLine('(gdb) ' + S);
+  RememberCommand(S);
   if S[1] = '-' then Send(S)
   else Send('-interpreter-exec console ' + MIQuote(S));
   FField.SelectAll;
@@ -615,10 +753,7 @@ begin
     Expr := '';
     if Assigned(MainForm.Editor) then Expr := MainForm.Editor.Text.SelText;
     if not InputQuery('Add Watch', 'Expression', Expr) or (Trim(Expr) = '') then Exit;
-    if FWatches.IndexOf(Expr) < 0 then begin
-      FWatches.Add(Expr);
-      FWatchList.Items.Add(Expr);
-    end;
+    AddWatch(Expr);
     FWatchPane.PageControl.ActivePage := FWatchPane;
     RefreshWatches;
     Exit;

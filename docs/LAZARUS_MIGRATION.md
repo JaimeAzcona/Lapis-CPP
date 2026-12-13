@@ -6,15 +6,12 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 2, persisting breakpoints, watches and GDB history.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
 1. Done: breakpoints follow edits (see [Breakpoints follow edits](#breakpoints-follow-edits)).
-2. Next: persist breakpoints, watches and GDB history (project sidecar, per-file
-   state in the config folder, never in the .dev).
-3. Then: removing a unit closes its editor (asks if modified, Cancel keeps both);
+2. Done: breakpoints, watches and GDB history are saved (see [Debugger session state](#debugger-session-state)).
+3. Next: removing a unit closes its editor (asks if modified, Cancel keeps both);
    signature overload cycling; Find defaults in devcpp.ini and bracket matching
    on for new settings only; Git pull, push, merge, conflict and abort tests with a
    local bare remote; safe dark-theme improvements (ask before adding any dependency).
@@ -657,16 +654,40 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   check that GDB reports line 9, Go to Line offers 10 (the execution point), and
   Undo leaves a clean buffer.
 
-## Known limitations
-Things a daily user will notice, in rough order of impact:
+### Debugger session state
+
+* `LclDebugState` reads and rewrites only a `[Debugger]` section; all other lines
+  of the file are kept (atomic replace, the file's line endings). Keys:
+  `BreakpointN=line,path`, `WatchN=expr`, `CommandN=text` (last 50 commands).
+* A project's state goes in its `.layout` sidecar, never the `.dev`; paths inside
+  the project folder are stored relative. A file opened without a project keeps
+  its state in `<config>\debug\<md5 of the lower-case path>.ini`, so nothing is
+  written next to it. The `.layout` can hold personal state: projects in Git
+  should ignore `*.layout` (Dev-C++ projects usually do).
+* Watches and history belong to the open project, otherwise to the active file
+  (`TMainForm.SetDebugOwner`, not while debugging). Breakpoints of every open
+  single file load when it opens. State is saved when an editor or the project
+  closes, when the owner changes and on exit. The project section is written only
+  after the project's state was loaded, so opening a project never wipes it.
+* Loading skips bad lines, missing files, files outside the project, duplicates and
+  lines past the end of an open buffer. Unreadable files act as empty; a failed
+  save is reported in the status bar.
+* The GDB field recalls history with Up and Down.
+* Tests: widget `DebugPersistence` (config-folder file, restore after a restart,
+  invalid entries skipped and other sections kept, project state in `.layout` with
+  the `.dev` unchanged, restore after a restart). `test-debug.ps1` checks the saved
+  file after exit for both profiles, standalone and CMake, then removes it so each
+  profile starts fresh.
+
+## Known limitationsThings a daily user will notice, in rough order of impact:
 
 * **Look and feel.** Menus, tabs and buttons use native Windows rendering, so
   the dark style only fully covers the editor, lists and status bar. Code
   completion is a popup menu, and the signature tip shows the first overload only.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
-  font styles. Bracket matching is off by default. Watches, breakpoints and the
-  GDB history are not saved between sessions. Breakpoints in files closed and then
-  edited outside the IDE keep their old line numbers.
+  font styles. Bracket matching is off by default. Breakpoints in files edited
+  outside the IDE keep their saved line numbers; saved lines past the end of the file
+  are dropped. Up/Down recall in the GDB field has no automated test.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and
   drop. Removing a unit leaves its editor open. Project icons, 32-bit targets
   and debugging a DLL through its host application are built but not tested.

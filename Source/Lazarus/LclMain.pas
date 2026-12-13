@@ -48,11 +48,14 @@ type
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
     FDiskTimer: TTimer;
+    FDebugOwner: String; // .dev or source file whose watches and GDB history are loaded
     FCheckingDisk: Boolean;
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
     procedure DiskTimer(Sender: TObject);
-    procedure FolderAction(Sender: TObject);
+    function DebugStore(const Owner: String): String;
+    procedure SetDebugOwner(const Owner: String);
+    procedure LoadFileDebugState(const Path: String);    procedure FolderAction(Sender: TObject);
     function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
     function CloseProject: Boolean;
@@ -82,7 +85,9 @@ type
   public
     // Look for open files changed, deleted or renamed outside the IDE.
     procedure CheckDiskChanges;
-    property Language: TLanguageActions read FLanguage;
+    // Write breakpoints, watches and GDB history: the project's to its .layout sidecar,
+    // single files' to the config folder (LclDebugState).
+    procedure SaveDebugState;    property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     property Debugger: TDebugController read FDebug;
     function Editor: TEditor;
@@ -100,7 +105,7 @@ implementation
 {$R *.lfm}
 
 uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
-  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils;
+  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState;
 
 procedure TMainForm.CreateMenus;
 var
@@ -582,6 +587,7 @@ begin
     FLanguage.Server.SettingsChanged;
     LeftProjectSheet.Caption := ExtractFileName(Path);
     RefreshTree;
+    SetDebugOwner(Project.FileName);
     Exit;
   end;
   E := FindEditor(Path);
@@ -598,6 +604,7 @@ begin
     EditorPageControlLeft.ActivePage := E;
     FDebug.Bind(E);
     FLanguage.Attach(E);
+    LoadFileDebugState(E.FileName);
     RefreshTree;
   except
     E.Free;
@@ -608,6 +615,7 @@ end;
 
 procedure TMainForm.EditorPageChanged(Sender: TObject);
 begin
+  if not Assigned(FProject) and Assigned(Editor) and (Editor.FileName <> '') then SetDebugOwner(Editor.FileName);
   if Assigned(FGit) then FGit.RefreshIfVisible;
   if Assigned(FLanguage) then begin
     FLanguage.Dismiss(nil);
@@ -785,6 +793,91 @@ begin
   if Acted then EditorPageChanged(Self);
 end;
 
+function TMainForm.DebugStore(const Owner: String): String;
+begin
+  if SameText(ExtractFileExt(Owner), '.dev') then Result := ChangeFileExt(Owner, '.layout')
+  else Result := StandaloneStateFile(RecoveryConfig, Owner);
+end;
+
+procedure TMainForm.SaveDebugState;
+var Values, Files: TStringList; I: Integer; E: TEditor; Path, Owner: String; Session: Boolean;
+  procedure Store(const FileName, Root: String; WithSession: Boolean);
+  begin
+    Values.Clear;
+    FDebug.ExportState(Values, Root, Files, WithSession);
+    try
+      if WithSession then WriteDebugSection(FileName, ['Breakpoint', 'Watch', 'Command'], Values)
+      else WriteDebugSection(FileName, ['Breakpoint'], Values);
+    except
+      on Err: Exception do Statusbar.SimpleText := 'Could not save debugger state to ' + FileName + '. ' + Err.Message;
+    end;
+  end;
+begin
+  if not Assigned(FDebug) then Exit;
+  Values := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    // The project's state is in memory only once it owns the session (SetDebugOwner).
+    if Assigned(FProject) and SameFileName(FDebugOwner, FProject.FileName) then begin
+      for Path in FProject.UnitFiles do Files.Add(Path);
+      Store(DebugStore(FProject.FileName), FProject.Root, True);
+    end;
+    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if (E.FileName = '') or (Assigned(FProject) and FProject.HasFile(E.FileName)) then Continue;
+      Files.Clear;
+      Files.Add(E.FileName);
+      Owner := E.FileName;
+      Session := SameFileName(FDebugOwner, Owner);
+      Store(DebugStore(Owner), '', Session);
+    end;
+  finally
+    Files.Free;
+    Values.Free;
+  end;
+end;
+
+// Watches and GDB history belong to the open project, otherwise to the active file.
+procedure TMainForm.SetDebugOwner(const Owner: String);
+var Values, Files: TStringList; Path, Root: String;
+begin
+  if not Assigned(FDebug) or SameFileName(Owner, FDebugOwner) or FDebug.Running then Exit;
+  SaveDebugState;
+  FDebugOwner := Owner;
+  if Owner = '' then Exit;
+  Values := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    ReadDebugSection(DebugStore(Owner), Values);
+    Root := '';
+    if Assigned(FProject) and SameFileName(Owner, FProject.FileName) then begin
+      for Path in FProject.UnitFiles do Files.Add(Path);
+      Root := FProject.Root;
+    end else Files.Add(Owner);
+    FDebug.ImportState(Values, Root, Files, True);
+  finally
+    Files.Free;
+    Values.Free;
+  end;
+end;
+
+// Breakpoints of a single file opened outside the project (its watches load with ownership).
+procedure TMainForm.LoadFileDebugState(const Path: String);
+var Values, Files: TStringList;
+begin
+  if (Path = '') or (Assigned(FProject) and FProject.HasFile(Path)) then Exit;
+  Values := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    ReadDebugSection(DebugStore(Path), Values);
+    Files.Add(Path);
+    FDebug.ImportState(Values, '', Files, False);
+  finally
+    Files.Free;
+    Values.Free;
+  end;
+end;
+
 function TMainForm.ConfirmClose(E: TEditor): Boolean;
 begin
   Result := True;
@@ -817,6 +910,7 @@ begin
       Exit;
     end;
   if Assigned(EditorRecovery) then EditorRecovery.Finish;
+  SaveDebugState;
 end;
 
 procedure TMainForm.FileAction(Sender: TObject);
@@ -896,6 +990,7 @@ end;
 
 procedure TMainForm.CloseEditor(E: TEditor);
 begin
+  SaveDebugState;
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   FLanguage.Server.DocumentClosed(E.FileName);
   E.Free;
@@ -919,6 +1014,8 @@ begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
     if FProject.HasFile(E.FileName) then CloseEditor(E);
   end;
+  SaveDebugState;
+  FDebugOwner := '';
   FreeAndNil(FProject);
   FLanguage.Server.ProjectDir := '';
   FLanguage.Server.SettingsChanged;

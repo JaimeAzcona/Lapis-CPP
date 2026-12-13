@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery;
 
 var
   Host: TForm;
@@ -660,6 +660,88 @@ begin
   Check(Lines = '5 9', 'breakpoints of a closed file keep their lines');
 end;
 
+function JoinList(L: TStrings): String;
+var S: String;
+begin
+  Result := '';
+  for S in L do Result := Result + S + '|';
+end;
+
+// Breakpoints, watches and GDB history survive a restart: single files in the config
+// folder, projects in their .layout sidecar (other sections kept, the .dev untouched).
+procedure DebugPersistence(const D: String);
+var
+  S, Store, Layout, Dev, DevBefore, Body: String;
+  I: Integer;
+  procedure Restart;
+  begin
+    MainForm.Free;
+    MainForm := nil;
+    Application.CreateForm(TMainForm, MainForm);
+    while Assigned(MainForm.Editor) do begin
+      MainForm.Editor.Text.Modified := False;
+      MenuPath('File|Close').Click;
+    end;
+  end;
+begin
+  // Watches and history belong to the project when one is open; start without one.
+  MenuPath('File|Close Project').Click;
+  S := D + 'persist.cpp';
+  Body := '';
+  for I := 1 to 12 do Body := Body + 'int p' + IntToStr(I) + ';'#13#10;
+  TFile.WriteAllText(S, Body);
+  MainForm.OpenFile(S);
+  MainForm.Debugger.ToggleBreakpoint(S, 3);
+  MainForm.Debugger.ToggleBreakpoint(S, 7);
+  MainForm.Debugger.AddWatch('x + 1');
+  MainForm.Debugger.RememberCommand('info frame');
+  MainForm.Debugger.RememberCommand('print y');
+  MenuPath('File|Close').Click;
+  Store := StandaloneStateFile(RecoveryConfig, S);
+  Check(FileExists(Store) and (Pos(LowerCase(ExtractFilePath(ParamStr(0))), LowerCase(Store)) = 1),
+    'single-file state saved in the config folder ' + Store);
+  Restart;
+  Check(Length(MainForm.Debugger.BreakpointLines(S)) = 0, 'nothing loaded before the file is opened');
+  MainForm.OpenFile(S);
+  Check(LinesText(MainForm.Debugger.BreakpointLines(S)) = '3 7', 'single-file breakpoints restored');
+  Check((JoinList(MainForm.Debugger.Watches) = 'x + 1|') and
+    (JoinList(MainForm.Debugger.History) = 'info frame|print y|'), 'single-file watches and GDB history restored ' +
+    JoinList(MainForm.Debugger.Watches) + ' ' + JoinList(MainForm.Debugger.History));
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  // Invalid entries are skipped; other sections of the file survive the next save.
+  TFile.WriteAllText(Store, '[Other]'#13#10'keep=1'#13#10#13#10'[Debugger]'#13#10'Breakpoint0=abc'#13#10 +
+    'Breakpoint1=999,' + S + #13#10'Breakpoint2=4,' + D + 'missing.cpp'#13#10'Breakpoint3=5,' + S + #13#10 +
+    'Breakpoint4=-2,' + S + #13#10'Watch0=ok'#13#10'Garbage'#13#10);
+  Restart;
+  MainForm.OpenFile(S);
+  Check(LinesText(MainForm.Debugger.BreakpointLines(S)) = '5', 'invalid saved breakpoints skipped ' +
+    LinesText(MainForm.Debugger.BreakpointLines(S)));
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  Check((Pos('[Other]'#13#10'keep=1', TFile.ReadAllText(Store)) > 0) and
+    (Pos('Breakpoint0=5,', TFile.ReadAllText(Store)) > 0) and (Pos('abc', TFile.ReadAllText(Store)) = 0),
+    'other sections kept, state rewritten');
+  // Project: the .layout sidecar keeps its sections; the .dev is not touched.
+  Dev := D + 'LegacyProject.dev';
+  Layout := D + 'LegacyProject.layout';
+  TFile.WriteAllText(Layout, '[Editors]'#13#10'Focused=0'#13#10);
+  DevBefore := TFile.ReadAllText(Dev);
+  MainForm.OpenFile(Dev);
+  MainForm.Debugger.ToggleBreakpoint(D + 'main.cpp', 2);
+  MainForm.Debugger.AddWatch('project_watch');
+  MenuPath('File|Close Project').Click;
+  Check((TFile.ReadAllText(Dev) = DevBefore) and (Pos('[Editors]'#13#10'Focused=0', TFile.ReadAllText(Layout)) = 1) and
+    (Pos('Breakpoint0=2,main.cpp', TFile.ReadAllText(Layout)) > 0) and
+    (Pos('Watch0=project_watch', TFile.ReadAllText(Layout)) > 0), 'project state in .layout, .dev unchanged');
+  Restart;
+  MainForm.OpenFile(Dev);
+  Check((LinesText(MainForm.Debugger.BreakpointLines(D + 'main.cpp')) = '2') and
+    (JoinList(MainForm.Debugger.Watches) = 'project_watch|'), 'project breakpoints and watches restored ' +
+    LinesText(MainForm.Debugger.BreakpointLines(D + 'main.cpp')) + ' ' + JoinList(MainForm.Debugger.Watches));
+  MenuPath('File|Close Project').Click;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -711,6 +793,7 @@ begin
     Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');
     ExternalChanges(D);
     BreakpointEdits(D);
+    DebugPersistence(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 

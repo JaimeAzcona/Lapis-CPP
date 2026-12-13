@@ -45,7 +45,8 @@ type
     procedure SaveRunSettings(const Arguments, Host: String);
     // Virtual folders (TProject.fFolders and each unit's Folder key), only changed keys written.
     procedure SaveFolders(NewFolders: TStrings; const NewUnits: array of TUnitInfo);
-    property Folders: TStringList read FFolders;    // TProject.SaveToLog: append the raw and formatted build output to the log folder.
+    property Folders: TStringList read FFolders;
+    // TProject.SaveToLog: append the raw and formatted build output to the log folder.
     procedure SaveBuildLog(const Raw, Formatted: String);
     // Project Options (TProject.SaveOptions/SaveUnits): writes only the keys whose value
     // differs from the loaded project, so unknown keys and formatting survive.
