@@ -3,8 +3,9 @@ program CoreTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses SysUtils, Classes, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess;
+uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess,
+  ProjectTemplates, DevProject;
 
 var
   Checks: Integer;
@@ -346,6 +347,153 @@ begin
   Check(Bad, 'bad compiler option rejected');
 end;
 
+procedure NewProjects;
+var
+  Templates, Dir, Dev, Source: String;
+  List: TArray<TProjectTemplate>;
+  T: TProjectTemplate;
+  Created: TStringList;
+  P: TDevProject;
+  Refused, Console: Boolean;
+  function Make(const Template, Path, Name: String; Cpp: Boolean): Boolean;
+  begin
+    Created.Clear;
+    Result := True;
+    try
+      CreateProjectFromTemplate(Templates + Template, Path, Name, Cpp, '0;0;0', Created);
+    except on E: Exception do Result := False end;
+  end;
+  function Same(const A, B: String): Boolean;
+  begin
+    Result := TFile.ReadAllText(A) = TFile.ReadAllText(B);
+  end;
+begin
+  Templates := IncludeTrailingPathDelimiter(ExpandFileName('Templates'));
+  List := ListTemplates(Templates);
+  Console := False;
+  for T in List do begin
+    Check(T.UnitCount > 0, 'templates without units are hidden');
+    if T.Name = 'Console Application' then Console := (T.ProjectType = 1) and (T.Category = 'Basic');
+  end;
+  Check((Length(List) >= 15) and (ExtractFileName(List[0].FileName) = '1-WinApp.template') and Console,
+    'template list in file order');
+  Created := TStringList.Create;
+  try
+    Dir := ExtractFilePath(ParamStr(0)) + 'newproject-' + IntToStr(GetTickCount64);
+    ForceDirectories(Dir + '\cpp');
+    ForceDirectories(Dir + '\c');
+    ForceDirectories(Dir + '\dll');
+    Dev := Dir + '\cpp\Hello.dev';
+    TFile.WriteAllText(Dev, 'replace me');
+    Check(Make('2-ConsoleApp.template', Dev, 'Hello', True) and (Created.Count = 2) and
+      SameFileName(Created[1], Dev), 'C++ console project written');
+    Check(Same(Dir + '\cpp\main.cpp', Templates + 'ConsoleApp_cpp.txt'), 'C++ unit text');
+    P := TDevProject.Create(Dev);
+    try
+      Check((Length(P.UnitFiles) = 1) and SameFileName(P.Source, Dir + '\cpp\main.cpp') and
+        P.Options.useGPP and (P.Options.typ = dptCon) and SameFileName(P.Target, Dir + '\cpp\Hello.exe') and
+        (Length(P.Options.CompilerOptions) = 3), 'generated project loads');
+    finally P.Free end;
+    Source := TFile.ReadAllText(Dir + '\cpp\main.cpp');
+    TFile.WriteAllText(Dir + '\cpp\main.cpp', Source + '// edited');
+    Refused := not Make('2-ConsoleApp.template', Dir + '\cpp\Other.dev', 'Other', True);
+    Check(Refused and (Created.Count = 0) and not FileExists(Dir + '\cpp\Other.dev') and
+      (TFile.ReadAllText(Dir + '\cpp\main.cpp') = Source + '// edited'), 'existing unit protected');
+    Check(Make('2-ConsoleApp.template', Dir + '\c\Plain.dev', 'Plain', False) and
+      Same(Dir + '\c\main.c', Templates + 'ConsoleApp_c.txt') and not FileExists(Dir + '\c\main.cpp'),
+      'C console project');
+    P := TDevProject.Create(Dir + '\c\Plain.dev');
+    try
+      Check(not P.Options.useGPP and SameFileName(P.Source, Dir + '\c\main.c'), 'C project loads');
+    finally P.Free end;
+    TFile.WriteAllText(Dir + '\dll\dll.h', 'keep');
+    Check(not Make('4-DLL.template', Dir + '\dll\Lib.dev', 'Lib', True) and
+      not FileExists(Dir + '\dll\dllmain.cpp') and (TFile.ReadAllText(Dir + '\dll\dll.h') = 'keep'),
+      'second unit conflict writes nothing');
+    SysUtils.DeleteFile(Dir + '\dll\dll.h');
+    Check(Make('4-DLL.template', Dir + '\dll\Lib.dev', 'Lib', True) and (Created.Count = 3), 'DLL project');
+    P := TDevProject.Create(Dir + '\dll\Lib.dev');
+    try
+      Check((P.Options.typ = dptDyn) and (P.Options.CppCompilerCmd = '-DBUILDING_DLL=1') and
+        (Length(P.UnitFiles) = 2), 'template options kept');
+    finally P.Free end;
+    Check(not Make('5-Empty.template', Dir + '\empty\Blank.dev', 'Blank', True), 'missing folder refused');
+    ForceDirectories(Dir + '\empty');
+    Check(Make('5-Empty.template', Dir + '\empty\Blank.dev', 'Blank', True) and
+      FileExists(Dir + '\empty\main.cpp') and (Length(TFile.ReadAllBytes(Dir + '\empty\main.cpp')) = 0),
+      'empty project');
+    Check(not Make('2-ConsoleApp.template', Dir + '\x\Bad.txt', 'Bad', True), '.dev extension required');
+  finally Created.Free end;
+end;
+
+procedure ProjectUnits;
+var
+  Dir, Dev, Before, After, Tail: String;
+  P: TDevProject;
+  Ini: TIniFile;
+  Refused: Boolean;
+begin
+  Dir := ExtractFilePath(ParamStr(0)) + 'projectunits-' + IntToStr(GetTickCount64);
+  ForceDirectories(Dir + '\src');
+  Dev := Dir + '\Units.dev';
+  // Unit numbers out of order, a custom key and a trailing section the writer must keep.
+  Before := '[Project]'#13#10'FileName=Units.dev'#13#10'Name=Units'#13#10'UnitCount=2'#13#10'Type=1'#13#10 +
+    'IsCpp=1'#13#10'Custom=keep me'#13#10#13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10'CompileCpp=1'#13#10 +
+    'Folder='#13#10'Compile=1'#13#10'Link=1'#13#10'Priority=1000'#13#10'OverrideBuildCmd=0'#13#10'BuildCmd='#13#10 +
+    #13#10'[Unit1]'#13#10'FileName=a.cpp'#13#10'CompileCpp=1'#13#10'Folder='#13#10'Compile=1'#13#10'Link=1'#13#10 +
+    'Priority=1000'#13#10'OverrideBuildCmd=0'#13#10'BuildCmd='#13#10;
+  Tail := #13#10'[VersionInfo]'#13#10'Major=1'#13#10'Minor=2'#13#10;
+  TFile.WriteAllText(Dev, Before + Tail);
+  TFile.WriteAllText(Dir + '\a.cpp', 'int main() { return 0; }');
+  TFile.WriteAllText(Dir + '\b.cpp', '');
+  TFile.WriteAllText(Dir + '\src\c.h', '');
+  TFile.WriteAllText(Dir + '\src\notes.txt', '');
+  P := TDevProject.Create(Dev);
+  try
+    P.AddUnits([Dir + '\src\c.h', Dir + '\src\notes.txt']);
+    Check((Length(P.UnitFiles) = 4) and SameFileName(P.UnitFiles[0], Dir + '\a.cpp') and
+      SameFileName(P.UnitFiles[2], Dir + '\src\c.h'), 'units added after existing ones');
+    Refused := False;
+    try P.AddUnits([Dir + '\a.cpp']) except Refused := True end;
+    Check(Refused, 'duplicate unit refused');
+    Refused := False;
+    try P.AddUnits([Dir + '\res.rc']) except Refused := True end;
+    Check(Refused, 'resource units refused until resources build');
+  finally P.Free end;
+  After := TFile.ReadAllText(Dev);
+  Ini := TIniFile.Create(Dev);
+  try
+    Check((Ini.ReadInteger('Project', 'UnitCount', 0) = 4) and (Ini.ReadString('Project', 'Custom', '') = 'keep me') and
+      (Ini.ReadString('Unit3', 'FileName', '') = 'src\c.h') and Ini.ReadBool('Unit3', 'Link', False) and
+      Ini.ReadBool('Unit3', 'CompileCpp', False) and not Ini.ReadBool('Unit4', 'Compile', True) and
+      (Ini.ReadString('Unit1', 'FileName', '') = 'a.cpp') and (Ini.ReadInteger('VersionInfo', 'Minor', 0) = 2),
+      'added units written like TProject.SaveUnits');
+  finally Ini.Free end;
+  Check(StartsStr('[Project]'#13#10'FileName=Units.dev'#13#10'Name=Units'#13#10'UnitCount=4'#13#10'Type=1'#13#10 +
+    'IsCpp=1'#13#10'Custom=keep me'#13#10#13#10'[VersionInfo]'#13#10'Major=1'#13#10'Minor=2'#13#10#13#10'[Unit1]', After) and
+    EndsStr('BuildCmd='#13#10, After) and (Pos('[Unit2]'#13#10'FileName=b.cpp', After) > 0),
+    'other sections keep their text');
+  P := TDevProject.Create(Dev);
+  try
+    P.RemoveUnit(Dir + '\b.cpp');
+    Check((Length(P.UnitFiles) = 3) and SameFileName(P.UnitFiles[1], Dir + '\src\c.h'), 'unit removed and renumbered');
+    Refused := False;
+    try P.RemoveUnit(Dir + '\b.cpp') except Refused := True end;
+    Check(Refused, 'removing a non-member refused');
+    TFile.WriteAllText(Dev, TFile.ReadAllText(Dev) + '; edited outside');
+    Refused := False;
+    try P.RemoveUnit(Dir + '\src\notes.txt') except Refused := True end;
+    Check(Refused and (Pos('notes.txt', TFile.ReadAllText(Dev)) > 0), 'external edits not overwritten');
+  finally P.Free end;
+  P := TDevProject.Create(Dev);
+  try
+    P.RemoveUnit(Dir + '\src\notes.txt');
+    P.RemoveUnit(Dir + '\src\c.h');
+    Refused := False;
+    try P.RemoveUnit(Dir + '\a.cpp') except Refused := True end;
+    Check(Refused and (Length(P.UnitFiles) = 1) and FileExists(Dir + '\b.cpp'), 'last unit kept and files stay on disk');
+  finally P.Free end;
+end;
 procedure MI;
 var
   R: TMIRecord;
@@ -375,6 +523,8 @@ begin
   Reader;
   Database;
   Packages;
+  NewProjects;
+  ProjectUnits;
   if (ParamStr(1) = '--lsp') or (ParamStr(1) = '--toolchains') then LanguageServer;
   if ParamStr(1) = '--toolchains' then begin
     BuildFixture(False);

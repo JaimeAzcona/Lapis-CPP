@@ -1,5 +1,5 @@
 # Run the native LCL build against a fresh fixture copy.
-param([string]$Exe, [ValidateSet('CMake','Dev','Packages','CMakePackages')][string]$Fixture = 'CMake', [switch]$WithCompilerOptions)
+param([string]$Exe, [ValidateSet('CMake','Dev','Packages','CMakePackages','NewProject')][string]$Fixture = 'CMake', [switch]$WithCompilerOptions)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
@@ -16,6 +16,8 @@ $useVcpkg = $Fixture -in 'Packages','CMakePackages'
 switch ($Fixture) {
     CMake    { $folder = 'tests\cmake\project'; $open = 'src\main.cpp'; $expected = '3x4 area=12 checksum=102740997' }
     Dev      { $folder = 'tests\toolchain\devproject'; $open = 'LegacyProject.dev'; $expected = 'multifile area=12 perimeter=14 square=25' }
+    # File > New Project with the console template. Its program prints nothing and returns 0.
+    NewProject { $folder = $null; $open = 'Lapis New.dev'; $expected = 'Exit code 0' }
     Packages {
         $folder = 'tests\vcpkg\devproject'
         $open = 'Packages.dev'
@@ -32,7 +34,8 @@ if ($useVcpkg) {
     [void][IO.Directory]::CreateDirectory($env:VCPKG_DEFAULT_BINARY_CACHE)
     $env:VCPKG_DISABLE_METRICS = '1'
 }
-Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $out -Recurse
+if ($folder) { Copy-Item -LiteralPath (Join-Path $root $folder) -Destination $out -Recurse }
+else { [void][IO.Directory]::CreateDirectory($out) }
 $src = Join-Path $out 'main.cpp'
 $open = Join-Path $out $open
 if ($useCMake) { $src = $open }
@@ -43,7 +46,7 @@ if ($WithCompilerOptions) {
     $data = $data.Replace('CppCompiler=', 'CppCompiler=-DCPP_BEFORE=1')
     [IO.File]::WriteAllText($open,$data)
 }
-$before = (Get-FileHash $src).Hash
+if ($Fixture -ne 'NewProject') { $before = (Get-FileHash $src).Hash }
 $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:VCPKG_ROOT = $null
@@ -56,19 +59,26 @@ if ($Fixture -eq 'CMakePackages') {
 }
 [IO.File]::WriteAllLines("$out\config\devcpp.ini", $options)
 $env:LAPIS_LSP_LOG = Join-Path $out 'clangd.log'
-$p = Start-Process -FilePath $Exe -ArgumentList ('-c "' + $out + '\config" "' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
+$arguments = '-c "' + $out + '\config"'
+if ($Fixture -ne 'NewProject') { $arguments += ' "' + $open + '"' }
+$p = Start-Process -FilePath $Exe -ArgumentList $arguments -WorkingDirectory $out -WindowStyle Hidden -PassThru
 $env:Path = $originalPath
 try {
     $deadline = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Milliseconds 200
-        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|Window\|.*main.cpp - Lapis\+\+ 0\.1\.0$' } | Select-Object -First 1
+        $title = if ($Fixture -eq 'NewProject') { '\|Window\|Lapis\+\+ 0\.1\.0$' } else { '\|Window\|.*main.cpp - Lapis\+\+ 0\.1\.0$' }
+        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match $title } | Select-Object -First 1
     } until ($window -or $p.HasExited -or (Get-Date) -gt $deadline)
     if (!$window) { throw "No editor window. $([LapisIde]::TopWindows($p.Id))" }
     $main = [IntPtr][long]($window -split '\|')[0]
     $combo = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
     $combo = [IntPtr][long]($combo -split '\|')[0]
     if ([LapisIde]::SendMessage($combo,0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2) { throw 'Missing compiler profiles' }
+    if ($Fixture -eq 'NewProject') {
+        & (Join-Path $PSScriptRoot 'test-newproject.ps1') -Main $main -Process $p -Dir $out
+        $before = (Get-FileHash $src).Hash
+    }
     if ($WithCompilerOptions) {
         $projectHash = (Get-FileHash $open).Hash
         foreach ($button in 'Cancel','OK') {
@@ -149,6 +159,13 @@ try {
             Start-Sleep -Milliseconds 200
             $trace = @(Get-Content -LiteralPath $env:LAPIS_LSP_LOG -Encoding UTF8)
             $updates = @($trace | Where-Object { $_ -match 'publishDiagnostics' -and $_ -match '"version":1' -and $_ -match '"diagnostics":\[\]' })
+            if ($Fixture -eq 'NewProject') {
+                # The console template includes <iostream> without using it: clangd's include cleaner
+                # reports exactly that, and nothing else.
+                $updates = @($trace | Where-Object { $_ -match 'publishDiagnostics' -and $_ -match '"version":1' } |
+                    Where-Object { ([regex]::Matches($_, '"message":')).Count -eq 1 -and
+                        $_ -match '"code":"unused-includes"' -and $_ -match 'iostream' })
+            }
         } until ($updates.Count -gt $index -or (Get-Date) -gt $deadline)
         if ($updates.Count -le $index) { throw "Missing clean clangd diagnostics after $compiler build" }
         Write-Host "[PASS] $compiler $Fixture compile and run with clean diagnostics"
@@ -157,6 +174,21 @@ try {
         }
     }
     if ((Get-FileHash $src).Hash -ne $before) { throw 'Source changed on disk' }
+    if ($Fixture -eq 'NewProject') {
+        & (Join-Path $PSScriptRoot 'test-newproject.ps1') -Main $main -Process $p -Dir $out -Stage Search
+        Invoke-IdeMenu $main '^Execute > Compile +Run$'
+        Start-Sleep -Milliseconds 800  # the IDE clears the previous run's log when the build starts
+        $deadline = (Get-Date).AddSeconds(90)
+        do {
+            Start-Sleep -Milliseconds 250
+            $log = (Get-IdeControlTexts $main 'Edit') -join [Environment]::NewLine
+        } until ($log -match 'Exit code|Failed' -or $p.HasExited -or (Get-Date) -gt $deadline)
+        if ($log -notmatch 'Exit code 7' -or !(Select-String -SimpleMatch 'return 7;' $src)) {
+            throw "Replaced source was not saved, built and run. $log"
+        }
+        Write-Host '[PASS] replaced source saved, rebuilt and returned 7'
+        $before = (Get-FileHash $src).Hash
+    }
     if ($Fixture -eq 'Dev') {
         $foreign = ConvertTo-Json -InputObject @(@{ directory=$out; file='foreign.cpp'; arguments=@('clang++','-c','foreign.cpp') })
         Invoke-IdeMenu $main '^Search > Find in Files'
@@ -206,7 +238,12 @@ try {
     Invoke-IdeMenu $main '^File > Save$'
     $deadline = (Get-Date).AddSeconds(10)
     do { Start-Sleep -Milliseconds 200 } until ((Get-FileHash $src).Hash -ne $before -or (Get-Date) -gt $deadline)
-    if (!(Select-String '^        \S' $src)) { throw 'Format on save did not apply the project indentation' }
+    if ($Fixture -eq 'NewProject') {
+        # LLVM style joins the template's short main onto one line; check its pointer style instead.
+        if (!(Select-String -SimpleMatch 'int main(int argc, char **argv) { return 7; }' $src)) {
+            throw 'Format on save did not apply the project style'
+        }
+    } elseif (!(Select-String '^        \S' $src)) { throw 'Format on save did not apply the project indentation' }
     Write-Host '[PASS] format on save'
     $servers = @(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })
     if ($servers.Count -ne 1) { throw 'Expected one clangd child' }

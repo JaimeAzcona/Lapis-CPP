@@ -23,6 +23,8 @@ type
     FFile, FRoot, FTarget, FOriginal: String;
     function Resolve(const Name: String): String;
     procedure Load;
+    procedure WriteRaw(const Data: String);
+    procedure RewriteUnits(const Remove: String; const Add: array of String);
   public
     constructor Create(const Path: String);
     destructor Destroy; override;
@@ -31,6 +33,10 @@ type
     function UnitFiles: TArray<String>;
     procedure SaveSettings(const Values: TCompilerOptionsValues;
       const CFlags, CppFlags, LinkFlags, Arguments: String);
+    // Like TProject.AddUnit and RemoveEditor followed by SaveUnits. Only the [UnitN]
+    // sections and UnitCount change; other sections and keys keep their bytes.
+    procedure AddUnits(const Paths: array of String);
+    procedure RemoveUnit(const Path: String);
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     property FileName: String read FFile;
     property Root: String read FRoot;
@@ -101,7 +107,7 @@ end;
 
 procedure TDevProject.SaveSettings(const Values: TCompilerOptionsValues;
   const CFlags, CppFlags, LinkFlags, Arguments: String);
-var Data, Tmp: String; Id: TGUID;
+var Data: String;
   procedure Changed(const Key, OldValue, NewValue: String);
   begin
     if OldValue <> NewValue then SetProjectKey(Data, Key, NewValue);
@@ -114,6 +120,32 @@ begin
   Changed('Linker', FOptions.LinkerCmd, LinkFlags);
   Changed('CommandLine', FOptions.CmdLineArgs, Arguments);
   if Data = FOriginal then Exit;
+  WriteRaw(Data);
+  FOptions.CompilerOptions := Copy(Values);
+  FOptions.CompilerCmd := CFlags;
+  FOptions.CppCompilerCmd := CppFlags;
+  FOptions.LinkerCmd := LinkFlags;
+  FOptions.CmdLineArgs := Arguments;
+end;
+
+function IsSource(const Name: String): Boolean;
+begin
+  Result := MatchText(ExtractFileExt(Name), ['.c', '.cpp', '.cc', '.cxx']);
+end;
+
+// Compile and link flags of TProject.AddUnit: sources and headers build and link,
+// resources only build, anything else is just listed.
+function AddedUnitFlags(const Name: String): Integer;
+begin
+  if IsSource(Name) or MatchText(ExtractFileExt(Name), ['.h', '.hpp', '.hh', '.hxx', '.rh']) then Result := 2
+  else if SameText(ExtractFileExt(Name), '.rc') then Result := 1
+  else Result := 0;
+end;
+
+// Replace the project file atomically, refusing if it changed since it was read.
+procedure TDevProject.WriteRaw(const Data: String);
+var Tmp: String; Id: TGUID;
+begin
   CreateGUID(Id);
   Tmp := FFile + GUIDToString(Id) + '.tmp';
   try
@@ -126,11 +158,130 @@ begin
     if FileExists(Tmp) then SysUtils.DeleteFile(Tmp);
   end;
   FOriginal := Data;
-  FOptions.CompilerOptions := Copy(Values);
-  FOptions.CompilerCmd := CFlags;
-  FOptions.CppCompilerCmd := CppFlags;
-  FOptions.LinkerCmd := LinkFlags;
-  FOptions.CmdLineArgs := Arguments;
+end;
+
+procedure TDevProject.RewriteUnits(const Remove: String; const Add: array of String);
+var
+  Lines, Keep, Body: TStringList;
+  Units: TList;
+  Numbers: array of Integer;
+  I, J, N, Count: Integer;
+  S, Name, Eol, Data, Bom: String;
+  Ended, Removed: Boolean;
+  procedure Trailing(L: TStringList);
+  begin
+    while (L.Count > 0) and (Trim(L[L.Count - 1]) = '') do L.Delete(L.Count - 1);
+  end;
+  procedure Emit(L: TStringList; const Header: String);
+  var K: Integer;
+  begin
+    Trailing(L);
+    if Data <> '' then Data := Data + Eol + Eol;
+    if Header <> '' then begin
+      Data := Data + Header;
+      if L.Count > 0 then Data := Data + Eol;
+    end;
+    for K := 0 to L.Count - 1 do begin
+      if K > 0 then Data := Data + Eol;
+      Data := Data + L[K];
+    end;
+  end;
+begin
+  Data := FOriginal;
+  Bom := '';
+  if Copy(Data, 1, 3) = #$EF#$BB#$BF then begin
+    Bom := Copy(Data, 1, 3);
+    Delete(Data, 1, 3);
+  end;
+  if Pos(#13#10, Data) > 0 then Eol := #13#10 else Eol := #10;
+  Ended := (Data <> '') and (Data[Length(Data)] in [#10, #13]);
+  Lines := TStringList.Create;
+  Keep := TStringList.Create;
+  Units := TList.Create;
+  try
+    Lines.Text := Data;
+    Body := nil;
+    Numbers := nil;
+    for S in Lines do begin
+      if StartsStr('[', Trim(S)) and EndsStr(']', Trim(S)) then begin
+        Name := Copy(Trim(S), 2, Length(Trim(S)) - 2);
+        if StartsText('Unit', Name) and TryStrToInt(Copy(Name, 5, MaxInt), N) and (N > 0) then begin
+          Body := TStringList.Create;
+          Units.Add(Body);
+          Numbers := Numbers + [N];
+          Continue;
+        end;
+        Body := nil;
+      end;
+      if Assigned(Body) then Body.Add(S) else Keep.Add(S);
+    end;
+    // Units in the order of their section numbers, like the reader's UnitN lookup.
+    for I := 1 to Units.Count - 1 do
+      for J := I downto 1 do
+        if Numbers[J] < Numbers[J - 1] then begin
+          N := Numbers[J]; Numbers[J] := Numbers[J - 1]; Numbers[J - 1] := N;
+          Units.Exchange(J, J - 1);
+        end;
+    Removed := Remove = '';
+    for I := Units.Count - 1 downto 0 do begin
+      Body := TStringList(Units[I]);
+      Name := '';
+      for S in Body do
+        if StartsText('FileName=', TrimLeft(S)) then Name := Copy(TrimLeft(S), 10, MaxInt);
+      if (Remove <> '') and (Name <> '') and SameFilePath(Resolve(Name), Remove) then begin
+        Body.Free;
+        Units.Delete(I);
+        Removed := True;
+      end;
+    end;
+    if not Removed then raise Exception.Create('The file is not part of the project: ' + Remove);
+    for S in Add do begin
+      Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), ExpandFileName(S));
+      Body := TStringList.Create;
+      Units.Add(Body);
+      N := AddedUnitFlags(S);
+      Body.Add('FileName=' + Name);
+      Body.Add('CompileCpp=' + IntToStr(Ord(FOptions.useGPP and (N > 0))));
+      Body.Add('Folder=');
+      Body.Add('Compile=' + IntToStr(Ord(N > 0)));
+      Body.Add('Link=' + IntToStr(Ord(N = 2)));
+      Body.Add('Priority=1000');
+      Body.Add('OverrideBuildCmd=0');
+      Body.Add('BuildCmd=');
+    end;
+    Count := Units.Count;
+    if Count < 1 then raise Exception.Create('A project needs at least one unit.');
+    Data := '';
+    Emit(Keep, '');
+    for I := 0 to Count - 1 do Emit(TStringList(Units[I]), '[Unit' + IntToStr(I + 1) + ']');
+    if Ended then Data := Data + Eol;
+    Data := Bom + Data;
+    SetProjectKey(Data, 'UnitCount', IntToStr(Count));
+  finally
+    for I := 0 to Units.Count - 1 do TObject(Units[I]).Free;
+    Units.Free;
+    Keep.Free;
+    Lines.Free;
+  end;
+  WriteRaw(Data);
+  Load;
+end;
+
+procedure TDevProject.AddUnits(const Paths: array of String);
+var S: String; I: Integer;
+begin
+  for I := 0 to High(Paths) do begin
+    S := Paths[I];
+    if HasFile(S) then raise Exception.Create('The file is already part of the project: ' + S);
+    if SameText(ExtractFileExt(S), '.rc') then
+      raise Exception.Create('Resource files are not supported by the Lazarus build yet: ' + S);
+  end;
+  if Length(Paths) > 0 then RewriteUnits('', Paths);
+end;
+
+procedure TDevProject.RemoveUnit(const Path: String);
+begin
+  RewriteUnits(ExpandFileName(Path), []);
 end;
 
 constructor TDevProject.Create(const Path: String);
@@ -213,11 +364,6 @@ var U: TUnitInfo;
 begin
   for U in FUnits do if SameFilePath(Path, U.Path) then Exit(True);
   Result := False;
-end;
-
-function IsSource(const Name: String): Boolean;
-begin
-  Result := MatchText(ExtractFileExt(Name), ['.c', '.cpp', '.cc', '.cxx']);
 end;
 
 function TDevProject.UnitFiles: TArray<String>;

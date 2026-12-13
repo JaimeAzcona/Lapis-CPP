@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus;
 
 var
   Host: TForm;
@@ -41,6 +41,28 @@ begin
   finally E.Free end;
 end;
 
+// Menu item by caption path such as 'File|Close' ('&' and '...' ignored), so new
+// menu entries do not shift the items the tests click.
+function MenuPath(const Path: String): TMenuItem;
+  function Plain(const S: String): String;
+  begin
+    Result := StringReplace(StringReplace(S, '&', '', [rfReplaceAll]), '...', '', [rfReplaceAll]);
+  end;
+var Parts: TStringArray; Part: String; I: Integer; Found: Boolean;
+begin
+  Result := MainForm.MainMenu.Items;
+  Parts := Path.Split(['|']);
+  for Part in Parts do begin
+    Found := False;
+    for I := 0 to Result.Count - 1 do
+      if SameText(Plain(Result.Items[I].Caption), Part) then begin
+        Result := Result.Items[I];
+        Found := True;
+        Break;
+      end;
+    if not Found then raise Exception.Create('No menu item ' + Path);
+  end;
+end;
 procedure TestPalettes;
 var I, J: Integer; Complete: Boolean;
 begin
@@ -84,6 +106,88 @@ begin
     Check(E.Text.Color = $002E1A0F, 'dark palette');
     E.SetTheme(False);
     Check(E.Text.Color = $00FFFFFF, 'light palette');
+  finally E.Free end;
+end;
+
+procedure EditorSearch;
+var
+  S: TSearchSettings;
+  Lines: array of Integer;
+  N: Integer;
+  Raised: Boolean;
+  function Next: Integer;
+  begin
+    Result := 0;
+    if RunSearch(E.Text, S, False, False) = 1 then Result := E.Text.BlockBegin.Y;
+  end;
+begin
+  E := TEditor.Create(Tabs);
+  try
+    E.PageControl := Tabs;
+    E.Text.Text := 'int foo;'#10'Foo bar;'#10'int food;'#10'foo();';
+    S := Default(TSearchSettings);
+    S.Find := 'foo';
+    E.Text.LogicalCaretXY := Point(1, 1);
+    Lines := nil;
+    repeat
+      N := Next;
+      if N > 0 then Lines := Lines + [N];
+    until (N = 0) or (Length(Lines) > 5);
+    Check((Length(Lines) = 4) and (Lines[0] = 1) and (Lines[1] = 2) and (Lines[2] = 3) and (Lines[3] = 4),
+      'find continues forward without wrapping');
+    S.MatchCase := True;
+    S.WholeWord := True;
+    S.EntireScope := True;
+    Check((Next = 1) and (E.Text.SelText = 'foo'), 'case and whole word, entire scope');
+    S.EntireScope := False;
+    Check(Next = 4, 'whole word skips Foo and food');
+    S.Backward := True;
+    E.Text.LogicalCaretXY := Point(1, 4);
+    Check(Next = 1, 'backward search');
+    S := Default(TSearchSettings);
+    S.Find := 'Foo';
+    S.Replace := 'Baz';
+    S.MatchCase := True;
+    E.Text.LogicalCaretXY := Point(1, 2);
+    E.Text.BlockBegin := Point(1, 2);
+    E.Text.BlockEnd := Point(4, 2);
+    Check((RunSearch(E.Text, S, True, False) = 1) and (E.Text.Lines[1] = 'Baz bar;'), 'replace selected match');
+    S.Find := 'int';
+    S.Replace := 'long';
+    S.SelectedOnly := True;
+    E.Text.BlockBegin := Point(1, 1);
+    E.Text.BlockEnd := Point(9, 2);
+    Check((RunSearch(E.Text, S, True, True) = 1) and (E.Text.Lines[0] = 'long foo;') and
+      (E.Text.Lines[2] = 'int food;'), 'replace all in selection only');
+    S := Default(TSearchSettings);
+    S.Find := 'foo';
+    S.Replace := 'x';
+    S.WholeWord := True;
+    S.EntireScope := True;
+    Check((RunSearch(E.Text, S, True, True) = 2) and (E.Text.Lines[0] = 'long x;') and
+      (E.Text.Lines[3] = 'x();') and (E.Text.Lines[2] = 'int food;'), 'replace all whole words');
+    Raised := False;
+    S.Find := '';
+    try RunSearch(E.Text, S, False, False) except Raised := True end;
+    Check(Raised, 'blank search refused');
+    S.Find := 'lapis_missing';
+    E.Text.LogicalCaretXY := Point(2, 2);
+    Check((RunSearch(E.Text, S, False, False) = 0) and (E.Text.LogicalCaretXY.X = 2) and
+      (E.Text.LogicalCaretXY.Y = 2) and not E.Text.SelAvail, 'missing text keeps the caret');
+    E.Text.Text := TFile.ReadAllText(ExtractFilePath(ParamStr(0)) + '..\..\..\Templates\ConsoleApp_cpp.txt');
+    S := Default(TSearchSettings);
+    S.Find := 'return 0';
+    S.Replace := 'return 7';
+    S.EntireScope := True;
+    E.Text.LogicalCaretXY := Point(1, E.Text.Lines.Count);
+    N := RunSearch(E.Text, S, True, True);
+    Check((N = 1) and (Pos(#9'return 7;', E.Text.Text) > 0), 'replace all in the console template: ' + IntToStr(N));
+    E.Text.Text := UTF8String('é foo 中 foo');
+    S := Default(TSearchSettings);
+    S.Find := 'foo';
+    E.Text.LogicalCaretXY := Point(1, 1);
+    Check((Next = 1) and (Next = 1) and (E.Text.BlockBegin.X = 12) and (E.Text.SelText = 'foo'),
+      'UTF-8 byte positions');
   finally E.Free end;
 end;
 
@@ -345,14 +449,14 @@ begin
     while (LanguageStatus.Caption <> 'clangd: no problems') and (GetTickCount64 < Deadline) do Pump;
     Check(LanguageStatus.Caption = 'clangd: no problems', 'clean editor diagnostics');
     Src.Text.LogicalCaretXY := Point(20, 5);
-    MainMenu.Items[2].Items[3].Click;
+    MenuPath('Search|Goto Implementation').Click;
     Deadline := GetTickCount64 + 8000;
     while (Editor <> Hdr) and (GetTickCount64 < Deadline) do Pump;
     Check((Editor = Hdr) and (Hdr.Text.LogicalCaretXY.X = 9) and
       (Hdr.Text.LogicalCaretXY.Y = 4), 'implementation opens declaration at 4:9');
     OpenFile(Src.FileName);
     Src.Text.LogicalCaretXY := Point(20, 5);
-    MainMenu.Items[2].Items[7].Click;
+    MenuPath('Search|Find References').Click;
     Deadline := GetTickCount64 + 10000;
     while (FindOutput.Count < 3) and (GetTickCount64 < Deadline) do Pump;
     Check((FindOutput.Count = 3) and (Pos('main.cpp  5:19', FindOutput.Items[0]) > 0) and
@@ -360,7 +464,7 @@ begin
       (Pos('shapes.h  4:9', FindOutput.Items[2]) > 0) and
       (Statusbar.SimpleText = '3 use(s) of area'), 'three ordered references and status');
     Application.QueueAsyncCall(EnterName, 0);
-    MainMenu.Items[2].Items[8].Click;
+    MenuPath('Search|Rename Symbol').Click;
     Deadline := GetTickCount64 + 8000;
     while (Pos('surface', Src.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
     Check(Asked, 'rename dialog asks for area');
@@ -406,13 +510,13 @@ begin
       Ed.Text.Lines[5] := '    total += shapes.front()';
       Ed.Text.LogicalCaretXY := Point(Length(Ed.Text.Lines[5]) + 1, 6);
       TypeText(Ed, '.');
-      MainMenu.Items[2].Items[5].Click;
+      MenuPath('Search|Code Completion').Click;
       Ed.Text.LogicalCaretXY := Point(1, 1);
       Deadline := GetTickCount64 + 400;
       while GetTickCount64 < Deadline do Pump;
       Check(not Language.CompletionList.Visible, 'ignore completion after moving caret');
       Ed.Text.LogicalCaretXY := Point(Length(Ed.Text.Lines[5]) + 1, 6);
-      MainMenu.Items[2].Items[5].Click;
+      MenuPath('Search|Code Completion').Click;
       Deadline := GetTickCount64 + 6000;
       while not Language.CompletionList.Visible and (GetTickCount64 < Deadline) do Pump;
       Check(Language.CompletionList.Visible, 'explicit completion on the same expression');
@@ -442,13 +546,13 @@ begin
   SaveOptions(D);
   Application.CreateForm(TMainForm, MainForm);
   try
-    MainForm.MainMenu.Items[0].Items[4].Click;
+    MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation\') finally Free end;
     // Discard only the fixture buffers before the isolated project-tree check.
     while Assigned(MainForm.Editor) do begin
       MainForm.Editor.Text.Modified := False;
-      MainForm.MainMenu.Items[0].Items[4].Click;
+      MenuPath('File|Close').Click;
     end;
     MainForm.OpenFile(D + 'LegacyProject.dev');
     Check((MainForm.ProjectView.Items.Count = 4) and
@@ -545,6 +649,7 @@ begin
     RoundTrip('Windows-1252', 'caf'#$E9#13#10);
     TestPalettes;
     Edit;
+    EditorSearch;
     with TSearchTests.Create do try Run finally Free end;
     ProjectTree;
     GitParser;

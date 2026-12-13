@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
+  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
 
 type
   TMainForm = class(TForm)
@@ -40,10 +40,18 @@ type
     FPrefs: TPreferences;
     FSettings: String;
     FFormatOnSave: TMenuItem;
+    FProjectNumber: Integer;
+    FSearch: TSearchSettings;
+    FFindHistory, FReplaceHistory: TStringList;
+    procedure SearchAction(Sender: TObject);
+    procedure NewProject;
+    function CloseProject: Boolean;
+    procedure CloseEditor(E: TEditor);
     procedure RestoreSession(Sender: TObject);
     procedure GoLine(Sender: TObject);
     procedure RefreshTree;
     procedure ProjectAction(Sender: TObject);
+    procedure ChangeProjectUnits(Add: Boolean);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     procedure ApplyTheme;
@@ -75,7 +83,8 @@ implementation
 
 {$R *.lfm}
 
-uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm;
+uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits;
 
 procedure TMainForm.CreateMenus;
 var
@@ -110,10 +119,12 @@ begin
   Menu := MainMenu;
   Category('&File');
   Item('&New Source File', 'Ctrl+N', 0, FileAction);
+  Item('New &Project...', '', 6, FileAction);
   Item('&Open...', 'Ctrl+O', 1, FileAction);
   Item('&Save', 'Ctrl+S', 2, FileAction);
   Item('Save &As...', 'Ctrl+Shift+S', 3, FileAction);
   Item('&Close', 'Ctrl+W', 4, FileAction);
+  Item('Close Project', '', 7, FileAction);
   Item('E&xit', 'Alt+F4', 5, FileAction);
   Category('&Edit');
   Item('&Undo', 'Ctrl+Z', 0, EditAction);
@@ -123,6 +134,9 @@ begin
   Item('&Paste', 'Ctrl+V', 4, EditAction);
   Item('Select &All', 'Ctrl+A', 5, EditAction);
   Category('&Search');
+  Item('&Find...', 'Ctrl+F', 0, SearchAction);
+  Item('&Replace...', 'Ctrl+R', 1, SearchAction);
+  Item('Search Again', 'F3', 2, SearchAction);
   Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
   Item('Stop Search', '', 1, FFind.Execute);
   Item('Go to Line...', 'Ctrl+G', 0, GoLine);
@@ -142,6 +156,9 @@ begin
   FFormatOnSave := Group.Items[1];
   Item('Format Options...', '', 1, OptionsAction);
   Category('&Project');
+  Item('&Add to Project...', '', 2, ProjectAction);
+  Item('&Remove from Project...', '', 3, ProjectAction);
+  Item('-', '', 0, nil);
   Item('Project Options...', 'Alt+P', 0, ProjectAction);
   Item('Packages...', '', 1, ProjectAction);
   Category('&Tools');
@@ -235,6 +252,8 @@ begin
   ProfileChanged(Self);
   cmbCompilers.OnChange := ProfileChanged;
   FFind := TFindFiles.Create;
+  FFindHistory := TStringList.Create;
+  FReplaceHistory := TStringList.Create;
   FDebug := TDebugController.Create(LeftPageControl, MessageControl);
   FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
@@ -277,6 +296,10 @@ begin
     Statusbar.SimpleText := 'Wait until building and debugging finish.';
     Exit;
   end;
+  if TComponent(Sender).Tag in [2, 3] then begin
+    ChangeProjectUnits(TComponent(Sender).Tag = 2);
+    Exit;
+  end;
   I := cmbCompilers.ItemIndex;
   if I < 0 then raise Exception.Create('No compiler profile available.');
   if TComponent(Sender).Tag = 1 then begin
@@ -290,6 +313,42 @@ begin
   finally D.Free end;
 end;
 
+// Project > Add to Project and Remove from Project (actProjectAdd/RemoveExecute).
+// Unlike the Delphi IDE, removing a unit keeps its editor and unsaved changes open.
+procedure TMainForm.ChangeProjectUnits(Add: Boolean);
+var
+  D: TOpenDialog;
+  Files, Names: TArray<String>;
+  Chosen: TArray<Integer>;
+  I: Integer;
+begin
+  Files := nil;
+  if Add then begin
+    D := TOpenDialog.Create(Self);
+    try
+      D.Title := 'Add to Project';
+      D.Filter := 'C/C++ files (*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.hh;*.hxx)|*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.hh;*.hxx|All files (*.*)|*.*';
+      D.InitialDir := FProject.Root;
+      D.Options := D.Options + [ofAllowMultiSelect, ofFileMustExist, ofPathMustExist];
+      if not D.Execute then Exit;
+      for I := 0 to D.Files.Count - 1 do Files := Files + [D.Files[I]];
+    finally D.Free end;
+    FProject.AddUnits(Files);
+    Statusbar.SimpleText := Format('Added %d file(s) to the project.', [Length(Files)]);
+  end else begin
+    Names := nil;
+    for I := 0 to High(FProject.UnitFiles) do
+      Names := Names + [ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), FProject.UnitFiles[I])];
+    Chosen := ChooseUnitsToRemove(Names);
+    if Length(Chosen) = 0 then Exit;
+    if Length(Chosen) >= Length(Names) then raise Exception.Create('A project needs at least one unit.');
+    for I := 0 to High(Chosen) do Files := Files + [FProject.UnitFiles[Chosen[I]]];
+    for I := 0 to High(Files) do FProject.RemoveUnit(Files[I]);
+    Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
+  end;
+  FLanguage.Server.SettingsChanged;
+  RefreshTree;
+end;
 procedure TMainForm.OptionsAction(Sender: TObject);
 var D: TOptionsDialog; Value: TPreferences;
 begin
@@ -317,6 +376,8 @@ begin
   FreeAndNil(FDebug);
   FreeAndNil(FGit);
   FreeAndNil(FFind);
+  FreeAndNil(FFindHistory);
+  FreeAndNil(FReplaceHistory);
   FreeAndNil(FLanguage);
   FMessages.Free;
   FBuild.Free;
@@ -533,14 +594,154 @@ begin
     end;
     2, 3: if E <> nil then SaveEditor(E, TComponent(Sender).Tag = 3);
     4: if (E <> nil) and ConfirmClose(E) then begin
-      if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-      FLanguage.Server.DocumentClosed(E.FileName);
-      E.Free;
+      CloseEditor(E);
       RefreshTree;
       EditorPageChanged(Self);
     end;
     5: Close;
+    6: NewProject;
+    7: CloseProject;
   end;
+end;
+
+// Search > Find, Replace and Search Again (actFind, actReplace, actSearchAgain).
+procedure TMainForm.SearchAction(Sender: TObject);
+var
+  D: TSearchDialog;
+  S: TSearchSettings;
+  Id, Count: Integer;
+  R: TModalResult;
+  Ed: TSynEdit;
+  procedure Remember(List: TStringList; const Value: String);
+  begin
+    if (Value <> '') and (List.IndexOf(Value) < 0) then List.Insert(0, Value);
+  end;
+begin
+  if Editor = nil then Exit;
+  Ed := Editor.Text;
+  Id := TComponent(Sender).Tag;
+  S := FSearch;
+  R := mrOK;
+  if (Id = 2) and (S.Find <> '') then begin
+    // Like actSearchAgainExecute: from the cursor and forwards.
+    S.EntireScope := False;
+    S.Backward := False;
+  end else begin
+    if Id = 2 then Id := 0;
+    if Ed.SelAvail and (Ed.BlockBegin.Y = Ed.BlockEnd.Y) then S.Find := Ed.SelText;
+    D := TSearchDialog.CreateFor(Id = 1, S, FFindHistory, FReplaceHistory);
+    try
+      R := D.ShowModal;
+      if not (R in [mrOK, mrAll]) then Exit;
+      D.Read(S);
+    finally D.Free end;
+    Remember(FFindHistory, S.Find);
+    if Id = 1 then Remember(FReplaceHistory, S.Replace);
+    FSearch := S;
+  end;
+  try
+    Count := RunSearch(Ed, S, Id = 1, R = mrAll);
+  except on E: Exception do begin
+    MessageDlg(E.Message, mtError, [mbOK], 0);
+    Exit;
+  end end;
+  if Count = 0 then begin
+    Statusbar.SimpleText := Format(NotFoundText, [S.Find]);
+    MessageDlg(Format(NotFoundText, [S.Find]), mtInformation, [mbOK], 0);
+  end
+  else if Id = 1 then
+    Statusbar.SimpleText := Format('Replaced %d occurrence(s).', [Count]);
+  if Ed.CanFocus then Ed.SetFocus;
+end;
+
+procedure TMainForm.CloseEditor(E: TEditor);
+begin
+  if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
+  FLanguage.Server.DocumentClosed(E.FileName);
+  E.Free;
+end;
+
+// Like actCloseProjectExecute: ask about every modified project file first, then close them all.
+function TMainForm.CloseProject: Boolean;
+var I: Integer; E: TEditor;
+begin
+  Result := not Assigned(FProject);
+  if Result then Exit;
+  if (FBuild.Stage <> bsIdle) or FDebug.Running or FGit.Running then begin
+    Statusbar.SimpleText := 'Wait until building, debugging and Git finish.';
+    Exit;
+  end;
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if FProject.HasFile(E.FileName) and not ConfirmClose(E) then Exit;
+  end;
+  for I := EditorPageControlLeft.PageCount - 1 downto 0 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if FProject.HasFile(E.FileName) then CloseEditor(E);
+  end;
+  FreeAndNil(FProject);
+  FLanguage.Server.ProjectDir := '';
+  FLanguage.Server.SettingsChanged;
+  LeftProjectSheet.Caption := 'Project';
+  RefreshTree;
+  EditorPageChanged(Self);
+  Result := True;
+end;
+
+// Port of actNewProjectExecute. Unlike the Delphi IDE, which keeps the new units in unsaved
+// editors, the units and the .dev are written at once so the project can be reopened and built.
+procedure TMainForm.NewProject;
+var
+  D: TNewProjectDialog;
+  S: TSaveDialog;
+  Path, Settings: String;
+  Values: TCompilerOptionsValues;
+  Created: TStringList;
+begin
+  if (FBuild.Stage <> bsIdle) or FDebug.Running then begin
+    Statusbar.SimpleText := 'Wait until building and debugging finish.';
+    Exit;
+  end;
+  D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1);
+  try
+    if D.ShowModal <> mrOK then Exit;
+    Inc(FProjectNumber);
+    if D.MakeDefault and (FPrefs.DefCpp <> D.UseCpp) then begin
+      FPrefs.DefCpp := D.UseCpp;
+      FPrefs.Save(FSettings);
+    end;
+    if Assigned(FProject) then begin
+      if MessageDlg(Format('Close %s and start new project?', [ExtractFileName(FProject.FileName)]),
+        mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+      if not CloseProject then Exit;
+    end;
+    S := TSaveDialog.Create(Self);
+    try
+      S.Title := 'Save New Project';
+      S.Filter := 'Dev-C++ project (*.dev)|*.dev';
+      S.DefaultExt := 'dev';
+      S.FileName := D.ProjectName + '.dev';
+      S.Options := S.Options + [ofOverwritePrompt, ofPathMustExist, ofNoReadOnlyReturn];
+      if not S.Execute then Exit;
+      Path := ExpandFileName(S.FileName);
+    finally S.Free end;
+    Values := nil;
+    if cmbCompilers.ItemIndex >= 0 then
+      SetLength(Values, TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]).OptionCount);
+    Settings := Values.ToString;
+    Created := TStringList.Create;
+    try
+      try
+        CreateProjectFromTemplate(D.Template.FileName, Path, D.ProjectName, D.UseCpp, Settings, Created);
+      except on E: Exception do begin
+        MessageDlg(E.Message, mtError, [mbOK], 0);
+        Statusbar.SimpleText := 'No project created.';
+        Exit;
+      end end;
+    finally Created.Free end;
+    OpenFile(Path);
+    Statusbar.SimpleText := 'Created ' + Path;
+  finally D.Free end;
 end;
 
 procedure TMainForm.EditAction(Sender: TObject);

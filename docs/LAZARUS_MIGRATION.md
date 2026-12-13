@@ -4,22 +4,27 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
-## Resume here after the theme checkpoint
+## Resume here after the project units checkpoint
+
+**Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
+Delphi sources are kept and must still compile in principle (keep the
+`{$IFDEF FPC}` branches), but Delphi-specific build, resource and visual
+regressions are no longer worked on. See [Delphi status](#delphi-status).
 
 Use the attached `lazarus-migration` worktree. On the development PC the sibling
 `Lapis-CPP-Lazarus` junction points to that worktree. Keep `modernization` and
 the Delphi distribution separate. The earlier test counts below are historical.
-See [Remaining work](#remaining-work) for gaps and the next implementation.
 
 1. From the worktree root check `git status -sb` and `git log -1 --oneline`.
-   The existing SDK and isolated portable stage are ready on this PC.
-2. Run `powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -Portable -IncludeVcpkg`.
-   Check `third_party\out\regression-<id>\results.txt` and individual logs.
-   Rerun failing groups separately, checking DPI-sensitive UI automation first.
-   The comprehensive run predates the CPU, Git and theme updates.
-3. Once green, resume at File > New Project as described below. For rebuilds
-   use `scripts\build-lazarus.ps1` so windres generates
-   `third_party\out\LapisPalette.res` before Lazarus compiles the IDE or widgets.
+2. Rebuild with `scripts\build-lazarus.ps1` (it runs windres for
+   `third_party\out\LapisPalette.res` first), then run
+   `powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -IncludeVcpkg`.
+   Check `third_party\out\regression-<id>\results.txt`; rerun a failing group on
+   its own, checking DPI-sensitive UI automation first.
+3. File > New Project, Close Project, in-editor Find/Replace and Project > Add to
+   Project / Remove from Project are done. Continue with the next item in
+   [Remaining work](#remaining-work): project folders, resources (.rc units,
+   currently refused) and library targets, then the compiler options pages.
 
 ## Local Windows x64 build
 
@@ -357,22 +362,116 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   All six changed PowerShell scripts parsed cleanly. A fresh package build,
   the full updated regression run and a Delphi rerun remain unverified.
 
+### New Project checkpoint
+
+* File > New Project ports NewProjectFrm and actNewProjectExecute. The dialog
+  lists every `Templates\*.template` with units, in file order, with the
+  original English captions (name, C or C++ project, make default language).
+  The default language is the original `[Options] DefCpp` key. With a project
+  open it asks "Close X and start new project?" and then saves through a save
+  dialog with overwrite prompt. File > Close Project asks about modified
+  project files and closes them.
+* Behaviour difference: the Delphi IDE keeps new units in unsaved editors. The
+  LCL version writes the units and the .dev at once (`ProjectTemplates.pas`),
+  so the project opens through the same .dev reader and can be built at once.
+  Existing unit files are never replaced: one conflict writes nothing and shows
+  the list. Units are written with CREATE_NEW, the .dev through a temporary file.
+  Blank template unit names (Empty Project) become main.c/main.cpp. Template
+  icons are not copied (no resource build yet).
+* Core tests (102 without toolchains) cover the template list, C++ and C console
+  projects, the DLL template's compiler flags, the Empty template, protection of
+  an existing unit including a second-unit conflict, replacement of an existing
+  .dev, a missing folder and a wrong extension, and loading by TDevProject.
+* `test-lcl.ps1 -Fixture NewProject` (helper `test-newproject.ps1`, regression
+  group `new-project`) drives the real dialogs, including the native save and
+  open dialogs. Passed: cancel in the template dialog and in the save dialog
+  with no files written; refusal with an existing main.cpp left unchanged;
+  creation of "Lapis New.dev" (space in name) with the template text; Close
+  Project; reopening through File > Open; declining to close the open project;
+  GCC and Clang build and run; the expected clangd unused-include note only;
+  format on save; clean exit. The project tree is drawn by LCL, so the test
+  checks the project tab caption instead of tree items.
+* Not verified: the C variant and other templates through the UI (core only),
+  overwriting an existing .dev through the dialog, and non-ASCII project names.
+  GUI, DLL and static-library templates are created but library builds and
+  resources are still unsupported by the LCL builder.
+
+### Project units checkpoint
+
+* Project > Add to Project (multi-select open dialog) and Remove from Project
+  (multi-select list, LclProjectUnits.pas) port actProjectAdd/RemoveExecute.
+  TDevProject.AddUnits/RemoveUnit rewrite only the [UnitN] sections and
+  UnitCount: units are renumbered in section order, new units get the
+  TProject.AddUnit flags (sources and headers compile and link, other files are
+  listed only, CompileCpp follows the project language) and every other section,
+  key and line ending keeps its text. Writes are atomic and refuse a project
+  changed on disk since it was read.
+* Differences: removing a unit leaves its editor (and unsaved changes) open,
+  where the Delphi IDE force-closed it; the last unit cannot be removed;
+  duplicates are refused; .rc units are refused until the Lazarus build
+  compiles resources; new units are added at the root, not into a virtual folder.
+* Tests: 9 core checks (ProjectUnits) and the 
+ew-project UI scenario
+  (adds helper.h, removes it again, file stays on disk).
+
+### In-editor Find and Replace
+
+* Search > Find (Ctrl+F), Replace (Ctrl+R) and Search Again (F3) port the
+  find and replace pages of FindFrm and actSearchAgain (`LclSearch.pas`).
+  Options: case sensitive, whole words, prompt on replace (Yes, No, Cancel,
+  All like TEditor.EditorReplaceText), direction, global or selected-only scope
+  and origin from cursor or entire scope. Search Again repeats forwards from
+  the cursor. A one-line selection fills the search text. Missing text shows
+  the original "Search string '...' not found" message and the status line.
+  Find and replace histories last for the session; the Delphi IDE stored the
+  option defaults in devcpp.ini, the LCL version does not yet.
+* LCL SynEdit moves the caret to the end of the searched range when nothing is
+  found; RunSearch restores the caret and selection like the Delphi editor.
+* Widget checks (75 without toolchains): forward continuation without wrap,
+  case and whole words, backward search, replacement of a selected match,
+  replace all within a selection, whole-word replace all, the console template
+  with the caret at the end, blank text, missing text keeping the caret, and
+  UTF-8 byte positions. The `new-project` UI scenario opens both dialogs,
+  answers the not-found message, replaces `return 0` with `return 7` in the
+  entire scope, then saves, builds and runs to exit code 7.
+* Not verified: the replace prompt through the UI (modal per match) and Find in
+  Files' replace mode, which the LCL Find in Files dialog does not offer.
+* The widget suite now clicks menu items by caption (`MenuPath`), so inserting
+  menu entries no longer shifts the items the tests use.
+
+## Delphi status
+
+Lazarus is the primary implementation; Delphi is kept as source only.
+State on 2026-12-13, not further investigated by decision:
+
+* Fixed so Delphi compiles again: CMakeSupport used an FPC-only `SysUtils.`
+  qualifier; DebugReader called `Start` inside the thread constructor (Delphi
+  raised "Cannot call Start on a running or suspended thread" when debugging),
+  now `{$IFDEF FPC}` only; `scripts\compile-resources.ps1` produced empty
+  32-byte .RES files from a path containing a dot (this worktree lies under
+  `.codex`; brcc32 truncates at the first dot). It now runs brcc32 from the 8.3
+  path and fails on empty output. test-ide.ps1 defined `LapisShot` twice with
+  different members, which crashed the run after a failing case.
+* Last full `tests\ide\test-ide.ps1` run on this branch: all cases passed except
+  `theme`, `settings` and `themesync` (palette colours, a stored settings value).
+  The same three passed with the `modernization` executable. The branch exe had
+  been linked once against the empty .RES files; a forced relink was not
+  retested. The `settings` difference is unexplained. Treat these as open
+  Delphi-only issues.
+
 ## Remaining work
 
-* Next implement File > New Project in `Source/Lazarus/LclMain.pas`. Start
-  with `Templates/2-ConsoleApp.template` and the existing `DevProject.pas`
-  model. Extend `tests/lazarus/test-lcl.ps1` to create, reopen, build and run
-  the generated .dev project with GCC and Clang, including cancellation and
-  existing-file protection. Continue project management and compiler options.
-* Finish in-editor Find/Replace, remaining editor and compiler preferences,
+* Continue project management (project folders, resource units and library
+  targets) and the remaining compiler options pages.
+* Finish the remaining editor and compiler preferences,
   language features (signature help currently shows the first signature),
   remaining dialogs and translations. Menus, buttons and tabs still use native
   Windows rendering. Full visual parity is pending.
 * Verify CPU entry, navigation and clipboard actions. Git merge execution,
   conflict handling and abort remain untested. Keep destructive scenarios
   confined to disposable fixtures and avoid network writes in tests.
-* Map remaining Delphi IDE cases to LCL, rerun the original driver after the
-  shared helper extraction, rebuild the isolated portable package from scratch
+* Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no
+  longer a release gate), rebuild the isolated portable package from scratch
   with `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` and repeat portable
   testing. Review redistribution licenses before release. This is a development
   checkpoint with incomplete feature parity.

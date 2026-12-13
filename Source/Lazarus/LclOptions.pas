@@ -17,7 +17,7 @@ type
     UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
     EditorFont: String;
     EditorSize, EditorTab, Scheme, Ruler: Integer;
-    Spaces, AutoIndent, SystemStyle: Boolean;
+    Spaces, AutoIndent, SystemStyle, DefCpp: Boolean;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
     function InterfaceStyle: Integer;
@@ -71,6 +71,7 @@ begin
   UseCMake := True;
   Recovery := 15;
   Style := 1;
+  DefCpp := True;
 end;
 
 procedure TPreferences.Read(const FileName: String);
@@ -84,6 +85,7 @@ begin
     CaptureOutput := ReadBool('Options', 'CaptureOutput', False);
     UseClangd := ReadBool('Options', 'UseClangd', True);
     UseCMake := ReadBool('Options', 'UseCMake', True);
+    DefCpp := ReadBool('Options', 'DefCpp', True);
     Appearance := ReadInteger('Options', 'Style', 9 + Ord(ReadBool('Options', 'Dark', False)));
     Dark := Appearance = 10;
     SystemStyle := not (Appearance in [9, 10]);
@@ -127,6 +129,7 @@ begin
       WriteInteger('Options', 'CaptureOutput', Ord(CaptureOutput));
       WriteInteger('Options', 'UseClangd', Ord(UseClangd));
       WriteInteger('Options', 'UseCMake', Ord(UseCMake));
+      WriteInteger('Options', 'DefCpp', Ord(DefCpp));
       WriteInteger('Options', 'Dark', Ord(Dark));
       WriteInteger('Options', 'Style', InterfaceStyle);
       WriteInteger('Editor', 'ColorScheme', Scheme);
