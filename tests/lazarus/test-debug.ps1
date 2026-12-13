@@ -93,6 +93,40 @@ foreach ($index in 0,1) {
         Invoke-IdeMenu $main '^Debug > CPU Information'
         $trace = Wait-Debug '#0 .*main'
         if ($trace -notmatch 'rip\s+0x' -or $trace -notmatch '=>\s*0x') { throw "Missing registers or disassembly. $trace" }
+        $win = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|CPU Window$' } | Select-Object -First 1
+        if (!$win) { throw 'Missing CPU window' }
+        $cpu = [IntPtr][long]($win -split '\|')[0]
+        $controls = [LapisIde]::Children($cpu)
+        $tables = @($controls | Where-Object { $_ -match '\|SysListView32\|' })
+        $rows = @($tables | ForEach-Object { [LapisIde]::ListViewRows([IntPtr][long]($_ -split '\|')[0],3) })
+        if ($tables.Count -ne 2 -or !($rows -match '^RIP \| 0x[0-9a-f]+ \| ') -or
+            !($rows -match '^main \| .*dbg.cpp \| 8$')) { throw "Invalid CPU tables. $rows" }
+        $assembly = (Get-IdeControlTexts $cpu 'Edit') -join [Environment]::NewLine
+        if ($assembly -notmatch '=>\s*0x' -or $assembly -notmatch 'function main') { throw "Missing current instruction. $assembly" }
+        if (!$index) {
+            $intel = $controls | Where-Object { $_ -match '\|Button\|Intel$' } | Select-Object -First 1
+            if (!$intel -or $assembly -notmatch '%r') { throw "Missing AT&T syntax or Intel switch. $assembly" }
+            [void][LapisIde]::PostMessage([IntPtr][long]($intel -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $deadline = (Get-Date).AddSeconds(6)
+            do {
+                Start-Sleep -Milliseconds 150
+                $assembly = (Get-IdeControlTexts $cpu 'Edit') -join [Environment]::NewLine
+            } until ($assembly -notmatch '%r' -or (Get-Date) -gt $deadline)
+        }
+        if ($assembly -match '%r' -or $assembly -notmatch '=>\s*0x' -or $assembly -notmatch '\brsp\b') {
+            throw "Intel syntax did not take effect or persist. $assembly"
+        }
+        Write-Host '[PASS] CPU window, register and frame tables, syntax and current instruction'
+        $pc = [regex]::Match($assembly, '=>\s*(0x[0-9a-f]+)').Groups[1].Value
+        Invoke-IdeMenu $main '^Debug > Next Instruction'
+        $deadline = (Get-Date).AddSeconds(12)
+        do {
+            Start-Sleep -Milliseconds 150
+            $next = (Get-IdeControlTexts $cpu 'Edit') -join [Environment]::NewLine
+            $address = [regex]::Match($next, '=>\s*(0x[0-9a-f]+)').Groups[1].Value
+        } until (($address -and $address -ne $pc) -or (Get-Date) -gt $deadline)
+        if (!$address -or $address -eq $pc) { throw "CPU window did not follow instruction pointer $pc" }
+        Write-Host '[PASS] single instruction refreshes the CPU window'
         $gdb = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })
         $target = @(Get-CimInstance Win32_Process -Filter "Name='dbg.exe'" | Where-Object { $_.ParentProcessId -eq $gdb[0].ProcessId })
         if ($gdb.Count -ne 1 -or $target.Count -ne 1) { throw 'Expected GDB and its child' }

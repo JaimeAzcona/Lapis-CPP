@@ -287,13 +287,21 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   and 12 application scenarios. This run predates the separate CPU window.
   These groups do not correspond one for one to the original 47 IDE cases.
 
+* CPU Window now displays registers, selected instruction, disassembly and
+  MI stack frames. The function field accepts Enter and the frame list follows
+  source locations. Standalone and CMake debug tests with GCC and Clang checked
+  RIP, main at line 8, assembly, the syntax change from AT&T to Intel across
+  restarts, Next Instruction, and GDB and target cleanup. The first run exposed
+  a missing preference save, now fixed. Named function entry, frame clicks and
+  clipboard actions need further coverage. The code view is read-only.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, remaining editor and compiler preferences,
-CPU window, Git dialogs,
+Git dialogs,
 remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port CPUFrm's register, assembly and backtrace views and verify them against both GDB profiles.
+Next step is to restore the Git branch and history dialogs and ensure file changes from Git cannot silently leave stale editor text.

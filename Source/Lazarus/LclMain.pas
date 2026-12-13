@@ -65,6 +65,7 @@ type
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
+    procedure SaveAssemblySyntax(UseATT: Boolean);
   end;
 
 var MainForm: TMainForm;
@@ -231,6 +232,7 @@ begin
   cmbCompilers.OnChange := ProfileChanged;
   FFind := TFindFiles.Create;
   FDebug := TDebugController.Create(LeftPageControl, MessageControl);
+  FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
   ApplySettings;
@@ -320,6 +322,13 @@ end;
 function TMainForm.Editor: TEditor;
 begin
   Result := TEditor(EditorPageControlLeft.ActivePage);
+end;
+
+procedure TMainForm.SaveAssemblySyntax(UseATT: Boolean);
+begin
+  if FPrefs.UseATTSyntax = UseATT then Exit;
+  FPrefs.UseATTSyntax := UseATT;
+  FPrefs.Save(FSettings);
 end;
 
 procedure TMainForm.ProfileChanged(Sender: TObject);

@@ -7,7 +7,7 @@ unit LclDebug;
 interface
 
 uses Windows, Classes, SysUtils, Forms, ComCtrls, StdCtrls, Controls, Graphics,
-  SynEdit, SynEditMiscClasses, SynEditMarks, CompilerProfile, LclEditor, DebugReader;
+  SynEdit, SynEditMiscClasses, SynEditMarks, CompilerProfile, LclEditor, DebugReader, LclCPU;
 
 type
   TCommandEdit = class(TEdit)
@@ -19,6 +19,8 @@ type
 
   TDebugController = class
   private
+    FCPU: TCPUForm;
+    FConsoleText: String;
     FProcess, FInput, FJob: THandle;
     FSession, FToken, FLine: Integer;
     FSource, FRoot: String;
@@ -28,6 +30,7 @@ type
     FField: TCommandEdit;
     FWatchList: TListBox;
     FPending, FBreakpoints, FWatches: TStringList;
+    procedure RefreshCPU(Sender: TObject);
     function Active: Boolean;
     procedure Receive(R: TMIRecord; Session: Integer);
     procedure HandleStop(R: TMIRecord);
@@ -42,6 +45,7 @@ type
     procedure UpdateEditors;
     procedure Launch(const Gdb, Dir, Bin: String);
   public
+    UseATTSyntax: Boolean;
     constructor Create(Left, Bottom: TPageControl);
     destructor Destroy; override;
     procedure Bind(E: TEditor);
@@ -105,6 +109,7 @@ end;
 destructor TDebugController.Destroy;
 begin
   Stop;
+  FCPU.Free;
   FPending.Free;
   FBreakpoints.Free;
   FWatches.Free;
@@ -279,6 +284,8 @@ end;
 
 procedure TDebugController.Stop;
 begin
+  if Assigned(FCPU) then FCPU.Hide;
+  FConsoleText := '';
   CurrentDebugSession := -1;
   FStopping := True;
   CloseObject(FInput);
@@ -322,15 +329,35 @@ begin
     WriteLine(R.Results.S('signal-name') + ' ' + R.Results.S('signal-meaning'));
   UpdateEditors;
   RefreshWatches;
+  if Assigned(FCPU) and FCPU.Visible then RefreshCPU(nil);
+end;
+
+procedure TDebugController.RefreshCPU(Sender: TObject);
+var Cmd: String;
+begin
+  if not FStopped or not Assigned(FCPU) then Exit;
+  UseATTSyntax := FCPU.UseATT;
+  if Assigned(Sender) then MainForm.SaveAssemblySyntax(UseATTSyntax);
+  if UseATTSyntax then Send('-gdb-set disassembly-flavor att')
+  else Send('-gdb-set disassembly-flavor intel');
+  Cmd := 'disassemble';
+  if (Sender <> nil) and (FCPU.Expression <> '') then Cmd := Cmd + ' ' + FCPU.Expression;
+  Send('-interpreter-exec console "info registers"', 'R');
+  Send('-interpreter-exec console ' + MIQuote(Cmd), 'D');
+  Send('-stack-list-frames', 'T');
 end;
 
 procedure TDebugController.Receive(R: TMIRecord; Session: Integer);
-var Tag, Key, Value: String; I: Integer; BP: TMIValue;
+var Tag, Key, Value, Console: String; I: Integer; BP, Frame: TMIValue;
 begin
   if not Active or (Session <> FSession) then Exit;
   case R.Kind of
     mrGdbExited: Stop;
-    mrConsole, mrTarget, mrRaw: if Trim(R.Text) <> '' then WriteLine(R.Text);
+    mrConsole, mrTarget, mrRaw: begin
+      if (R.Kind = mrConsole) and Assigned(FCPU) and FCPU.Visible then
+        FConsoleText := FConsoleText + R.Text;
+      if Trim(R.Text) <> '' then WriteLine(R.Text);
+    end;
     mrExec: begin
       if R.Cls = 'stopped' then HandleStop(R)
       else if R.Cls = 'running' then begin
@@ -339,6 +366,9 @@ begin
       end;
     end;
     mrResult: begin
+      // GDB emits console records before the corresponding MI result.
+      Console := FConsoleText;
+      FConsoleText := '';
       Tag := FPending.Values[IntToStr(R.Token)];
       FPending.Values[IntToStr(R.Token)] := '';
       if R.Cls = 'error' then begin
@@ -348,6 +378,16 @@ begin
       if Tag = '' then Exit;
       Key := Copy(Tag, 2, MaxInt);
       case Tag[1] of
+        'R': FCPU.SetRegisters(Console);
+        'D': if R.Cls = 'error' then FCPU.SetAssembly(Value) else FCPU.SetAssembly(Console);
+        'T': begin
+          BP := R.Results.Get('stack');
+          FCPU.SetStack(BP);
+          if Assigned(BP) then
+            for Frame in BP.Items do
+              WriteLine('#' + Frame.S('level') + ' ' + Frame.S('func') + ' at ' +
+                Frame.S('fullname') + ':' + Frame.S('line'));
+        end;
         'B': begin
           BP := R.Results.Get('bkpt');
           if Assigned(BP) then begin
@@ -427,9 +467,10 @@ begin
         Send('-data-evaluate-expression ' + MIQuote(Expr), 'E' + Expr);
     end;
     11: begin
-      Send('-interpreter-exec console "info registers"');
-      Send('-interpreter-exec console "disassemble"');
-      Send('-interpreter-exec console "backtrace"');
+      if not Assigned(FCPU) then FCPU := TCPUForm.CreateFor(RefreshCPU, UseATTSyntax);
+      FCPU.Show;
+      FCPU.BringToFront;
+      RefreshCPU(nil);
     end;
     12: Send('-exec-next-instruction');
     13: Send('-exec-step-instruction');

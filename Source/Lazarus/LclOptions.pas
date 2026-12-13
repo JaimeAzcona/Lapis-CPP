@@ -14,7 +14,7 @@ const
 
 type
   TPreferences = record
-    CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
+    UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
     procedure Defaults;
@@ -46,6 +46,7 @@ uses IniFiles, Dialogs, Math, Windows, CMakeSupport;
 procedure TPreferences.Defaults;
 begin
   Self := Default(TPreferences);
+  UseATTSyntax := True;
   ConsolePause := True;
   UseClangd := True;
   UseCMake := True;
@@ -58,6 +59,7 @@ begin
   Defaults;
   if not FileExists(FileName) then Exit;
   with TMemIniFile.Create(FileName) do try
+    UseATTSyntax := ReadBool('Options', 'UseATTSyntax', True);
     ConsolePause := ReadBool('Options', 'ConsolePause', True);
     CaptureOutput := ReadBool('Options', 'CaptureOutput', False);
     UseClangd := ReadBool('Options', 'UseClangd', True);
@@ -91,6 +93,7 @@ begin
     if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;
     with TMemIniFile.Create(Tmp) do try
+      WriteInteger('Options', 'UseATTSyntax', Ord(UseATTSyntax));
       WriteInteger('Options', 'ConsolePause', Ord(ConsolePause));
       WriteInteger('Options', 'CaptureOutput', Ord(CaptureOutput));
       WriteInteger('Options', 'UseClangd', Ord(UseClangd));
