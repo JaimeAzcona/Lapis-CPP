@@ -68,7 +68,9 @@ try {
     do {
         Start-Sleep -Milliseconds 200
         $title = if ($Fixture -eq 'NewProject') { '\|Window\|Lapis\+\+ 0\.1\.0$' } else { '\|Window\|.*main.cpp - Lapis\+\+ 0\.1\.0$' }
-        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match $title } | Select-Object -First 1
+        # LCL's hidden application window has the same title as an empty main form: take the one with the compiler list.
+        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match $title } |
+            Where-Object { [LapisIde]::Children([IntPtr][long]($_ -split '\|')[0]) -match '\|LCLComboBox\|' } | Select-Object -First 1
     } until ($window -or $p.HasExited -or (Get-Date) -gt $deadline)
     if (!$window) { throw "No editor window. $([LapisIde]::TopWindows($p.Id))" }
     $main = [IntPtr][long]($window -split '\|')[0]

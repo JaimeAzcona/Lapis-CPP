@@ -43,8 +43,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 Handoff notes (things this session had to discover):
 
-* The new-project UI group once failed with `Missing compiler profiles` and passed
-  on the next two runs; watch for it in full regressions.
+* An empty main form has the same title ("Lapis++ 0.1.0") as LCL's hidden application
+  window. UI tests must pick the window that has the expected child controls; the
+  new-project group failed now and then ("Missing compiler profiles") until it did.
 * FPC 3.2.2 has no anonymous functions. EditorTests uses
   `{$modeswitch nestedprocvars}` and `TDone = function: Boolean is nested`.
   In a class section, fields must come before methods.
