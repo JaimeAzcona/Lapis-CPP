@@ -25,11 +25,13 @@
   All of it runs on the UI thread. }
 
 unit Recovery;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  SysUtils, Classes, ExtCtrls, System.Generics.Collections, Editor;
+  SysUtils, Classes, ExtCtrls,
+  {$IFDEF FPC}Generics.Collections, LclEditor;{$ELSE}System.Generics.Collections, Editor;{$ENDIF}
 
 type
   TRecovery = class
@@ -60,15 +62,34 @@ function RecoveryRoot: String;
 var
   // The IDE-wide instance (nil when RecoveryInterval is 0)
   EditorRecovery: TRecovery = nil;
+  {$IFDEF FPC}RecoveryConfig: String;{$ENDIF}
 
 implementation
 
 uses
-  Windows, Dialogs, UITypes, IOUtils, System.Hash, devCFG, main;
+  Windows, Dialogs,
+  {$IFDEF FPC}Controls, FpcFiles, md5, LclMain;{$ELSE}UITypes, IOUtils, System.Hash, devCFG, main;{$ENDIF}
+
+{$IFDEF FPC}
+// Remove only files produced by this unit. Never follow a directory link.
+procedure RemoveSession(const Dir: String);
+var F, Ext: String; Id: TGUID;
+begin
+  if (FileGetAttr(Dir) and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Exit;
+  for F in TDirectory.GetFiles(Dir) do begin
+    Ext := ExtractFileExt(F);
+    if (Ext <> '.info') and (Ext <> '.txt') and (Ext <> '.tmp') then Continue;
+    if not TryStringToGUID('{' + ChangeFileExt(ExtractFileName(F), '') + '}', Id) then Continue;
+    SysUtils.DeleteFile(F);
+  end;
+  SysUtils.DeleteFile(IncludeTrailingPathDelimiter(Dir) + 'session.lock');
+  RemoveDir(Dir);
+end;
+{$ENDIF}
 
 function RecoveryRoot: String;
 begin
-  Result := IncludeTrailingPathDelimiter(devDirs.Config) + 'recovery\';
+  Result := IncludeTrailingPathDelimiter({$IFDEF FPC}RecoveryConfig{$ELSE}devDirs.Config{$ENDIF}) + 'recovery\';
 end;
 
 { TRecovery }
@@ -126,13 +147,30 @@ begin
     TFile.WriteAllText(fDir + Id + '.info', E.FileName + sLineBreak, TEncoding.UTF8);
     Tmp := fDir + Id + '.tmp';
     TFile.WriteAllText(Tmp, Text, TEncoding.UTF8);
+    {$IFDEF FPC}
+    if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(fDir + Id + '.txt')),
+      MOVEFILE_REPLACE_EXISTING) then begin
+      SysUtils.DeleteFile(Tmp);
+      RaiseLastOSError;
+    end;
+    {$ELSE}
     if not MoveFileEx(PChar(Tmp), PChar(fDir + Id + '.txt'), MOVEFILE_REPLACE_EXISTING) then
       SysUtils.DeleteFile(Tmp);
+    {$ENDIF}
   except
     // disk trouble: try again at the next tick
     fHashes.Remove(E);
   end;
 end;
+
+{$IFDEF FPC}
+function BufferHash(const S: String): Integer;
+var Digest: TMD5Digest;
+begin
+  Digest := MD5String(S);
+  Move(Digest[0], Result, SizeOf(Result));
+end;
+{$ENDIF}
 
 procedure TRecovery.Snapshot;
 var
@@ -141,10 +179,16 @@ var
   Text: String;
   Old: integer;
 begin
+  {$IFDEF FPC}
+  if not Assigned(MainForm) then Exit;
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
+  {$ELSE}
   if not Assigned(MainForm) or not Assigned(MainForm.EditorList) then
     Exit;
   for I := 0 to MainForm.EditorList.PageCount - 1 do begin
     E := MainForm.EditorList[I];
+  {$ENDIF}
     if not Assigned(E) then
       Continue;
     if not E.Text.Modified then begin
@@ -152,14 +196,24 @@ begin
         Forget(E);
       Continue;
     end;
+    {$IFDEF FPC}
+    Text := E.BufferText;
+    H := BufferHash(Text);
+    {$ELSE}
     Text := E.Text.Lines.Text;
     H := THashBobJenkins.GetHashValue(Text);
+    {$ENDIF}
     if fHashes.TryGetValue(E, Old) and (Old = H) and fIds.ContainsKey(E) then
       Continue; // unchanged since the last copy
     if not EnsureSession then
       Exit;
+    {$IFDEF FPC}
+    fHashes.AddOrSetValue(E, H);
+    WriteCopy(E, Text);
+    {$ELSE}
     WriteCopy(E, Text);
     fHashes.AddOrSetValue(E, H);
+    {$ENDIF}
   end;
 end;
 
@@ -188,7 +242,7 @@ begin
   if Assigned(fLock) then begin
     FreeAndNil(fLock);
     try
-      TDirectory.Delete(ExcludeTrailingPathDelimiter(fDir), True);
+      {$IFDEF FPC}RemoveSession(fDir);{$ELSE}TDirectory.Delete(ExcludeTrailingPathDelimiter(fDir), True);{$ENDIF}
     except
       // left for the next start, which finds no copies in it and removes it
     end;
@@ -210,12 +264,18 @@ var
   E: TEditor;
   Answer: integer;
 begin
-  if not TDirectory.Exists(RecoveryRoot) then
+  if not DirectoryExists(RecoveryRoot) then
     Exit;
   Items := TList<TItem>.Create;
   Orphans := TStringList.Create;
   try
+    {$IFDEF FPC}
+    for D in TDirectory.GetDirectories(RecoveryRoot) do begin
+      if (Copy(ExtractFileName(D), 1, 8) <> 'session-') or
+         ((FileGetAttr(D) and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then Continue;
+    {$ELSE}
     for D in TDirectory.GetDirectories(RecoveryRoot, 'session-*') do begin
+    {$ENDIF}
       if Assigned(fLock) and SameFileName(IncludeTrailingPathDelimiter(D), fDir) then
         Continue;
       // a session that is still running holds its lock open
@@ -235,7 +295,11 @@ begin
         Info := TStringList.Create;
         try
           try
+            {$IFDEF FPC}
+            Info.Text := TFile.ReadAllText(ChangeFileExt(F, '.info'));
+            {$ELSE}
             Info.LoadFromFile(ChangeFileExt(F, '.info'), TEncoding.UTF8);
+            {$ENDIF}
             if Info.Count > 0 then
               Item.FileName := Trim(Info[0]);
           except
@@ -266,8 +330,16 @@ begin
           try
             Content := TFile.ReadAllText(Item.Txt, TEncoding.UTF8);
           except
-            Continue;
+            {$IFDEF FPC}Exit;{$ELSE}Continue;{$ENDIF}
           end;
+          {$IFDEF FPC}
+          E := MainForm.FindEditor(Item.FileName);
+          if (Item.FileName <> '') and FileExists(Item.FileName) and
+            not SameText(ExtractFileExt(Item.FileName), '.dev') and
+            ((E = nil) or not E.Text.Modified) then MainForm.OpenFile(Item.FileName)
+          else MainForm.OpenFile('');
+          E := MainForm.Editor;
+          {$ELSE}
           E := nil;
           if (Item.FileName <> '') and FileExists(Item.FileName) then begin
             MainForm.OpenFile(Item.FileName);
@@ -275,20 +347,28 @@ begin
           end;
           if not Assigned(E) then
             E := MainForm.EditorList.NewEditor('', False, True);
+          {$ENDIF}
           // one undoable step: Ctrl+Z gives back the text on disk
           E.Text.SelectAll;
           E.Text.SelText := Content;
           E.Text.Modified := True;
+          {$IFDEF FPC}
+          if E.BufferText <> Content then Exit;
+          {$ELSE}
           E.Activate;
+          {$ENDIF}
         end;
         Snapshot; // the restored text is kept by this session from now on
+        {$IFDEF FPC}
+        if fHashes.Count < Items.Count then Exit;
+        {$ENDIF}
       end;
     end;
 
     // restored or declined: the old sessions go (and empty ones left by a failed delete)
     for D in Orphans do
       try
-        TDirectory.Delete(D, True);
+        {$IFDEF FPC}RemoveSession(D);{$ELSE}TDirectory.Delete(D, True);{$ENDIF}
       except
       end;
   finally

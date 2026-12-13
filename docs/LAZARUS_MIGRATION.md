@@ -29,6 +29,7 @@ Use the following additional commands to verify the port and stage a development
 .\scripts\build-lazarus.ps1 -Target Core -Toolchains
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
+powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 # With vcpkg and the package cache available
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Packages
 .\scripts\make-portable.ps1 -Lazarus
@@ -160,13 +161,23 @@ of C++ dependencies per checkout as described in BUILDING.md.
   and immediate restart. The native dialog found exactly both includes of
   geometry.h in the mixed project. Result navigation for unnamed files is pending.
 
+* Recovery.pas uses the LCL document list, exact buffer bytes and an exclusive
+  lock per session. The default recovery interval is 15 seconds. Pass -c with
+  a separate folder to read [Options] RecoveryInterval from devcpp.ini there.
+  The default folder is config-lazarus alongside the executable. The recovery
+  test terminated the writer after two live timer snapshots, proved a second
+  instance skipped the active session, restored the exact named and untitled
+  buffers (including CJK and emoji) in the real IDE, declined to save twice
+  and verified clean shutdown with no session folder or original file changes.
+  Also corrected a spurious CRLF on first insertion into an untitled document.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, debugger UI, Git, crash recovery, formatter preferences,
+interactive console, debugger UI, Git, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port Recovery.pas to the LCL editor list, verify restored untitled and named buffers, preserve disk content and test session cleanup.
+Next step is to compile the original GitPanel status parser and process runner with FPC, then bind the LCL Git tab and verify actions in a disposable repository.

@@ -36,6 +36,7 @@ type
     FLanguage: TLanguageActions;
     FDark: Boolean;
     FFormatOnSave: TMenuItem;
+    procedure RestoreSession(Sender: TObject);
     procedure RefreshTree;
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
@@ -61,7 +62,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc, FormatSupport;
+uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, IniFiles;
 
 procedure TMainForm.CreateMenus;
 var
@@ -140,7 +141,8 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Tools: String;
-  I: Integer;
+  I, Interval: Integer;
+  Ini: TMemIniFile;
   procedure Detect(const SubDir: String; Clang: Boolean);
   var Profile: TdevCompilerSet;
   begin
@@ -165,18 +167,37 @@ begin
   cmbCompilers.OnChange := ProfileChanged;
   FFind := TFindFiles.Create;
   CreateMenus;
+  RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
   I := 1;
   while I <= ParamCount do begin
-    if ParamStr(I) = '-c' then Inc(I)
+    if (ParamStr(I) = '-c') and (I < ParamCount) then begin
+      Inc(I);
+      RecoveryConfig := ExpandFileName(ParamStr(I));
+    end
     else if FileExists(ParamStr(I)) then OpenFile(ParamStr(I));
     Inc(I);
   end;
   if Editor = nil then OpenFile('');
+  Ini := TMemIniFile.Create(IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini');
+  try
+    Interval := Ini.ReadInteger('Options', 'RecoveryInterval', 15);
+  finally Ini.Free end;
+  if (Interval > 0) and (Interval <= 86400) then begin
+    EditorRecovery := TRecovery.Create(Interval);
+    OnShow := RestoreSession;
+  end;
+end;
+
+procedure TMainForm.RestoreSession(Sender: TObject);
+begin
+  OnShow := nil;
+  if Assigned(EditorRecovery) then EditorRecovery.OfferRestore;
 end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  FreeAndNil(EditorRecovery);
   FreeAndNil(FFind);
   FreeAndNil(FLanguage);
   FBuild.Free;
@@ -306,6 +327,7 @@ begin
     Exit;
   end;
   E.Save(Path);
+  if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
   FLanguage.Server.DocumentSaved(E.FileName);
   RefreshTree;
@@ -339,6 +361,7 @@ begin
       CanClose := False;
       Exit;
     end;
+  if Assigned(EditorRecovery) then EditorRecovery.Finish;
 end;
 
 procedure TMainForm.FileAction(Sender: TObject);
@@ -356,6 +379,7 @@ begin
     end;
     2, 3: if E <> nil then SaveEditor(E, TComponent(Sender).Tag = 3);
     4: if (E <> nil) and ConfirmClose(E) then begin
+      if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
       FLanguage.Server.DocumentClosed(E.FileName);
       E.Free;
       RefreshTree;

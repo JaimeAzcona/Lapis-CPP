@@ -269,9 +269,30 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
+// Used only by test-recovery.ps1. The harness terminates this process while
+// the real recovery timer holds a live session lock.
+procedure PrepareRecovery;
+var Deadline: QWord;
+begin
+  if (ParamCount <> 4) or (ParamStr(2) <> '-c') or not FileExists(ParamStr(4)) then
+    raise Exception.Create('Expected -c, config directory and fixture file.');
+  Application.CreateForm(TMainForm, MainForm);
+  MainForm.Editor.Text.LogicalCaretXY := Point(1, 1);
+  MainForm.Editor.Text.SelText := UTF8String('// edited 中😀');
+  MainForm.OpenFile('');
+  MainForm.Editor.Text.SelText := 'int untitled_x;';
+  Deadline := GetTickCount64 + 90000;
+  while GetTickCount64 < Deadline do begin
+    Application.ProcessMessages;
+    Sleep(10);
+  end;
+  Halt(2);
+end;
+
 procedure RunSuite;
 begin
   Application.Initialize;
+  if ParamStr(1) = '--prepare-recovery' then PrepareRecovery;
   if ParamStr(1) = '--toolchains' then
     with TClangdTests.Create do
       try Run finally Free end;

@@ -20,6 +20,7 @@ type
     OnEdit: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
+    function BufferText: String;
     procedure Save(const Path: String);
     procedure SetTheme(Dark: Boolean);
     function LspCaret(out Line, Offset: Integer): Boolean;
@@ -43,6 +44,10 @@ begin
   FText.Font.Size := 11;
   FCpp := TSynCppSyn.Create(Self);
   FText.Highlighter := FCpp;
+  // Start with one editable, empty line, the same as opening a zero-byte file.
+  FText.Text := FEol;
+  FText.ClearUndo;
+  FText.Modified := False;
   FText.OnChange := Changed;
   Changed(Self);
 end;
@@ -83,12 +88,10 @@ begin
   Changed(Self);
 end;
 
-procedure TEditor.Save(const Path: String);
+function TEditor.BufferText: String;
 var
-  S, Data, Temp: String;
-  I, Size, P, Attempt: Integer;
-  Reason: DWORD;
-  Id: TGUID;
+  S: String;
+  I, Size, P: Integer;
   procedure Append(const Value: String);
   begin
     if Value = '' then Exit;
@@ -107,6 +110,17 @@ begin
     if I > 0 then Append(FEol);
     Append(FText.Lines[I]);
   end;
+  Result := S;
+end;
+
+procedure TEditor.Save(const Path: String);
+var
+  S, Data, Temp: String;
+  Attempt: Integer;
+  Reason: DWORD;
+  Id: TGUID;
+begin
+  S := BufferText;
   Data := S;
   if FAnsi then begin
     Data := UTF8ToCP1252(S);
