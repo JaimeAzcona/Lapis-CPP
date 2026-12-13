@@ -24,11 +24,12 @@
   does, matching its clangd), otherwise the copy that comes with the IDE (ClangFormat\). }
 
 unit FormatSupport;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
-  Windows, SysUtils, Editor;
+  Windows, SysUtils, {$IFDEF FPC}LclEditor;{$ELSE}Editor;{$ENDIF}
 
 // Runs Cmd in WorkDir with Input as its stdin; stdout and stderr go to temp files (no pipe can fill
 // up). False if it could not start or ran past TimeoutMs (then it is killed).
@@ -48,9 +49,22 @@ function ClangFormatEditor(E: TEditor; out Error: String): boolean;
 implementation
 
 uses
-  Classes, IOUtils, System.JSON, StrUtils, Math, devCFG, SynEditTypes;
+  Classes, StrUtils, Math,
+  {$IFDEF FPC}FpcFiles, fpjson, FpcJsonAccess;
+  {$ELSE}IOUtils, System.JSON, devCFG, SynEditTypes;{$ENDIF}
 
 function ClangFormatExe: String;
+{$IFDEF FPC}
+var Base: String;
+begin
+  Base := ExtractFilePath(ParamStr(0));
+  Result := Base + 'Toolchains\llvm-mingw\bin\clang-format.exe';
+  if not FileExists(Result) then
+    Result := ExpandFileName(Base + '..\..\toolchains\llvm-mingw\bin\clang-format.exe');
+  if not FileExists(Result) then Result := Base + 'ClangFormat\clang-format.exe';
+  if not FileExists(Result) then Result := '';
+end;
+{$ELSE}
 var
   I: integer;
   ASet: TdevCompilerSet;
@@ -64,6 +78,7 @@ begin
   if not FileExists(Result) then
     Result := '';
 end;
+{$ENDIF}
 
 function FindClangFormatStyleFile(const FileName: String): String;
 var
@@ -94,17 +109,17 @@ var
   G: TGUID;
   SA: TSecurityAttributes;
   hIn, hOut, hErr: THandle;
-  SI: TStartupInfo;
+  SI: TStartupInfoW;
   PI: TProcessInformation;
-  CmdBuf: String;
+  CmdBuf, WideDir: UnicodeString;
 
   function OpenFor(const Name: String; Write: boolean): THandle;
   begin
     if Write then
-      Result := CreateFile(PChar(Name), GENERIC_WRITE, FILE_SHARE_READ, @SA, CREATE_ALWAYS,
+      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_WRITE, FILE_SHARE_READ, @SA, CREATE_ALWAYS,
         FILE_ATTRIBUTE_TEMPORARY, 0)
     else
-      Result := CreateFile(PChar(Name), GENERIC_READ, FILE_SHARE_READ, @SA, OPEN_EXISTING,
+      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_READ, FILE_SHARE_READ, @SA, OPEN_EXISTING,
         FILE_ATTRIBUTE_TEMPORARY, 0);
   end;
 
@@ -114,7 +129,7 @@ begin
   StdErr := nil;
   ExitCode := $FFFFFFFF;
   CreateGUID(G);
-  Base := TPath.Combine(TPath.GetTempPath, 'lapis-fmt-' + Copy(GUIDToString(G), 2, 36));
+  Base := TPath.Combine({$IFDEF FPC}GetTempDir(False){$ELSE}TPath.GetTempPath{$ENDIF}, 'lapis-fmt-' + Copy(GUIDToString(G), 2, 36));
   SA.nLength := SizeOf(SA);
   SA.lpSecurityDescriptor := nil;
   SA.bInheritHandle := True;
@@ -135,9 +150,15 @@ begin
     SI.hStdInput := hIn;
     SI.hStdOutput := hOut;
     SI.hStdError := hErr;
+    {$IFDEF FPC}
+    CmdBuf := UTF8Decode(Cmd);
+    WideDir := UTF8Decode(WorkDir);
+    {$ELSE}
     CmdBuf := Cmd;
+    WideDir := WorkDir;
+    {$ENDIF}
     UniqueString(CmdBuf);
-    if not CreateProcess(nil, PChar(CmdBuf), nil, nil, True, CREATE_NO_WINDOW, nil, PChar(WorkDir), SI, PI) then
+    if not CreateProcessW(nil, PWideChar(CmdBuf), nil, nil, True, CREATE_NO_WINDOW, nil, PWideChar(WideDir), SI, PI) then
       Exit;
     try
       if WaitForSingleObject(PI.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then begin
@@ -188,7 +209,7 @@ var
   ExitCode: DWORD;
   CaretChar, CaretByte, NewByte, NewChar, NewLine, P, I: integer;
   Json: TJSONValue;
-  Caret: TBufferCoord;
+  {$IFNDEF FPC}Caret: TBufferCoord;{$ENDIF}
   TopLine: integer;
 begin
   Result := False;
@@ -200,27 +221,37 @@ begin
   end;
 
   // The file name decides the language and where clang-format looks for a .clang-format file
-  if E.New or (E.FileName = '') then
-    AssumeName := TPath.Combine(TPath.GetTempPath, 'untitled.cpp')
+  if {$IFNDEF FPC}E.New or {$ENDIF}(E.FileName = '') then
+    AssumeName := TPath.Combine({$IFDEF FPC}GetTempDir(False){$ELSE}TPath.GetTempPath{$ENDIF}, 'untitled.cpp')
   else
     AssumeName := E.FileName;
   StyleFile := FindClangFormatStyleFile(AssumeName);
   if StyleFile <> '' then
     StyleArg := '--style=file'
   else
-    StyleArg := devFormatterClang.FullCommand; // --style="{...}" from Format options
+    {$IFDEF FPC}StyleArg := '--style=LLVM';{$ELSE}StyleArg := devFormatterClang.FullCommand;{$ENDIF} // --style="{...}" from Format options
 
+  {$IFDEF FPC}
+  // clang-format and SynEdit both count UTF-8 bytes. Use CRLF explicitly
+  // for the request without inserting a newline at end of file.
+  Text := E.Text.TextBetweenPoints[Point(1, 1),
+    Point(Length(E.Text.Lines[E.Text.Lines.Count-1]) + 1, E.Text.Lines.Count)];
+  Text := AdjustLineBreaks(Text, tlbsCRLF);
+  CaretByte := Min(CharIndexOf(E.Text.Lines, E.Text.LogicalCaretXY.Y, E.Text.LogicalCaretXY.X), Length(Text));
+  InBytes := BytesOf(Text);
+  {$ELSE}
   Text := E.Text.Lines.Text;
   CaretChar := Min(CharIndexOf(E.Text.Lines, E.Text.CaretY, E.Text.CaretX), Length(Text));
   CaretByte := TEncoding.UTF8.GetByteCount(Copy(Text, 1, CaretChar));
   InBytes := TEncoding.UTF8.GetBytes(Text);
+  {$ENDIF}
 
   if not RunWithInput(Format('"%s" %s --cursor=%d "--assume-filename=%s"', [Exe, StyleArg, CaretByte, AssumeName]),
     ExtractFilePath(Exe), InBytes, OutBytes, ErrBytes, ExitCode, 15000) then begin
     Error := 'clang-format could not be run or did not finish within 15 seconds: ' + Exe;
     Exit;
   end;
-  ErrText := Trim(TEncoding.UTF8.GetString(ErrBytes));
+  ErrText := Trim({$IFDEF FPC}UTF8Encode(TEncoding.UTF8.GetString(ErrBytes)){$ELSE}TEncoding.UTF8.GetString(ErrBytes){$ENDIF});
   if ExitCode <> 0 then begin
     if ErrText = '' then
       ErrText := Format('exit code %d', [ExitCode]);
@@ -232,7 +263,12 @@ begin
   end;
 
   // With --cursor, the first line is JSON: { "Cursor": N, "IncompleteFormat": false }
+  {$IFDEF FPC}
+  SetLength(Formatted, Length(OutBytes));
+  if Length(OutBytes) > 0 then Move(OutBytes[0], Formatted[1], Length(OutBytes));
+  {$ELSE}
   Formatted := TEncoding.UTF8.GetString(OutBytes);
+  {$ENDIF}
   P := Pos(#10, Formatted);
   if (P = 0) or not StartsStr('{', TrimLeft(Formatted)) then begin
     Error := 'clang-format gave unexpected output; the buffer was not changed.';
@@ -262,9 +298,13 @@ begin
   end;
 
   // Caret: byte offset in the formatted UTF-8 -> line/char
+  {$IFDEF FPC}
+  NewChar := EnsureRange(NewByte, 0, Length(Formatted));
+  {$ELSE}
   OutBytes := TEncoding.UTF8.GetBytes(Formatted);
   NewByte := Max(0, Min(NewByte, Length(OutBytes)));
   NewChar := Length(TEncoding.UTF8.GetString(OutBytes, 0, NewByte));
+  {$ENDIF}
   NewLine := 1;
   P := 0;
   I := 1;
@@ -275,6 +315,9 @@ begin
     end;
     Inc(I);
   end;
+  {$IFDEF FPC}
+  E.Text.LogicalCaretXY := Point(NewChar - P + 1, NewLine);
+  {$ELSE}
   if NewLine = 1 then
     Caret.Char := NewChar + 1
   else
@@ -284,6 +327,7 @@ begin
     (Caret.Char > Length(E.Text.Lines[Caret.Line - 1]) + 1) then
     Caret.Char := Length(E.Text.Lines[Caret.Line - 1]) + 1; // never inside the CR of a CRLF
   E.Text.CaretXY := Caret;
+  {$ENDIF}
   E.Text.TopLine := TopLine;
 end;
 

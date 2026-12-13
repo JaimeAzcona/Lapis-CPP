@@ -86,7 +86,8 @@ end;
 procedure TEditor.Save(const Path: String);
 var
   S, Data, Temp: String;
-  I, Size, P: Integer;
+  I, Size, P, Attempt: Integer;
+  Reason: DWORD;
   Id: TGUID;
   procedure Append(const Value: String);
   begin
@@ -117,8 +118,14 @@ begin
   Temp := Path + GUIDToString(Id) + '.tmp';
   try
     TFile.WriteAllText(Temp, Data);
-    if not MoveFileExW(PWideChar(UTF8Decode(Temp)), PWideChar(UTF8Decode(Path)),
-      MOVEFILE_REPLACE_EXISTING) then RaiseLastOSError;
+    for Attempt := 0 to 5 do begin
+      if MoveFileExW(PWideChar(UTF8Decode(Temp)), PWideChar(UTF8Decode(Path)),
+        MOVEFILE_REPLACE_EXISTING or $8 {MOVEFILE_WRITE_THROUGH}) then Break;
+      Reason := GetLastError;
+      if (Attempt = 5) or not (Reason in [ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED]) then
+        raise EInOutError.CreateFmt('Could not save %s (%d): %s', [Path, Reason, SysErrorMessage(Reason)]);
+      Sleep(20 * (Attempt + 1));
+    end;
   finally
     if FileExists(Temp) then SysUtils.DeleteFile(Temp);
   end;

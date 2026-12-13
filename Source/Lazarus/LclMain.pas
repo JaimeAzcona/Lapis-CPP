@@ -33,6 +33,8 @@ type
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
+    FFormatOnSave: TMenuItem;
+    procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
     procedure FileAction(Sender: TObject);
@@ -55,7 +57,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc;
+uses Version, CMakeSupport, LCLProc, FormatSupport;
 
 procedure TMainForm.CreateMenus;
 var
@@ -113,6 +115,10 @@ begin
   Category('&View');
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);
+  Category('F&ormat');
+  Item('Format Current File', 'Ctrl+Shift+I', 0, FormatAction);
+  Item('Format on Save', '', 1, FormatAction);
+  FFormatOnSave := Group.Items[1];
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
   Item('&Run', 'F10', 2, ExecuteActionClick);
@@ -233,7 +239,7 @@ begin
 end;
 
 function TMainForm.SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
-var Path, OldPath: String; D: TSaveDialog; N: TTreeNode;
+var Path, OldPath, Err: String; D: TSaveDialog; N: TTreeNode;
 begin
   Result := False;
   Path := E.FileName;
@@ -250,6 +256,11 @@ begin
   OldPath := E.FileName;
   if Assigned(FindEditor(Path)) and (FindEditor(Path) <> E) then
     raise Exception.Create('This file is already open in another tab.');
+  if FFormatOnSave.Checked and SameText(Path, OldPath) and
+     not ClangFormatEditor(E, Err) then begin
+    MessageDlg(Err, mtWarning, [mbOK], 0);
+    Exit;
+  end;
   E.Save(Path);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
   FLanguage.Server.DocumentSaved(E.FileName);
@@ -323,6 +334,17 @@ begin
     4: Editor.Text.PasteFromClipboard;
     5: Editor.Text.SelectAll;
   end;
+end;
+
+procedure TMainForm.FormatAction(Sender: TObject);
+var Err: String;
+begin
+  if Sender = FFormatOnSave then begin
+    FFormatOnSave.Checked := not FFormatOnSave.Checked;
+    Exit;
+  end;
+  if (Editor <> nil) and not ClangFormatEditor(Editor, Err) then
+    MessageDlg(Err, mtWarning, [mbOK], 0);
 end;
 
 procedure TMainForm.ThemeAction(Sender: TObject);

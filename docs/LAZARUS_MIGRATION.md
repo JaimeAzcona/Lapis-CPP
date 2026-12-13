@@ -126,14 +126,22 @@ of C++ dependencies per checkout as described in BUILDING.md.
   squiggle rendering still need parity tests. Completion currently uses a menu,
   and signature help appears in the status bar.
 
+* Ported FormatSupport with Unicode process paths and SynEdit byte positions.
+  The editor suite now passes 32 checks including project style, cursor, Unicode,
+  undo, error preservation and unchanged disk content. The application test also
+  verified Format on Save. Without a style file the current default is LLVM.
+  No settings persistence yet. The widget harness now reports exceptions directly.
+  A transient Windows access-denied error occurred during replacement in one run.
+  Temporary locks are retried briefly before reporting a failed save.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, debugger UI, Git, folder search, crash recovery, formatting,
+interactive console, debugger UI, Git, folder search, crash recovery, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL. The current left tree lists open files only.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port FormatSupport and test an undoable formatting operation,
-unchanged buffers on invalid style, and automatic formatting on save.
+Next step is to connect ProjectTypes and the .dev unit list to the LCL build
+coordinator, verify mixed C and C++ compilation and protect foreign databases.

@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport;
 
 var
   Host: TForm;
@@ -62,6 +62,36 @@ begin
     E.SetTheme(False);
     Check(E.Text.Color = $00FFFFFF, 'light palette');
   finally E.Free end;
+end;
+
+procedure Formatting;
+var
+  Style, Input, Err: String;
+  Ed: TEditor;
+begin
+  Style := ExtractFilePath(Path) + '.clang-format';
+  Input := UTF8String('// café 😀'#13#10'int main(){return 42;}'#13#10);
+  TFile.WriteAllText(Path, Input);
+  TFile.WriteAllText(Style, 'BasedOnStyle: LLVM'#10'IndentWidth: 8'#10'AllowShortFunctionsOnASingleLine: None'#10);
+  Ed := TEditor.Create(Tabs);
+  try
+    Ed.PageControl := Tabs;
+    Ed.OpenFile(Path);
+    Ed.SetLspCaret(1, 11);
+    Check(ClangFormatEditor(Ed, Err), 'format project style ' + Err);
+    Check((Ed.Text.Lines.Count >= 4) and (Ed.Text.Lines[2] = '        return 42;') and
+      (Ed.Text.Lines[0] = UTF8String('// café 😀')), 'indent and UTF-8');
+    Check(Ed.Text.LogicalCaretXY.Y = 3, 'formatter cursor');
+    Check(TFile.ReadAllText(Path) = Input, 'format on buffer only');
+    Ed.Text.Undo;
+    Check(Ed.Text.Lines[1] = 'int main(){return 42;}', 'one undo');
+    TFile.WriteAllText(Style, 'InvalidOption: 999');
+    Check(not ClangFormatEditor(Ed, Err) and (Err <> '') and
+      (Ed.Text.Lines[1] = 'int main(){return 42;}'), 'invalid style preserves buffer');
+  finally
+    Ed.Free;
+    SysUtils.DeleteFile(Style);
+  end;
 end;
 
 type
@@ -153,12 +183,15 @@ begin
   finally Server.Free end;
 end;
 
+procedure RunSuite;
 begin
   Application.Initialize;
   if ParamStr(1) = '--toolchains' then
     with TClangdTests.Create do
       try Run finally Free end;
-  Path := ExtractFilePath(ParamStr(0)) + 'roundtrip.cpp';
+  Path := ExtractFilePath(ParamStr(0)) + 'fixture-' + IntToHex(GetTickCount64, 16) + PathDelim;
+  ForceDirectories(Path);
+  Path := Path + 'roundtrip.cpp';
   Host := TForm.CreateNew(nil);
   try
     Tabs := TPageControl.Create(Host);
@@ -170,6 +203,18 @@ begin
     RoundTrip('BOM', #$EF#$BB#$BF'abc'#10);
     RoundTrip('Windows-1252', 'caf'#$E9#13#10);
     Edit;
+    if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
+end;
+
+begin
+  try
+    RunSuite;
+  except
+    on E: Exception do begin
+      WriteLn('FAIL ', E.ClassName, ' ', E.Message);
+      Halt(1);
+    end;
+  end;
   if Failures > 0 then Halt(1);
 end.

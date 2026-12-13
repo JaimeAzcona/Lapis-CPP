@@ -53,6 +53,17 @@ try {
         Write-Host "[PASS] $compiler CMake compile and run with clean diagnostics"
     }
     if ((Get-FileHash $src).Hash -ne $before) { throw 'Source changed on disk' }
+    [IO.File]::WriteAllText((Join-Path $out '.clang-format'), "BasedOnStyle: LLVM" + [Environment]::NewLine + "IndentWidth: 8")
+    Invoke-IdeMenu $main '^Format > Format Current File'
+    Start-Sleep -Milliseconds 500
+    if ((Get-FileHash $src).Hash -ne $before) { throw 'Formatter wrote to disk before save' }
+    Invoke-IdeMenu $main '^Edit > Undo'
+    Invoke-IdeMenu $main '^Format > Format on Save'
+    Invoke-IdeMenu $main '^File > Save$'
+    $deadline = (Get-Date).AddSeconds(10)
+    do { Start-Sleep -Milliseconds 200 } until ((Get-FileHash $src).Hash -ne $before -or (Get-Date) -gt $deadline)
+    if (!(Select-String '^        \S' $src)) { throw 'Format on save did not apply the project indentation' }
+    Write-Host '[PASS] format on save'
     $servers = @(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })
     if ($servers.Count -ne 1) { throw 'Expected one clangd child' }
     Invoke-IdeMenu $main '^File > Exit$'
