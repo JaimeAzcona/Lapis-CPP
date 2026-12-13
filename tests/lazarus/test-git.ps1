@@ -36,7 +36,11 @@ Invoke-FixtureGit commit -qm First
 [IO.File]::WriteAllText($other, "changed$lf")
 [IO.File]::WriteAllText((Join-Path $repo 'new.txt'), "new$lf")
 function Get-Control([string]$pattern) {
-    $control = [LapisIde]::Children($main) | Where-Object { $_ -match $pattern } | Select-Object -First 1
+    $tabs = [LapisIde]::Children($main) | Where-Object { $_ -match '\|SysTabControl32\|' } |
+        ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+        Where-Object { [LapisIde]::TabCaptions($_) -contains 'Project' } | Select-Object -First 1
+    if (!$tabs) { throw 'Missing project and Git tabs' }
+    $control = [LapisIde]::Children($tabs) | Where-Object { $_ -match $pattern } | Select-Object -First 1
     if ($control) { return [IntPtr][long]($control -split '\|')[0] }
     return [IntPtr]::Zero
 }

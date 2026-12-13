@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
 
 type
   TMainForm = class(TForm)
@@ -35,6 +35,7 @@ type
     FGit: TGitTab;
     FDebug: TDebugController;
     FBuild: TBuild;
+    FMessages: TBuildMessages;
     FLanguage: TLanguageActions;
     FDark: Boolean;
     FPrefs: TPreferences;
@@ -207,6 +208,7 @@ begin
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   Tools := ExtractFilePath(ParamStr(0)) + 'Toolchains\';
   if not DirectoryExists(Tools) then Tools := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\toolchains\');
+  FMessages := TBuildMessages.Create(MessageControl);
   FBuild := TBuild.Create(Tools, LogLine, Finished);
   Detect('winlibs-gcc', False);
   Detect('llvm-mingw', True);
@@ -277,6 +279,7 @@ begin
   FreeAndNil(FGit);
   FreeAndNil(FFind);
   FreeAndNil(FLanguage);
+  FMessages.Free;
   FBuild.Free;
   FProject.Free;
   for I := 0 to cmbCompilers.Items.Count - 1 do cmbCompilers.Items.Objects[I].Free;
@@ -563,6 +566,7 @@ begin
     end;
   end;
   MessageControl.ActivePage := LogSheet;
+  FMessages.Clear;
   LogOutput.Clear;
   try
     if FLanguage.Server.Profile <> cmbCompilers.Items.Objects[I] then ProfileChanged(Self);
@@ -579,6 +583,8 @@ end;
 procedure TMainForm.LogLine(const S: String);
 begin
   LogOutput.Lines.Add(S);
+  if FBuild.Stage in [bsInstall, bsProject, bsConfigure, bsCompile] then
+    FMessages.Parse(S, FBuild.WorkDir, FBuild.Stage = bsInstall);
 end;
 
 procedure TMainForm.Finished(Code: DWORD; Cancelled: Boolean);
@@ -587,6 +593,7 @@ begin
   if Cancelled then Statusbar.SimpleText := 'Stopped'
   else Statusbar.SimpleText := 'Exit code ' + IntToStr(Code);
   LogLine(Statusbar.SimpleText);
+  if FBuild.LastStage <> bsRun then FMessages.Finish(Code, Cancelled);
   if (Code = 0) and not Cancelled then begin
     FLanguage.Server.SettingsChanged;
     if FBuild.Action = baDebug then begin

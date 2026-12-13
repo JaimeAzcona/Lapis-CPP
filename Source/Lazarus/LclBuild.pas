@@ -15,7 +15,7 @@ type
   TBuild = class
   private
     FWorker: TProcessRun;
-    FStage: TBuildStage;
+    FStage, FLastStage: TBuildStage;
     FAction: TBuildAction;
     FProfile: TdevCompilerSet;
     FFile, FRoot, FBuild, FExe, FCMake, FTools, FWork: String;
@@ -41,6 +41,7 @@ type
     property Profile: TdevCompilerSet read FProfile;
     property Project: TDevProject read FProject;
     property Action: TBuildAction read FAction;
+    property LastStage: TBuildStage read FLastStage;
     property Stage: TBuildStage read FStage;
   end;
 
@@ -183,6 +184,7 @@ procedure TBuild.Finished(Code: DWORD; Cancelled: Boolean);
 var Previous: TBuildStage;
 begin
   Previous := FStage;
+  FLastStage := Previous;
   FStage := bsIdle;
   FWorker := nil;
   if (Code = 0) and not Cancelled then

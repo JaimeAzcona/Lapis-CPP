@@ -32,6 +32,7 @@ powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-options.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-diagnostics.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1 -CMake
 # With vcpkg and the package cache available
@@ -210,6 +211,16 @@ of C++ dependencies per checkout as described in BUILDING.md.
   without changing settings, then restarted clangd on accepting defaults.
   The mixed project and search checks passed with explicit -c isolation.
 
+## Verification on 2026-12-13
+
+* Compiler output now populates an LCL messages list with line, column, file,
+  severity, error counts and double-click/Enter navigation. Four native failure
+  scenarios passed. Clang rejected c++99 without treating note as a file. A
+  custom make recipe produced a single exit-code-2 fallback. CMake errors
+  referenced main.cpp line 7 and the exact failing add_executable line in
+  CMakeLists.txt. The Git regression also passed with the new output control.
+  Navigation to non-ASCII compiler display columns still needs a specific test.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -219,4 +230,4 @@ automatic clangd triggers, language features and dialogs, complete themes and ad
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port the compiler output rules from Compiler.pas into the LCL messages view and exercise compiler, CMake and custom make failures.
+Next step is to share the devCFG compiler option table with FPC, map both legacy and delimited indices and verify compiler arguments for mixed-language projects.
