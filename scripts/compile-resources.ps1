@@ -26,15 +26,19 @@ $jobs = @(
     @{ Dir = 'Source'; Rc = 'Icons.rc' },
     @{ Dir = 'Source\VCL\vcl-styles-utils\Common'; Rc = 'AwesomeFont.rc' }
 )
+$fso = New-Object -ComObject Scripting.FileSystemObject
 $failed = 0
 foreach ($j in $jobs) {
     $dir = Join-Path $Root $j.Dir
-    Push-Location $dir
-    try {
-        & $brcc $j.Rc | Out-Null
-        $res = [IO.Path]::ChangeExtension((Join-Path $dir $j.Rc), '.RES')
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $res)) { Write-Host "FAILED: $($j.Dir)\$($j.Rc)"; $failed++ }
-        else { Write-Host "OK: $res ($((Get-Item $res).Length) bytes)" }
-    } finally { Pop-Location }
+    # brcc32 truncates paths at the first dot (e.g. a worktree under C:\Users\x\.codex) and then
+    # writes an empty 32-byte .RES without an error. Its 8.3 form has no dots in folder names.
+    $short = $fso.GetFolder((Resolve-Path -LiteralPath $dir).Path).ShortPath
+    $res = [IO.Path]::ChangeExtension((Join-Path $dir $j.Rc), '.RES')
+    Remove-Item -LiteralPath $res -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $brcc -ArgumentList $j.Rc -WorkingDirectory $short `
+                       -NoNewWindow -Wait -PassThru -RedirectStandardOutput ([IO.Path]::GetTempFileName())
+    if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $res) -or (Get-Item -LiteralPath $res).Length -le 32) {
+        Write-Host "FAILED: $($j.Dir)\$($j.Rc) (no resources written)"; $failed++ }
+    else { Write-Host "OK: $res ($((Get-Item -LiteralPath $res).Length) bytes)" }
 }
 exit $failed

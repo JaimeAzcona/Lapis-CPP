@@ -445,12 +445,20 @@ end;
 
 constructor TDebugReader.Create(Pipe: THandle; OnRecord: TMIRecordEvent; Session: integer);
 begin
+  // Delphi raises "Cannot call Start on a running or suspended thread" if Start is called here;
+  // its TThread starts the thread in AfterConstruction, after these fields are set.
+  {$IFDEF FPC}
   inherited Create(True);
+  {$ENDIF}
   fPipeRead := Pipe;
   fOnRecord := OnRecord;
   fSession := Session;
   FreeOnTerminate := True;
+  {$IFDEF FPC}
   Start;
+  {$ELSE}
+  inherited Create(False);
+  {$ENDIF}
 end;
 
 procedure TDebugReader.Execute;

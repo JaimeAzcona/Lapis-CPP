@@ -187,7 +187,8 @@ var
   C: String;
 begin
   Candidates[0] := Configured;
-  Candidates[1] := SysUtils.GetEnvironmentVariable('VCPKG_ROOT');
+  // FPC: Windows.GetEnvironmentVariable would otherwise hide the SysUtils function.
+  Candidates[1] := {$IFDEF FPC}SysUtils.{$ENDIF}GetEnvironmentVariable('VCPKG_ROOT');
   Candidates[2] := ExtractFilePath(ParamStr(0)) + 'vcpkg';
   Candidates[3] := ExtractFilePath(ParamStr(0)) + 'third_party\vcpkg';
   for C in Candidates do
