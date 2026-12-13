@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// LCL binding of GitPanel's porcelain v2 records and RunGit.
+unit LclGit;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, SysUtils, StdCtrls, ExtCtrls, ComCtrls, Controls, GitPanel;
+
+type
+  TGitTab = class;
+
+  TGitWorker = class(TThread)
+  private
+    FTab: TGitTab;
+    FDir, FArgs, FText, FMessage: String;
+    FStatus: TGitStatus;
+    FSuccess: Boolean;
+    procedure Query;
+    procedure Done;
+  protected
+    procedure Execute; override;
+  end;
+
+  TGitTab = class
+  private
+    FSheet, FLog: TTabSheet;
+    FSummary: TGitSummary;
+    FFiles: TGitFileList;
+    FMessage: TGitMessage;
+    FOutput: TGitOutput;
+    FStatus: TGitStatus;
+    FWorker: TGitWorker;
+    FPending: Boolean;
+    FAfterRefresh: TObject;
+    procedure Open(Sender: TObject);
+    procedure TabChanged(Sender: TObject);
+    procedure ShowStatus;
+    procedure Start(const Dir, Args: String; const MessageText: String = '');
+    function Directory: String;
+    function Busy: Boolean;
+  public
+    constructor Create(Left, Bottom: TPageControl);
+    procedure RefreshIfVisible;
+    procedure Execute(Sender: TObject);
+    property Running: Boolean read Busy;
+  end;
+
+implementation
+
+uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor;
+
+function GitArgument(const S: String): String;
+begin
+  if (Pos('"', S) <> 0) or (Pos(#13, S) <> 0) or (Pos(#10, S) <> 0) or
+     ((S <> '') and (S[Length(S)] = '\')) then raise Exception.Create('Invalid Git argument.');
+  Result := AnsiQuotedStr(S, '"');
+end;
+
+procedure TGitWorker.Query;
+var R: TGitRun; Arg, Tmp: String; Id: TGUID;
+begin
+  R := RunGit(FDir, 'rev-parse --show-toplevel');
+  if not R.Ok or (R.ExitCode <> 0) then begin FStatus.Error := R.Error; Exit end;
+  FStatus.Root := Trim(R.Output);
+  Arg := FArgs;
+  if Arg <> '' then begin
+    Tmp := '';
+    try
+      if FMessage <> '' then begin
+        CreateGUID(Id);
+        Tmp := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis-commit-' + GUIDToString(Id);
+        TFile.WriteAllText(Tmp, FMessage);
+        Arg := Arg + ' -F ' + GitArgument(Tmp);
+      end;
+      R := RunGit(FStatus.Root, '--literal-pathspecs ' + Arg, 120000);
+      FSuccess := R.Ok and (R.ExitCode = 0);
+      FText := R.Output + R.Error;
+      if not FSuccess then FText := 'Git failed (' + IntToStr(R.ExitCode) + ')' + LineEnding + FText;
+      if FText = '' then
+        if FSuccess then FText := 'Completed.' else FText := 'Git exited with ' + IntToStr(R.ExitCode);
+    finally
+      if Tmp <> '' then SysUtils.DeleteFile(Tmp);
+    end;
+  end;
+  R := RunGit(FStatus.Root, '--no-optional-locks status --porcelain=v2 --branch -z --untracked-files=all');
+  if not R.Ok or (R.ExitCode <> 0) then begin FStatus.Error := R.Error; Exit end;
+  FStatus.Ok := ParseGitStatus(R.Output, FStatus);
+  R := RunGit(FStatus.Root, 'rev-parse --verify --quiet MERGE_HEAD');
+  FStatus.Merging := R.Ok and (R.ExitCode = 0);
+end;
+
+procedure TGitWorker.Execute;
+begin
+  try Query except on E: Exception do FStatus.Error := E.Message end;
+  Synchronize(Done);
+end;
+
+procedure TGitWorker.Done;
+begin
+  FTab.FWorker := nil;
+  if FSuccess and (FMessage <> '') and (FTab.FMessage.Text = FMessage) then FTab.FMessage.Clear;
+  if FArgs <> '' then begin
+    FTab.FOutput.Text := FText;
+    FTab.FLog.PageControl.ActivePage := FTab.FLog;
+  end;
+  FTab.FStatus := FStatus;
+  FTab.ShowStatus;
+  if FTab.FPending then begin
+    FTab.FPending := False;
+    FTab.FAfterRefresh := nil;
+    FTab.RefreshIfVisible;
+  end else if Assigned(FTab.FAfterRefresh) then begin
+    if FStatus.Ok then FTab.Execute(FTab.FAfterRefresh);
+    FTab.FAfterRefresh := nil;
+  end;
+end;
+
+constructor TGitTab.Create(Left, Bottom: TPageControl);
+var Bar: TPanel;
+  procedure Button(const S: String; N, X, Y: Integer);
+  var B: TButton;
+  begin
+    B := TButton.Create(FSheet);
+    B.Parent := Bar;
+    B.SetBounds(X, Y, 94, 26);
+    B.Caption := S;
+    B.Tag := N;
+    B.OnClick := Execute;
+  end;
+begin
+  inherited Create;
+  FSheet := TTabSheet.Create(Left);
+  FSheet.PageControl := Left;
+  FSheet.Caption := 'Git';
+  FSummary := TGitSummary.Create(FSheet);
+  FSummary.Parent := FSheet;
+  FSummary.AutoSize := False;
+  FSummary.Height := 64;
+  FSummary.Align := alTop;
+  Bar := TPanel.Create(FSheet);
+  Bar.Parent := FSheet;
+  Bar.Top := 200;
+  Bar.Align := alBottom;
+  Bar.Height := 86;
+  Bar.BevelOuter := bvNone;
+  Button('Refresh', 0, 3, 1);
+  Button('Diff', 3, 100, 1);
+  Button('Stage', 1, 3, 29);
+  Button('Unstage', 2, 100, 29);
+  Button('Discard...', 4, 3, 57);
+  Button('Commit', 5, 100, 57);
+  FMessage := TGitMessage.Create(FSheet);
+  FMessage.Parent := FSheet;
+  FMessage.Top := 100;
+  FMessage.Align := alBottom;
+  FMessage.Height := 70;
+  FMessage.TextHint := 'Commit message';
+  FMessage.Text := '';
+  FFiles := TGitFileList.Create(FSheet);
+  FFiles.Parent := FSheet;
+  FFiles.Align := alClient;
+  FFiles.ViewStyle := vsReport;
+  FFiles.RowSelect := True;
+  FFiles.ReadOnly := True;
+  FFiles.MultiSelect := True;
+  FFiles.OnDblClick := Open;
+  with FFiles.Columns.Add do begin Caption := 'XY'; Width := 36 end;
+  with FFiles.Columns.Add do begin Caption := 'File'; Width := 155 end;
+  FLog := TTabSheet.Create(Bottom);
+  FLog.PageControl := Bottom;
+  FLog.Caption := 'Git';
+  FOutput := TGitOutput.Create(FLog);
+  FOutput.Parent := FLog;
+  FOutput.Align := alClient;
+  FOutput.Font.Name := 'Consolas';
+  FOutput.ReadOnly := True;
+  FOutput.WordWrap := False;
+  FOutput.ScrollBars := ssAutoBoth;
+  Left.OnChange := TabChanged;
+end;
+
+function TGitTab.Busy: Boolean;
+begin
+  Result := Assigned(FWorker);
+end;
+
+function TGitTab.Directory: String;
+begin
+  Result := '';
+  if Assigned(MainForm.Editor) then Result := ExtractFileDir(MainForm.Editor.FileName);
+  if (Result = '') and Assigned(MainForm.Project) then Result := MainForm.Project.Root;
+end;
+
+procedure TGitTab.Start(const Dir, Args: String; const MessageText: String);
+begin
+  if Busy then Exit;
+  FStatus.Ok := False;
+  if Dir = '' then begin
+    FStatus.Error := 'Open a file or project first.';
+    ShowStatus;
+    Exit;
+  end;
+  FSummary.Caption := 'Running Git...';
+  FWorker := TGitWorker.Create(True);
+  FWorker.FTab := Self;
+  FWorker.FDir := Dir;
+  FWorker.FArgs := Args;
+  FWorker.FMessage := MessageText;
+  FWorker.FreeOnTerminate := True;
+  FWorker.Start;
+end;
+
+procedure TGitTab.RefreshIfVisible;
+begin
+  if FSheet.PageControl.ActivePage <> FSheet then Exit;
+  if Busy then FPending := True else Start(Directory, '');
+end;
+
+procedure TGitTab.TabChanged(Sender: TObject);
+begin
+  RefreshIfVisible;
+end;
+
+procedure TGitTab.Open(Sender: TObject);
+var Name: String;
+begin
+  if not FStatus.Ok or (FFiles.Selected = nil) then Exit;
+  Name := TPath.Combine(FStatus.Root, FStatus.Entries[FFiles.Selected.Index].Path);
+  if FileExists(Name) then MainForm.OpenFile(Name);
+end;
+
+procedure TGitTab.ShowStatus;
+var Staged, Changed, NewFiles: Integer; E: TGitEntry; S: String;
+begin
+  FFiles.Items.BeginUpdate;
+  try
+    FFiles.Clear;
+    if not FStatus.Ok then begin FSummary.Caption := FStatus.Error; Exit end;
+    Staged := 0;
+    Changed := 0;
+    NewFiles := 0;
+    for E in FStatus.Entries do begin
+      if E.Staged then Inc(Staged);
+      if E.Untracked then Inc(NewFiles) else if E.Unstaged then Inc(Changed);
+      with FFiles.Items.Add do begin
+        Caption := StringReplace(E.XY, '.', '-', [rfReplaceAll]);
+        SubItems.Add(E.Path);
+      end;
+    end;
+    S := 'Branch: ' + FStatus.Head;
+    if FStatus.Merging then S := S + ' (merging)';
+    if FStatus.Upstream <> '' then S := S + Format('  +%d -%d', [FStatus.Ahead, FStatus.Behind]);
+    FSummary.Caption := S + LineEnding +
+      Format('%d staged, %d changed, %d untracked', [Staged, Changed, NewFiles]);
+  finally FFiles.Items.EndUpdate end;
+end;
+
+procedure TGitTab.Execute(Sender: TObject);
+var
+  Id, I: Integer;
+  E: TGitEntry;
+  Args, Files, MessageText, Name, FileName: String;
+  Conflicted: Boolean;
+  function Confirm(const Question: String): Boolean;
+  begin
+    Result := MessageDlg(Question, mtWarning, [mbYes, mbNo], 0, mbNo) = mrYes;
+  end;
+  function Ask(const Prompt: String): Boolean;
+  begin
+    Name := '';
+    Result := InputQuery('Git', Prompt, Name) and (Trim(Name) <> '');
+    Name := Trim(Name);
+    if Result and (Name[1] = '-') then raise Exception.Create('Invalid name.');
+  end;
+begin
+  if Busy then Exit;
+  Id := TComponent(Sender).Tag;
+  if (Id = 0) or (FSheet.PageControl.ActivePage <> FSheet) then begin
+    if Id <> 0 then FAfterRefresh := Sender;
+    FSheet.PageControl.ActivePage := FSheet;
+    if not Busy then RefreshIfVisible;
+    Exit;
+  end;
+  if not FStatus.Ok then begin RefreshIfVisible; Exit end;
+  Files := '';
+  MessageText := '';
+  Conflicted := False;
+  for I := 0 to FFiles.Items.Count - 1 do
+    if FFiles.Items[I].Selected then begin
+      E := FStatus.Entries[I];
+      if (Id = 1) and not E.Unstaged then Continue;
+      if (Id = 2) and not E.Staged then Continue;
+      if (Id = 4) and (E.Untracked or E.Conflicted or not E.Unstaged) then Continue;
+      if (Id = 4) and Assigned(MainForm.FindEditor(TPath.Combine(FStatus.Root, E.Path))) then
+        raise Exception.Create('Close the selected editor before discarding changes.');
+      Conflicted := Conflicted or E.Conflicted;
+      Files := Files + ' ' + GitArgument(E.Path);
+      if (Id = 2) and (E.OrigPath <> '') then Files := Files + ' ' + GitArgument(E.OrigPath);
+    end;
+  if (Id in [1..4]) and (Files = '') then begin
+    FSummary.Caption := 'Select an applicable changed file.';
+    Exit;
+  end;
+  case Id of
+    1: begin
+      if Conflicted and not Confirm('Stage selected conflicts and mark them resolved?') then Exit;
+      Args := 'add --' + Files;
+    end;
+    2: if FStatus.Initial then Args := 'rm --cached --' + Files else Args := 'restore --staged --' + Files;
+    3: begin
+      E := FStatus.Entries[FFiles.Selected.Index];
+      if E.Untracked then begin
+        FileName := TPath.Combine(FStatus.Root, E.Path);
+        FOutput.Text := TFile.ReadAllText(FileName);
+        FLog.PageControl.ActivePage := FLog;
+        Exit;
+      end;
+      Args := 'diff --no-ext-diff';
+      if E.Staged and not E.Unstaged then Args := Args + ' --cached';
+      Args := Args + ' --' + Files;
+    end;
+    4: begin
+      if not Confirm('Discard unstaged edits to these tracked files?' + LineEnding + Files) then Exit;
+      Args := 'restore --worktree --' + Files;
+    end;
+    5: begin
+      MessageText := FMessage.Text;
+      if Trim(MessageText) = '' then begin FSummary.Caption := 'Enter a commit message.'; Exit end;
+      Args := 'commit --cleanup=strip';
+    end;
+    6: Args := 'log --oneline --decorate -100 --' + Files;
+    7: Args := 'branch -avv';
+    8: begin if not Ask('Create and switch to branch') then Exit; Args := 'switch -c ' + GitArgument(Name) end;
+    9: begin if not Ask('Switch to branch') then Exit; Args := 'switch ' + GitArgument(Name) end;
+    10: begin
+      if not Ask('Delete a merged local branch') then Exit;
+      if Name = FStatus.Head then begin FSummary.Caption := 'Cannot delete the current branch.'; Exit end;
+      if not Confirm('Delete branch ' + Name + '?') then Exit;
+      Args := 'branch -d -- ' + GitArgument(Name);
+    end;
+    11: begin
+      if not Ask('Branch to merge') or not Confirm('Merge ' + Name + ' into ' + FStatus.Head + '?') then Exit;
+      Args := 'merge --no-edit ' + GitArgument(Name);
+    end;
+    12: Args := 'remote -v';
+    13: Args := 'stash list';
+    14: begin
+      if not Confirm('Stash working changes, including untracked files?') then Exit;
+      Args := 'stash push --include-untracked';
+    end;
+    15..17: begin
+      if not Ask('Stash number') or (StrToIntDef(Name, -1) < 0) then Exit;
+      case Id of
+        15: Args := 'stash show -p ';
+        16: Args := 'stash apply ';
+        17: begin if not Confirm('Drop stash ' + Name + '?') then Exit; Args := 'stash drop ' end;
+      end;
+      Args := Args + 'stash@{' + IntToStr(StrToInt(Name)) + '}';
+    end;
+    18: Args := 'fetch';
+    19: Args := 'pull --ff-only';
+    20: Args := 'push';
+    else Exit;
+  end;
+  if (Id in [18..20]) and not Confirm('Run git ' + Args + ' in ' + FStatus.Root + '?') then Exit;
+  if Id in [8,9,11,14,16,19] then
+    for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
+      if TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text.Modified then begin
+        FSummary.Caption := 'Save your edits before changing the working tree.';
+        Exit;
+      end;
+  Start(FStatus.Root, Args, MessageText);
+end;
+
+end.

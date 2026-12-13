@@ -18,6 +18,7 @@
 // (git log) of the branch or of a file; list, switch to, create and delete (merged only) local
 // branches. Nothing here talks to a remote: no fetch, pull or push.
 unit GitPanel;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
@@ -31,11 +32,13 @@ type
   TGitOutput = class(TMemo);
   TGitMessage = class(TMemo);
   TGitBranchList = class(TListBox);
+  {$IFNDEF FPC}
   TGitBranchForm = class(TForm)
   public
     procedure ListDblClick(Sender: TObject);
   end;
 
+  {$ENDIF}
   TGitEntry = record
     XY: String; // porcelain v2 status letters: X = staged, Y = working tree, '.' = unchanged; '??' untracked
     Path: String; // relative to the repository root, '/' separated
@@ -66,6 +69,7 @@ type
     Error: String;
   end;
 
+  {$IFNDEF FPC}
   TGitJob = class(TThread)
   private
     fWork: TProc;
@@ -124,17 +128,21 @@ type
     property Sheet: TTabSheet read fSheet;
   end;
 
+  {$ENDIF}
 function GitExe: String;
 function RunGit(const Dir, Args: String; TimeoutMs: DWORD = 30000): TGitRun;
 function ParseGitStatus(const Output: String; var Status: TGitStatus): boolean;
 
+{$IFNDEF FPC}
 var
   GitView: TGitPanel = nil;
+{$ENDIF}
 
 implementation
 
 uses
-  System.IOUtils, System.UITypes, StrUtils, Math, Dialogs, FormatSupport, main, GitDialogs;
+  {$IFDEF FPC}StrUtils, FormatSupport;
+  {$ELSE}System.IOUtils, System.UITypes, StrUtils, Math, Dialogs, FormatSupport, main, GitDialogs;{$ENDIF}
 
 function TGitEntry.Untracked: boolean;
 begin
@@ -157,6 +165,16 @@ begin
 end;
 
 function GitExe: String;
+{$IFDEF FPC}
+var Dir: String;
+begin
+  // Do not search the current project directory for executables.
+  for Dir in GetEnvironmentVariable('PATH').Split([';']) do
+    if (ExtractFileDrive(Dir) <> '') and FileExists(IncludeTrailingPathDelimiter(Dir) + 'git.exe') then
+      Exit(IncludeTrailingPathDelimiter(Dir) + 'git.exe');
+  Result := '';
+end;
+{$ELSE}
 var
   Buf: array[0..MAX_PATH] of Char;
   FilePart: PChar;
@@ -166,6 +184,8 @@ begin
   else
     Result := '';
 end;
+
+{$ENDIF}
 
 function RunGit(const Dir, Args: String; TimeoutMs: DWORD): TGitRun;
 var
@@ -188,19 +208,26 @@ begin
     Exit;
   end;
   Result.Ok := True;
+  {$IFDEF FPC}
+  SetLength(Result.Output, Length(OutB));
+  if Length(OutB) > 0 then Move(OutB[0], Result.Output[1], Length(OutB));
+  SetLength(Result.Error, Length(ErrB));
+  if Length(ErrB) > 0 then Move(ErrB[0], Result.Error[1], Length(ErrB));
+  {$ELSE}
   Result.Output := TEncoding.UTF8.GetString(OutB);
   Result.Error := TEncoding.UTF8.GetString(ErrB);
+  {$ENDIF}
 end;
 
 // Splits the first Count space-separated fields off S; the rest (a path, which may hold spaces) is Rest.
 function SplitFields(const S: String; Count: integer; out Fields: TArray<String>; out Rest: String): boolean;
 var
-  I, P: integer;
+  I, P, Q: integer;
 begin
   SetLength(Fields, Count);
   P := 1;
   for I := 0 to Count - 1 do begin
-    var Q := PosEx(' ', S, P);
+    Q := PosEx(' ', S, P);
     if Q = 0 then
       Exit(False);
     Fields[I] := Copy(S, P, Q - P);
@@ -272,6 +299,7 @@ begin
   Result := True;
 end;
 
+{$IFNDEF FPC}
 { TGitJob }
 
 constructor TGitJob.Create(Work, Done: TProc);
@@ -1347,5 +1375,6 @@ begin
   if FileExists(FileName) then
     MainForm.OpenFile(FileName);
 end;
+{$ENDIF}
 
 end.

@@ -20,7 +20,7 @@ try {
         New-Item -ItemType Directory -Force -Path "$out\units" | Out-Null
         $arguments = @("--pcp=$root\third_party\lazarus\config", "--lazarusdir=$sdk",
             "--compiler=$bin\fpc.exe", '--os=win64', '--cpu=x86_64', '--widgetset=win32',
-            '--no-write-project', $project)
+            '--build-all', '--no-write-project', $project)
         & "$sdk\lazbuild.exe" @arguments
         if ($LASTEXITCODE) { throw "lazbuild failed for $project" }
         if ($Target -eq 'EditorTests') {

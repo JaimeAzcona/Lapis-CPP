@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel;
 
 var
   Host: TForm;
@@ -289,6 +289,20 @@ begin
   Halt(2);
 end;
 
+procedure GitParser;
+var Status: TGitStatus;
+begin
+  Status := Default(TGitStatus);
+  ParseGitStatus('# branch.head main'#0'# branch.upstream origin/main'#0'# branch.ab +2 -3'#0 +
+    '2 R. N... a b c d e R100 new name'#0'old name'#0'u UU N... a b c d e f g conflict'#0 +
+    '? new file'#0, Status);
+  Check((Status.Head = 'main') and (Status.Upstream = 'origin/main') and
+    (Status.Ahead = 2) and (Status.Behind = 3), 'Git upstream and ahead/behind');
+  Check((Length(Status.Entries) = 3) and (Status.Entries[0].OrigPath = 'old name') and
+    (Status.Entries[0].Path = 'new name') and Status.Entries[0].Staged and
+    Status.Entries[1].Conflicted and Status.Entries[2].Untracked, 'Git rename, conflict and untracked');
+end;
+
 procedure RunSuite;
 begin
   Application.Initialize;
@@ -312,6 +326,7 @@ begin
     Edit;
     with TSearchTests.Create do try Run finally Free end;
     ProjectTree;
+    GitParser;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;

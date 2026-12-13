@@ -30,6 +30,7 @@ Use the following additional commands to verify the port and stage a development
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
 # With vcpkg and the package cache available
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Packages
 .\scripts\make-portable.ps1 -Lazarus
@@ -171,13 +172,28 @@ of C++ dependencies per checkout as described in BUILDING.md.
   and verified clean shutdown with no session folder or original file changes.
   Also corrected a spurious CRLF on first insertion into an untitled document.
 
+* GitPanel shares Git discovery, RunGit and the porcelain v2 parser with LCL.
+  The Git tab runs commands off the UI thread and uses literal pathspecs.
+  The widget suite passed 42 checks, including rename, upstream and conflict
+  records. A separate native test created an isolated repository with spaces in
+  its path. Verified status rows, staging two files, unstaging, a staged diff,
+  both discard choices, committing, clearing the message and two-commit history.
+  Git must be on PATH. Branch, stash and network commands are exposed through
+  the menu but have not passed their Delphi dialog scenarios. No external remote
+  is used by this test. The current diff and history use the Git output pane.
+  Reopen editors after externally changing their files. File change detection
+  and the original remote management and merge conflict dialogs are pending.
+* After an FPC internal exception with incremental compilation, the documented
+  build now uses --build-all for project units. A clean IDE and widget build
+  passed along with the Git and recovery scenarios.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, debugger UI, Git, formatter preferences,
+interactive console, debugger UI, Git dialogs, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to compile the original GitPanel status parser and process runner with FPC, then bind the LCL Git tab and verify actions in a disposable repository.
+Next step is to connect DebugReader to GDB/MI startup, the build coordinator and SynEdit breakpoint markers. Verify GCC and Clang using the debug fixture.

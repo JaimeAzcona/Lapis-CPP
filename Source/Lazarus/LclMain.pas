@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit;
 
 type
   TMainForm = class(TForm)
@@ -32,6 +32,7 @@ type
   private
     FProject: TDevProject;
     FFind: TFindFiles;
+    FGit: TGitTab;
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
@@ -132,6 +133,28 @@ begin
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
+  Category('&Git');
+  Item('Refresh', '', 0, FGit.Execute);
+  Item('Stage', '', 1, FGit.Execute);
+  Item('Unstage', '', 2, FGit.Execute);
+  Item('Diff', '', 3, FGit.Execute);
+  Item('Discard...', '', 4, FGit.Execute);
+  Item('Commit', '', 5, FGit.Execute);
+  Item('History', '', 6, FGit.Execute);
+  Item('Branches', '', 7, FGit.Execute);
+  Item('New Branch...', '', 8, FGit.Execute);
+  Item('Switch Branch...', '', 9, FGit.Execute);
+  Item('Delete Branch...', '', 10, FGit.Execute);
+  Item('Merge...', '', 11, FGit.Execute);
+  Item('Remotes', '', 12, FGit.Execute);
+  Item('Stashes', '', 13, FGit.Execute);
+  Item('Stash Changes...', '', 14, FGit.Execute);
+  Item('Show Stash...', '', 15, FGit.Execute);
+  Item('Apply Stash...', '', 16, FGit.Execute);
+  Item('Drop Stash...', '', 17, FGit.Execute);
+  Item('Fetch...', '', 18, FGit.Execute);
+  Item('Pull...', '', 19, FGit.Execute);
+  Item('Push...', '', 20, FGit.Execute);
   Button('Open', 6, 1, FileAction);
   Button('Save', 100, 2, FileAction);
   Button('Compile', 194, 1, ExecuteActionClick);
@@ -166,6 +189,7 @@ begin
   ProfileChanged(Self);
   cmbCompilers.OnChange := ProfileChanged;
   FFind := TFindFiles.Create;
+  FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
   RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
   I := 1;
@@ -198,6 +222,7 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
   FreeAndNil(EditorRecovery);
+  FreeAndNil(FGit);
   FreeAndNil(FFind);
   FreeAndNil(FLanguage);
   FBuild.Free;
@@ -268,6 +293,7 @@ end;
 
 procedure TMainForm.EditorPageChanged(Sender: TObject);
 begin
+  if Assigned(FGit) then FGit.RefreshIfVisible;
   if Assigned(FLanguage) then FLanguage.Refresh;
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   if Editor = nil then Exit;
@@ -350,6 +376,11 @@ end;
 procedure TMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 var I: Integer;
 begin
+  if FGit.Running then begin
+    Statusbar.SimpleText := 'Wait for Git to finish before closing.';
+    CanClose := False;
+    Exit;
+  end;
   CanClose := FBuild.Stage = bsIdle;
   if not CanClose then begin
     FBuild.Cancel;
