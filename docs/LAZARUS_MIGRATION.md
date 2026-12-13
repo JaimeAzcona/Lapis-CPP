@@ -30,6 +30,30 @@ Next, in this order:
    adding any dependency).
 3. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates item 1), portable regression, doc, commit, push.
+   Not done in this session: the full regression after the last `CheckDiskChanges`
+   fix, and the portable rebuild. Run both first next time.
+
+Handoff notes (things this session had to discover):
+
+* FPC 3.2.2 has no anonymous functions. EditorTests uses
+  `{$modeswitch nestedprocvars}` and `TDone = function: Boolean is nested`.
+  In a class section, fields must come before methods.
+* SynEdit line insert/delete events: `TextView.AddEditHandler` (a
+  `TSynEditStringsLinked`). `TextBuffer`/`TextView` are protected; use an access
+  subclass (`type TSynEditAccess = class(TSynEdit)`). Events may come from
+  either object, so compare against both.
+* LCL only creates window handles for tab sheets when they are shown. Dialogs
+  that UI tests drive call `HandleNeeded` on every page (Environment and Project
+  Options). Tab sheets have no window text: find controls by parent
+  (`[LclLayout]::GetParent`) and position (`[LclLayout]::Top`).
+* UI tests must not use the clipboard. SynEdit has no distinct window class, so
+  typing into it from PowerShell is not set up yet. Test editor behaviour in
+  EditorTests, through hooks such as `DiskPrompt`.
+* Anything that calls `EditorPageChanged` also refreshes the Git panel. Avoid
+  calling it from background or timer work, because the Git regression's next
+  command then finds Git busy.
+* `CheckDiskChanges` runs once a second. Tests that edit files outside the IDE
+  now see silent reloads of clean buffers. `test-git.ps1` still passes.
 
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
