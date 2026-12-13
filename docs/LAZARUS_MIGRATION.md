@@ -4,7 +4,7 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
-## Resume here after the project targets checkpoint
+## Resume here after the Project Options checkpoint
 
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
@@ -23,9 +23,9 @@ the Delphi distribution separate. The earlier test counts below are historical.
    its own, checking DPI-sensitive UI automation first.
 3. File > New Project, Close Project, in-editor Find/Replace, Project > Add to
    Project / Remove from Project, resource units, DLL and static library targets
-   and Execute > Parameters are done. Continue with the next item in
-   [Remaining work](#remaining-work): project folders and the remaining project
-   and compiler options pages.
+   Execute > Parameters and all Project Options pages are done. Continue with the
+   next item in [Remaining work](#remaining-work): virtual project folders, then
+   the remaining editor and compiler preferences.
 
 ## Local Windows x64 build
 
@@ -397,51 +397,72 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   GUI, DLL and static-library templates are created but library builds and
   resources are still unsupported by the LCL builder.
 
+### Project Options checkpoint
+
+* Project > Project Options has the ProjectOptionsFrm pages: General (name,
+  type, icon, XP themes, default language), Files (per-unit compile, link, C++,
+  priority and override command), Compiler (the profile options), Parameters
+  (extra C, C++ and linker options, program arguments), Directories (library,
+  include and resource folders, one per line instead of Delphi's list editor),
+  Output (executable and object folders, output name override, log file),
+  Makefile (custom makefile and make includes) and Version Info.
+* `TDevProject.SaveOptions` compares every field with the loaded project and
+  rewrites only changed keys through `SetIniKey` (any section; a missing
+  `[VersionInfo]` is appended), so unknown keys and formatting survive. Lists use
+  Delphi's `TStrings.DelimitedText` encoding (`;`, quoted paths with spaces);
+  the reader no longer strips quotes, which also fixes include and library paths
+  with spaces written by the Delphi IDE.
+* Tests: 7 core checks (`ProjectOptions`: quoted lists, no-op save, type, name,
+  libraries, version info, output override, unit flags, missing section); the
+  `project-options` UI scenario still edits the compiler options, and
+  `new-project` turns on XP themes and version info through the dialog, then
+  checks that the IDE-built exe carries the manifest and FILEVERSION 1.0.0.0.
+* Not verified: the compiler log autosave and make includes are stored but the
+  LCL build does not use them; icons are not tested.
+
 ### Project targets checkpoint
 
-* TDevProject.Plan builds every project type. Static libraries (Type=2,
-  <name>.a) run r r on a fresh archive; DLLs (Type=3) link with
-  -shared and write lib<name>.def and lib<name>.a like
-  CreateDynamicMakeFile. --add-stdcall-alias is passed to GNU ld only,
+* `TDevProject.Plan` builds every project type. Static libraries (`Type=2`,
+  `<name>.a`) run `ar r` on a fresh archive; DLLs (`Type=3`) link with
+  `-shared` and write `lib<name>.def` and `lib<name>.a` like
+  CreateDynamicMakeFile. `--add-stdcall-alias` is passed to GNU ld only,
   because lld rejects it (it only affects 32-bit stdcall exports).
-* WritePrivateResource ports BuildPrivateResource: <project>_private.rc
-  (spaces become _) includes the compiled .rc units, the icon, the XP
-  manifest line and VERSIONINFO; <project>_private.h holds the VER_* defines;
-  <target>.Manifest is written or removed. Files are rewritten only when the
-  text changes. windres (-F pe-i386 for 32-bit targets, --include-dir for
-  ResourceIncludes) writes a COFF .res into the object folder, which is linked
+* `WritePrivateResource` ports BuildPrivateResource: `<project>_private.rc`
+  (spaces become `_`) includes the compiled `.rc` units, the icon, the XP
+  manifest line and VERSIONINFO; `<project>_private.h` holds the `VER_*` defines;
+  `<target>.Manifest` is written or removed. Files are rewritten only when the
+  text changes. windres (`-F pe-i386` for 32-bit targets, `--include-dir` for
+  ResourceIncludes) writes a COFF `.res` into the object folder, which is linked
   into programs and DLLs (not into static libraries).
-* Run and Debug of a DLL start HostApplication in its folder; a static library
+* Run and Debug of a DLL start `HostApplication` in its folder; a static library
   reports "Project is not executable" (Compiler.Run messages).
-* Execute > Parameters (ParamsFrm) edits the project's CommandLine and, for DLL
-  projects, HostApplication (written with the same key-preserving writer), or
+* Execute > Parameters (ParamsFrm) edits the project's `CommandLine` and, for DLL
+  projects, `HostApplication` (written with the same key-preserving writer), or
   the run arguments of single files for the session.
 * Tests: toolchain core checks with both GCC and Clang build a DLL whose
   ProductName is read back with GetFileVersionInfo, a program that loads it,
-  reads its own .rc string table and VER_STRING and embeds the manifest, and a
-  static library listed with r t (167 checks with toolchains). The
-  
-ew-project UI scenario checks Execute > Parameters.
-* Not verified: icons (no fixture .ico), 32-bit targets, custom unit build
-  commands (OverrideBuildCmd, still refused) and debugging a DLL through its host.
+  reads its own `.rc` string table and `VER_STRING` and embeds the manifest, and
+  a static library listed with `ar t` (167 checks with toolchains at that
+  point). The `new-project` UI scenario checks Execute > Parameters.
+* Not verified: icons (no fixture `.ico`), 32-bit targets, custom unit build
+  commands (`OverrideBuildCmd`, still refused) and debugging a DLL through its host.
 
 ### Project units checkpoint
 
 * Project > Add to Project (multi-select open dialog) and Remove from Project
-  (multi-select list, LclProjectUnits.pas) port actProjectAdd/RemoveExecute.
-  TDevProject.AddUnits/RemoveUnit rewrite only the [UnitN] sections and
-  UnitCount: units are renumbered in section order, new units get the
-  TProject.AddUnit flags (sources and headers compile and link, other files are
-  listed only, CompileCpp follows the project language) and every other section,
-  key and line ending keeps its text. Writes are atomic and refuse a project
-  changed on disk since it was read.
+  (multi-select list, `LclProjectUnits.pas`) port actProjectAdd/RemoveExecute.
+  `TDevProject.AddUnits`/`RemoveUnit` rewrite only the `[UnitN]` sections and
+  `UnitCount`: units are renumbered in section order, new units get the
+  TProject.AddUnit flags (sources and headers compile and link, `.rc` files
+  compile only, other files are listed only, CompileCpp follows the project
+  language) and every other section, key and line ending keeps its text. Writes
+  are atomic and refuse a project changed on disk since it was read.
 * Differences: removing a unit leaves its editor (and unsaved changes) open,
   where the Delphi IDE force-closed it; the last unit cannot be removed;
   duplicates are refused; new units are added at the root, not into a virtual
   folder.
-* Tests: 9 core checks (ProjectUnits) and the 
-ew-project UI scenario
-  (adds helper.h, removes it again, file stays on disk).
+* Tests: core checks (`ProjectUnits`) and the `new-project` UI scenario
+  (adds `helper.h`, removes it again, the file stays on disk).
 
 ### In-editor Find and Replace
 
@@ -490,9 +511,9 @@ State on 2026-12-13, not further investigated by decision:
 
 ## Remaining work
 
-* Continue project management (virtual project folders, project type, icon,
-  version info and output pages of Project Options) and the remaining compiler
-  options pages.
+* Continue project management: virtual project folders (`Folders` and unit
+  `Folder` keys are kept but not shown) and custom unit build commands
+  (`OverrideBuildCmd` is editable but still refused by the build).
 * Finish the remaining editor and compiler preferences,
   language features (signature help currently shows the first signature),
   remaining dialogs and translations. Menus, buttons and tabs still use native

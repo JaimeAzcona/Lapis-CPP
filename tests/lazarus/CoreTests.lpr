@@ -603,6 +603,67 @@ begin
   finally Ini.Free end;
 end;
 
+procedure ProjectOptions;
+var
+  Dir, Dev, Before, After: String;
+  P: TDevProject;
+  O: TProjOptions;
+  U: TArray<TUnitInfo>;
+  Ini: TIniFile;
+  Refused: Boolean;
+begin
+  Dir := ExtractFilePath(ParamStr(0)) + 'projectoptions-' + IntToStr(GetTickCount64);
+  ForceDirectories(Dir);
+  Dev := Dir + '\Opts.dev';
+  // Includes written by Delphi's TStrings.DelimitedText: quoted when a path has spaces.
+  Before := '[Project]'#13#10'FileName=Opts.dev'#13#10'Name=Opts'#13#10'UnitCount=2'#13#10'Type=1'#13#10 +
+    'IsCpp=1'#13#10'Includes="C:\Program Files\inc";C:\x'#13#10'Custom=keep'#13#10#13#10 +
+    '[Unit1]'#13#10'FileName=a.cpp'#13#10'Priority=1000'#13#10#13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10 +
+    'Priority=1000'#13#10;
+  TFile.WriteAllText(Dev, Before);
+  P := TDevProject.Create(Dev);
+  O := TProjOptions.Create;
+  try
+    Check((P.Options.Includes.Count = 2) and (P.Options.Includes[0] = 'C:\Program Files\inc') and
+      (P.Options.Includes[1] = 'C:\x'), 'quoted include list');
+    O.Assign(P.Options);
+    O.CompilerOptions := Copy(P.Options.CompilerOptions);
+    P.SaveOptions('Opts', O, P.Units);
+    Check(TFile.ReadAllText(Dev) = Before, 'unchanged options write nothing');
+    O.typ := dptGUI;
+    O.Libs.Add('C:\lib dir');
+    O.Libs.Add('lib2');
+    O.IncludeVersionInfo := True;
+    O.VersionInfo.Major := 3;
+    O.VersionInfo.ProductName := 'Opts Pro';
+    O.OverrideOutput := True;
+    O.OverridenOutput := 'Custom.exe';
+    U := P.Units;
+    U[1].Compile := False;
+    U[0].Priority := 5;
+    P.SaveOptions('Opts Renamed', O, U);
+    Check((P.Name = 'Opts Renamed') and (P.Options.typ = dptGUI) and (P.Options.Libs.Count = 2) and
+      (P.Options.Libs[0] = 'C:\lib dir') and SameFileName(P.Target, Dir + '\Custom.exe'), 'options reloaded');
+    Refused := False;
+    try P.SaveOptions('', O, U) except Refused := True end;
+    Check(Refused, 'blank project name refused');
+  finally
+    O.Free;
+    P.Free;
+  end;
+  After := TFile.ReadAllText(Dev);
+  Ini := TIniFile.Create(Dev);
+  try
+    Check((Ini.ReadString('Project', 'Name', '') = 'Opts Renamed') and (Ini.ReadInteger('Project', 'Type', -1) = 0) and
+      (Ini.ReadString('Project', 'Custom', '') = 'keep') and (Ini.ReadInteger('VersionInfo', 'Major', 0) = 3) and
+      (Ini.ReadString('VersionInfo', 'ProductName', '') = 'Opts Pro') and
+      (Ini.ReadInteger('Project', 'OverrideOutput', 0) = 1) and (Ini.ReadInteger('Unit2', 'Compile', 1) = 0) and
+      (Ini.ReadInteger('Unit1', 'Priority', 0) = 5), 'changed keys written like TProject.SaveOptions');
+  finally Ini.Free end;
+  Check((Pos('Libs="C:\lib dir";lib2', After) > 0) and
+    (Pos('Includes="C:\Program Files\inc";C:\x', After) > 0), 'list encoding');
+  Check(Pos(#13#10'[VersionInfo]'#13#10, After) > 0, 'missing section appended');
+end;
 procedure MI;
 var
   R: TMIRecord;
@@ -634,6 +695,7 @@ begin
   Packages;
   NewProjects;
   ProjectUnits;
+  ProjectOptions;
   if (ParamStr(1) = '--lsp') or (ParamStr(1) = '--toolchains') then LanguageServer;
   if ParamStr(1) = '--toolchains' then begin
     BuildFixture(False);

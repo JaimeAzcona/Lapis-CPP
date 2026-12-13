@@ -74,7 +74,12 @@ try {
     $main = [IntPtr][long]($window -split '\|')[0]
     $combo = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
     $combo = [IntPtr][long]($combo -split '\|')[0]
-    if ([LapisIde]::SendMessage($combo,0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2) { throw 'Missing compiler profiles' }
+    # Without a file to open the title appears before FormCreate finishes probing compilers; wait for both.
+    $deadline = (Get-Date).AddSeconds(20)
+    while ([LapisIde]::SendMessage($combo,0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 2) {
+        if ((Get-Date) -gt $deadline) { throw 'Missing compiler profiles' }
+        Start-Sleep -Milliseconds 200
+    }
     if ($Fixture -eq 'NewProject') {
         & (Join-Path $PSScriptRoot 'test-newproject.ps1') -Main $main -Process $p -Dir $out
         $before = (Get-FileHash $src).Hash
@@ -187,6 +192,14 @@ try {
             throw "Replaced source was not saved, built and run. $log"
         }
         Write-Host '[PASS] replaced source saved, rebuilt and returned 7'
+        $built = Join-Path $out 'Lapis New.exe'
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($built)
+        # The template's [VersionInfo] is 1.0.0.0 with empty strings, as Delphi writes for new projects.
+        if ($info.FileMajorPart -ne 1 -or $info.FileMinorPart -ne 0 -or $info.FileVersion -ne '' -or
+            !(Test-Path -LiteralPath "$built.Manifest") -or !(Test-Path -LiteralPath (Join-Path $out 'Lapis_New_private.rc'))) {
+            throw "Version info or manifest missing from $built ($($info.ProductName))"
+        }
+        Write-Host '[PASS] IDE build embeds the version info and manifest'
         $before = (Get-FileHash $src).Hash
     }
     if ($Fixture -eq 'Dev') {

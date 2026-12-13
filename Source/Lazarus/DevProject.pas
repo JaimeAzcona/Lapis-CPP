@@ -13,7 +13,8 @@ type
   TUnitInfo = record
     Path: String;
     Compile, Link, Cpp, OverrideBuild: Boolean;
-    Priority: Integer;
+    Priority, Section: Integer;
+    BuildCmd: String;
   end;
 
   TDevProject = class
@@ -40,6 +41,10 @@ type
     procedure RemoveUnit(const Path: String);
     // Execute > Parameters for a project (actExecParamsExecute): CommandLine and HostApplication.
     procedure SaveRunSettings(const Arguments, Host: String);
+    // Project Options (TProject.SaveOptions/SaveUnits): writes only the keys whose value
+    // differs from the loaded project, so unknown keys and formatting survive.
+    procedure SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
+    function Units: TArray<TUnitInfo>;
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     // TProject.BuildPrivateResource: writes <project>_private.rc/.h (and the XP manifest)
     // and returns the .rc path, or '' when the project needs no private resource.
@@ -78,7 +83,7 @@ end;
 
 // Modify only the named ASCII settings. Unknown keys, original encoding and
 // whitespace in other sections must survive editing through either IDE.
-procedure SetProjectKey(var Data: String; const Key, Value: String);
+procedure SetIniKey(var Data: String; const Section, Key, Value: String);
 var P, Start, AfterSection, Equal: Integer; S, Eol: String; Found: Boolean;
 begin
   if (Pos(#13, Value) > 0) or (Pos(#10, Value) > 0) or (Pos(#0, Value) > 0) then
@@ -94,7 +99,7 @@ begin
     S := Copy(Data, Start, P - Start);
     if StartsStr('[', Trim(S)) then begin
       if Found then Break;
-      if SameText(Trim(S), '[Project]') then begin
+      if SameText(Trim(S), '[' + Section + ']') then begin
         Found := True;
         AfterSection := P;
         if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
@@ -110,8 +115,20 @@ begin
     if (P <= Length(Data)) and (Data[P] = #13) then Inc(P);
     if (P <= Length(Data)) and (Data[P] = #10) then Inc(P);
   end;
+  if not Found and not SameText(Section, 'Project') then begin
+    // A section the file lacks, such as [VersionInfo] in a hand-written project, goes at the end.
+    if Pos(#13#10, Data) = 0 then Eol := #10;
+    if (Data <> '') and not (Data[Length(Data)] in [#10, #13]) then Data := Data + Eol;
+    Data := Data + Eol + '[' + Section + ']' + Eol + Key + '=' + Value + Eol;
+    Exit;
+  end;
   if not Found or (Eol = '') then raise Exception.Create('Missing project section.');
   Insert(Eol + Key + '=' + Value, Data, AfterSection);
+end;
+
+procedure SetProjectKey(var Data: String; const Key, Value: String);
+begin
+  SetIniKey(Data, 'Project', Key, Value);
 end;
 
 procedure TDevProject.SaveSettings(const Values: TCompilerOptionsValues;
@@ -137,6 +154,108 @@ begin
   FOptions.CmdLineArgs := Arguments;
 end;
 
+function ListText(L: TStrings): String;
+var T: TStringList;
+begin
+  T := TStringList.Create;
+  try
+    T.Delimiter := ';';
+    T.QuoteChar := '"';
+    T.StrictDelimiter := False;
+    T.Assign(L);
+    Result := T.DelimitedText;
+  finally T.Free end;
+end;
+
+function TDevProject.Units: TArray<TUnitInfo>;
+begin
+  Result := Copy(FUnits);
+end;
+
+procedure TDevProject.SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
+var
+  Data: String;
+  U, Old: TUnitInfo;
+  procedure Key(const Section, Name, OldValue, NewValue: String);
+  begin
+    if OldValue <> NewValue then SetIniKey(Data, Section, Name, NewValue);
+  end;
+  procedure Flag(const Section, Name: String; OldValue, NewValue: Boolean);
+  begin
+    Key(Section, Name, IntToStr(Ord(OldValue)), IntToStr(Ord(NewValue)));
+  end;
+  procedure Number(const Name: String; OldValue, NewValue: Integer);
+  begin
+    Key('VersionInfo', Name, IntToStr(OldValue), IntToStr(NewValue));
+  end;
+  function Relative(const Path: String): String;
+  begin
+    Result := Path;
+    if (Path <> '') and (ExtractFileDrive(Path) <> '') then
+      Result := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Path);
+  end;
+begin
+  if not (New.typ in [dptGUI, dptCon, dptStat, dptDyn]) then raise Exception.Create('Unknown project type.');
+  if Trim(NewName) = '' then raise Exception.Create('The project needs a name.');
+  Data := FOriginal;
+  Key('Project', 'Name', FName, NewName);
+  Key('Project', 'Type', IntToStr(FOptions.typ), IntToStr(New.typ));
+  Flag('Project', 'IsCpp', FOptions.useGPP, New.useGPP);
+  Key('Project', 'Icon', FOptions.Icon, Relative(New.Icon));
+  Flag('Project', 'SupportXPThemes', FOptions.SupportXPThemes, New.SupportXPThemes);
+  Key('Project', 'Includes', ListText(FOptions.Includes), ListText(New.Includes));
+  Key('Project', 'Libs', ListText(FOptions.Libs), ListText(New.Libs));
+  Key('Project', 'ResourceIncludes', ListText(FOptions.ResourceIncludes), ListText(New.ResourceIncludes));
+  Key('Project', 'MakeIncludes', ListText(FOptions.MakeIncludes), ListText(New.MakeIncludes));
+  Key('Project', 'Compiler', FOptions.CompilerCmd, New.CompilerCmd);
+  Key('Project', 'CppCompiler', FOptions.CppCompilerCmd, New.CppCompilerCmd);
+  Key('Project', 'Linker', FOptions.LinkerCmd, New.LinkerCmd);
+  Key('Project', 'CommandLine', FOptions.CmdLineArgs, New.CmdLineArgs);
+  Key('Project', 'HostApplication', FOptions.HostApplication, New.HostApplication);
+  Key('Project', 'CompilerSettings', FOptions.CompilerOptions.ToString, New.CompilerOptions.ToString);
+  Key('Project', 'ExeOutput', FOptions.ExeOutput, New.ExeOutput);
+  Key('Project', 'ObjectOutput', FOptions.ObjectOutput, New.ObjectOutput);
+  Key('Project', 'LogOutput', FOptions.LogOutput, New.LogOutput);
+  Flag('Project', 'LogOutputEnabled', FOptions.LogOutputEnabled, New.LogOutputEnabled);
+  Flag('Project', 'OverrideOutput', FOptions.OverrideOutput, New.OverrideOutput);
+  Key('Project', 'OverrideOutputName', FOptions.OverridenOutput, New.OverridenOutput);
+  Flag('Project', 'UseCustomMakefile', FOptions.UseCustomMakefile, New.UseCustomMakefile);
+  Key('Project', 'CustomMakefile', FOptions.CustomMakefile, New.CustomMakefile);
+  Flag('Project', 'IncludeVersionInfo', FOptions.IncludeVersionInfo, New.IncludeVersionInfo);
+  with FOptions.VersionInfo do begin
+    Number('Major', Major, New.VersionInfo.Major);
+    Number('Minor', Minor, New.VersionInfo.Minor);
+    Number('Release', Release, New.VersionInfo.Release);
+    Number('Build', Build, New.VersionInfo.Build);
+    Number('LanguageID', LanguageID, New.VersionInfo.LanguageID);
+    Number('CharsetID', CharsetID, New.VersionInfo.CharsetID);
+    Key('VersionInfo', 'CompanyName', CompanyName, New.VersionInfo.CompanyName);
+    Key('VersionInfo', 'FileVersion', FileVersion, New.VersionInfo.FileVersion);
+    Key('VersionInfo', 'FileDescription', FileDescription, New.VersionInfo.FileDescription);
+    Key('VersionInfo', 'InternalName', InternalName, New.VersionInfo.InternalName);
+    Key('VersionInfo', 'LegalCopyright', LegalCopyright, New.VersionInfo.LegalCopyright);
+    Key('VersionInfo', 'LegalTrademarks', LegalTrademarks, New.VersionInfo.LegalTrademarks);
+    Key('VersionInfo', 'OriginalFilename', OriginalFilename, New.VersionInfo.OriginalFilename);
+    Key('VersionInfo', 'ProductName', ProductName, New.VersionInfo.ProductName);
+    Key('VersionInfo', 'ProductVersion', ProductVersion, New.VersionInfo.ProductVersion);
+    Flag('VersionInfo', 'AutoIncBuildNr', AutoIncBuildNr, New.VersionInfo.AutoIncBuildNr);
+    Flag('VersionInfo', 'SyncProduct', SyncProduct, New.VersionInfo.SyncProduct);
+  end;
+  for U in NewUnits do begin
+    Old := Default(TUnitInfo);
+    for Old in FUnits do if Old.Section = U.Section then Break;
+    if Old.Section <> U.Section then raise Exception.Create('Unknown project unit.');
+    Flag('Unit' + IntToStr(U.Section), 'Compile', Old.Compile, U.Compile);
+    Flag('Unit' + IntToStr(U.Section), 'CompileCpp', Old.Cpp, U.Cpp);
+    Flag('Unit' + IntToStr(U.Section), 'Link', Old.Link, U.Link);
+    Key('Unit' + IntToStr(U.Section), 'Priority', IntToStr(Old.Priority), IntToStr(U.Priority));
+    Flag('Unit' + IntToStr(U.Section), 'OverrideBuildCmd', Old.OverrideBuild, U.OverrideBuild);
+    Key('Unit' + IntToStr(U.Section), 'BuildCmd', Old.BuildCmd, U.BuildCmd);
+  end;
+  if Data = FOriginal then Exit;
+  WriteRaw(Data);
+  Load;
+end;
 procedure TDevProject.SaveRunSettings(const Arguments, Host: String);
 var Data: String;
 begin
@@ -331,6 +450,8 @@ var
 begin
   Ini := TMemIniFile.Create(FFile);
   try
+    // Keep quotes: ';'-separated lists quote each path with spaces, so a value can start and end with '"'.
+    Ini.Options := Ini.Options - [ifoStripQuotes];
     Count := Ini.ReadInteger('Project', 'UnitCount', 0);
     if (Count < 1) or (Count > 100000) then raise Exception.Create('Invalid project unit count.');
     FOptions.Ver := Ini.ReadInteger('Project', 'Ver', 2);
@@ -340,11 +461,11 @@ begin
     FOptions.LinkerCmd := Option('Linker');
     FOptions.CmdLineArgs := Option('CommandLine');
     FOptions.useGPP := Ini.ReadBool('Project', 'IsCpp', True);
-    FOptions.Includes.StrictDelimiter := True;
+    FOptions.Includes.StrictDelimiter := False; // TStrings.DelimitedText as Project.pas reads it: quoted, ';'-separated
     FOptions.Includes.DelimitedText := Option('Includes');
-    FOptions.Libs.StrictDelimiter := True;
+    FOptions.Libs.StrictDelimiter := False; // TStrings.DelimitedText as Project.pas reads it: quoted, ';'-separated
     FOptions.Libs.DelimitedText := Option('Libs');
-    FOptions.Objfiles.StrictDelimiter := True;
+    FOptions.Objfiles.StrictDelimiter := False; // TStrings.DelimitedText as Project.pas reads it: quoted, ';'-separated
     FOptions.Objfiles.DelimitedText := Option('ObjFiles');
     FOptions.ExeOutput := Option('ExeOutput');
     FOptions.ObjectOutput := Option('ObjectOutput');
@@ -354,9 +475,13 @@ begin
     FName := Ini.ReadString('Project', 'Name', ChangeFileExt(ExtractFileName(FFile), ''));
     FOptions.Icon := Ini.ReadString('Project', 'Icon', '');
     FOptions.PrivateResource := Ini.ReadString('Project', 'PrivateResource', '');
-    FOptions.ResourceIncludes.StrictDelimiter := True;
+    FOptions.ResourceIncludes.StrictDelimiter := False; // TStrings.DelimitedText as Project.pas reads it: quoted, ';'-separated
     FOptions.ResourceIncludes.DelimitedText := Ini.ReadString('Project', 'ResourceIncludes', '');
     FOptions.HostApplication := Ini.ReadString('Project', 'HostApplication', '');
+    FOptions.MakeIncludes.StrictDelimiter := False;
+    FOptions.MakeIncludes.DelimitedText := Ini.ReadString('Project', 'MakeIncludes', '');
+    FOptions.LogOutput := Ini.ReadString('Project', 'LogOutput', '');
+    FOptions.LogOutputEnabled := Ini.ReadBool('Project', 'LogOutputEnabled', False);
     FOptions.IncludeVersionInfo := Ini.ReadBool('Project', 'IncludeVersionInfo', False);
     FOptions.SupportXPThemes := Ini.ReadBool('Project', 'SupportXPThemes', False);
     FOptions.OverrideOutput := Ini.ReadBool('Project', 'OverrideOutput', False);
@@ -385,6 +510,8 @@ begin
       OriginalFilename := Ini.ReadString('VersionInfo', 'OriginalFilename', ExtractFileName(FTarget));
       ProductName := Ini.ReadString('VersionInfo', 'ProductName', FName);
       ProductVersion := Ini.ReadString('VersionInfo', 'ProductVersion', '0.1.1.1');
+      AutoIncBuildNr := Ini.ReadBool('VersionInfo', 'AutoIncBuildNr', False);
+      SyncProduct := Ini.ReadBool('VersionInfo', 'SyncProduct', False);
     end;
     SetLength(FUnits, Count);
     for I := 0 to Count - 1 do begin
@@ -397,6 +524,8 @@ begin
       U.Cpp := Ini.ReadBool(Section, 'CompileCpp', not SameText(ExtractFileExt(Name), '.c'));
       U.OverrideBuild := Ini.ReadBool(Section, 'OverrideBuildCmd', False);
       U.Priority := Ini.ReadInteger(Section, 'Priority', 1000);
+      U.Section := I + 1;
+      U.BuildCmd := Ini.ReadString(Section, 'BuildCmd', '');
       J := I;
       while (J > 0) and (FUnits[J-1].Priority < U.Priority) do begin
         FUnits[J] := FUnits[J-1];
