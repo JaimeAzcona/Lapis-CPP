@@ -14,7 +14,7 @@ const
 
 type
   TPreferences = record
-    UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
+    CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
     procedure Defaults;
@@ -27,7 +27,7 @@ type
   private
     Pages: TPageControl;
     Tools, FormatPage: TTabSheet;
-    Clangd, CMake, OnSave, Braced: TCheckBox;
+    Capture, Pause, Clangd, CMake, OnSave, Braced: TCheckBox;
     ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
     Style, Bracket: TComboBox;
     FOptions: TPreferences;
@@ -46,6 +46,7 @@ uses IniFiles, Dialogs, Math, Windows, CMakeSupport;
 procedure TPreferences.Defaults;
 begin
   Self := Default(TPreferences);
+  ConsolePause := True;
   UseClangd := True;
   UseCMake := True;
   Recovery := 15;
@@ -57,6 +58,8 @@ begin
   Defaults;
   if not FileExists(FileName) then Exit;
   with TMemIniFile.Create(FileName) do try
+    ConsolePause := ReadBool('Options', 'ConsolePause', True);
+    CaptureOutput := ReadBool('Options', 'CaptureOutput', False);
     UseClangd := ReadBool('Options', 'UseClangd', True);
     UseCMake := ReadBool('Options', 'UseCMake', True);
     Dark := ReadBool('Options', 'Dark', False);
@@ -88,6 +91,8 @@ begin
     if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;
     with TMemIniFile.Create(Tmp) do try
+      WriteInteger('Options', 'ConsolePause', Ord(ConsolePause));
+      WriteInteger('Options', 'CaptureOutput', Ord(CaptureOutput));
       WriteInteger('Options', 'UseClangd', Ord(UseClangd));
       WriteInteger('Options', 'UseCMake', Ord(UseCMake));
       WriteInteger('Options', 'Dark', Ord(Dark));
@@ -164,10 +169,10 @@ begin
   Position := poOwnerFormCenter;
   BorderStyle := bsDialog;
   ClientWidth := 538;
-  ClientHeight := 362;
+  ClientHeight := 422;
   Pages := TPageControl.Create(Self);
   Pages.Parent := Self;
-  Pages.SetBounds(6, 6, 526, 302);
+  Pages.SetBounds(6, 6, 526, 362);
   Tools := TTabSheet.Create(Self);
   Tools.PageControl := Pages;
   Tools.Caption := 'Tools';
@@ -182,6 +187,8 @@ begin
   LabelAt(Tools, 'Leave paths blank for automatic detection.', 173);
   RecoveryTime := Field(Tools, 'Recovery interval (s)', 206);
   LabelAt(Tools, 'Use 0 to turn recovery off, or 5 to 86400 seconds.', 235);
+  Pause := Toggle(Tools, 'Pause console programs after exit', 268);
+  Capture := Toggle(Tools, 'Send output to Compile Log instead of opening a console (no input)', 295);
   Style := Choice('Base style', 12);
   for I := Low(BaseStyles) to High(BaseStyles) do Style.Items.Add(BaseStyles[I]);
   Bracket := Choice('Open bracket alignment', 47);
@@ -195,20 +202,20 @@ begin
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Defaults';
-    SetBounds(12, 318, 94, 32);
+    SetBounds(12, 378, 94, 32);
     OnClick := DefaultsClick;
   end;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'OK';
-    SetBounds(326, 318, 94, 32);
+    SetBounds(326, 378, 94, 32);
     Default := True;
     OnClick := Accept;
   end;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Cancel';
-    SetBounds(432, 318, 94, 32);
+    SetBounds(432, 378, 94, 32);
     Cancel := True;
     ModalResult := mrCancel;
   end;
@@ -220,6 +227,8 @@ procedure TOptionsDialog.SetValues(const Value: TPreferences);
     if N = 0 then Result := '' else Result := IntToStr(N);
   end;
 begin
+  Pause.Checked := Value.ConsolePause;
+  Capture.Checked := Value.CaptureOutput;
   Clangd.Checked := Value.UseClangd;
   CMake.Checked := Value.UseCMake;
   ClangdExe.Text := Value.ClangdPath;
@@ -265,6 +274,8 @@ procedure TOptionsDialog.Accept(Sender: TObject);
       Invalid(Field, Format('Enter 1 to %d or leave this setting blank.', [Max]));
   end;
 begin
+  FOptions.ConsolePause := Pause.Checked;
+  FOptions.CaptureOutput := Capture.Checked;
   FOptions.UseClangd := Clangd.Checked;
   FOptions.UseCMake := CMake.Checked;
   FOptions.ClangdPath := Tool(ClangdExe);

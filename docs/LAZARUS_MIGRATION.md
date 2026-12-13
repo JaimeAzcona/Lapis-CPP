@@ -30,6 +30,7 @@ Use the following additional commands to verify the port and stage a development
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev -WithCompilerOptions
+powershell.exe -NoProfile -File tests\lazarus\test-console.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-options.ps1
@@ -48,8 +49,9 @@ For optional vcpkg use fetch-vcpkg.ps1 first and add -IncludeVcpkg.
 Keep this local until corresponding sources and all license notices are assembled.
 Settings live in config-lazarus next to the executable or a folder supplied with
 -c. Use a separate folder from Delphi. All application tests use disposable settings.
-SDK, binaries and test scratch data stay in ignored third_party. Use separate copies
-of C++ dependencies per checkout as described in BUILDING.md.
+SDK, binaries and test scratch data stay in ignored third_party. After fetching toolchains, rerun build-lazarus.ps1 to build ConsolePauser.exe
+with bundled GCC. The IDE can run without the helper, with no pause after exit.
+Use separate copies of C++ dependencies per checkout as described in BUILDING.md.
 
 ## Audit and decisions
 
@@ -266,13 +268,21 @@ of C++ dependencies per checkout as described in BUILDING.md.
   fixture passed both compiler runs, search, foreign database and format checks.
   The completion UI currently displays the first signature only.
 
+* Run now opens a Windows console by default. The original ConsolePauser has a
+  Lazarus build path for wide command lines, direct key input and propagation of
+  the target exit code. Environment Options controls pausing and optional
+  noninteractive capture to Compile Log. The console fixture exercised Windows
+  console input and output, cancellation during pause and exit code 23 in both
+  modes. The portable copy passed these checks as well as CMake, both mixed
+  project configurations, core and widgets. The broader package run is ongoing.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, remaining editor and compiler preferences,
-interactive console, CPU window, Git dialogs,
+CPU window, Git dialogs,
 remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to restore interactive console launches and pause-on-exit with the existing ConsolePauser and verify stdin and cancellation.
+Next step is to port CPUFrm's register, assembly and backtrace views and verify them against both GDB profiles.

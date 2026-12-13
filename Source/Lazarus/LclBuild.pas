@@ -30,7 +30,7 @@ type
     procedure Run;
     procedure Finished(Code: DWORD; Cancelled: Boolean);
   public
-    UseCMake: Boolean;
+    UseCMake, CaptureOutput, ConsolePause: Boolean;
     CMakePath, VcpkgPath: String;
     function VcpkgRoot: String;
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
@@ -98,6 +98,7 @@ begin
   FLog(Command);
   FWorker := TProcessRun.Create(Command, FWork, FProfile.BinDir[0] + ';' +
     FTools + 'ninja;' + FTools + 'cmake\bin', ['VCPKG_DISABLE_METRICS=1'], FLog, Finished);
+  FWorker.NewConsole := (Stage = bsRun) and not CaptureOutput;
   FStage := Stage;
   FWorker.Start;
 end;
@@ -186,11 +187,42 @@ begin
   StartTool(bsCompile, Command);
 end;
 
+// As in Utils.ProgramHasConsole, read the subsystem. The field offset is
+// shared by PE32 and PE32+, independent of the bitness of the IDE.
+function ProgramHasConsole(const Path: String): Boolean;
+var F: TFileStream; Offset, Signature: DWORD; Magic, Subsystem: Word;
+begin
+  Result := False;
+  F := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+  try
+    if F.Size < 64 then Exit;
+    F.Position := $3C;
+    F.ReadBuffer(Offset, SizeOf(Offset));
+    if Int64(Offset) + 24 + 70 > F.Size then Exit;
+    F.Position := Offset;
+    F.ReadBuffer(Signature, SizeOf(Signature));
+    if Signature <> $4550 then Exit;
+    F.Position := Offset + 24;
+    F.ReadBuffer(Magic, SizeOf(Magic));
+    if (Magic <> $10B) and (Magic <> $20B) then Exit;
+    F.Position := Offset + 24 + 68;
+    F.ReadBuffer(Subsystem, SizeOf(Subsystem));
+    Result := Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI;
+  finally F.Free end;
+end;
+
 procedure TBuild.Run;
+var Command, Pauser: String;
 begin
   if not FileExists(FExe) then raise Exception.Create('Compile the program before running it.');
-  if Assigned(FProject) then StartTool(bsRun, Q(FExe) + ' ' + FProject.Options.CmdLineArgs)
-  else StartTool(bsRun, Q(FExe));
+  Command := Q(FExe);
+  if Assigned(FProject) then Command := Command + ' ' + FProject.Options.CmdLineArgs;
+  if not CaptureOutput and ConsolePause and ProgramHasConsole(FExe) then begin
+    Pauser := ExtractFilePath(ParamStr(0)) + 'ConsolePauser.exe';
+    if FileExists(Pauser) then Command := Q(Pauser) + ' ' + Command
+    else FLog('ConsolePauser.exe was not found. Running without a pause.');
+  end;
+  StartTool(bsRun, Command);
 end;
 
 procedure TBuild.Finished(Code: DWORD; Cancelled: Boolean);

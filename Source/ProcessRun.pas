@@ -39,7 +39,7 @@ type
     fEnv: TArray<String>;
     fOnLine: TRunLineEvent;
     fOnDone: TRunDoneEvent;
-    fCancel: Boolean;
+    fCancel, fNewConsole: Boolean;
     {$IFDEF FPC}
     fExitCode: DWORD;
     {$ENDIF}
@@ -54,6 +54,8 @@ type
       OnDone: TRunDoneEvent);
     destructor Destroy; override;
     procedure Cancel;
+    // Set before Start. Console applications need their own input and output handles.
+    property NewConsole: Boolean read fNewConsole write fNewConsole;
   end;
 
 
@@ -190,7 +192,7 @@ var
   Text: String;
   Buf: array[0..4095] of Byte;
   Raw: TBytes;
-  Avail, Got, Code: DWORD;
+  Avail, Got, Code, CreationFlags: DWORD;
   Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
   Started, Done, Killed: Boolean;
   I, Cut: integer;
@@ -215,10 +217,12 @@ begin
   SA.nLength := SizeOf(SA);
   SA.bInheritHandle := True;
   SA.lpSecurityDescriptor := nil;
-  if not CreatePipe(ReadPipe, WritePipe, @SA, 0) then
+  ReadPipe := 0;
+  WritePipe := 0;
+  if not NewConsole and not CreatePipe(ReadPipe, WritePipe, @SA, 0) then
     Emit('Could not create a pipe: ' + SysErrorMessage(GetLastError))
   else try
-    SetHandleInformation(ReadPipe, HANDLE_FLAG_INHERIT, 0);
+    if not NewConsole then SetHandleInformation(ReadPipe, HANDLE_FLAG_INHERIT, 0);
     fJob := CreateJobObject(nil, nil);
     if fJob <> 0 then begin
       FillChar(Info, SizeOf(Info), 0);
@@ -227,11 +231,15 @@ begin
     end;
     FillChar(SI, SizeOf(SI), 0);
     SI.cb := SizeOf(SI);
-    SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
-    SI.wShowWindow := SW_HIDE;
-    SI.hStdOutput := WritePipe;
-    SI.hStdError := WritePipe;
-    SI.hStdInput := 0;
+    if NewConsole then CreationFlags := CREATE_NEW_CONSOLE
+    else begin
+      CreationFlags := CREATE_NO_WINDOW;
+      SI.dwFlags := STARTF_USESTDHANDLES or STARTF_USESHOWWINDOW;
+      SI.wShowWindow := SW_HIDE;
+      SI.hStdOutput := WritePipe;
+      SI.hStdError := WritePipe;
+      SI.hStdInput := 0;
+    end;
     {$IFDEF FPC}
     Env := UTF8Decode(BuildEnvironment(fPathPrefix, fEnv));
     Cmd := UTF8Decode(fCommand);
@@ -242,11 +250,11 @@ begin
     WorkDir := fDir;
     {$ENDIF}
     UniqueString(Cmd);
-    Started := not fCancel and CreateProcessW(nil, PWideChar(Cmd), nil, nil, True,
-      CREATE_NO_WINDOW or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PWideChar(Env), PWideChar(WorkDir), SI, PI);
+    Started := not fCancel and CreateProcessW(nil, PWideChar(Cmd), nil, nil, not NewConsole,
+      CreationFlags or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PWideChar(Env), PWideChar(WorkDir), SI, PI);
     if not Started and not fCancel then
       Emit('Could not start: ' + fCommand + ' (' + SysErrorMessage(GetLastError) + ')');
-    CloseHandle(WritePipe);
+    if WritePipe <> 0 then CloseHandle(WritePipe);
     WritePipe := 0;
     if Started then begin
       if (fJob <> 0) and not AssignProcessToJobObject(fJob, PI.hProcess) then begin
@@ -264,6 +272,10 @@ begin
             TerminateJobObject(fJob, 1)
           else
             TerminateProcess(PI.hProcess, 1);
+        end;
+        if NewConsole then begin
+          Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
+          Continue;
         end;
         Avail := 0;
         if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
@@ -300,7 +312,7 @@ begin
       CloseHandle(PI.hProcess);
     end;
   finally
-    CloseHandle(ReadPipe);
+    if ReadPipe <> 0 then CloseHandle(ReadPipe);
     if WritePipe <> 0 then
       CloseHandle(WritePipe);
   end;

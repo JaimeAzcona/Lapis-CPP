@@ -47,11 +47,14 @@ $before = (Get-FileHash $src).Hash
 $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:VCPKG_ROOT = $null
+# This test inspects the program's output in the log. test-console covers interactive runs.
+[void][IO.Directory]::CreateDirectory("$out\config")
+$options = @('[Options]', 'CaptureOutput=1')
 if ($Fixture -eq 'CMakePackages') {
     $vcpkg = Join-Path $root 'third_party\vcpkg'
-    [void][IO.Directory]::CreateDirectory("$out\config")
-    [IO.File]::WriteAllLines("$out\config\devcpp.ini", @('[Options]', ('VcpkgPath="' + $vcpkg + '"')))
+    $options += 'VcpkgPath="' + $vcpkg + '"'
 }
+[IO.File]::WriteAllLines("$out\config\devcpp.ini", $options)
 $env:LAPIS_LSP_LOG = Join-Path $out 'clangd.log'
 $p = Start-Process -FilePath $Exe -ArgumentList ('-c "' + $out + '\config" "' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
 $env:Path = $originalPath

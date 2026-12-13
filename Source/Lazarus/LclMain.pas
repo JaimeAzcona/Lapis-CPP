@@ -246,6 +246,8 @@ end;
 
 procedure TMainForm.ApplySettings;
 begin
+  FBuild.CaptureOutput := FPrefs.CaptureOutput;
+  FBuild.ConsolePause := FPrefs.ConsolePause;
   FBuild.UseCMake := FPrefs.UseCMake;
   FBuild.CMakePath := FPrefs.CMakePath;
   FBuild.VcpkgPath := FPrefs.VcpkgPath;

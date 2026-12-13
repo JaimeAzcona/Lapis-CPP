@@ -90,7 +90,9 @@ Write-Host 'ConsolePauser.exe (built with the bundled GCC)...'
 $pauser = Join-Path $Output 'ConsolePauser.exe'
 $originalPath = $env:PATH
 $env:PATH = "$tc\winlibs-gcc\bin;" + $env:PATH
-& "$tc\winlibs-gcc\bin\g++.exe" -O2 -s -static (Join-Path $Root 'Source\Tools\ConsolePauser\main.cpp') -o $pauser
+$flags = @()
+if ($Lazarus) { $flags = @('-std=c++17','-municode','-DLAPIS_LAZARUS') }
+& "$tc\winlibs-gcc\bin\g++.exe" -O2 -s -static @flags (Join-Path $Root 'Source\Tools\ConsolePauser\main.cpp') -o $pauser
 $env:PATH = $originalPath
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pauser)) { throw 'ConsolePauser.exe did not build' }
 

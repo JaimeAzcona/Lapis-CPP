@@ -21,6 +21,44 @@ LONGLONG GetClockFrequency() {
 	return dummy.QuadPart;
 }
 
+#ifdef LAPIS_LAZARUS
+#include <conio.h>
+
+// Preserve the original UTF-16 argument tail, including empty arguments,
+// escaped quotes and trailing backslashes. The IDE quotes the helper path.
+int wmain(int argc, wchar_t** argv) {
+	if (argc < 2) return EXIT_FAILURE;
+	SetConsoleTitleW(argv[1]);
+	wchar_t* command = GetCommandLineW();
+	bool quoted = false;
+	while (*command) {
+		if (*command == L'"') quoted = !quoted;
+		if (!quoted && (*command == L' ' || *command == L'\t')) break;
+		++command;
+	}
+	while (*command == L' ' || *command == L'\t') ++command;
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	DWORD code = EXIT_FAILURE;
+	const auto start = GetClockTick();
+	std::wstring args(command);
+	if (!CreateProcessW(argv[1], args.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+		printf("Failed to launch program (Windows error %lu).\n", GetLastError());
+	} else {
+		CloseHandle(pi.hThread);
+		WaitForSingleObject(pi.hProcess, INFINITE);
+		GetExitCodeProcess(pi.hProcess, &code);
+		CloseHandle(pi.hProcess);
+		const double seconds = (GetClockTick() - start) / double(GetClockFrequency());
+		printf("\n--------------------------------\nProcess exited after %.4g seconds with return value %lu\n", seconds, code);
+	}
+	printf("Press any key to continue . . .");
+	fflush(stdout);
+	_getch();
+	return static_cast<int>(code);
+}
+#else
 void PauseExit(int exitcode) {
 	system("pause");
 	exit(exitcode);
@@ -120,3 +158,4 @@ int main(int argc, char** argv) {
 	printf("\nProcess exited after %.4g seconds with return value %lu\n",seconds,returnvalue);
 	PauseExit(EXIT_SUCCESS);
 }
+#endif

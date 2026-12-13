@@ -23,6 +23,12 @@ try {
             '--build-all', '--no-write-project', $project)
         & "$sdk\lazbuild.exe" @arguments
         if ($LASTEXITCODE) { throw "lazbuild failed for $project" }
+        $gcc = Join-Path $root 'third_party\toolchains\winlibs-gcc\bin'
+        if ($Target -eq 'IDE' -and (Test-Path "$gcc\g++.exe")) {
+            $env:Path = "$gcc;$env:Path"
+            & "$gcc\g++.exe" -std=c++17 -municode -DLAPIS_LAZARUS -O2 -s -static Source\Tools\ConsolePauser\main.cpp -o "$out\ConsolePauser.exe"
+            if ($LASTEXITCODE) { throw 'ConsolePauser build failed' }
+        }
         if ($Target -eq 'EditorTests') {
             if ($Toolchains) { & "$out\EditorTests.exe" --toolchains }
             else { & "$out\EditorTests.exe" }
