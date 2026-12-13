@@ -239,6 +239,15 @@ of C++ dependencies per checkout as described in BUILDING.md.
   compiler profiles passed the native dialog, cancel, save, flag and run checks.
   This is not a complete port of all Delphi project property pages.
 
+* PackagesFrm now runs under LCL with a synchronized port loader and method
+  callbacks for install, stop and close. Both compiler profiles built and ran
+  Packages.dev. Rebuild reused the install. The native dialog enumerated 2,877
+  ports, displayed all three installed versions, filtered for zlib, installed it,
+  and removed it after confirmation. The first run misreported nlohmann-json
+  3.12.0#2 as #2 in the catalog. An explicitly typed version key array fixed
+  the lookup. The new failing regression now passes with all 110 core checks.
+  Stop during installation and closing during catalog load need separate tests.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -248,4 +257,4 @@ automatic clangd triggers, language features and dialogs, complete themes and ad
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to port PackagesFrm, replace its anonymous worker callbacks, and test add, remove and install against the isolated vcpkg cache.
+Next step is to connect the vcpkg root preference to the dialog and both build paths, then verify CMake manifest builds.

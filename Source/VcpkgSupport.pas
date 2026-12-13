@@ -108,11 +108,14 @@ begin
 end;
 
 function PortVersionText(Obj: TJSONObject): String;
+const
+  // FPC 3.2.2 truncates the longer literals in an inline array to Length('version').
+  VersionKeys: array[0..3] of String = ('version', 'version-semver', 'version-date', 'version-string');
 var
   K, PV: String;
 begin
   Result := '';
-  for K in ['version', 'version-semver', 'version-date', 'version-string'] do begin
+  for K in VersionKeys do begin
     Result := JsonStr(Obj, K);
     if Result <> '' then
       Break;

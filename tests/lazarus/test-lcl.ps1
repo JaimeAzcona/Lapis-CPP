@@ -126,6 +126,9 @@ try {
         } until ($updates.Count -gt $index -or (Get-Date) -gt $deadline)
         if ($updates.Count -le $index) { throw "Missing clean clangd diagnostics after $compiler build" }
         Write-Host "[PASS] $compiler $Fixture compile and run with clean diagnostics"
+        if ($Fixture -eq 'Packages' -and $index -eq 0) {
+            & (Join-Path $PSScriptRoot 'test-packages-dialog.ps1') -Main $main -Process $p -Dir $out
+        }
     }
     if ((Get-FileHash $src).Hash -ne $before) { throw 'Source changed on disk' }
     if ($Fixture -eq 'Dev') {

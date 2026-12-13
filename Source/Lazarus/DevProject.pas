@@ -34,6 +34,7 @@ type
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     property FileName: String read FFile;
     property Root: String read FRoot;
+    property Directory: String read FRoot;
     property Target: String read FTarget;
     property Options: TProjOptions read FOptions;
   end;

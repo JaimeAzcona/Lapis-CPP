@@ -72,7 +72,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions;
+uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm;
 
 procedure TMainForm.CreateMenus;
 var
@@ -140,6 +140,7 @@ begin
   Item('Format Options...', '', 1, OptionsAction);
   Category('&Project');
   Item('Project Options...', 'Alt+P', 0, ProjectAction);
+  Item('Packages...', '', 1, ProjectAction);
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
   Category('E&xecute');
@@ -268,6 +269,11 @@ begin
   end;
   I := cmbCompilers.ItemIndex;
   if I < 0 then raise Exception.Create('No compiler profile available.');
+  if TComponent(Sender).Tag = 1 then begin
+    if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I])) then
+      FLanguage.Server.SettingsChanged;
+    Exit;
+  end;
   D := TProjectDialog.CreateFor(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]));
   try
     if D.ShowModal = mrOK then Statusbar.SimpleText := 'Project options saved. Compile to refresh the database.';

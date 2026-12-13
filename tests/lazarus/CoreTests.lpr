@@ -200,6 +200,10 @@ begin
   Ports := LoadVcpkgPorts(Root);
   Check((Length(Ports) = 1) and (Ports[0].Version = '12.2#3') and
     (Ports[0].Description = 'one two'), 'port metadata');
+  TFile.WriteAllText(Root + '\ports\fmt\vcpkg.json',
+    '{"name":"fmt","version-semver":"3.12.0","port-version":2}');
+  Ports := LoadVcpkgPorts(Root);
+  Check((Length(Ports) = 1) and (Ports[0].Version = '3.12.0#2'), 'semver with port revision');
   VcpkgMarkInstalled(Manifest, Root, Root);
   Check(not VcpkgNeedsInstall(Manifest, Root, Root), 'install marker');
   WriteManifestDeps(Manifest, ['fmt']);

@@ -20,14 +20,17 @@
 // on a worker thread, its output shown below; Stop ends it and everything it started.
 // The dialog is built in code (no form file).
 unit PackagesFrm;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
 
 interface
 
 uses
   Windows, Messages, SysUtils, Classes, Controls, Forms, StdCtrls, ExtCtrls, ComCtrls, Dialogs,
-  System.Generics.Collections, devCFG, project, VcpkgSupport, ProcessRun;
+  {$IFDEF FPC}Generics.Collections, CompilerProfile, DevProject,
+  {$ELSE}System.Generics.Collections, devCFG, project,{$ENDIF} VcpkgSupport, ProcessRun;
 
 type
+  {$IFDEF FPC}TProject = TDevProject;{$ENDIF}
   // Own classes so that the windows are told apart by class name (tests read them)
   TPackageSearchEdit = class(TEdit);
   TAvailablePackageList = class(TListView);
@@ -52,6 +55,14 @@ type
     fStatus: TPackageStatusLabel;
     fInfo: TLabel;
     fAdd, fRemove, fInstall, fStop, fClose: TButton;
+    {$IFDEF FPC}
+    fStarted: QWord;
+    fWhat: String;
+    fCloseAfter: Boolean;
+    fLoader: TThread;
+    procedure LogLine(const Line: String);
+    procedure Installed(ExitCode: DWORD; Cancelled: Boolean);
+    {$ENDIF}
     function S(V: integer): integer;
     procedure BuildControls;
     procedure LoadPortsInBackground;
@@ -85,7 +96,7 @@ function ShowPackageManager(AProject: TProject; ASet: TdevCompilerSet): boolean;
 implementation
 
 uses
-  StrUtils, Math, System.UITypes, CMakeSupport;
+  StrUtils, Math, {$IFNDEF FPC}System.UITypes, {$ENDIF}CMakeSupport;
 
 var
   // the open dialog; queued results for a closed one are dropped
@@ -99,7 +110,11 @@ begin
   Result := False;
   if not Assigned(AProject) or not Assigned(ASet) then
     Exit;
+  {$IFDEF FPC}
+  Root := FindVcpkgRoot(ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\vcpkg'));
+  {$ELSE}
   Root := FindVcpkgRoot(devData.VcpkgPath);
+  {$ENDIF}
   if Root = '' then begin
     MessageDlg('vcpkg was not found. Choose the vcpkg folder in Tools > Environment Options > Tools ' +
       '(or set VCPKG_ROOT), then open the package manager again.', mtInformation, [mbOK], 0);
@@ -142,8 +157,20 @@ destructor TPackagesForm.Destroy;
 begin
   if ActivePackagesForm = Self then
     ActivePackagesForm := nil;
+  {$IFDEF FPC}
+  if Assigned(fLoader) then begin
+    fLoader.Terminate;
+    fLoader.WaitFor;
+    FreeAndNil(fLoader);
+  end;
+  if Assigned(fRun) then begin
+    fRun.Cancel;
+    while Assigned(fRun) do CheckSynchronize(20);
+  end;
+  {$ELSE}
   if Assigned(fRun) then
     fRun.Cancel; // its results are dropped (the form is no longer active)
+  {$ENDIF}
   fShown.Free;
   fPortIndex.Free;
   inherited;
@@ -153,7 +180,7 @@ function TPackagesForm.S(V: integer): integer;
 begin
   Result := MulDiv(V, Screen.PixelsPerInch, 96);
   if Assigned(Application.MainForm) then
-    Result := MulDiv(V, Application.MainForm.CurrentPPI, 96);
+    Result := MulDiv(V, Application.MainForm.{$IFDEF FPC}PixelsPerInch{$ELSE}CurrentPPI{$ENDIF}, 96);
 end;
 
 procedure TPackagesForm.BuildControls;
@@ -174,7 +201,7 @@ var
   end;
 
 begin
-  Caption := 'Packages (vcpkg) - ' + fProject.Name;
+  Caption := 'Packages (vcpkg) - ' + {$IFDEF FPC}ExtractFileName(fProject.FileName){$ELSE}fProject.Name{$ENDIF};
   BorderStyle := bsSizeable;
   BorderIcons := [biSystemMenu, biMaximize];
   Position := poOwnerFormCenter;
@@ -193,8 +220,12 @@ begin
   Top.BevelOuter := bvNone;
   fInfo := TLabel.Create(Self);
   fInfo.Parent := Top;
+  {$IFDEF FPC}
+  fInfo.BorderSpacing.Around := S(5);
+  {$ELSE}
   fInfo.AlignWithMargins := True;
   fInfo.Margins.SetBounds(S(10), S(6), S(10), S(2));
+  {$ENDIF}
   fInfo.Align := alClient;
   fInfo.AutoSize := False;
   fInfo.WordWrap := True;
@@ -233,8 +264,12 @@ begin
   fLog.ReadOnly := True;
   fLog.ScrollBars := ssBoth;
   fLog.WordWrap := False;
+  {$IFDEF FPC}
+  fLog.BorderSpacing.Around := S(5);
+  {$ELSE}
   fLog.AlignWithMargins := True;
   fLog.Margins.SetBounds(S(8), S(2), S(8), S(0));
+  {$ENDIF}
   fLog.Font.Name := 'Consolas';
   fLog.Font.Size := 9;
 
@@ -249,8 +284,12 @@ begin
   G.Align := alRight;
   G.Width := S(420);
   G.Caption := 'This project''s packages';
+  {$IFDEF FPC}
+  G.BorderSpacing.Around := S(5);
+  {$ELSE}
   G.AlignWithMargins := True;
   G.Margins.SetBounds(S(4), S(0), S(8), S(4));
+  {$ENDIF}
   Btns := TPanel.Create(Self);
   Btns.Parent := G;
   Btns.Align := alBottom;
@@ -279,8 +318,12 @@ begin
   G.Parent := Split;
   G.Align := alClient;
   G.Caption := 'Available packages';
+  {$IFDEF FPC}
+  G.BorderSpacing.Around := S(5);
+  {$ELSE}
   G.AlignWithMargins := True;
   G.Margins.SetBounds(S(8), S(0), S(4), S(4));
+  {$ENDIF}
   Btns := TPanel.Create(Self);
   Btns.Parent := G;
   Btns.Align := alTop;
@@ -323,6 +366,39 @@ begin
   UpdateButtons;
 end;
 
+{$IFDEF FPC}
+type
+  TPortLoader = class(TThread)
+  private
+    Owner: TPackagesForm;
+    Ports: TArray<TVcpkgPort>;
+    Root: String;
+    procedure Deliver;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TPortLoader.Deliver;
+begin
+  if not Terminated and (ActivePackagesForm = Owner) then Owner.PortsLoaded(Ports);
+end;
+
+procedure TPortLoader.Execute;
+begin
+  try Ports := LoadVcpkgPorts(Root) except Ports := nil end;
+  if not Terminated then Synchronize(Deliver);
+end;
+
+procedure TPackagesForm.LoadPortsInBackground;
+var Loader: TPortLoader;
+begin
+  Loader := TPortLoader.Create(True);
+  Loader.Owner := Self;
+  Loader.Root := fRoot;
+  fLoader := Loader;
+  Loader.Start;
+end;
+{$ELSE}
 procedure TPackagesForm.LoadPortsInBackground;
 var
   Root: String;
@@ -348,6 +424,8 @@ begin
         end);
     end).Start;
 end;
+
+{$ENDIF}
 
 procedure TPackagesForm.PortsLoaded(const Ports: TArray<TVcpkgPort>);
 var
@@ -389,7 +467,15 @@ begin
   end;
   // the package named exactly as typed comes first
   if Exact > 0 then
+    {$IFDEF FPC}
+    begin
+      I := fShown[Exact];
+      fShown.Delete(Exact);
+      fShown.Insert(0, I);
+    end;
+    {$ELSE}
     fShown.Move(Exact, 0);
+    {$ENDIF}
   fAvailable.Items.Count := fShown.Count;
   fAvailable.ClearSelection;
   fAvailable.Invalidate;
@@ -587,14 +673,22 @@ end;
 procedure TPackagesForm.RunInstall(const What: String);
 var
   Cmd: String;
+  {$IFNDEF FPC}
   Me: TPackagesForm;
   Started: Cardinal;
+  {$ENDIF}
 begin
   if Assigned(fRun) then
     Exit;
   Cmd := VcpkgInstallCommand(fRoot, fProject.Directory, fInstallRoot, fTriplet);
   fLog.Lines.Add('> ' + Cmd);
   fStatus.Caption := What + '... (the first build of a package can take minutes)';
+  {$IFDEF FPC}
+  fWhat := What;
+  fStarted := GetTickCount64;
+  fRun := TProcessRun.Create(Cmd, fProject.Directory, ExcludeTrailingPathDelimiter(fSet.BinDir[0]),
+    ['VCPKG_DISABLE_METRICS=1'], LogLine, Installed);
+  {$ELSE}
   Me := Self;
   Started := GetTickCount;
   fRun := TProcessRun.Create(Cmd, fProject.Directory, ExcludeTrailingPathDelimiter(fSet.BinDir[0]),
@@ -625,9 +719,33 @@ begin
       Me.RefreshDeps;
       Me.UpdateButtons;
     end);
+  {$ENDIF}
   UpdateButtons;
   fRun.Start;
 end;
+
+{$IFDEF FPC}
+procedure TPackagesForm.LogLine(const Line: String);
+begin
+  if ActivePackagesForm = Self then fLog.Lines.Add(Line);
+end;
+
+procedure TPackagesForm.Installed(ExitCode: DWORD; Cancelled: Boolean);
+begin
+  fRun := nil;
+  if ActivePackagesForm <> Self then Exit;
+  fPackagesChanged := True;
+  if Cancelled then fStatus.Caption := fWhat + ': stopped. Install / Update finishes the job later.'
+  else if ExitCode = 0 then begin
+    VcpkgMarkInstalled(fManifest, fInstallRoot, fRoot);
+    fStatus.Caption := Format('%s: done in %d s.', [fWhat, (GetTickCount64 - fStarted) div 1000]);
+  end else fStatus.Caption := Format('%s: vcpkg failed (exit code %d). See the output above.', [fWhat, ExitCode]);
+  LogLine(fStatus.Caption);
+  RefreshDeps;
+  UpdateButtons;
+  if fCloseAfter then ModalResult := mrOK;
+end;
+{$ENDIF}
 
 procedure TPackagesForm.StopClick(Sender: TObject);
 begin
@@ -648,8 +766,12 @@ begin
   if not CanClose then
     if MessageDlg('vcpkg is still running. Stop it and close?', mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes then begin
       fRun.Cancel;
+      {$IFDEF FPC}
+      fCloseAfter := True;
+      {$ELSE}
       fRun := nil; // the thread ends by itself; its results are dropped
       CanClose := True;
+      {$ENDIF}
     end;
   if CanClose then
     ModalResult := mrOk;
