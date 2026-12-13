@@ -23,6 +23,20 @@ public static class LapisThemeShot {
             return best;
         }
     }
+    // Pixels inside control Ctl whose channel mean is above Level (text on a dark ground).
+    public static int BrightPixels(IntPtr top, IntPtr ctl, int level) {
+        SetThreadDpiAwarenessContext((IntPtr)(-4));
+        RECT t, c; GetWindowRect(top, out t); GetWindowRect(ctl, out c);
+        using (var bmp = new Bitmap(Math.Max(1, t.R - t.L), Math.Max(1, t.B - t.T))) {
+            using (var g = Graphics.FromImage(bmp)) { IntPtr dc = g.GetHdc(); PrintWindow(top, dc, 2); g.ReleaseHdc(dc); }
+            int n = 0;
+            for (int y = Math.Max(0, c.T - t.T); y < Math.Min(bmp.Height, c.B - t.T); y++)
+                for (int x = Math.Max(0, c.L - t.L); x < Math.Min(bmp.Width, c.R - t.L); x++) {
+                    var p = bmp.GetPixel(x, y); if ((p.R + p.G + p.B) / 3 > level) n++;
+                }
+            return n;
+        }
+    }
 }
 '@
 }

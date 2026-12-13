@@ -31,7 +31,7 @@ begin
 end;
 
 procedure ApplyPalette(Ed: TSynEdit; Cpp: TSynCppSyn; Scheme: Integer);
-var Parts: TArray<String>;
+var Parts: TArray<String>; I: Integer;
   procedure ReadEntry(Index: Integer);
   begin
     Parts := PaletteEntry(Scheme, Index).Split([',']);
@@ -69,6 +69,11 @@ begin
     Ed.Font.Color := Cpp.IdentifierAttri.Foreground;
     ReadEntry(20);
     Ed.Gutter.Color := Color(1);
+    // Every part (marks, line numbers, changes, separator, folding) takes the gutter colour.
+    for I := 0 to Ed.Gutter.Parts.Count - 1 do begin
+      Ed.Gutter.Parts[I].MarkupInfo.Background := Color(1);
+      Ed.Gutter.Parts[I].MarkupInfo.Foreground := Color(0);
+    end;
     Ed.Gutter.LineNumberPart.MarkupInfo.Background := Color(1);
     Ed.Gutter.LineNumberPart.MarkupInfo.Foreground := Color(0);
     Ed.Gutter.LineNumberPart.MarkupInfoCurrentLine.Foreground := Ed.Font.Color;

@@ -50,6 +50,13 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    * `test-migration.ps1 -Portable -IncludeVcpkg`: all 17 selected groups passed.
    * Packaged `devcpp.exe` = tested build, SHA-256 847DB982...EB4B08BF.
 
+**Completion pass (started 2026-12-13).** Brief: finish the dark theme, debugger
+follow-ups, Delphi parity, C/C++ code folding, a usability audit and a final
+verification. Progress:
+
+1. Done: dark menus, tabs, combo boxes and dialogs (see [Dark style](#dark-style)).
+2. In progress: code folding, per-compiler-set settings.
+
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work. Suggested order: dark menus and tabs only if owner drawing is
 accepted (it was deliberately left out); Up/Down history recall in the GDB field has
@@ -721,12 +728,43 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   file after exit for both profiles, standalone and CMake, then removes it so each
   profile starts fresh.
 
+## Dark style
+
+`LclDarkPaint.pas` paints what the native dark theme (SetWindowTheme DarkMode_Explorer,
+DWM title bars) leaves light. Only documented Win32 APIs are used, loaded at run time:
+comctl32 window subclassing (SetWindowSubclass/DefSubclassProc), SetMenuInfo,
+GetMenuBarInfo, GetComboBoxInfo and uxtheme part drawing. Nothing is used when a
+function is missing; light styles remove every subclass and owner-draw handler.
+
+* Menus: LCL already makes every menu item owner-drawn; `DarkMenu` sets the menu's
+  `OnDrawItem` (bar and popups: hover, disabled, separators, check and radio marks,
+  shortcut text, submenu arrows) and a dark menu background. Keyboard navigation,
+  accelerators and screen readers still use the native menu.
+* Tab controls: headers (selected, hot, focus rectangle) and the page background.
+  LCL tab pages draw their background from the tab control, so pages are dark too,
+  and their labels use the dark text colour.
+* Combo boxes: the closed box (frame, arrow, text; hot and focused frame) and the
+  dropdown list (WM_CTLCOLORLISTBOX).
+* Check boxes and radio buttons draw their caption themselves (the dark theme draws
+  them black); the glyph is the theme's own, in every state. Group boxes draw their
+  frame and caption.
+* Edit, list, tree and editor borders, the corner between two scroll bars and the
+  light line under the menu bar.
+* Message boxes: Windows task dialogs cannot be dark, so in the dark style
+  `LclPrompt.MessageDlg` shows LCL's own message form (same buttons, default button,
+  result). Other styles keep the native dialog.
+* Subclass handlers must pass WM_ERASEBKGND on to the next handler: LCL pops an
+  internal stack there, and skipping it left the status bar and toolbar light.
+* Tests: `test-theme.ps1` checks the toolbar combo, an open menu, the options
+  dialog's page, tab header and list, Find dialog captions (bright pixel counts) and
+  the dark message form, in all three styles and after a restart; the light styles
+  must stay light. `LAPIS_THEME_SHOTS=<folder>` saves a picture of the message form.
+
 ## Known limitationsThings a daily user will notice, in rough order of impact:
 
-* **Look and feel.** In the dark style the menu bar and menus, tab headers, tab page
-  backgrounds and combo boxes stay light: they need owner drawing or undocumented
-  uxtheme calls (SetPreferredAppMode), which were left out for stability. Captions on
-  tab pages keep dark text for that reason. Code completion is a popup menu.
+* **Look and feel.** Dark style: the open/save dialogs, the font chooser and other
+  system common dialogs stay light (they are Windows' own windows); the CPU window's
+  tables and the status bar panels use LCL colours. Code completion is a popup menu.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
   font styles. Breakpoints in files edited
   outside the IDE keep their saved line numbers; saved lines past the end of the file
@@ -776,7 +814,7 @@ State on 2026-12-13, not further investigated by decision:
 
 * Remaining preferences: Delphi's per-compiler-set directories and program
   names, code templates, editor font styles per token. Remaining dialogs and
-  translations. Dark menus, tab headers and combo boxes (see Known limitations).
+  translations.
 * Verify CPU entry, navigation and clipboard actions. Keep destructive scenarios
   confined to disposable fixtures and avoid network writes in tests.
 * Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no

@@ -15,7 +15,100 @@ Add-Type -Name ThemeControl -Namespace Lapis -MemberDefinition @"
     [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
     [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 "@
+# Dark parts are dark (mean below 90) in style 10 and light (mean above 180) otherwise.
+function Test-Part([string]$name, [int]$style, [IntPtr]$top, [IntPtr]$ctl) {
+    $c = [LapisThemeShot]::ModeColor($top, $ctl, '')
+    $mean = ((($c -shr 16) -band 255) + (($c -shr 8) -band 255) + ($c -band 255)) / 3
+    $detail = '{0} #{1:X6} in style {2}' -f $name,$c,$style
+    if (($style -eq 10 -and $mean -gt 90) -or ($style -ne 10 -and $mean -lt 180)) {
+        $shot = Join-Path $dir ($name -replace '\W','-') + '.png'
+        [void][LapisThemeShot]::ModeColor($top, $ctl, $shot)
+        throw "$detail. Snapshot at $shot"
+    }
+    Write-Host "[PASS] $detail"
+}
+# The File menu, opened from the menu bar (SC_KEYMENU), and closed again.
+function Test-Menu([int]$style) {
+    [void][Lapis.ThemeControl]::SetForegroundWindow($main)
+    [void][LapisIde]::PostMessage($main, 0x112, [IntPtr]0xF100, [IntPtr][int][char]'f')
+    $menu = [IntPtr]::Zero
+    $until = (Get-Date).AddSeconds(5)
+    while ($menu -eq [IntPtr]::Zero -and (Get-Date) -lt $until) {
+        Start-Sleep -Milliseconds 150
+        $menu = [Lapis.ThemeControl]::FindWindow('#32768', $null)
+    }
+    if ($menu -eq [IntPtr]::Zero) { throw 'The File menu did not open' }
+    Start-Sleep -Milliseconds 300
+    try { Test-Part "menu" $style $menu $menu }
+    finally {
+        # WM_CANCELMODE ends the menu loop (popup and menu bar selection).
+        [void][LapisIde]::SendMessage($main, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero)
+        $until = (Get-Date).AddSeconds(5)
+        while ([Lapis.ThemeControl]::FindWindow('#32768', $null) -ne [IntPtr]::Zero -and (Get-Date) -lt $until) {
+            Start-Sleep -Milliseconds 100
+        }
+        Start-Sleep -Milliseconds 300
+    }
+}
+# Radio and check box captions in the Find dialog stay readable: bright text in the dark
+# style (the dark Explorer theme alone draws radio captions black).
+function Test-FindDialog([int]$style) {
+    Invoke-IdeMenu $main '^Search > Find\.\.\.'
+    $win = Find-Window '\|Find Text$'
+    Start-Sleep -Milliseconds 600
+    try {
+        $items = [LapisIde]::Children($win)
+        # Unchecked controls: their glyphs stay below the brightness level, only text exceeds it.
+        foreach ($caption in 'Backward', 'C&ase sensitive') {
+            $b = $items | Where-Object { $_ -match "\|Button\|$caption$" } | Select-Object -First 1
+            if (!$b) { throw "Missing $caption. $items" }
+            $n = [LapisThemeShot]::BrightPixels($win, [IntPtr][long]($b -split '\|')[0], 190)
+            if ($style -eq 10 -and $n -lt 15) {
+                [void][LapisThemeShot]::ModeColor($win, $win, (Join-Path $dir 'find-dialog.png'))
+                throw "$caption caption is not readable in the dark style ($n bright pixels). Snapshot in $dir"
+            }
+            Write-Host "[PASS] $caption caption, $n bright pixels in style $style"
+        }
+        # An empty search raises a message; in the dark style it is a themed LCL form, not
+        # the native (always light) task dialog.
+        $find = $items | Where-Object { $_ -match '\|Button\|&Find$' } | Select-Object -First 1
+        $before = [LapisIde]::TopWindows($p.Id)
+        [void][LapisIde]::PostMessage([IntPtr][long]($find -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+        $msg = $null
+        $until = (Get-Date).AddSeconds(8)
+        while (!$msg -and (Get-Date) -lt $until) {
+            Start-Sleep -Milliseconds 200
+            $msg = [LapisIde]::TopWindows($p.Id) | Where-Object { $before -notcontains $_ } | Select-Object -First 1
+        }
+        if (!$msg) { throw 'No message for an empty search' }
+        $mw = [IntPtr][long]($msg -split '\|')[0]
+        try {
+            if ($msg -notmatch '\|Window\|') { throw "The dark-style message is not an LCL form: $msg" }
+            Start-Sleep -Milliseconds 500
+            Test-Part 'empty search message' $style $mw $mw
+            $okb = [LapisIde]::Children($mw) | Where-Object { $_ -match '\|Button\|' } | Select-Object -First 1
+            if (!$okb) { throw "Missing the button in the message. $([LapisIde]::Children($mw))" }
+            Test-Part 'message OK button' $style $mw ([IntPtr][long]($okb -split '\|')[0])
+            # The message text is painted with the form's font colour: bright on the dark form.
+            $n = [LapisThemeShot]::BrightPixels($mw, $mw, 190)
+            if ($n -lt 150) { throw "The message text is not readable ($n bright pixels)" }
+            Write-Host "[PASS] message text, $n bright pixels"
+            if ($env:LAPIS_THEME_SHOTS) { [void][LapisThemeShot]::ModeColor($mw, $mw, (Join-Path $env:LAPIS_THEME_SHOTS 'message.png')) }
+        } finally {
+            $ok = [LapisIde]::Children($mw) | Where-Object { $_ -match '\|Button\|' } | Select-Object -First 1
+            if ($ok) { [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero) }
+            else { [void][LapisIde]::PostMessage($mw, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+            Start-Sleep -Milliseconds 500
+        }
+    } finally {
+        [void][LapisIde]::PostMessage($win, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 400
+    }
+}
+$current = 9
 function Find-Window([string]$pattern) {
     $until = (Get-Date).AddSeconds(16)
     do {
@@ -47,6 +140,12 @@ function Test-Colors([string]$name, [int]$style, [int]$background) {
         throw "$detail. Dark title bar is $dark"
     }
     Write-Host "[PASS] $detail, dark title $dark"
+    $script:current = $style
+    $combo = $all | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
+    if (!$combo) { throw "Missing toolbar combo. $all" }
+    Test-Part "$name toolbar combo" $style $main ([IntPtr][long]($combo -split '\|')[0])
+    Test-Menu $style
+    if ($style -eq 10) { Test-FindDialog $style }
 }
 function Select-Setting([string]$title, [int]$count, [int]$index) {
     Invoke-IdeMenu $main "^Tools > $title"
@@ -57,6 +156,17 @@ function Select-Setting([string]$title, [int]$count, [int]$index) {
         Where-Object { [LapisIde]::SendMessage($_,0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq $count } |
         Select-Object -First 1
     if (!$combo) { throw "Missing $count-item list. $items" }
+    # The options page (a tab sheet inside the tab control) has the current style's colours.
+    $tabctl = $items | Where-Object { $_ -match '\|SysTabControl32\|' } | Select-Object -First 1
+    if (!$tabctl) { throw "Missing option pages. $items" }
+    $tabctl = [IntPtr][long]($tabctl -split '\|')[0]
+    $page = [LapisIde]::Children($tabctl) | Where-Object { $_ -match '\|Window\|' } |
+        ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+        Where-Object { [LapisIde]::IsWindowVisible($_) } | Select-Object -First 1
+    Start-Sleep -Milliseconds 500
+    Test-Part "$title page" $current $win $page
+    Test-Part "$title tabs" $current $win $tabctl
+    Test-Part "$title list" $current $win $combo
     [void][LapisIde]::SendMessage($combo, 0x14e, [IntPtr]$index, [IntPtr]::Zero)
     $id = [Lapis.ThemeControl]::GetDlgCtrlID($combo)
     [void][LapisIde]::SendMessage([Lapis.ThemeControl]::GetParent($combo),0x111,[IntPtr](65536 + ($id -band 65535)),$combo)

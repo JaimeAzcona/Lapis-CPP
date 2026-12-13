@@ -53,7 +53,7 @@ type
 
 implementation
 
-uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs;
+uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs, LclPrompt;
 
 const
   MergeQuery = 'for-each-ref "--format=%(refname)%09%(symref)" refs/heads refs/remotes';

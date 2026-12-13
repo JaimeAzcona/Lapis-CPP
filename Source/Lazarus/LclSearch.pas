@@ -7,7 +7,7 @@ unit LclSearch;
 
 interface
 
-uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Dialogs, SynEdit, SynEditTypes;
+uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Dialogs, SynEdit, SynEditTypes, LclPrompt;
 
 type
   TSearchSettings = record

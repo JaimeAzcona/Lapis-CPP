@@ -21,7 +21,7 @@ procedure ThemeControls(Root: TWinControl; Style: Integer);
 
 implementation
 
-uses Windows, LapisTheme, SynEdit;
+uses Windows, Menus, LapisTheme, LclDarkPaint, LclPrompt, SynEdit;
 
 type
   TDwmSetWindowAttribute = function(Wnd: HWND; Attribute: DWORD; Value: Pointer; Size: DWORD): HRESULT; stdcall;
@@ -67,12 +67,13 @@ begin
 end;
 
 procedure ThemeControls(Root: TWinControl; Style: Integer);
-var Surface, Paper, Ink, Bar: TColor;
-  // Native tab pages paint their own light background whatever their Color, so caption
-  // controls on them keep the system colours to stay readable in the dark style.
+var Surface, Paper, Ink, Bar: TColor; I: Integer;
+  // Without LclDarkPaint (no comctl32 subclassing), native tab pages paint their own light
+  // background whatever their Color, so caption controls on them keep the system colours.
   function OnPage(C: TControl): Boolean;
   begin
     Result := False;
+    if DarkPaintAvailable then Exit;
     while Assigned(C.Parent) do begin
       if C.Parent is TTabSheet then Exit(True);
       if C.Parent is TPanel then Exit; // panels paint the style's colour
@@ -90,12 +91,18 @@ var Surface, Paper, Ink, Bar: TColor;
       Exit;
     end;
     if C is TSynEdit then begin
-      if TWinControl(C).HandleAllocated then DarkScrollBars(TWinControl(C).Handle, Style = 10);
+      if TWinControl(C).HandleAllocated then begin
+        DarkScrollBars(TWinControl(C).Handle, Style = 10);
+        DarkFrame(TWinControl(C).Handle, Style = 10);
+      end;
       Exit;
     end;
     // Push buttons and check boxes use the dark Explorer theme too.
-    if ((C is TButton) or (C is TCustomCheckBox)) and TWinControl(C).HandleAllocated then
+    if ((C is TCustomButton) or (C is TCustomCheckBox)) and TWinControl(C).HandleAllocated then
       DarkScrollBars(TWinControl(C).Handle, Style = 10);
+    // The dark theme draws radio captions black; check boxes and radios paint their own.
+    if (C is TCustomCheckBox) and TWinControl(C).HandleAllocated then
+      DarkCheck(TWinControl(C).Handle, Style = 10);
     if C is TLapisStatusBar then begin
       C.Color := Bar;
       C.Font.Color := Ink;
@@ -107,15 +114,30 @@ var Surface, Paper, Ink, Bar: TColor;
         TTreeView(C).Options := TTreeView(C).Options - [tvoThemedDraw];
       C.Color := Paper;
       C.Font.Color := Ink;
-      if not (C is TCustomComboBox) and TWinControl(C).HandleAllocated then
-        DarkScrollBars(TWinControl(C).Handle, Style = 10);
+      if TWinControl(C).HandleAllocated then
+        if C is TCustomComboBox then DarkCombo(TWinControl(C).Handle, Style = 10)
+        else begin
+          DarkScrollBars(TWinControl(C).Handle, Style = 10);
+          DarkFrame(TWinControl(C).Handle, Style = 10);
+        end;
     end else if (C is TCustomForm) or (C is TPanel) or (C is TSplitter) or
                 (C is TTabSheet) or (C is TStaticText) or (C is TLabel) then begin
       if C is TPanel then TPanel(C).ParentBackground := False;
       C.Color := Surface;
-      if not (C is TCustomForm) then C.Font.Color := Ink;
-      if (C is TCustomForm) and TWinControl(C).HandleAllocated then DarkTitle(TWinControl(C).Handle, Style = 10);
+      // Forms too: LCL's message form paints its text with the form's font.
+      C.Font.Color := Ink;
+      if (C is TCustomForm) and TWinControl(C).HandleAllocated then begin
+        DarkTitle(TWinControl(C).Handle, Style = 10);
+        DarkFrame(TWinControl(C).Handle, Style = 10);
+      end;
     end;
+    if C is TCustomGroupBox then begin
+      C.Color := Surface;
+      C.Font.Color := Ink;
+      if TWinControl(C).HandleAllocated then DarkGroup(TWinControl(C).Handle, Style = 10);
+    end;
+    if (C is TCustomTabControl) and TWinControl(C).HandleAllocated then
+      DarkTabs(TWinControl(C).Handle, Style = 10);
     if C is TWinControl then begin
       W := TWinControl(C);
       for I := 0 to W.ControlCount - 1 do Visit(W.Controls[I]);
@@ -142,7 +164,20 @@ begin
       Bar := clBtnFace;
     end;
   end;
+  DarkColors.Surface := Surface;
+  DarkColors.Paper := Paper;
+  DarkColors.Ink := Ink;
+  DarkColors.Dim := $00908580;
+  DarkColors.Line := $005A4A40;
+  DarkColors.Hover := $00553A28;
+  DarkColors.Select := $00805030;
+  DarkColors.Accent := $00E0A050;
+  if Style = 10 then UpdateDarkBrushes;
+  UseFormPrompts := (Style = 10) and DarkPaintAvailable;
   Visit(Root);
+  // Menus belong to the form, not to its controls: the main menu and every popup.
+  for I := 0 to Root.ComponentCount - 1 do
+    if Root.Components[I] is TMenu then DarkMenu(TMenu(Root.Components[I]), Style = 10);
 end;
 
 var Lib: HMODULE;

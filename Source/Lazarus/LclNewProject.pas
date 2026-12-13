@@ -32,7 +32,7 @@ type
 
 implementation
 
-uses Dialogs;
+uses Dialogs, LclPrompt;
 
 constructor TNewProjectDialog.CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer);
 var T: TProjectTemplate;

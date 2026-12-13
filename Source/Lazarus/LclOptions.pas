@@ -55,7 +55,7 @@ type
 
 implementation
 
-uses LapisTheme, LclPalette, IniFiles, Dialogs, Math, Windows, CMakeSupport;
+uses LapisTheme, LclPalette, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt;
 
 function TPreferences.InterfaceStyle: Integer;
 begin
