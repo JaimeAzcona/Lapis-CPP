@@ -429,13 +429,13 @@ procedure TLanguageUI.Run(const D: String);
 const
   Header = '#pragma once'#10'struct Shape {'#10'    int width, height;'#10 +
     '    int area() const { return width * height; }'#10'};'#10;
-  Body = '#include "shapes.h"'#10'int scale(int value, int factor) { return value * factor; }'#10 +
+  Body = '#include "shapes.h"'#10'int scale(int value, int factor) { return value * factor; } int scale(double ratio) { return 0; }'#10 +
     'int main() {'#10'    Shape s{2, 3};'#10'    int total = s.area() + s.area();'#10 +
     '    total += 1;'#10'    return total;'#10'}'#10;
   Chain = '#include <vector>'#10'struct Shape { int width; int height; int area() const { return width * height; } };'#10 +
     'int main() {'#10'    std::vector<Shape> shapes(1);'#10'    int total = 0;'#10 +
     '    total += shapes.front()'#10'    return total;'#10'}'#10;
-var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word;
+var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word; Caret: TPoint; Seen: String;
 begin
   ForceDirectories(D);
   TFile.WriteAllText(D + 'shapes.h', Header);
@@ -479,9 +479,22 @@ begin
     TypeText(Src, ' scale(');
     Deadline := GetTickCount64 + 10000;
     while not Language.SignatureTip.Visible and (GetTickCount64 < Deadline) do Pump;
-    Check(Language.SignatureTip.Visible and
-      (Pos('scale(int value, int factor) -> int', Language.SignatureTip.Caption) > 0),
-      'automatic argument tip after open parenthesis');
+    Check(Language.SignatureTip.Visible and (Pos('scale(', Language.SignatureTip.Caption) > 0) and
+      (Pos('(1 of 2', Language.SignatureTip.Caption) > 0), 'automatic argument tip after open parenthesis ' +
+      Language.SignatureTip.Caption);
+    // Up and Down cycle through both overloads without moving the caret.
+    Caret := Src.Text.LogicalCaretXY;
+    Seen := Language.SignatureTip.Caption;
+    Src.Text.CommandProcessor(ecDown, '', nil);
+    Seen := Seen + '|' + Language.SignatureTip.Caption;
+    Check((Pos('(2 of 2', Language.SignatureTip.Caption) > 0) and
+      (Pos('scale(int value, int factor) -> int', Seen) > 0) and (Pos('scale(double ratio) -> int', Seen) > 0) and
+      (Src.Text.LogicalCaretXY.X = Caret.X) and (Src.Text.LogicalCaretXY.Y = Caret.Y), 'Down shows the other overload ' + Seen);
+    Src.Text.CommandProcessor(ecDown, '', nil);
+    Check(Pos('(1 of 2', Language.SignatureTip.Caption) > 0, 'Down wraps to the first overload');
+    Src.Text.CommandProcessor(ecUp, '', nil);
+    Check((Pos('(2 of 2', Language.SignatureTip.Caption) > 0) and (Src.Text.LogicalCaretXY.Y = Caret.Y),
+      'Up wraps to the last overload');
     for I := 0 to 1 do begin
       cmbCompilers.ItemIndex := I;
       cmbCompilers.OnChange(cmbCompilers);

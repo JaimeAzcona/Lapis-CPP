@@ -32,6 +32,8 @@ type
     FStamp: Int64;
     FCaret: TPoint;
     FBusy: Boolean;
+    FLabels: TArray<String>; // overloads of the signature tip; FLabel is shown
+    FLabel: Integer;
     procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
     procedure Processed(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
     procedure KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -47,6 +49,7 @@ type
     procedure Completions(const Items: TClangdCompletionItems; Incomplete: Boolean);
     procedure Choose(Sender: TObject);
     procedure Signatures(const Labels: TArray<String>);
+    procedure ShowSignature;
     procedure References(const Locations: TClangdLocations; const Error: String);
     procedure Rename(const Changes: TClangdWorkspaceEdit; const Error: String);
     procedure Paint(Sender: TObject; Canvas: TCanvas);
@@ -368,6 +371,14 @@ procedure TLanguageActions.BeforeCommand(Sender: TObject; var Command: TSynEdito
   var AChar: TUTF8Char; Data: Pointer);
 var N: Integer;
 begin
+  // Up and Down cycle through the overloads while the signature tip shows several.
+  if FTip.Visible and not FPopup.Visible and (Length(FLabels) > 1) and (Command in [ecUp, ecDown]) then begin
+    if Command = ecUp then FLabel := (FLabel + Length(FLabels) - 1) mod Length(FLabels)
+    else FLabel := (FLabel + 1) mod Length(FLabels);
+    ShowSignature;
+    Command := ecNone;
+    Exit;
+  end;
   if not FPopup.Visible then Exit;
   if not Current then begin Dismiss(nil); Exit end;
   N := FPopup.ItemIndex;
@@ -439,11 +450,20 @@ procedure TLanguageActions.Signatures(const Labels: TArray<String>);
 begin
   FBusy := False;
   if not Current then Exit;
-  if Length(Labels) > 0 then begin
-    FTip.Caption := Labels[0];
-    MainForm.Statusbar.SimpleText := Labels[0];
-    ShowAtCaret(FTip, MainForm.Canvas.TextWidth(Labels[0]) + 32, MainForm.Editor.Text.LineHeight + 8);
-  end else MainForm.Statusbar.SimpleText := 'No signature found.';
+  FLabels := Labels;
+  FLabel := 0;
+  if Length(Labels) > 0 then ShowSignature
+  else MainForm.Statusbar.SimpleText := 'No signature found.';
+end;
+
+procedure TLanguageActions.ShowSignature;
+var S: String;
+begin
+  S := FLabels[FLabel];
+  if Length(FLabels) > 1 then S := Format('%s   (%d of %d, Up/Down for others)', [S, FLabel + 1, Length(FLabels)]);
+  FTip.Caption := S;
+  MainForm.Statusbar.SimpleText := S;
+  ShowAtCaret(FTip, MainForm.Canvas.TextWidth(S) + 32, MainForm.Editor.Text.LineHeight + 8);
 end;
 
 procedure TLanguageActions.References(const Locations: TClangdLocations; const Error: String);

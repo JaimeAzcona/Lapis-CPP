@@ -935,17 +935,21 @@ var
   Arr: TJSONArray;
   V: TJSONValue;
   Labels: TArray<String>;
-  I: Integer;
+  I, Active: Integer;
   L: String;
 begin
   Labels := nil;
-  if (Error = '') and Assigned(Res) and (Res.TryGetValue<TJSONArray>('signatures', Arr)) then
+  if (Error = '') and Assigned(Res) and (Res.TryGetValue<TJSONArray>('signatures', Arr)) then begin
+    // clangd's best match (activeSignature) first, then the other overloads in order.
+    Active := Res.GetValue<Integer>('activeSignature', 0);
+    if (Active < 0) or (Active >= Arr.Count) then Active := 0;
     for I := 0 to Arr.Count - 1 do begin
-      V := Arr.Items[I];
+      V := Arr.Items[(Active + I) mod Arr.Count];
       L := Trim((V.GetValue<String>('label', '')));
       if L <> '' then
         Labels := Labels + [L];
     end;
+  end;
   OnResult(Labels);
 end;
 

@@ -6,8 +6,6 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress:** stabilization task 4, signature help overload cycling.
-
 **Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
 (external file changes included). Task status:
 
@@ -16,10 +14,14 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 3. Done: removing a unit closes its editor (`TMainForm.RemoveProjectUnits`: every
    modified editor is asked first through the `SavePrompt` hook; Cancel or a failed
    save changes nothing; widget `RemoveUnits` and the new-project UI test).
-4. Next: signature overload cycling; Find defaults in devcpp.ini and bracket matching
+4. Done: signature help shows clangd's active overload first with "n of m", and Up/Down
+   cycle through all overloads while the tip is shown (caret unchanged). Replies are
+   still checked by `Current` (file, change stamp, caret), and Dismiss drops a pending
+   one. Widget checks in the clangd run.
+5. Next: Find defaults in devcpp.ini and bracket matching
    on for new settings only; Git pull, push, merge, conflict and abort tests with a
    local bare remote; safe dark-theme improvements (ask before adding any dependency).
-5. At the end: full regression, rebuild the portable package from scratch (the
+6. At the end: full regression, rebuild the portable package from scratch (the
    package in `dist` predates the external file changes), portable regression,
    check the packaged exe hash, doc, commit, push.
 
@@ -690,7 +692,7 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 
 * **Look and feel.** Menus, tabs and buttons use native Windows rendering, so
   the dark style only fully covers the editor, lists and status bar. Code
-  completion is a popup menu, and the signature tip shows the first overload only.
+  completion is a popup menu.
 * **Editor.** No code templates or snippets, no code folding UI, no per-token
   font styles. Bracket matching is off by default. Breakpoints in files edited
   outside the IDE keep their saved line numbers; saved lines past the end of the file
