@@ -289,6 +289,110 @@ begin
   end;
 end;
 
+function VersionValue(const Path, Key: String): String;
+var Size, Handle, Len: DWORD; Buf: TBytes; Value: PWideChar;
+begin
+  Result := '';
+  Size := GetFileVersionInfoSizeW(PWideChar(UnicodeString(Path)), Handle);
+  if Size = 0 then Exit;
+  SetLength(Buf, Size);
+  if GetFileVersionInfoW(PWideChar(UnicodeString(Path)), 0, Size, @Buf[0]) and
+     VerQueryValueW(@Buf[0], PWideChar(UnicodeString('\StringFileInfo\040904E4\' + Key)), Pointer(Value), Len) then
+    Result := UTF8Encode(UnicodeString(Value));
+end;
+// Library targets and private resources (Project.BuildPrivateResource, Compiler make rules)
+// built with a real toolchain: a DLL with version info, a static library, and a host
+// program whose own .rc string table and XP manifest are linked in.
+procedure ProjectTargets(Clang: Boolean);
+var
+  Compiler: TdevCompilerSet;
+  Root, Bin, Dir, Output, Exe, Args, RunDir: String;
+  Commands, Log: TStringList;
+  P: TDevProject;
+  Refused: Boolean;
+  function Make(const Name, Body: String): TDevProject;
+  begin
+    TFile.WriteAllText(Dir + '\' + Name, Body);
+    Result := TDevProject.Create(Dir + '\' + Name);
+  end;
+  function Build(Project: TDevProject): Boolean;
+  var C: String;
+  begin
+    Commands.Clear;
+    Project.Plan(Compiler, Commands, Log, False);
+    Result := True;
+    for C in Commands do
+      if not RunCommandInDir(Dir, C, Output) then begin
+        WriteLn(C, LineEnding, Output);
+        Exit(False);
+      end;
+  end;
+  function Units(const List: array of String): String;
+  var I: Integer;
+  begin
+    Result := 'UnitCount=' + IntToStr(Length(List)) + #13#10;
+    for I := 0 to High(List) do
+      Result := Result + #13#10'[Unit' + IntToStr(I + 1) + ']'#13#10'FileName=' + List[I] + #13#10 +
+        'CompileCpp=1'#13#10'Compile=1'#13#10'Link=' + IntToStr(Ord(ExtractFileExt(List[I]) <> '.rc')) + #13#10;
+  end;
+begin
+  Root := ExpandFileName('third_party\toolchains\');
+  if Clang then Bin := 'llvm-mingw' else Bin := 'winlibs-gcc';
+  Dir := ExtractFilePath(ParamStr(0)) + 'targets-' + Bin + '-' + IntToStr(GetTickCount64);
+  ForceDirectories(Dir);
+  // GNU windres runs the preprocessor from PATH, as the IDE's build environment provides.
+  SetEnvironmentVariable('PATH', PChar(Root + Bin + '\bin;' + SysUtils.GetEnvironmentVariable('PATH')));
+  Compiler := TdevCompilerSet.Create(Root + Bin + '\bin', Clang);
+  Commands := TStringList.Create;
+  Log := TStringList.Create;
+  try
+    TFile.WriteAllText(Dir + '\shapes.cpp', 'extern "C" __declspec(dllexport) int lapis_area(int w, int h) { return w * h; }'#10);
+    TFile.WriteAllText(Dir + '\host.cpp',
+      '#include <windows.h>'#10'#include <stdio.h>'#10'#include "Host_private.h"'#10 +
+      'int main() {'#10'  char text[64] = "";'#10'  LoadStringA(GetModuleHandleA(0), 7, text, sizeof text);'#10 +
+      '  HMODULE lib = LoadLibraryA("Shapes Lib.dll");'#10 +
+      '  typedef int (*area_t)(int, int);'#10'  area_t area = lib ? (area_t)GetProcAddress(lib, "lapis_area") : 0;'#10 +
+      '  printf("%s %d %s\n", text, area ? area(3, 4) : -1, VER_STRING);'#10'  return 0;'#10'}'#10);
+    TFile.WriteAllText(Dir + '\strings.rc', 'STRINGTABLE'#10'{'#10'  7, "lapis resource"'#10'}'#10);
+    P := Make('Shapes Lib.dev', '[Project]'#13#10'Name=Shapes Lib'#13#10'Type=3'#13#10'IsCpp=1'#13#10 +
+      'IncludeVersionInfo=1'#13#10'HostApplication=Host.exe'#13#10 + Units(['shapes.cpp']) +
+      #13#10'[VersionInfo]'#13#10'Major=2'#13#10'Minor=5'#13#10'ProductName=Lapis Shapes'#13#10);
+    try
+      Check(SameFileName(P.Target, Dir + '\Shapes Lib.dll'), 'DLL target name');
+      Check(Build(P) and FileExists(P.Target) and FileExists(Dir + '\libShapes Lib.a') and
+        FileExists(Dir + '\libShapes Lib.def') and FileExists(Dir + '\Shapes_Lib_private.rc') and
+        FileExists(Dir + '\Shapes_Lib_private.h'), Bin + ' DLL with import library and private resource');
+      Check(VersionValue(P.Target, 'ProductName') = 'Lapis Shapes', Bin + ' DLL version resource');
+    finally P.Free end;
+    P := Make('Host.dev', '[Project]'#13#10'Name=Host'#13#10'Type=1'#13#10'IsCpp=1'#13#10'SupportXPThemes=1'#13#10 +
+      Units(['host.cpp', 'strings.rc']));
+    try
+      Check(Build(P) and FileExists(Dir + '\Host.exe.Manifest'), Bin + ' program with resources');
+      Check(RunCommandInDir(Dir, '"' + P.Target + '"', Output) and (Trim(Output) = 'lapis resource 12 0.1.1.1'),
+        Bin + ' host output ' + Output);
+      Check(Pos('1 24 "Host.exe.Manifest"', TFile.ReadAllText(Dir + '\Host_private.rc')) > 0, 'manifest resource line');
+    finally P.Free end;
+    P := TDevProject.Create(Dir + '\Shapes Lib.dev');
+    try
+      P.RunCommand(Exe, Args, RunDir);
+      Check(SameFileName(Exe, Dir + '\Host.exe') and SameFileName(RunDir, Dir), 'DLL runs its host application');
+    finally P.Free end;
+    P := Make('Static.dev', '[Project]'#13#10'Name=Static'#13#10'Type=2'#13#10'IsCpp=1'#13#10 + Units(['shapes.cpp']));
+    try
+      Check(Build(P) and FileExists(Dir + '\Static.a') and not FileExists(Dir + '\Static_private.rc'),
+        Bin + ' static library without private resource');
+      Check(RunCommandInDir(Dir, '"' + Root + Bin + '\bin\ar.exe" t Static.a', Output) and
+        (Pos('shapes.o', Output) > 0), 'archive members ' + Output);
+      Refused := False;
+      try P.RunCommand(Exe, Args, RunDir) except Refused := True end;
+      Check(Refused, 'static library is not executable');
+    finally P.Free end;
+  finally
+    Log.Free;
+    Commands.Free;
+    Compiler.Free;
+  end;
+end;
 procedure ProfileOptions(Profile: TdevCompilerSet); forward;
 
 procedure BuildFixture(Clang: Boolean);
@@ -456,9 +560,6 @@ begin
     Refused := False;
     try P.AddUnits([Dir + '\a.cpp']) except Refused := True end;
     Check(Refused, 'duplicate unit refused');
-    Refused := False;
-    try P.AddUnits([Dir + '\res.rc']) except Refused := True end;
-    Check(Refused, 'resource units refused until resources build');
   finally P.Free end;
   After := TFile.ReadAllText(Dev);
   Ini := TIniFile.Create(Dev);
@@ -492,8 +593,16 @@ begin
     Refused := False;
     try P.RemoveUnit(Dir + '\a.cpp') except Refused := True end;
     Check(Refused and (Length(P.UnitFiles) = 1) and FileExists(Dir + '\b.cpp'), 'last unit kept and files stay on disk');
+    TFile.WriteAllText(Dir + '\res.rc', '');
+    P.AddUnits([Dir + '\res.rc']);
   finally P.Free end;
+  Ini := TIniFile.Create(Dev);
+  try
+    Check((Ini.ReadString('Unit2', 'FileName', '') = 'res.rc') and Ini.ReadBool('Unit2', 'Compile', False) and
+      not Ini.ReadBool('Unit2', 'Link', True), 'resource unit compiles but does not link');
+  finally Ini.Free end;
 end;
+
 procedure MI;
 var
   R: TMIRecord;
@@ -529,6 +638,8 @@ begin
   if ParamStr(1) = '--toolchains' then begin
     BuildFixture(False);
     BuildFixture(True);
+    ProjectTargets(False);
+    ProjectTargets(True);
   end;
   WriteLn(Checks, ' checks passed');
 end.

@@ -187,3 +187,19 @@ if ($ini -contains 'FileName=helper.h' -or $ini -notcontains 'FileName=main.cpp'
 }
 Remove-Item -LiteralPath $header
 Write-Host '[PASS] Remove from Project keeps the file on disk'
+
+# Execute > Parameters stores the project's arguments; the host field is only for DLL projects.
+Invoke-IdeMenu $Main '^Execute > Parameters'
+$dialog = Wait-LclWindow $p '\|Window\|Parameters$'
+$edits = @([LapisIde]::Children($dialog) | Where-Object { $_ -match '\|Edit\|' } |
+    ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } | Sort-Object { [LclLayout]::Top($_) })
+if ($edits.Count -ne 2) { throw "Expected argument and host fields. $([LapisIde]::Children($dialog))" }
+if ([LclLayout]::IsWindowEnabled($edits[1])) { throw 'Host application enabled for a console project' }
+[LapisIde]::SetText($edits[0], 'alpha "two words"')
+Click (Get-Handle $dialog '\|Button\|OK$')
+$deadline = (Get-Date).AddSeconds(10)
+while ((Get-Content -LiteralPath $dev) -notcontains 'CommandLine=alpha "two words"') {
+    if ((Get-Date) -gt $deadline) { throw "Arguments not saved. $(Get-Content -LiteralPath $dev)" }
+    Start-Sleep -Milliseconds 150
+}
+Write-Host '[PASS] Execute > Parameters saves the project arguments'

@@ -4,7 +4,7 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
-## Resume here after the project units checkpoint
+## Resume here after the project targets checkpoint
 
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
@@ -21,10 +21,11 @@ the Delphi distribution separate. The earlier test counts below are historical.
    `powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -IncludeVcpkg`.
    Check `third_party\out\regression-<id>\results.txt`; rerun a failing group on
    its own, checking DPI-sensitive UI automation first.
-3. File > New Project, Close Project, in-editor Find/Replace and Project > Add to
-   Project / Remove from Project are done. Continue with the next item in
-   [Remaining work](#remaining-work): project folders, resources (.rc units,
-   currently refused) and library targets, then the compiler options pages.
+3. File > New Project, Close Project, in-editor Find/Replace, Project > Add to
+   Project / Remove from Project, resource units, DLL and static library targets
+   and Execute > Parameters are done. Continue with the next item in
+   [Remaining work](#remaining-work): project folders and the remaining project
+   and compiler options pages.
 
 ## Local Windows x64 build
 
@@ -396,6 +397,34 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   GUI, DLL and static-library templates are created but library builds and
   resources are still unsupported by the LCL builder.
 
+### Project targets checkpoint
+
+* TDevProject.Plan builds every project type. Static libraries (Type=2,
+  <name>.a) run r r on a fresh archive; DLLs (Type=3) link with
+  -shared and write lib<name>.def and lib<name>.a like
+  CreateDynamicMakeFile. --add-stdcall-alias is passed to GNU ld only,
+  because lld rejects it (it only affects 32-bit stdcall exports).
+* WritePrivateResource ports BuildPrivateResource: <project>_private.rc
+  (spaces become _) includes the compiled .rc units, the icon, the XP
+  manifest line and VERSIONINFO; <project>_private.h holds the VER_* defines;
+  <target>.Manifest is written or removed. Files are rewritten only when the
+  text changes. windres (-F pe-i386 for 32-bit targets, --include-dir for
+  ResourceIncludes) writes a COFF .res into the object folder, which is linked
+  into programs and DLLs (not into static libraries).
+* Run and Debug of a DLL start HostApplication in its folder; a static library
+  reports "Project is not executable" (Compiler.Run messages).
+* Execute > Parameters (ParamsFrm) edits the project's CommandLine and, for DLL
+  projects, HostApplication (written with the same key-preserving writer), or
+  the run arguments of single files for the session.
+* Tests: toolchain core checks with both GCC and Clang build a DLL whose
+  ProductName is read back with GetFileVersionInfo, a program that loads it,
+  reads its own .rc string table and VER_STRING and embeds the manifest, and a
+  static library listed with r t (167 checks with toolchains). The
+  
+ew-project UI scenario checks Execute > Parameters.
+* Not verified: icons (no fixture .ico), 32-bit targets, custom unit build
+  commands (OverrideBuildCmd, still refused) and debugging a DLL through its host.
+
 ### Project units checkpoint
 
 * Project > Add to Project (multi-select open dialog) and Remove from Project
@@ -408,8 +437,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   changed on disk since it was read.
 * Differences: removing a unit leaves its editor (and unsaved changes) open,
   where the Delphi IDE force-closed it; the last unit cannot be removed;
-  duplicates are refused; .rc units are refused until the Lazarus build
-  compiles resources; new units are added at the root, not into a virtual folder.
+  duplicates are refused; new units are added at the root, not into a virtual
+  folder.
 * Tests: 9 core checks (ProjectUnits) and the 
 ew-project UI scenario
   (adds helper.h, removes it again, file stays on disk).
@@ -461,8 +490,9 @@ State on 2026-12-13, not further investigated by decision:
 
 ## Remaining work
 
-* Continue project management (project folders, resource units and library
-  targets) and the remaining compiler options pages.
+* Continue project management (virtual project folders, project type, icon,
+  version info and output pages of Project Options) and the remaining compiler
+  options pages.
 * Finish the remaining editor and compiler preferences,
   language features (signature help currently shows the first signature),
   remaining dialogs and translations. Menus, buttons and tabs still use native

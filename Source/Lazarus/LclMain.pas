@@ -52,6 +52,7 @@ type
     procedure RefreshTree;
     procedure ProjectAction(Sender: TObject);
     procedure ChangeProjectUnits(Add: Boolean);
+    procedure ParametersAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     procedure ApplyTheme;
@@ -170,6 +171,7 @@ begin
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
+  Item('&Parameters...', '', 0, ParametersAction);
   Category('&Debug');
   Item('Start Debugging', 'F5', 6, ExecuteActionClick);
   Item('Toggle Breakpoint', 'F4', 1, FDebug.Execute);
@@ -348,6 +350,24 @@ begin
   end;
   FLanguage.Server.SettingsChanged;
   RefreshTree;
+end;
+// Execute > Parameters (actExecParamsExecute): arguments for the open project, or for
+// single files for this session; the host application only for DLL projects.
+procedure TMainForm.ParametersAction(Sender: TObject);
+var Args, Host: String;
+begin
+  if Assigned(FProject) then begin
+    Args := FProject.Options.CmdLineArgs;
+    Host := FProject.Options.HostApplication;
+    if not EditRunParameters(Args, Host, FProject.Options.typ = dptDyn) then Exit;
+    FProject.SaveRunSettings(Args, Host);
+  end else begin
+    Args := FBuild.RunParams;
+    Host := '';
+    if not EditRunParameters(Args, Host, False) then Exit;
+    FBuild.RunParams := Args;
+  end;
+  Statusbar.SimpleText := 'Parameters saved.';
 end;
 procedure TMainForm.OptionsAction(Sender: TObject);
 var D: TOptionsDialog; Value: TPreferences;
@@ -851,7 +871,7 @@ begin
 end;
 
 procedure TMainForm.Finished(Code: DWORD; Cancelled: Boolean);
-var Args: String;
+var Args, Exe, Dir: String;
 begin
   if Cancelled then Statusbar.SimpleText := 'Stopped'
   else Statusbar.SimpleText := 'Exit code ' + IntToStr(Code);
@@ -861,9 +881,12 @@ begin
     FLanguage.Server.SettingsChanged;
     if FBuild.Action = baDebug then begin
       Args := '';
-      if Assigned(FBuild.Project) then Args := FBuild.Project.Options.CmdLineArgs;
+      Exe := FBuild.Target;
+      Dir := FBuild.WorkDir;
       try
-        FDebug.Start(FBuild.Profile, FBuild.Target, FBuild.WorkDir, Args);
+        // A DLL project debugs its host application, a static library cannot run.
+        if Assigned(FBuild.Project) then FBuild.Project.RunCommand(Exe, Args, Dir);
+        FDebug.Start(FBuild.Profile, Exe, Dir, Args);
       except on E: Exception do begin
         MessageControl.ActivePage := LogSheet;
         LogLine(E.Message);

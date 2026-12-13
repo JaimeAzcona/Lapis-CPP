@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Remove-from-project chooser based on RemoveUnitFrm.pas.
+// Remove-from-project chooser (RemoveUnitFrm.pas) and Execute > Parameters (ParamsFrm.pas).
 // Copyright (c) 2004 Bloodshed Software and Lapis++ contributors.
 unit LclProjectUnits;
 
@@ -7,10 +7,12 @@ unit LclProjectUnits;
 
 interface
 
-uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls;
+uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Dialogs;
 
 // Indexes of the units chosen for removal; empty when cancelled.
 function ChooseUnitsToRemove(const Units: array of String): TArray<Integer>;
+// Program arguments and, for DLL projects, the host application.
+function EditRunParameters(var Args, Host: String; HostEnabled: Boolean): Boolean;
 
 implementation
 
@@ -65,6 +67,77 @@ begin
   finally
     F.Free;
   end;
+end;
+
+type
+  TParamsDialog = class(TForm)
+  private
+    FHost: TEdit;
+    procedure Browse(Sender: TObject);
+  end;
+
+procedure TParamsDialog.Browse(Sender: TObject);
+begin
+  with TOpenDialog.Create(Self) do try
+    Filter := 'Applications (*.exe)|*.exe|All files (*.*)|*.*';
+    if Execute then FHost.Text := FileName;
+  finally Free end;
+end;
+
+function EditRunParameters(var Args, Host: String; HostEnabled: Boolean): Boolean;
+var
+  F: TParamsDialog;
+  Params: TEdit;
+  Load, Ok, Cancel: TButton;
+  function Group(const Title: String; Top: Integer): TGroupBox;
+  begin
+    Result := TGroupBox.Create(F);
+    Result.Parent := F;
+    Result.Caption := Title;
+    Result.SetBounds(8, Top, 404, 56);
+  end;
+begin
+  F := TParamsDialog.CreateNew(nil);
+  try
+    F.Caption := 'Parameters';
+    F.Position := poMainFormCenter;
+    F.BorderStyle := bsDialog;
+    F.ClientWidth := 420;
+    F.ClientHeight := 170;
+    Params := TEdit.Create(F);
+    Params.Parent := Group('Parameters to pass to your program:', 8);
+    Params.SetBounds(8, 4, 384, 24);
+    Params.Text := Args;
+    F.FHost := TEdit.Create(F);
+    F.FHost.Parent := Group('Host Application:', 70);
+    F.FHost.SetBounds(8, 4, 300, 24);
+    F.FHost.Text := Host;
+    F.FHost.Enabled := HostEnabled;
+    Load := TButton.Create(F);
+    Load.Parent := F.FHost.Parent;
+    Load.Caption := '&Browse...';
+    Load.SetBounds(314, 3, 78, 26);
+    Load.Enabled := HostEnabled;
+    Load.OnClick := F.Browse;
+    Ok := TButton.Create(F);
+    Ok.Parent := F;
+    Ok.Caption := 'OK';
+    Ok.Default := True;
+    Ok.ModalResult := mrOK;
+    Ok.SetBounds(248, 136, 80, 26);
+    Cancel := TButton.Create(F);
+    Cancel.Parent := F;
+    Cancel.Caption := 'Cancel';
+    Cancel.Cancel := True;
+    Cancel.ModalResult := mrCancel;
+    Cancel.SetBounds(332, 136, 80, 26);
+    F.ActiveControl := Params;
+    Result := F.ShowModal = mrOK;
+    if Result then begin
+      Args := Params.Text;
+      if HostEnabled then Host := F.FHost.Text;
+    end;
+  finally F.Free end;
 end;
 
 end.

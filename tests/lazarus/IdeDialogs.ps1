@@ -13,6 +13,7 @@ public static class LclLayout {
         if (!GetWindowRect(window, out r)) throw new InvalidOperationException();
         return r.Left;
     }
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     public static int Top(IntPtr window) {
         Rect r;
         if (!GetWindowRect(window, out r)) throw new InvalidOperationException();

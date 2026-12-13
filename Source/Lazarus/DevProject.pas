@@ -20,11 +20,12 @@ type
   private
     FOptions: TProjOptions;
     FUnits: array of TUnitInfo;
-    FFile, FRoot, FTarget, FOriginal: String;
+    FFile, FRoot, FTarget, FOriginal, FName: String;
     function Resolve(const Name: String): String;
     procedure Load;
     procedure WriteRaw(const Data: String);
     procedure RewriteUnits(const Remove: String; const Add: array of String);
+    function ResourceUnits: TArray<String>;
   public
     constructor Create(const Path: String);
     destructor Destroy; override;
@@ -37,7 +38,15 @@ type
     // sections and UnitCount change; other sections and keys keep their bytes.
     procedure AddUnits(const Paths: array of String);
     procedure RemoveUnit(const Path: String);
+    // Execute > Parameters for a project (actExecParamsExecute): CommandLine and HostApplication.
+    procedure SaveRunSettings(const Arguments, Host: String);
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
+    // TProject.BuildPrivateResource: writes <project>_private.rc/.h (and the XP manifest)
+    // and returns the .rc path, or '' when the project needs no private resource.
+    function WritePrivateResource: String;
+    // Program and arguments for Execute > Run (the host application for a DLL).
+    procedure RunCommand(out Exe, Args, Dir: String);
+    property Name: String read FName;
     property FileName: String read FFile;
     property Root: String read FRoot;
     property Directory: String read FRoot;
@@ -126,6 +135,17 @@ begin
   FOptions.CppCompilerCmd := CppFlags;
   FOptions.LinkerCmd := LinkFlags;
   FOptions.CmdLineArgs := Arguments;
+end;
+
+procedure TDevProject.SaveRunSettings(const Arguments, Host: String);
+var Data: String;
+begin
+  Data := FOriginal;
+  if Arguments <> FOptions.CmdLineArgs then SetProjectKey(Data, 'CommandLine', Arguments);
+  if Host <> FOptions.HostApplication then SetProjectKey(Data, 'HostApplication', Host);
+  if Data <> FOriginal then WriteRaw(Data);
+  FOptions.CmdLineArgs := Arguments;
+  FOptions.HostApplication := Host;
 end;
 
 function IsSource(const Name: String): Boolean;
@@ -273,8 +293,6 @@ begin
   for I := 0 to High(Paths) do begin
     S := Paths[I];
     if HasFile(S) then raise Exception.Create('The file is already part of the project: ' + S);
-    if SameText(ExtractFileExt(S), '.rc') then
-      raise Exception.Create('Resource files are not supported by the Lazarus build yet: ' + S);
   end;
   if Length(Paths) > 0 then RewriteUnits('', Paths);
 end;
@@ -333,11 +351,41 @@ begin
     FOptions.UseCustomMakefile := Ini.ReadBool('Project', 'UseCustomMakefile', False);
     FOptions.CustomMakefile := Option('CustomMakefile');
     FOptions.CompilerOptions := TCompilerOptionsValues.FromString(Option('CompilerSettings'));
-    OutputName := ChangeFileExt(ExtractFileName(FFile), '.exe');
-    if Ini.ReadBool('Project', 'OverrideOutput', False) then OutputName := Option('OverrideOutputName');
+    FName := Ini.ReadString('Project', 'Name', ChangeFileExt(ExtractFileName(FFile), ''));
+    FOptions.Icon := Ini.ReadString('Project', 'Icon', '');
+    FOptions.PrivateResource := Ini.ReadString('Project', 'PrivateResource', '');
+    FOptions.ResourceIncludes.StrictDelimiter := True;
+    FOptions.ResourceIncludes.DelimitedText := Ini.ReadString('Project', 'ResourceIncludes', '');
+    FOptions.HostApplication := Ini.ReadString('Project', 'HostApplication', '');
+    FOptions.IncludeVersionInfo := Ini.ReadBool('Project', 'IncludeVersionInfo', False);
+    FOptions.SupportXPThemes := Ini.ReadBool('Project', 'SupportXPThemes', False);
+    FOptions.OverrideOutput := Ini.ReadBool('Project', 'OverrideOutput', False);
+    FOptions.OverridenOutput := Ini.ReadString('Project', 'OverrideOutputName', '');
+    // TProject.GetExecutableName
+    case FOptions.typ of
+      dptStat: OutputName := ChangeFileExt(ExtractFileName(FFile), '.a');
+      dptDyn: OutputName := ChangeFileExt(ExtractFileName(FFile), '.dll');
+    else OutputName := ChangeFileExt(ExtractFileName(FFile), '.exe');
+    end;
+    if FOptions.OverrideOutput and (FOptions.OverridenOutput <> '') then OutputName := FOptions.OverridenOutput;
     FTarget := Resolve(TPath.Combine(FOptions.ExeOutput, OutputName));
-    if not SameText(ExtractFileExt(FTarget), '.exe') then
-      raise Exception.Create('Only executable project targets are supported in this build.');
+    with FOptions.VersionInfo do begin
+      Major := Ini.ReadInteger('VersionInfo', 'Major', 0);
+      Minor := Ini.ReadInteger('VersionInfo', 'Minor', 1);
+      Release := Ini.ReadInteger('VersionInfo', 'Release', 1);
+      Build := Ini.ReadInteger('VersionInfo', 'Build', 1);
+      LanguageID := Ini.ReadInteger('VersionInfo', 'LanguageID', $0409);
+      CharsetID := Ini.ReadInteger('VersionInfo', 'CharsetID', $04E4);
+      CompanyName := Ini.ReadString('VersionInfo', 'CompanyName', '');
+      FileVersion := Ini.ReadString('VersionInfo', 'FileVersion', '0.1');
+      FileDescription := Ini.ReadString('VersionInfo', 'FileDescription', 'Developed using the Embarcadero Dev-C++ IDE');
+      InternalName := Ini.ReadString('VersionInfo', 'InternalName', '');
+      LegalCopyright := Ini.ReadString('VersionInfo', 'LegalCopyright', '');
+      LegalTrademarks := Ini.ReadString('VersionInfo', 'LegalTrademarks', '');
+      OriginalFilename := Ini.ReadString('VersionInfo', 'OriginalFilename', ExtractFileName(FTarget));
+      ProductName := Ini.ReadString('VersionInfo', 'ProductName', FName);
+      ProductVersion := Ini.ReadString('VersionInfo', 'ProductVersion', '0.1.1.1');
+    end;
     SetLength(FUnits, Count);
     for I := 0 to Count - 1 do begin
       Section := 'Unit' + IntToStr(I + 1);
@@ -381,9 +429,186 @@ begin
   raise Exception.Create('No readable source file in project.');
 end;
 
+function TDevProject.ResourceUnits: TArray<String>;
+var U: TUnitInfo;
+begin
+  Result := nil;
+  for U in FUnits do
+    if U.Compile and SameText(ExtractFileExt(U.Path), '.rc') then Result := Result + [U.Path];
+end;
+
+// Write Text only when it differs, like BuildPrivateResource, so unchanged builds keep timestamps.
+procedure WriteIfChanged(const Path: String; Lines: TStringList);
+begin
+  if FileExists(Path) and (TFile.ReadAllText(Path) = Lines.Text) then Exit;
+  Lines.SaveToFile(Path);
+end;
+
+function TDevProject.WritePrivateResource: String;
+var
+  R: TStringList;
+  Res, Icon, Def, Manifest: String;
+  S: String;
+  Units: TArray<String>;
+begin
+  Result := '';
+  Units := ResourceUnits;
+  Manifest := FTarget + '.Manifest';
+  if (Length(Units) = 0) and not FOptions.SupportXPThemes and not FOptions.IncludeVersionInfo and
+     (FOptions.Icon = '') then Exit;
+  if FOptions.PrivateResource <> '' then begin
+    Res := Resolve(FOptions.PrivateResource);
+    if SameFileName(ChangeFileExt(Res, '.dev'), FFile) then Res := ChangeFileExt(FFile, '_private.rc');
+  end else
+    Res := ChangeFileExt(FFile, '_private.rc');
+  Res := Resolve(StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Res), ' ', '_', [rfReplaceAll]));
+  R := TStringList.Create;
+  try
+    R.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+    R.Add('/* DO NOT EDIT! */');
+    R.Add('');
+    if FOptions.IncludeVersionInfo then begin
+      R.Add('#include <windows.h> // include for version info constants');
+      R.Add('');
+    end;
+    for S in Units do
+      R.Add('#include "' + StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), S), '\', '/', [rfReplaceAll]) + '"');
+    if FOptions.Icon <> '' then begin
+      Icon := Resolve(FOptions.Icon);
+      if FileExists(Icon) then begin
+        R.Add('');
+        R.Add('A ICON "' + StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Icon), '\', '/', [rfReplaceAll]) + '"');
+      end;
+    end;
+    if FOptions.SupportXPThemes then begin
+      R.Add('');
+      R.Add('//');
+      R.Add('// SUPPORT FOR WINDOWS XP THEMES:');
+      R.Add('// THIS WILL MAKE THE PROGRAM USE THE COMMON CONTROLS');
+      R.Add('// LIBRARY VERSION 6.0 (IF IT IS AVAILABLE)');
+      R.Add('//');
+      R.Add('1 24 "' + StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Manifest), '\', '/', [rfReplaceAll]) + '"');
+    end;
+    if FOptions.IncludeVersionInfo then with FOptions.VersionInfo do begin
+      R.Add('');
+      R.Add('//');
+      R.Add('// TO CHANGE VERSION INFORMATION, EDIT PROJECT OPTIONS...');
+      R.Add('//');
+      R.Add('1 VERSIONINFO');
+      R.Add('FILEVERSION ' + Format('%d,%d,%d,%d', [Major, Minor, Release, Build]));
+      R.Add('PRODUCTVERSION ' + Format('%d,%d,%d,%d', [Major, Minor, Release, Build]));
+      case FOptions.typ of
+        dptStat: R.Add('FILETYPE VFT_STATIC_LIB');
+        dptDyn: R.Add('FILETYPE VFT_DLL');
+      else R.Add('FILETYPE VFT_APP');
+      end;
+      R.Add('{');
+      R.Add('  BLOCK "StringFileInfo"');
+      R.Add('  {');
+      R.Add('    BLOCK "' + Format('%4.4x%4.4x', [LanguageID, CharsetID]) + '"');
+      R.Add('    {');
+      R.Add('      VALUE "CompanyName", "' + CompanyName + '"');
+      R.Add('      VALUE "FileVersion", "' + FileVersion + '"');
+      R.Add('      VALUE "FileDescription", "' + FileDescription + '"');
+      R.Add('      VALUE "InternalName", "' + InternalName + '"');
+      R.Add('      VALUE "LegalCopyright", "' + LegalCopyright + '"');
+      R.Add('      VALUE "LegalTrademarks", "' + LegalTrademarks + '"');
+      R.Add('      VALUE "OriginalFilename", "' + OriginalFilename + '"');
+      R.Add('      VALUE "ProductName", "' + ProductName + '"');
+      R.Add('      VALUE "ProductVersion", "' + ProductVersion + '"');
+      R.Add('    }');
+      R.Add('  }');
+      R.Add('  BLOCK "VarFileInfo"');
+      R.Add('  {');
+      R.Add('    VALUE "Translation", ' + Format('0x%4.4x, %4.4d', [LanguageID, CharsetID]));
+      R.Add('  }');
+      R.Add('}');
+    end;
+    if R.Count <= 3 then Exit;
+    WriteIfChanged(Res, R);
+    Result := Res;
+    if FOptions.SupportXPThemes then begin
+      R.Clear;
+      R.Add('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>');
+      R.Add('<assembly');
+      R.Add('  xmlns="urn:schemas-microsoft-com:asm.v1"');
+      R.Add('  manifestVersion="1.0">');
+      R.Add('<assemblyIdentity');
+      R.Add('    name="DevCpp.Apps.' + StringReplace(FName, ' ', '_', [rfReplaceAll]) + '"');
+      R.Add('    processorArchitecture="*"');
+      R.Add('    version="1.0.0.0"');
+      R.Add('    type="win32"/>');
+      R.Add('<description>' + FName + '</description>');
+      R.Add('<dependency>');
+      R.Add('    <dependentAssembly>');
+      R.Add('        <assemblyIdentity');
+      R.Add('            type="win32"');
+      R.Add('            name="Microsoft.Windows.Common-Controls"');
+      R.Add('            version="6.0.0.0"');
+      R.Add('            processorArchitecture="*"');
+      R.Add('            publicKeyToken="6595b64144ccf1df"');
+      R.Add('            language="*"');
+      R.Add('        />');
+      R.Add('    </dependentAssembly>');
+      R.Add('</dependency>');
+      R.Add('</assembly>');
+      ForceDirectories(ExtractFileDir(Manifest));
+      WriteIfChanged(Manifest, R);
+    end else if FileExists(Manifest) then
+      SysUtils.DeleteFile(Manifest);
+    Res := ChangeFileExt(Res, '.h');
+    Def := StringReplace(ExtractFileName(UpperCase(Res)), '.', '_', [rfReplaceAll]);
+    R.Clear;
+    R.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+    R.Add('/* DO NOT EDIT ! */');
+    R.Add('');
+    R.Add('#ifndef ' + Def);
+    R.Add('#define ' + Def);
+    R.Add('');
+    R.Add('/* VERSION DEFINITIONS */');
+    with FOptions.VersionInfo do begin
+      R.Add('#define VER_STRING'#9 + Format('"%d.%d.%d.%d"', [Major, Minor, Release, Build]));
+      R.Add('#define VER_MAJOR'#9 + IntToStr(Major));
+      R.Add('#define VER_MINOR'#9 + IntToStr(Minor));
+      R.Add('#define VER_RELEASE'#9 + IntToStr(Release));
+      R.Add('#define VER_BUILD'#9 + IntToStr(Build));
+      R.Add('#define COMPANY_NAME'#9'"' + CompanyName + '"');
+      R.Add('#define FILE_VERSION'#9'"' + FileVersion + '"');
+      R.Add('#define FILE_DESCRIPTION'#9'"' + FileDescription + '"');
+      R.Add('#define INTERNAL_NAME'#9'"' + InternalName + '"');
+      R.Add('#define LEGAL_COPYRIGHT'#9'"' + LegalCopyright + '"');
+      R.Add('#define LEGAL_TRADEMARKS'#9'"' + LegalTrademarks + '"');
+      R.Add('#define ORIGINAL_FILENAME'#9'"' + OriginalFilename + '"');
+      R.Add('#define PRODUCT_NAME'#9'"' + ProductName + '"');
+      R.Add('#define PRODUCT_VERSION'#9'"' + ProductVersion + '"');
+    end;
+    R.Add('');
+    R.Add('#endif /*' + Def + '*/');
+    WriteIfChanged(Res, R);
+  finally R.Free end;
+end;
+
+procedure TDevProject.RunCommand(out Exe, Args, Dir: String);
+begin
+  Args := FOptions.CmdLineArgs;
+  Dir := FRoot;
+  case FOptions.typ of
+    dptStat: raise Exception.Create('Project is not executable');
+    dptDyn: begin
+      if FOptions.HostApplication = '' then
+        raise Exception.Create('No host application was provided. You can set it in Execute > Parameters.');
+      Exe := Resolve(FOptions.HostApplication);
+      if not FileExists(Exe) then
+        raise Exception.Create('Host application not found! You can change it in Execute > Parameters.');
+      Dir := ExtractFileDir(Exe);
+    end;
+  else Exe := FTarget;
+  end;
+end;
+
 procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
 var
-  Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err: String;
+  Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
   U: TUnitInfo;
   Cmd: TCompileCommand;
   Entries: TArray<TCompileCommand>;
@@ -396,8 +621,7 @@ begin
     Commands.Add(Quote(Profile.BinDir[0] + '\mingw32-make.exe') + Settings.Make + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
     Exit;
   end;
-  if not (FOptions.typ in [dptGUI, dptCon]) then
-    raise Exception.Create('Library projects require the Delphi build at this checkpoint.');
+
   CFlags := '';
   LibFlags := '';
   Manifest := Resolve(VCPKG_MANIFEST);
@@ -412,6 +636,8 @@ begin
   for S in FOptions.Includes do CFlags := CFlags + ' -I' + Quote(Resolve(S));
   if FOptions.useGPP then Link := Quote(Profile.CXX) else Link := Quote(Profile.CC);
   if FOptions.typ = dptGUI then Link := Link + ' -mwindows';
+  if FOptions.typ = dptDyn then Link := Link + ' -shared';
+  Objects := '';
   ForceDirectories(ExtractFileDir(FTarget));
   ObjDir := FOptions.ObjectOutput;
   if ObjDir = '' then ObjDir := 'build\lapis-' + VcpkgCompilerKey(Profile);
@@ -420,8 +646,7 @@ begin
   Entries := nil;
   for U in FUnits do begin
     if not U.Compile then Continue;
-    if U.OverrideBuild or SameText(ExtractFileExt(U.Path), '.rc') then
-      raise Exception.Create('Custom unit recipes and resource builds are not yet supported.');
+    if U.OverrideBuild then raise Exception.Create('Custom unit build commands are not yet supported.');
     if not IsSource(U.Path) then Continue;
     if U.Cpp then begin
       Driver := Profile.CXX;
@@ -441,13 +666,45 @@ begin
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];
     Commands.Add(Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(Cmd.Output) + ' ' + Flags);
-    if U.Link then Link := Link + ' ' + Quote(Cmd.Output);
+    if U.Link then Objects := Objects + ' ' + Quote(Cmd.Output);
   end;
   if Length(Entries) = 0 then raise Exception.Create('No compilable source in project.');
-  for S in FOptions.Objfiles do Link := Link + ' ' + Quote(Resolve(S));
-  for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
+  // Private resource (Compiler.WriteMakeObjFilesRules): windres -i <project>_private.rc -O coff.
+  Rc := WritePrivateResource;
+  if (Rc <> '') and not Settings.Assembly then begin
+    Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'windres.exe';
+    if not FileExists(Tool) then raise Exception.Create('windres.exe is missing from ' + Profile.BinDir[0]);
+    if Settings.SyntaxOnly then Res := 'nul'
+    else Res := IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res');
+    S := Quote(Tool) + ' -i ' + Quote(Rc);
+    if StartsText('i686', Profile.DumpMachine) or StartsText('i386', Profile.DumpMachine) then S := S + ' -F pe-i386';
+    S := S + ' --input-format=rc -o ' + Quote(Res) + ' -O coff';
+    for Flags in FOptions.ResourceIncludes do
+      if Trim(Flags) <> '' then S := S + ' --include-dir ' + Quote(Resolve(Trim(Flags)));
+    Commands.Add(S);
+    if not Settings.SyntaxOnly and (FOptions.typ <> dptStat) then Objects := Objects + ' ' + Quote(Res);
+  end;
+  for S in FOptions.Objfiles do Objects := Objects + ' ' + Quote(Resolve(S));
   if not Settings.SyntaxOnly and not Settings.Assembly then
-    Commands.Add(Link + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags);
+    if FOptions.typ = dptStat then begin
+      // CreateStaticMakeFile: ar r $(BIN) $(LINKOBJ). Start from an empty archive so removed units do not linger.
+      Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'ar.exe';
+      if not FileExists(Tool) then raise Exception.Create('ar.exe is missing from ' + Profile.BinDir[0]);
+      if FileExists(FTarget) and not SysUtils.DeleteFile(FTarget) then RaiseLastOSError;
+      Commands.Add(Quote(Tool) + ' r ' + Quote(FTarget) + Objects);
+    end else begin
+      for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
+      Link := Link + Objects + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags;
+      if FOptions.typ = dptDyn then begin
+        // CreateDynamicMakeFile: lib<name>.def and lib<name>.a next to the DLL.
+        LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
+        Link := Link + ' -Wl,--output-def,' + Quote(ChangeFileExt(LibBase, '.def')) + ',--out-implib,' +
+          Quote(ChangeFileExt(LibBase, '.a'));
+        // lld (llvm-mingw) has no --add-stdcall-alias; it only matters for 32-bit stdcall exports.
+        if not Profile.IsClang then Link := Link + ',--add-stdcall-alias';
+      end;
+      Commands.Add(Link);
+    end;
   case WriteCompileCommands(FRoot, Entries, DB, Err) of
     ccrWritten, ccrUnchanged: Log.Add('Compilation database: ' + DB);
     ccrForeignFileKept: Log.Add('Kept foreign compilation database: ' + DB);

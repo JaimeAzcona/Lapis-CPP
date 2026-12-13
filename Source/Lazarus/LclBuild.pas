@@ -32,6 +32,7 @@ type
   public
     UseCMake, CaptureOutput, ConsolePause: Boolean;
     CMakePath, VcpkgPath: String;
+    RunParams: String; // Execute > Parameters for single files; projects keep theirs in the .dev
     function VcpkgRoot: String;
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
     destructor Destroy; override;
@@ -212,12 +213,19 @@ begin
 end;
 
 procedure TBuild.Run;
-var Command, Pauser: String;
+var Command, Pauser, Exe, Args, Dir: String;
 begin
   if not FileExists(FExe) then raise Exception.Create('Compile the program before running it.');
-  Command := Q(FExe);
-  if Assigned(FProject) then Command := Command + ' ' + FProject.Options.CmdLineArgs;
-  if not CaptureOutput and ConsolePause and ProgramHasConsole(FExe) then begin
+  Exe := FExe;
+  Args := RunParams;
+  if Assigned(FProject) then begin
+    // Static libraries cannot run; a DLL runs its host application (Compiler.Run).
+    FProject.RunCommand(Exe, Args, Dir);
+    FWork := Dir;
+  end;
+  Command := Q(Exe);
+  if Args <> '' then Command := Command + ' ' + Args;
+  if not CaptureOutput and ConsolePause and ProgramHasConsole(Exe) then begin
     Pauser := ExtractFilePath(ParamStr(0)) + 'ConsolePauser.exe';
     if FileExists(Pauser) then Command := Q(Pauser) + ' ' + Command
     else FLog('ConsolePauser.exe was not found. Running without a pause.');
