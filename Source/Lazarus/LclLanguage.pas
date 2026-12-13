@@ -6,7 +6,8 @@ unit LclLanguage;
 
 interface
 
-uses SysUtils, Classes, Forms, Controls, Graphics, Menus, Dialogs, StdCtrls,
+uses SysUtils, Classes, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
+  SynEditKeyCmds, LCLType,
   LclEditor, ClangdSupport, CompilerProfile;
 
 type
@@ -15,13 +16,30 @@ type
     FServer: TClangd;
     FDefaultServer: String;
     FDisabled: Boolean;
-    FPopup: TPopupMenu;
+    FPopup: TListBox;
+    FTip: TStaticText;
+    FDelay: TTimer;
+    FPendingFile: String;
+    FTyped: TUTF8Char;
+    FCommand: TSynEditorCommand;
+    FPendingStamp: Int64;
+    FPendingCaret: TPoint;
+    FAction, FPending, FStart: Integer;
+    FIncomplete: Boolean;
     FItems: TClangdCompletionItems;
     FLocations: TClangdLocations;
     FRequested, FOld, FNew: String;
     FStamp: Int64;
     FCaret: TPoint;
     FBusy: Boolean;
+    procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
+    procedure Processed(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
+    procedure KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure Trigger(Sender: TObject);
+    procedure AfterInput(E: TEditor; Command: TSynEditorCommand; const AChar: TUTF8Char);
+    procedure Request(Action: Integer);
+    procedure ShowAtCaret(C: TControl; W, H: Integer);
+    procedure Filter;
     function ReadBuffer(const Path: String; out Buffer: String): Boolean;
     function Current: Boolean;
     procedure OnChange(Sender: TObject);
@@ -39,6 +57,9 @@ type
     destructor Destroy; override;
     procedure Execute(Sender: TObject);
     procedure Attach(E: TEditor);
+    procedure Dismiss(Sender: TObject);
+    property CompletionList: TListBox read FPopup;
+    property SignatureTip: TStaticText read FTip;
     procedure Refresh;
     procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
     property Server: TClangd read FServer;
@@ -46,13 +67,28 @@ type
 
 implementation
 
-uses LclMain, EditorPositions, SynEdit, FolderSearch;
+uses StrUtils, Math, LclMain, EditorPositions, SynEdit, FolderSearch;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
 begin
   inherited Create;
-  FPopup := TPopupMenu.Create(nil);
+  FDelay := TTimer.Create(nil);
+  FDelay.Enabled := False;
+  FDelay.Interval := 100;
+  FDelay.OnTimer := Trigger;
+  FPopup := TListBox.Create(nil);
+  FPopup.Visible := False;
+  FPopup.Parent := MainForm;
+  FPopup.TabStop := False;
+  FPopup.OnDblClick := Choose;
+  FTip := TStaticText.Create(nil);
+  FTip.Visible := False;
+  FTip.AutoSize := False;
+  FTip.Parent := MainForm;
+  FTip.Color := clInfoBk;
+  FTip.Font.Color := clInfoText;
+  FTip.ShowAccelChar := False;
   FServer := TClangd.Create;
   FServer.ReadBuffer := ReadBuffer;
   FServer.OnChange := OnChange;
@@ -69,6 +105,7 @@ begin
   NewPath := Path;
   if NewPath = '' then NewPath := FDefaultServer;
   if not Enabled then NewPath := '';
+  Dismiss(nil);
   FDisabled := not Enabled;
   if (FServer.ServerPath = NewPath) and (FServer.IgnoreCMake <> UseCMake) then Exit;
   Drivers := FServer.DriverPaths;
@@ -94,7 +131,9 @@ end;
 destructor TLanguageActions.Destroy;
 begin
   FServer.Free;
+  FDelay.Free;
   FPopup.Free;
+  FTip.Free;
   inherited;
 end;
 
@@ -103,19 +142,31 @@ var E: TEditor;
 begin
   E := MainForm.FindEditor(Path);
   Result := Assigned(E);
-  if Result then Buffer := E.Text.Lines.Text;
+  if Result then Buffer := E.BufferText;
 end;
 
 procedure TLanguageActions.Attach(E: TEditor);
 begin
   E.OnEdit := Edited;
   E.Text.OnPaint := Paint;
+  E.Text.OnProcessCommand := BeforeCommand;
+  E.Text.OnCommandProcessed := Processed;
+  E.Text.OnKeyDown := KeyDown;
+  E.Text.OnClick := Dismiss;
   if not FDisabled then FServer.DocumentOpened(E.FileName);
 end;
 
 procedure TLanguageActions.Edited(Sender: TObject);
+var Command: TSynEditorCommand;
 begin
-  if not FDisabled then FServer.DocumentChanged(TEditor(Sender).FileName);
+  Command := FCommand;
+  FCommand := ecNone;
+  if FDisabled then Exit;
+  FServer.DocumentChanged(TEditor(Sender).FileName);
+  if Sender = MainForm.Editor then begin
+    if Command = ecNone then Dismiss(nil)
+    else AfterInput(TEditor(Sender), Command, FTyped);
+  end;
 end;
 
 procedure TLanguageActions.Refresh;
@@ -177,16 +228,22 @@ begin
 end;
 
 procedure TLanguageActions.Execute(Sender: TObject);
+begin
+  Request(TComponent(Sender).Tag);
+end;
+
+procedure TLanguageActions.Request(Action: Integer);
 var
   E: TEditor;
-  L, C, Action: Integer;
+  L, C: Integer;
   D: TClangdDiagnostic;
 begin
   E := MainForm.Editor;
   if (E = nil) or FBusy or not E.LspCaret(L, C) then Exit;
   Inc(L);
   Inc(C);
-  Action := TComponent(Sender).Tag;
+  Dismiss(nil);
+  FAction := Action;
   FRequested := E.FileName;
   FStamp := E.Text.ChangeStamp;
   FCaret := E.Text.LogicalCaretXY;
@@ -194,7 +251,10 @@ begin
     0, 1: FBusy := FServer.FindDefinition(FRequested, L, C, Action = 1, Definition);
     2: FBusy := FServer.Complete(FRequested, L, C, Completions);
     3: FBusy := FServer.SignatureHelp(FRequested, L, C, Signatures);
-    4: FBusy := FServer.References(FRequested, L, C, References);
+    4: begin
+      FOld := E.Text.GetWordAtRowCol(FCaret);
+      FBusy := FServer.References(FRequested, L, C, References);
+    end;
     5: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
       FNew := FOld;
@@ -232,46 +292,158 @@ begin
   MainForm.Editor.SetLspCaret(Line - 1, Col - 1);
 end;
 
+procedure TLanguageActions.Dismiss(Sender: TObject);
+begin
+  FDelay.Enabled := False;
+  FCommand := ecNone;
+  FPopup.Hide;
+  FTip.Hide;
+  if FBusy and (FAction in [2, 3]) then FRequested := '';
+end;
+
+procedure TLanguageActions.Trigger(Sender: TObject);
+begin
+  if FBusy then Exit;
+  FDelay.Enabled := False;
+  if Assigned(MainForm.Editor) and (MainForm.Editor.FileName = FPendingFile) and
+     (MainForm.Editor.Text.ChangeStamp = FPendingStamp) and
+     (MainForm.Editor.Text.LogicalCaretXY.X = FPendingCaret.X) and
+     (MainForm.Editor.Text.LogicalCaretXY.Y = FPendingCaret.Y) then
+    Request(FPending);
+end;
+
+function WordStart(const S: String; X: Integer): Integer;
+begin
+  Result := Min(Length(S) + 1, X);
+  while (Result > 1) and (S[Result-1] in ['a'..'z','A'..'Z','0'..'9','_']) do Dec(Result);
+end;
+
+procedure TLanguageActions.Processed(Sender: TObject; var Command: TSynEditorCommand;
+  var AChar: TUTF8Char; Data: Pointer);
+begin
+  // SynEdit finalizes ChangeStamp after OnCommandProcessed, before OnChange.
+  FCommand := ecNone;
+  if FDisabled or (Command = ecNone) then Exit;
+  if (Command <> ecChar) and (Command <> ecDeleteLastChar) then begin Dismiss(nil); Exit end;
+  FCommand := Command;
+  FTyped := AChar;
+end;
+
+procedure TLanguageActions.AfterInput(E: TEditor; Command: TSynEditorCommand; const AChar: TUTF8Char);
+var P: TPoint; S, Prefix: String; X: Integer;
+begin
+  P := E.Text.LogicalCaretXY;
+  S := E.Text.LineText;
+  if (P.X < 1) or (P.X > Length(S) + 1) then begin Dismiss(nil); Exit end;
+  X := WordStart(S, P.X);
+  if FPopup.Visible and (E.FileName = FRequested) and (P.Y = FCaret.Y) and
+     (X = FStart) and not E.Text.SelAvail then begin
+    FCaret := P;
+    FStamp := E.Text.ChangeStamp;
+    Filter;
+    if FPopup.Visible and not FIncomplete then Exit;
+  end;
+  Dismiss(nil);
+  if Command <> ecChar then Exit;
+  Prefix := Copy(S, Max(1, X - 2), Min(2, X - 1));
+  if (AChar = '(') or (AChar = ',') then FPending := 3
+  else if EndsStr('.', Prefix) or (Prefix = '->') or (Prefix = '::') then FPending := 2
+  else Exit;
+  FPendingFile := E.FileName;
+  FPendingCaret := P;
+  FPendingStamp := E.Text.ChangeStamp;
+  FDelay.Enabled := True;
+end;
+
+procedure TLanguageActions.KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_ESCAPE) and (FPopup.Visible or FTip.Visible or FDelay.Enabled or
+     (FBusy and (FAction in [2,3]))) then begin
+    Dismiss(nil);
+    Key := 0;
+  end;
+end;
+
+procedure TLanguageActions.BeforeCommand(Sender: TObject; var Command: TSynEditorCommand;
+  var AChar: TUTF8Char; Data: Pointer);
+var N: Integer;
+begin
+  if not FPopup.Visible then Exit;
+  if not Current then begin Dismiss(nil); Exit end;
+  N := FPopup.ItemIndex;
+  case Command of
+    ecLineBreak, ecTab: Choose(nil);
+    ecUp: FPopup.ItemIndex := Max(0, N - 1);
+    ecDown: FPopup.ItemIndex := Min(FPopup.Count - 1, N + 1);
+    else Exit;
+  end;
+  Command := ecNone;
+end;
+
+procedure TLanguageActions.ShowAtCaret(C: TControl; W, H: Integer);
+var P: TPoint; Ed: TSynEdit;
+begin
+  Ed := MainForm.Editor.Text;
+  P := MainForm.ScreenToClient(Ed.ClientToScreen(Ed.RowColumnToPixels(Ed.CaretXY)));
+  W := Min(W, MainForm.ClientWidth);
+  P.X := EnsureRange(P.X, 0, MainForm.ClientWidth - W);
+  if P.Y + Ed.LineHeight + H <= MainForm.ClientHeight then Inc(P.Y, Ed.LineHeight)
+  else P.Y := Max(0, P.Y - H);
+  C.SetBounds(P.X, P.Y, W, H);
+  C.Show;
+  C.BringToFront;
+end;
+
+procedure TLanguageActions.Filter;
+var I: Integer; Prefix: String;
+begin
+  Prefix := Copy(MainForm.Editor.Text.LineText, FStart, FCaret.X - FStart);
+  FPopup.Items.BeginUpdate;
+  try
+    FPopup.Clear;
+    for I := 0 to High(FItems) do
+      if StartsText(Prefix, FItems[I].Name) then
+        FPopup.Items.AddObject(FItems[I].Name + FItems[I].Signature, TObject(PtrInt(I)));
+  finally FPopup.Items.EndUpdate end;
+  if FPopup.Count = 0 then begin FPopup.Hide; Exit end;
+  FPopup.ItemIndex := 0;
+  ShowAtCaret(FPopup, 410, Min(9, FPopup.Count) * FPopup.ItemHeight + 6);
+end;
+
 procedure TLanguageActions.Completions(const Items: TClangdCompletionItems; Incomplete: Boolean);
-var I: Integer; M: TMenuItem; P: TPoint;
 begin
   FBusy := False;
   if not Current then Exit;
   FItems := Items;
-  FPopup.Items.Clear;
-  for I := 0 to High(Items) do begin
-    M := TMenuItem.Create(FPopup);
-    M.Caption := Items[I].Name + Items[I].Signature;
-    M.Tag := I;
-    M.OnClick := Choose;
-    FPopup.Items.Add(M);
-  end;
-  if Length(Items) = 0 then begin MainForm.Statusbar.SimpleText := 'No completions.'; Exit end;
-  with MainForm.Editor.Text do begin
-    P := RowColumnToPixels(CaretXY);
-    Inc(P.Y, LineHeight);
-    P := ClientToScreen(P);
-  end;
-  FPopup.PopUp(P.X, P.Y);
+  FIncomplete := Incomplete;
+  FStart := WordStart(MainForm.Editor.Text.LineText, FCaret.X);
+  Filter;
+  if FPopup.Count = 0 then MainForm.Statusbar.SimpleText := 'No completions.';
 end;
 
 procedure TLanguageActions.Choose(Sender: TObject);
-var X: Integer; S: String;
+var S: String;
 begin
-  if not Current then Exit;
-  S := MainForm.Editor.Text.LineText;
-  X := FCaret.X;
-  while (X > 1) and (S[X - 1] in ['a'..'z','A'..'Z','0'..'9','_']) do Dec(X);
-  MainForm.Editor.Text.TextBetweenPoints[Point(X, FCaret.Y), FCaret] :=
-    FItems[TMenuItem(Sender).Tag].Name;
+  if Current and (FPopup.ItemIndex >= 0) then begin
+    S := FItems[PtrInt(FPopup.Items.Objects[FPopup.ItemIndex])].Name;
+    Dismiss(nil);
+    with MainForm.Editor.Text do begin
+      TextBetweenPoints[Point(FStart, FCaret.Y), FCaret] := S;
+      LogicalCaretXY := Point(FStart + Length(S), FCaret.Y);
+      if MainForm.Showing and CanFocus then SetFocus;
+    end;
+  end else Dismiss(nil);
 end;
 
 procedure TLanguageActions.Signatures(const Labels: TArray<String>);
 begin
   FBusy := False;
   if not Current then Exit;
-  if Length(Labels) > 0 then MainForm.Statusbar.SimpleText := Labels[0]
-  else MainForm.Statusbar.SimpleText := 'No signature found.';
+  if Length(Labels) > 0 then begin
+    FTip.Caption := Labels[0];
+    MainForm.Statusbar.SimpleText := Labels[0];
+    ShowAtCaret(FTip, MainForm.Canvas.TextWidth(Labels[0]) + 32, MainForm.Editor.Text.LineHeight + 8);
+  end else MainForm.Statusbar.SimpleText := 'No signature found.';
 end;
 
 procedure TLanguageActions.References(const Locations: TClangdLocations; const Error: String);
@@ -287,7 +459,7 @@ begin
   MainForm.FindOutput.OnDblClick := Follow;
   MainForm.MessageControl.ActivePage := MainForm.FindSheet;
   if Error <> '' then MainForm.Statusbar.SimpleText := Error
-  else MainForm.Statusbar.SimpleText := Format('Find References: %d', [Length(Locations)]);
+  else MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]);
 end;
 
 procedure TLanguageActions.Follow(Sender: TObject);

@@ -255,13 +255,24 @@ of C++ dependencies per checkout as described in BUILDING.md.
   GCC and Clang under a Windows-only PATH, producing separate CMake caches,
   compile databases, fmt headers and greet.exe, with clean clangd diagnostics.
 
+* SynEdit now offers a nonblocking member list after dot, arrow or scope access
+  and an argument tip after opening parentheses or commas. Record the document
+  version in OnChange because SynEdit increments it after OnCommandProcessed.
+  The checked widget suite passed 71 assertions. GCC and Clang profiles both
+  completed shapes.front().height, filtered the list, accepted with Enter,
+  dismissed with Escape and rejected stale results. The original area example
+  passed implementation lookup, three ordered references, two-file rename,
+  per-file undo, disk preservation and the scale argument tip. The native Dev
+  fixture passed both compiler runs, search, foreign database and format checks.
+  The completion UI currently displays the first signature only.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, remaining editor and compiler preferences,
 interactive console, CPU window, Git dialogs,
-automatic clangd triggers, language features and dialogs, complete themes and adapting
+remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to restore automatic member completion and signature help and exercise the clangd navigation scenarios against real SynEdit buffers.
+Next step is to restore interactive console launches and pause-on-exit with the existing ConsolePauser and verify stdin and cancellation.

@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes;
 
 var
   Host: TForm;
@@ -266,6 +266,141 @@ begin
   finally P.Free end;
 end;
 
+type
+  TLanguageUI = class
+    Asked: Boolean;
+    procedure EnterName(Data: PtrInt);
+    procedure Run(const D: String);
+  end;
+
+procedure TLanguageUI.EnterName(Data: PtrInt);
+var Form: TCustomForm; I: Integer;
+begin
+  Form := Screen.ActiveCustomForm;
+  if not Assigned(Form) or (Form = MainForm) then Exit;
+  for I := 0 to Form.ComponentCount - 1 do
+    if Form.Components[I] is TEdit then begin
+      Asked := (Form.Caption = 'Rename Symbol') and (TEdit(Form.Components[I]).Text = 'area');
+      TEdit(Form.Components[I]).Text := 'surface';
+    end;
+  Form.ModalResult := mrOK;
+end;
+
+procedure Pump;
+begin
+  Application.ProcessMessages;
+  Sleep(10);
+end;
+
+procedure TypeText(Ed: TEditor; const S: String);
+var Ch: Char;
+begin
+  for Ch in S do Ed.Text.CommandProcessor(ecChar, Ch, nil);
+end;
+
+procedure TLanguageUI.Run(const D: String);
+const
+  Header = '#pragma once'#10'struct Shape {'#10'    int width, height;'#10 +
+    '    int area() const { return width * height; }'#10'};'#10;
+  Body = '#include "shapes.h"'#10'int scale(int value, int factor) { return value * factor; }'#10 +
+    'int main() {'#10'    Shape s{2, 3};'#10'    int total = s.area() + s.area();'#10 +
+    '    total += 1;'#10'    return total;'#10'}'#10;
+  Chain = '#include <vector>'#10'struct Shape { int width; int height; int area() const { return width * height; } };'#10 +
+    'int main() {'#10'    std::vector<Shape> shapes(1);'#10'    int total = 0;'#10 +
+    '    total += shapes.front()'#10'    return total;'#10'}'#10;
+var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word;
+begin
+  ForceDirectories(D);
+  TFile.WriteAllText(D + 'shapes.h', Header);
+  TFile.WriteAllText(D + 'main.cpp', Body);
+  with MainForm do begin
+    OpenFile(D + 'shapes.h');
+    Hdr := Editor;
+    OpenFile(D + 'main.cpp');
+    Src := Editor;
+    Deadline := GetTickCount64 + 20000;
+    while (LanguageStatus.Caption <> 'clangd: no problems') and (GetTickCount64 < Deadline) do Pump;
+    Check(LanguageStatus.Caption = 'clangd: no problems', 'clean editor diagnostics');
+    Src.Text.LogicalCaretXY := Point(20, 5);
+    MainMenu.Items[2].Items[3].Click;
+    Deadline := GetTickCount64 + 8000;
+    while (Editor <> Hdr) and (GetTickCount64 < Deadline) do Pump;
+    Check((Editor = Hdr) and (Hdr.Text.LogicalCaretXY.X = 9) and
+      (Hdr.Text.LogicalCaretXY.Y = 4), 'implementation opens declaration at 4:9');
+    OpenFile(Src.FileName);
+    Src.Text.LogicalCaretXY := Point(20, 5);
+    MainMenu.Items[2].Items[7].Click;
+    Deadline := GetTickCount64 + 10000;
+    while (FindOutput.Count < 3) and (GetTickCount64 < Deadline) do Pump;
+    Check((FindOutput.Count = 3) and (Pos('main.cpp  5:19', FindOutput.Items[0]) > 0) and
+      (Pos('main.cpp  5:30', FindOutput.Items[1]) > 0) and
+      (Pos('shapes.h  4:9', FindOutput.Items[2]) > 0) and
+      (Statusbar.SimpleText = '3 use(s) of area'), 'three ordered references and status');
+    Application.QueueAsyncCall(EnterName, 0);
+    MainMenu.Items[2].Items[8].Click;
+    Deadline := GetTickCount64 + 8000;
+    while (Pos('surface', Src.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check(Asked, 'rename dialog asks for area');
+    Check((Editor = Src) and (Src.Text.Lines[4] = '    int total = s.surface() + s.surface();') and
+      (Pos('int surface() const', Hdr.BufferText) > 0), 'rename source and header in memory');
+    Check((TFile.ReadAllText(Src.FileName) = Body) and (TFile.ReadAllText(Hdr.FileName) = Header),
+      'rename leaves disk untouched');
+    Src.Text.Undo;
+    Hdr.Text.Undo;
+    Check((Src.BufferText = Body) and (Hdr.BufferText = Header), 'one undo per renamed buffer');
+    Src.Text.LogicalCaretXY := Point(Length(Src.Text.Lines[5]) + 1, 6);
+    TypeText(Src, ' scale(');
+    Deadline := GetTickCount64 + 10000;
+    while not Language.SignatureTip.Visible and (GetTickCount64 < Deadline) do Pump;
+    Check(Language.SignatureTip.Visible and
+      (Pos('scale(int value, int factor) -> int', Language.SignatureTip.Caption) > 0),
+      'automatic argument tip after open parenthesis');
+    for I := 0 to 1 do begin
+      cmbCompilers.ItemIndex := I;
+      cmbCompilers.OnChange(cmbCompilers);
+      TFile.WriteAllText(D + 'chain' + IntToStr(I) + '.cpp', Chain);
+      OpenFile(D + 'chain' + IntToStr(I) + '.cpp');
+      Ed := Editor;
+      Deadline := GetTickCount64 + 30000;
+      while (Pos('error', LanguageStatus.Caption) = 0) and (GetTickCount64 < Deadline) do Pump;
+      Check(Pos('error', LanguageStatus.Caption) > 0, 'missing semicolon diagnostic');
+      Ed.Text.LogicalCaretXY := Point(Length(Ed.Text.Lines[5]) + 1, 6);
+      TypeText(Ed, '.');
+      Deadline := GetTickCount64 + 12000;
+      while not Language.CompletionList.Visible and (GetTickCount64 < Deadline) do Pump;
+      Check(Language.CompletionList.Visible and (Language.CompletionList.Count >= 3),
+        'automatic vector member completion ' + cmbCompilers.Text);
+      Ed.Text.CommandProcessor(ecDown, '', nil);
+      Check(Language.CompletionList.Visible and (Language.CompletionList.ItemIndex = 1) and
+        (Ed.Text.CaretY = 6), 'down arrow moves within list');
+      TypeText(Ed, 'he');
+      Check(Language.CompletionList.Visible and (Language.CompletionList.Count = 1) and
+        (Language.CompletionList.Items[0] = 'height'), 'filter current member list');
+      Ed.Text.CommandProcessor(ecLineBreak, '', nil);
+      Check((Ed.Text.Lines[5] = '    total += shapes.front().height') and
+        (Ed.Text.LogicalCaretXY.X = Length(Ed.Text.Lines[5]) + 1) and
+        not Language.CompletionList.Visible, 'Enter accepts member without newline');
+      Ed.Text.Lines[5] := '    total += shapes.front()';
+      Ed.Text.LogicalCaretXY := Point(Length(Ed.Text.Lines[5]) + 1, 6);
+      TypeText(Ed, '.');
+      MainMenu.Items[2].Items[5].Click;
+      Ed.Text.LogicalCaretXY := Point(1, 1);
+      Deadline := GetTickCount64 + 400;
+      while GetTickCount64 < Deadline do Pump;
+      Check(not Language.CompletionList.Visible, 'ignore completion after moving caret');
+      Ed.Text.LogicalCaretXY := Point(Length(Ed.Text.Lines[5]) + 1, 6);
+      MainMenu.Items[2].Items[5].Click;
+      Deadline := GetTickCount64 + 6000;
+      while not Language.CompletionList.Visible and (GetTickCount64 < Deadline) do Pump;
+      Check(Language.CompletionList.Visible, 'explicit completion on the same expression');
+      Key := VK_ESCAPE;
+      Ed.Text.OnKeyDown(Ed.Text, Key, []);
+      Check((Key = 0) and not Language.CompletionList.Visible and
+        (Ed.Text.Lines[5] = '    total += shapes.front().'), 'Escape cancels without editing');
+    end;
+  end;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String;
 begin
@@ -285,6 +420,13 @@ begin
   Application.CreateForm(TMainForm, MainForm);
   try
     MainForm.MainMenu.Items[0].Items[4].Click;
+    if ParamStr(1) = '--toolchains' then
+      with TLanguageUI.Create do try Run(D + 'navigation\') finally Free end;
+    // Discard only the fixture buffers before the isolated project-tree check.
+    while Assigned(MainForm.Editor) do begin
+      MainForm.Editor.Text.Modified := False;
+      MainForm.MainMenu.Items[0].Items[4].Click;
+    end;
     MainForm.OpenFile(D + 'LegacyProject.dev');
     Check((MainForm.ProjectView.Items.Count = 4) and
       (MainForm.ProjectView.Items[2].Text = 'geometry.h'), 'all four project units including header');

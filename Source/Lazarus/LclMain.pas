@@ -60,6 +60,7 @@ type
     function SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
     function ConfirmClose(E: TEditor): Boolean;
   public
+    property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
@@ -383,7 +384,10 @@ end;
 procedure TMainForm.EditorPageChanged(Sender: TObject);
 begin
   if Assigned(FGit) then FGit.RefreshIfVisible;
-  if Assigned(FLanguage) then FLanguage.Refresh;
+  if Assigned(FLanguage) then begin
+    FLanguage.Dismiss(nil);
+    FLanguage.Refresh;
+  end;
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   if Editor = nil then Exit;
   if Editor.FileName <> '' then Caption := Editor.FileName + ' - ' + Caption;
