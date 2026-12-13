@@ -4,7 +4,7 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
-## Resume here after the Project Options checkpoint
+## Resume here after the daily-use checkpoint
 
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
@@ -21,11 +21,11 @@ the Delphi distribution separate. The earlier test counts below are historical.
    `powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -IncludeVcpkg`.
    Check `third_party\out\regression-<id>\results.txt`; rerun a failing group on
    its own, checking DPI-sensitive UI automation first.
-3. File > New Project, Close Project, in-editor Find/Replace, Project > Add to
-   Project / Remove from Project, resource units, DLL and static library targets
-   Execute > Parameters and all Project Options pages are done. Continue with the
-   next item in [Remaining work](#remaining-work): virtual project folders, then
-   the remaining editor and compiler preferences.
+3. The LCL IDE is meant for daily use as a C++ IDE: single files, .dev projects
+   (all target types, resources, virtual folders, custom unit commands, make
+   includes, build log), CMake and vcpkg, clangd, formatting, Git, GDB and the
+   portable package. Read [Known limitations](#known-limitations) before relying
+   on a feature, then continue with [Remaining work](#remaining-work).
 
 ## Local Windows x64 build
 
@@ -548,6 +548,52 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 * Tests: widget checks for the preference round trip and six bracket cases;
   toolchain core checks that a project gets `-DADDED_VALUE=5` and a linker
   option with GCC and Clang.
+
+### Daily-use checkpoint verification (2026-12-13)
+
+* Development build: core 125 checks (187 with toolchains), widgets 85,
+  `test-migration.ps1 -IncludeVcpkg` 17/17 groups. `test-options.ps1` now also
+  sets both compiler command fields and bracket matching through the dialog and
+  checks that Defaults clears them. Environment Options creates the window
+  handles of every page up front, as Project Options does, so controls on
+  unvisited pages can be reached.
+* Portable package rebuilt from scratch with
+  `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` into a new
+  `dist\Lapis++-Lazarus` (the previous stage was moved aside, not reused), then
+  `test-migration.ps1 -Portable -IncludeVcpkg` passed all 16 portable groups
+  against it (the IDE build group is skipped in portable mode). The packaged
+  devcpp.exe is byte-identical to the tested development build.
+
+## Known limitations
+
+Things a daily user will notice, in rough order of impact:
+
+* **Look and feel.** Menus, tabs and buttons use native Windows rendering, so
+  the dark style only fully covers the editor, lists and status bar. Code
+  completion is a popup menu, and the signature tip shows the first overload only.
+* **Editor.** No code templates or snippets, no code folding UI, no per-token
+  font styles. Bracket matching is off by default. Breakpoints are kept by file
+  and line and do not move with edits. Watches, breakpoints and the GDB history
+  are not saved between sessions.
+* **Projects.** Moving units between virtual folders uses a chooser, not drag and
+  drop. Removing a unit leaves its editor open. Project icons, 32-bit targets
+  and debugging a DLL through its host application are built but not tested.
+  In Makefile mode (custom unit commands or make includes) syntax-only and
+  assembly output are refused, and the generated Makefile.win is always rebuilt
+  with `-B`.
+* **Compiler settings.** One set of extra compiler and linker commands applies
+  to every profile. Delphi's per-compiler-set directories, program names and
+  option presets are not available. Profiles are detected from the bundled
+  `Toolchains` folder only.
+* **Search.** Find option defaults are not saved in devcpp.ini, and Find in Files
+  has no replace mode. The replace confirmation prompt is not driven by a UI test.
+* **Git.** Pull, push, merge execution, conflict resolution and abort are wired up
+  but not exercised by tests (only local disposable repositories are used).
+  Reopen editors after external file changes.
+* **Not ported.** Translations (English only), the Delphi help, the update
+  checker, profiling and the class browser. No Python support or Spiderweb.
+* **Distribution.** The portable package is a development stage: review the
+  redistribution licences of the SDK, toolchains and vcpkg before sharing it.
 
 ## Delphi status
 

@@ -3,6 +3,7 @@ param([string]$Exe)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
+. (Join-Path $PSScriptRoot 'IdeDialogs.ps1')
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 $dir = Join-Path $root ('third_party\out\options-' + [guid]::NewGuid().ToString('N'))
@@ -66,16 +67,27 @@ foreach ($pass in 1,2) {
             Write-Host '[PASS] refused invalid recovery and tool settings without saving'
             Invoke-Button (Get-Field $dlg '\|Button\|Use clangd')
             Invoke-Button (Get-Field $dlg '\|Button\|Build the files')
+            # Compiler page edits, top to bottom; Editor page: bracket matching.
+            # Tab sheets have no window text: the Compiler page is the only one with exactly two edits.
+            $groups = @([LapisIde]::Children($dlg) | Where-Object { $_ -match '\|Edit\|' } |
+                ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+                Group-Object { [LclLayout]::GetParent($_) } | Where-Object Count -eq 2)
+            if ($groups.Count -ne 1) { throw "Expected one page with two edits, found $($groups.Count)" }
+            $edits = @($groups[0].Group | Sort-Object { [LclLayout]::Top($_) })
+            if ($edits.Count -ne 2) { throw "Expected two compiler command fields. $([LapisIde]::Children($dlg))" }
+            [LapisIde]::SetText($edits[0], '-DFROM_OPTIONS=3')
+            [LapisIde]::SetText($edits[1], '-static')
+            Invoke-Button (Get-Field $dlg '\|Button\|Insert matching brackets')
             Invoke-Button (Get-Field $dlg '\|Button\|OK$')
             Invoke-IdeMenu $main '^Format > Format on Save'
             Invoke-IdeMenu $main '^View > Lapis\+\+ Dark'
             Start-Sleep -Milliseconds 700
             $settings = Get-Content -LiteralPath $ini
-            foreach ($entry in 'keep=1','RecoveryInterval=30','UseClangd=0','UseCMake=0','FormatOnSave=1','Dark=1') {
+            foreach ($entry in 'keep=1','RecoveryInterval=30','UseClangd=0','UseCMake=0','FormatOnSave=1','Dark=1','AddToCompiler=-DFROM_OPTIONS=3','AddToLinker=-static','InsertMatchingBracket=1') {
                 if ($settings -notcontains $entry) { throw "Missing $entry. $settings" }
             }
             if ($usePackages -and $settings -notcontains ('VcpkgPath="' + $vcpkg + '"')) { throw 'vcpkg folder was lost' }
-            Write-Host '[PASS] preference changes saved to the selected folder'
+            Write-Host '[PASS] preference changes saved to the selected folder, including compiler commands'
         } else {
             $recovery = Get-Field $dlg '\|Edit\|30$'
             if (Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }) {
@@ -93,7 +105,7 @@ foreach ($pass in 1,2) {
             Invoke-Button (Get-Field $dlg '\|Button\|OK$')
             Start-Sleep -Milliseconds 1200
             $settings = Get-Content -LiteralPath $ini
-            foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0') {
+            foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0','AddToCompiler=','AddToLinker=','InsertMatchingBracket=0') {
                 if ($settings -notcontains $entry) { throw "Defaults missing $entry. $settings" }
             }
             if (!(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })) {

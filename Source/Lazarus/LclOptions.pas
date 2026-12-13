@@ -433,9 +433,12 @@ begin
 end;
 
 function TOptionsDialog.Edit(var Value: TPreferences; Page: Integer): Boolean;
+var I: Integer;
 begin
   FOptions := Value;
   SetValues(Value);
+  // Give every page's controls a window now, so automation and keyboard users can reach them.
+  for I := 0 to Pages.PageCount - 1 do Pages.Pages[I].HandleNeeded;
   Pages.ActivePageIndex := Page;
   if Page = 2 then Caption := 'Editor Options';
   Result := ShowModal = mrOK;
