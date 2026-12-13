@@ -43,7 +43,10 @@ type
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
-    procedure SearchAction(Sender: TObject);
+    FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
+    FFolderNodes: TStringList;    // folder path -> tree node
+    procedure FolderAction(Sender: TObject);
+    function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
     function CloseProject: Boolean;
     procedure CloseEditor(E: TEditor);
@@ -85,7 +88,7 @@ implementation
 {$R *.lfm}
 
 uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
-  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits;
+  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils;
 
 procedure TMainForm.CreateMenus;
 var
@@ -216,6 +219,10 @@ begin
   Button('Run', 288, 2, ExecuteActionClick);
 end;
 
+const
+  TreeMenu: array[0..6] of String = ('&Add to Project...', '&Remove from Project...', '-', '&New Folder...',
+    'Re&name Folder...', 'Remove &Folder', '&Move to Folder...');
+
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Tools: String;
@@ -233,6 +240,17 @@ var
   end;
 begin
   Caption := LAPIS + ' ' + LAPIS_VERSION;
+  FUnitNodes := TFPList.Create;
+  FFolderNodes := TStringList.Create;
+  ProjectView.PopupMenu := TPopupMenu.Create(Self);
+  for I := 0 to 6 do begin
+    ProjectView.PopupMenu.Items.Add(TMenuItem.Create(ProjectView.PopupMenu));
+    with ProjectView.PopupMenu.Items[I] do begin
+      Caption := TreeMenu[I];
+      Tag := I;
+      if I <> 2 then OnClick := FolderAction;
+    end;
+  end;
   Tools := ExtractFilePath(ParamStr(0)) + 'Toolchains\';
   if not DirectoryExists(Tools) then Tools := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\toolchains\');
   FMessages := TBuildMessages.Create(MessageControl);
@@ -273,6 +291,7 @@ begin
 end;
 
 procedure TMainForm.ApplySettings;
+var I: Integer;
 begin
   FBuild.CaptureOutput := FPrefs.CaptureOutput;
   FBuild.ConsolePause := FPrefs.ConsolePause;
@@ -280,6 +299,10 @@ begin
   FBuild.CMakePath := FPrefs.CMakePath;
   FBuild.VcpkgPath := FPrefs.VcpkgPath;
   FFormatOnSave.Checked := FPrefs.FormatOnSave;
+  for I := 0 to cmbCompilers.Items.Count - 1 do begin
+    TdevCompilerSet(cmbCompilers.Items.Objects[I]).AddCompiler := FPrefs.AddCompiler;
+    TdevCompilerSet(cmbCompilers.Items.Objects[I]).AddLinker := FPrefs.AddLinker;
+  end;
   DefaultFormatStyle := FPrefs.Command;
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
   ApplyTheme;
@@ -335,7 +358,7 @@ begin
       if not D.Execute then Exit;
       for I := 0 to D.Files.Count - 1 do Files := Files + [D.Files[I]];
     finally D.Free end;
-    FProject.AddUnits(Files);
+    FProject.AddUnits(Files, SelectedFolder);
     Statusbar.SimpleText := Format('Added %d file(s) to the project.', [Length(Files)]);
   end else begin
     Names := nil;
@@ -349,6 +372,91 @@ begin
     Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
   end;
   FLanguage.Server.SettingsChanged;
+  RefreshTree;
+end;
+// The virtual folder of the selected tree node (or of the selected unit), '' for the root.
+function TMainForm.SelectedFolder: String;
+var Node: TTreeNode; I: Integer;
+begin
+  Result := '';
+  Node := ProjectView.Selected;
+  if Node = nil then Exit;
+  if FUnitNodes.IndexOf(Node) >= 0 then Node := Node.Parent;
+  if Node = nil then Exit;
+  I := FFolderNodes.IndexOfObject(Node);
+  if I >= 0 then Result := FFolderNodes[I];
+end;
+
+// Project tree menu: TMainForm.actProjectNewFolder/RenameFolder/RemoveFolder and moving a
+// unit between folders (the Delphi IDE did that by dragging).
+procedure TMainForm.FolderAction(Sender: TObject);
+var
+  Tag, I, J: Integer;
+  Folder, Name, NewPath: String;
+  Folders: TStringList;
+  Units: TArray<TUnitInfo>;
+  Names: TArray<String>;
+
+  function ValidName(const S: String): String;
+  begin
+    Result := Trim(S);
+    if (Result = '') or (Pos('/', Result) > 0) or (Pos('\', Result) > 0) or (Pos(',', Result) > 0) or
+       (Pos('"', Result) > 0) then
+      raise Exception.Create('Enter a folder name without slashes, commas or quotes.');
+  end;
+begin
+  if not Assigned(FProject) then begin
+    Statusbar.SimpleText := 'Open a .dev project first.';
+    Exit;
+  end;
+  Tag := TComponent(Sender).Tag;
+  if (FBuild.Stage <> bsIdle) or FDebug.Running then begin
+    Statusbar.SimpleText := 'Wait until building and debugging finish.';
+    Exit;
+  end;
+  if Tag in [0, 1] then begin
+    ChangeProjectUnits(Tag = 0);
+    Exit;
+  end;
+  Folder := SelectedFolder;
+  Folders := TStringList.Create;
+  try
+    Folders.Assign(FProject.Folders);
+    Units := FProject.Units;
+    case Tag of
+      3: begin
+        Name := '';
+        if not InputQuery('New Folder', 'Folder name:', Name) then Exit;
+        Name := ValidName(Name);
+        if Folder <> '' then Name := Folder + '/' + Name;
+        if Folders.IndexOf(Name) >= 0 then raise Exception.Create('The folder already exists.');
+        Folders.Add(Name);
+      end;
+      4: begin
+        if Folder = '' then raise Exception.Create('Select a folder to rename.');
+        Name := Copy(Folder, LastDelimiter('/', Folder) + 1, MaxInt);
+        if not InputQuery('Rename Folder', 'Folder name:', Name) then Exit;
+        NewPath := Copy(Folder, 1, LastDelimiter('/', Folder)) + ValidName(Name);
+        RenameVirtualFolder(Folders, Units, Folder, NewPath);
+
+      end;
+      5: begin
+        if Folder = '' then raise Exception.Create('Select a folder to remove.');
+        RemoveVirtualFolder(Folders, Units, Folder);
+
+      end;
+      6: begin
+        I := FUnitNodes.IndexOf(ProjectView.Selected);
+        if I < 0 then raise Exception.Create('Select a project file to move.');
+        Names := nil;
+        for Name in Folders do Names := Names + [Name];
+        J := ChooseFolder('Move to Folder', Names, Folders.IndexOf(Units[I].Folder));
+        if J = -2 then Exit;
+        if J = -1 then Units[I].Folder := '' else Units[I].Folder := Folders[J];
+      end;
+    end;
+    FProject.SaveFolders(Folders, Units);
+  finally Folders.Free end;
   RefreshTree;
 end;
 // Execute > Parameters (actExecParamsExecute): arguments for the open project, or for
@@ -392,6 +500,8 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
   Screen.RemoveHandlerFormVisibleChanged(FormVisible);
+  FreeAndNil(FUnitNodes);
+  FreeAndNil(FFolderNodes);
   FreeAndNil(EditorRecovery);
   FreeAndNil(FDebug);
   FreeAndNil(FGit);
@@ -503,14 +613,38 @@ begin
 end;
 
 procedure TMainForm.RefreshTree;
-var I: Integer; E: TEditor; Path: String;
+var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>;
+  // Virtual folders as in TProject.RebuildNodes: 'A/B' is B under A, created on demand.
+  function FolderNode(const Folder: String): TTreeNode;
+  var I, Slash: Integer; Parent: TTreeNode;
+  begin
+    I := FFolderNodes.IndexOf(Folder);
+    if I >= 0 then Exit(TTreeNode(FFolderNodes.Objects[I]));
+    Slash := LastDelimiter('/', Folder);
+    Parent := nil;
+    if Slash > 0 then Parent := FolderNode(Copy(Folder, 1, Slash - 1));
+    Result := ProjectView.Items.AddChild(Parent, Copy(Folder, Slash + 1, MaxInt));
+    FFolderNodes.AddObject(Folder, Result);
+  end;
 begin
   ProjectView.Items.BeginUpdate;
   try
     ProjectView.Items.Clear;
-    if Assigned(FProject) then
-      for Path in FProject.UnitFiles do
-        ProjectView.Items.Add(nil, ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Path));
+    FUnitNodes.Clear;
+    FFolderNodes.Clear;
+    if Assigned(FProject) then begin
+      for Path in FProject.Folders do
+        if Trim(Path) <> '' then FolderNode(Trim(Path));
+      Units := FProject.Units;
+      for I := 0 to High(Units) do
+        if Units[I].Folder <> '' then
+          FUnitNodes.Add(ProjectView.Items.AddChild(FolderNode(Units[I].Folder),
+            ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)))
+        else
+          FUnitNodes.Add(ProjectView.Items.AddChild(nil,
+            ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)));
+      ProjectView.FullExpand;
+    end;
     for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
       E := TEditor(EditorPageControlLeft.Pages[I]);
       if not Assigned(FProject) or not FProject.HasFile(E.FileName) then
@@ -522,10 +656,11 @@ end;
 procedure TMainForm.ProjectViewDblClick(Sender: TObject);
 begin
   if ProjectView.Selected = nil then Exit;
-  if ProjectView.Selected.Data = nil then begin
-    OpenFile(FProject.UnitFiles[ProjectView.Selected.Index]);
+  if FUnitNodes.IndexOf(ProjectView.Selected) >= 0 then begin
+    OpenFile(FProject.UnitFiles[FUnitNodes.IndexOf(ProjectView.Selected)]);
     Exit;
   end;
+  if ProjectView.Selected.Data = nil then Exit; // a folder
   EditorPageControlLeft.ActivePage := TEditor(ProjectView.Selected.Data);
   EditorPageChanged(Self);
 end;
@@ -810,6 +945,9 @@ begin
   else E.Text.Options := E.Text.Options - [eoAutoIndent];
   if FPrefs.Spaces then E.Text.Options := E.Text.Options + [eoTabsToSpaces]
   else E.Text.Options := E.Text.Options - [eoTabsToSpaces];
+  E.Text.Gutter.LineNumberPart.Visible := FPrefs.LineNumbers;
+  E.HighlightLine := FPrefs.HighlightLine;
+  E.CloseBrackets := FPrefs.CloseBrackets;
 end;
 
 procedure TMainForm.FormVisible(Sender: TObject; Form: TCustomForm);
@@ -877,6 +1015,10 @@ begin
   else Statusbar.SimpleText := 'Exit code ' + IntToStr(Code);
   LogLine(Statusbar.SimpleText);
   if FBuild.LastStage <> bsRun then FMessages.Finish(Code, Cancelled);
+  if Assigned(FBuild.Project) and FBuild.Project.Options.LogOutputEnabled and (FBuild.Action <> baRun) then
+    try
+      FBuild.Project.SaveBuildLog(LogOutput.Lines.Text, FMessages.AsText);
+    except on E: Exception do LogOutput.Lines.Add('Could not save the compiler log: ' + E.Message) end;
   if (Code = 0) and not Cancelled then begin
     FLanguage.Server.SettingsChanged;
     if FBuild.Action = baDebug then begin

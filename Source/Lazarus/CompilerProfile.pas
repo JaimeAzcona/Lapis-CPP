@@ -31,6 +31,8 @@ type
     Name, Version, DumpMachine, CC, CXX: String;
     BinDir: TStringList;
     IsClang: Boolean;
+    // Compiler Options > 'Add the following commands when calling the compiler/linker'.
+    AddCompiler, AddLinker: String;
     function OptionCount: Integer;
     function OptionAt(Index: Integer): TCompilerOption;
     function Flags(const Values: TArray<Integer>; Debug: Boolean): TCompilerFlags;
@@ -97,6 +99,11 @@ begin
     if Option.IsLinker then Result.Link := Result.Link + ' ' + Arg;
     if Option.Setting = '-j' then Result.Make := ' ' + Arg;
   end;
+  if Trim(AddCompiler) <> '' then begin
+    Result.C := Result.C + ' ' + Trim(AddCompiler);
+    Result.Cpp := Result.Cpp + ' ' + Trim(AddCompiler);
+  end;
+  if Trim(AddLinker) <> '' then Result.Link := Result.Link + ' ' + Trim(AddLinker);
 end;
 
 constructor TdevCompilerSet.Create(const Bin: String; Clang: Boolean);

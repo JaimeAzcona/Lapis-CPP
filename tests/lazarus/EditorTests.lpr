@@ -529,7 +529,7 @@ begin
 end;
 
 procedure ProjectTree;
-var D: String; I: Integer; Source: String;
+var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
   D := ExtractFilePath(Path) + 'project\';
   ForceDirectories(D);
@@ -561,7 +561,22 @@ begin
     MainForm.ProjectViewDblClick(nil);
     Check(SameFileName(MainForm.Editor.FileName, D + 'util.c') and (MainForm.ProjectView.Items.Count = 4),
       'tree opens C source without duplicating node');
-  finally MainForm.Free; MainForm := nil end;
+    // Virtual folders: nested nodes, units under them, double-click opens a unit inside a folder.
+    TFile.WriteAllText(D + 'FolderProject.dev', '[Project]'#13#10'Name=FolderProject'#13#10'UnitCount=2'#13#10 +
+      'Type=1'#13#10'Folders=Headers,Sources,Sources/C'#13#10#13#10'[Unit1]'#13#10'FileName=util.c'#13#10 +
+      'Folder=Sources/C'#13#10#13#10'[Unit2]'#13#10'FileName=geometry.h'#13#10'Folder=Headers'#13#10);
+    MainForm.OpenFile(D + 'FolderProject.dev');
+    Node := MainForm.ProjectView.Items.FindNodeWithText('util.c');
+    Check(Assigned(Node) and Assigned(Node.Parent) and (Node.Parent.Text = 'C') and
+      Assigned(Node.Parent.Parent) and (Node.Parent.Parent.Text = 'Sources') and
+      Assigned(MainForm.ProjectView.Items.FindNodeWithText('geometry.h')) and
+      (MainForm.ProjectView.Items.FindNodeWithText('geometry.h').Parent.Text = 'Headers'), 'units shown in nested folders');
+    MainForm.ProjectView.Selected := MainForm.ProjectView.Items.FindNodeWithText('geometry.h');
+    MainForm.ProjectViewDblClick(nil);
+    Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click opens a unit inside a folder');
+    MainForm.ProjectView.Selected := MainForm.ProjectView.Items.FindNodeWithText('Sources');
+    MainForm.ProjectViewDblClick(nil);
+    Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');  finally MainForm.Free; MainForm := nil end;
 end;
 
 // Used only by test-recovery.ps1. The harness terminates this process while
@@ -598,6 +613,31 @@ begin
     Status.Entries[1].Conflicted and Status.Entries[2].Untracked, 'Git rename, conflict and untracked');
 end;
 
+procedure MatchingBrackets;
+var E: TEditor;
+begin
+  E := TEditor.Create(Host);
+  try
+    E.PageControl := Tabs;
+    TypeText(E, 'f(');
+    Check(E.Text.Lines[0] = 'f(', 'brackets not matched by default');
+    E.Text.Text := #13#10;
+    E.CloseBrackets := True;
+    TypeText(E, 'f(x');
+    Check((E.Text.Lines[0] = 'f(x)') and (E.Text.LogicalCaretXY.X = 4), 'matching bracket inserted after the caret');
+    TypeText(E, ')');
+    Check((E.Text.Lines[0] = 'f(x)') and (E.Text.LogicalCaretXY.X = 5), 'typed closer steps over the inserted one');
+    TypeText(E, ' { s = "a');
+    Check(E.Text.Lines[0] = 'f(x) { s = "a"}', 'brace and quote matched');
+    TypeText(E, '"; c = don''t');
+    Check(E.Text.Lines[0] = 'f(x) { s = "a"; c = don''t}', 'apostrophe after a letter not doubled');
+    E.Text.Lines[0] := 'word';
+    E.Text.LogicalCaretXY := Point(1, 1);
+    TypeText(E, '(');
+    Check(E.Text.Lines[0] = '(word', 'no closer inserted before a word');
+  finally E.Free end;
+end;
+
 procedure TestPreferences;
 var A, B: TPreferences; Ini: String;
 begin
@@ -617,10 +657,16 @@ begin
   A.Style := 2;
   A.Indent := 6;
   A.Limit := 115;
+  A.CloseBrackets := True;
+  A.LineNumbers := False;
+  A.AddCompiler := '-Wall -std=c++20';
+  A.AddLinker := '-static';
   A.Save(Ini);
   B.Read(Ini);
   Check((B.ClangdPath = A.ClangdPath) and (B.CMakePath = A.CMakePath) and B.Dark and
-    not B.UseCMake and not B.UseClangd and B.FormatOnSave and (B.Profile = 1) and (B.Recovery = 30),
+    not B.UseCMake and not B.UseClangd and B.FormatOnSave and (B.Profile = 1) and (B.Recovery = 30) and
+    B.CloseBrackets and not B.LineNumbers and B.HighlightLine and (B.AddCompiler = '-Wall -std=c++20') and
+    (B.AddLinker = '-static'),
     'settings round trip with Unicode and spaces');
   Check((Pos('keep=1', TFile.ReadAllText(Ini)) > 0) and (Pos('BasedOnStyle: Google', B.Command) > 0)
     and (Pos('IndentWidth: 6', B.Command) > 0) and (Pos('ColumnLimit: 115', B.Command) > 0),
@@ -654,6 +700,7 @@ begin
     ProjectTree;
     GitParser;
     TestPreferences;
+    MatchingBrackets;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;

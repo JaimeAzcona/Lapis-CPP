@@ -377,6 +377,35 @@ begin
       P.RunCommand(Exe, Args, RunDir);
       Check(SameFileName(Exe, Dir + '\Host.exe') and SameFileName(RunDir, Dir), 'DLL runs its host application');
     finally P.Free end;
+    // Custom unit build command and a make include, as Delphi's Makefile.win ran them.
+    TFile.WriteAllText(Dir + '\custom.cpp', 'int custom_value() { return CUSTOM_VALUE; }'#10);
+    TFile.WriteAllText(Dir + '\usecustom.cpp', '#include <stdio.h>'#10'int custom_value();'#10 +
+      'int main() { printf("%d\n", custom_value() + 1); return 0; }'#10);
+    TFile.WriteAllText(Dir + '\extra.mak', 'all-after:'#10#9'echo included> after.txt'#10);
+    P := Make('Custom.dev', '[Project]'#13#10'Name=Custom'#13#10'Type=1'#13#10'IsCpp=1'#13#10 +
+      'MakeIncludes=extra.mak'#13#10'UnitCount=2'#13#10#13#10'[Unit1]'#13#10'FileName=usecustom.cpp'#13#10 +
+      'CompileCpp=1'#13#10'Compile=1'#13#10'Link=1'#13#10#13#10'[Unit2]'#13#10'FileName=custom.cpp'#13#10 +
+      'CompileCpp=1'#13#10'Compile=1'#13#10'Link=1'#13#10'OverrideBuildCmd=1'#13#10 +
+      'BuildCmd=$(CPP) -c custom.cpp -o $@ $(CXXFLAGS) -DCUSTOM_VALUE=41<CRTAB>echo custom> custom.txt'#13#10);
+    try
+      Check(Build(P) and (Commands.Count = 1) and (Pos('mingw32-make.exe', Commands[0]) > 0) and
+        FileExists(Dir + '\Makefile.win') and FileExists(Dir + '\custom.o') and FileExists(Dir + '\custom.txt') and
+        FileExists(Dir + '\after.txt'), Bin + ' custom build command and make include');
+      Check(RunCommandInDir(Dir, '"' + P.Target + '"', Output) and (Trim(Output) = '42'), Bin + ' custom object linked ' + Output);
+    finally P.Free end;
+    // Compiler Options > 'Add the following commands' reach the compiler and the linker.
+    TFile.WriteAllText(Dir + '\added.cpp', '#include <stdio.h>'#10'int main() { printf("%d\n", ADDED_VALUE); return 0; }'#10);
+    P := Make('Added.dev', '[Project]'#13#10'Name=Added'#13#10'Type=1'#13#10'IsCpp=1'#13#10 + Units(['added.cpp']));
+    Compiler.AddCompiler := '-DADDED_VALUE=5';
+    Compiler.AddLinker := '-Wl,--major-image-version,3';
+    try
+      Check(Build(P) and RunCommandInDir(Dir, '"' + P.Target + '"', Output) and (Trim(Output) = '5') and
+        (Pos('--major-image-version,3', Log.Text + Commands.Text) > 0), Bin + ' added compiler and linker commands');
+    finally
+      Compiler.AddCompiler := '';
+      Compiler.AddLinker := '';
+      P.Free;
+    end;
     P := Make('Static.dev', '[Project]'#13#10'Name=Static'#13#10'Type=2'#13#10'IsCpp=1'#13#10 + Units(['shapes.cpp']));
     try
       Check(Build(P) and FileExists(Dir + '\Static.a') and not FileExists(Dir + '\Static_private.rc'),
@@ -664,6 +693,54 @@ begin
     (Pos('Includes="C:\Program Files\inc";C:\x', After) > 0), 'list encoding');
   Check(Pos(#13#10'[VersionInfo]'#13#10, After) > 0, 'missing section appended');
 end;
+procedure VirtualFolders;
+var
+  Dir, Dev: String;
+  P: TDevProject;
+  F: TStringList;
+  U: TArray<TUnitInfo>;
+  Ini: TIniFile;
+  Refused: Boolean;
+begin
+  Dir := ExtractFilePath(ParamStr(0)) + 'folders-' + IntToStr(GetTickCount64);
+  ForceDirectories(Dir);
+  Dev := Dir + '\Folders.dev';
+  TFile.WriteAllText(Dev, '[Project]'#13#10'Name=Folders'#13#10'UnitCount=3'#13#10'Type=1'#13#10 +
+    'Folders="Header Files",Sources,Sources/Sub'#13#10#13#10'[Unit1]'#13#10'FileName=a.cpp'#13#10'Folder=Sources'#13#10 +
+    #13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10'Folder=Sources/Sub'#13#10#13#10'[Unit3]'#13#10'FileName=a.h'#13#10 +
+    'Folder=Header Files'#13#10);
+  TFile.WriteAllText(Dir + '\c.cpp', '');
+  P := TDevProject.Create(Dev);
+  F := TStringList.Create;
+  try
+    Check((P.Folders.Count = 3) and (P.Folders[0] = 'Header Files') and (P.Units[1].Folder = 'Sources/Sub'),
+      'folders and unit folders load');
+    P.AddUnits([Dir + '\c.cpp'], 'Sources/Sub');
+    Check(P.Units[3].Folder = 'Sources/Sub', 'unit added into the selected folder');
+    F.Assign(P.Folders);
+    U := P.Units;
+    RenameVirtualFolder(F, U, 'Sources', 'Code');
+    Check((F[1] = 'Code') and (F[2] = 'Code/Sub') and (U[0].Folder = 'Code') and (U[1].Folder = 'Code/Sub') and
+      (U[2].Folder = 'Header Files'), 'rename moves subfolders and units');
+    Refused := False;
+    try RenameVirtualFolder(F, U, 'Code/Sub', 'Code') except Refused := True end;
+    Check(Refused, 'rename onto an existing folder refused');
+    RemoveVirtualFolder(F, U, 'Code/Sub');
+    Check((F.Count = 2) and (U[1].Folder = 'Code') and (U[3].Folder = 'Code'), 'removed folder hands units to its parent');
+    P.SaveFolders(F, U);
+    Check((P.Folders.CommaText = '"Header Files",Code') and (P.Units[1].Folder = 'Code'), 'folders saved and reloaded');
+  finally
+    F.Free;
+    P.Free;
+  end;
+  Ini := TIniFile.Create(Dev);
+  try
+    Check((Ini.ReadString('Project', 'Folders', '') = '"Header Files",Code') and
+      (Ini.ReadString('Unit1', 'Folder', '') = 'Code') and (Ini.ReadString('Unit3', 'Folder', '') = 'Header Files') and
+      FileExists(Dir + '\c.cpp'), 'folder keys written like TProject.SaveToFile');
+  finally Ini.Free end;
+end;
+
 procedure MI;
 var
   R: TMIRecord;
@@ -696,6 +773,7 @@ begin
   NewProjects;
   ProjectUnits;
   ProjectOptions;
+  VirtualFolders;
   if (ParamStr(1) = '--lsp') or (ParamStr(1) = '--toolchains') then LanguageServer;
   if ParamStr(1) = '--toolchains' then begin
     BuildFixture(False);

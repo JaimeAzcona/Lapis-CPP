@@ -15,6 +15,7 @@ type
     Compile, Link, Cpp, OverrideBuild: Boolean;
     Priority, Section: Integer;
     BuildCmd: String;
+    Folder: String; // virtual folder path such as 'Sources/Sub', '' for the project root
   end;
 
   TDevProject = class
@@ -22,10 +23,11 @@ type
     FOptions: TProjOptions;
     FUnits: array of TUnitInfo;
     FFile, FRoot, FTarget, FOriginal, FName: String;
+    FFolders: TStringList;
     function Resolve(const Name: String): String;
     procedure Load;
     procedure WriteRaw(const Data: String);
-    procedure RewriteUnits(const Remove: String; const Add: array of String);
+    procedure RewriteUnits(const Remove: String; const Add: array of String; const Folder: String = '');
     function ResourceUnits: TArray<String>;
   public
     constructor Create(const Path: String);
@@ -37,10 +39,14 @@ type
       const CFlags, CppFlags, LinkFlags, Arguments: String);
     // Like TProject.AddUnit and RemoveEditor followed by SaveUnits. Only the [UnitN]
     // sections and UnitCount change; other sections and keys keep their bytes.
-    procedure AddUnits(const Paths: array of String);
+    procedure AddUnits(const Paths: array of String; const Folder: String = '');
     procedure RemoveUnit(const Path: String);
     // Execute > Parameters for a project (actExecParamsExecute): CommandLine and HostApplication.
     procedure SaveRunSettings(const Arguments, Host: String);
+    // Virtual folders (TProject.fFolders and each unit's Folder key), only changed keys written.
+    procedure SaveFolders(NewFolders: TStrings; const NewUnits: array of TUnitInfo);
+    property Folders: TStringList read FFolders;    // TProject.SaveToLog: append the raw and formatted build output to the log folder.
+    procedure SaveBuildLog(const Raw, Formatted: String);
     // Project Options (TProject.SaveOptions/SaveUnits): writes only the keys whose value
     // differs from the loaded project, so unknown keys and formatting survive.
     procedure SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
@@ -58,6 +64,11 @@ type
     property Target: String read FTarget;
     property Options: TProjOptions read FOptions;
   end;
+
+// Rename Folder to NewPath (same parent) with its subfolders and units.
+procedure RenameVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; const Folder, NewPath: String);
+// Remove Folder and its subfolders; their units move to Folder's parent. Files stay on disk.
+procedure RemoveVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; const Folder: String);
 
 implementation
 
@@ -256,6 +267,74 @@ begin
   WriteRaw(Data);
   Load;
 end;
+procedure TDevProject.SaveBuildLog(const Raw, Formatted: String);
+  procedure Append(const Name, Text: String);
+  var Path, Header: String; F: TFileStream;
+  begin
+    if Text = '' then Exit;
+    Path := IncludeTrailingPathDelimiter(Resolve(FOptions.LogOutput)) + Name;
+    if FileExists(Path) then begin
+      Header := #13#10 + DateTimeToStr(Now) + ': Appending to log...'#13#10#13#10;
+      F := TFileStream.Create(Path, fmOpenWrite or fmShareDenyWrite);
+      F.Seek(0, soEnd);
+    end else begin
+      Header := DateTimeToStr(Now) + ': Creating log...'#13#10#13#10;
+      F := TFileStream.Create(Path, fmCreate);
+    end;
+    try
+      F.WriteBuffer(Header[1], Length(Header));
+      F.WriteBuffer(Text[1], Length(Text));
+    finally F.Free end;
+  end;
+begin
+  if not FOptions.LogOutputEnabled then Exit;
+  ForceDirectories(Resolve(FOptions.LogOutput));
+  Append('Formatted Compiler Output.txt', Formatted);
+  Append('Raw Build Output.txt', Raw);
+end;
+function InFolder(const Path, Folder: String): Boolean;
+begin
+  Result := (Path = Folder) or StartsStr(Folder + '/', Path);
+end;
+
+procedure RenameVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; const Folder, NewPath: String);
+var I: Integer;
+begin
+  if (NewPath <> Folder) and (Folders.IndexOf(NewPath) >= 0) then raise Exception.Create('The folder already exists.');
+  for I := 0 to Folders.Count - 1 do
+    if InFolder(Folders[I], Folder) then Folders[I] := NewPath + Copy(Folders[I], Length(Folder) + 1, MaxInt);
+  for I := 0 to High(Units) do
+    if InFolder(Units[I].Folder, Folder) then Units[I].Folder := NewPath + Copy(Units[I].Folder, Length(Folder) + 1, MaxInt);
+end;
+
+procedure RemoveVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; const Folder: String);
+var I: Integer; Parent: String;
+begin
+  Parent := Copy(Folder, 1, LastDelimiter('/', Folder) - 1);
+  for I := Folders.Count - 1 downto 0 do if InFolder(Folders[I], Folder) then Folders.Delete(I);
+  for I := 0 to High(Units) do if InFolder(Units[I].Folder, Folder) then Units[I].Folder := Parent;
+end;
+
+procedure TDevProject.SaveFolders(NewFolders: TStrings; const NewUnits: array of TUnitInfo);
+var Data, S: String; U, Old: TUnitInfo; L: TStringList;
+begin
+  Data := FOriginal;
+  L := TStringList.Create;
+  try
+    for S in NewFolders do
+      if (Trim(S) <> '') and (L.IndexOf(Trim(S)) < 0) then L.Add(Trim(S));
+    if L.CommaText <> FFolders.CommaText then SetProjectKey(Data, 'Folders', L.CommaText);
+  finally L.Free end;
+  for U in NewUnits do begin
+    Old := Default(TUnitInfo);
+    for Old in FUnits do if Old.Section = U.Section then Break;
+    if Old.Section <> U.Section then raise Exception.Create('Unknown project unit.');
+    if Old.Folder <> U.Folder then SetIniKey(Data, 'Unit' + IntToStr(U.Section), 'Folder', U.Folder);
+  end;
+  if Data = FOriginal then Exit;
+  WriteRaw(Data);
+  Load;
+end;
 procedure TDevProject.SaveRunSettings(const Arguments, Host: String);
 var Data: String;
 begin
@@ -299,7 +378,7 @@ begin
   FOriginal := Data;
 end;
 
-procedure TDevProject.RewriteUnits(const Remove: String; const Add: array of String);
+procedure TDevProject.RewriteUnits(const Remove: String; const Add: array of String; const Folder: String);
 var
   Lines, Keep, Body: TStringList;
   Units: TList;
@@ -381,7 +460,7 @@ begin
       N := AddedUnitFlags(S);
       Body.Add('FileName=' + Name);
       Body.Add('CompileCpp=' + IntToStr(Ord(FOptions.useGPP and (N > 0))));
-      Body.Add('Folder=');
+      Body.Add('Folder=' + Folder);
       Body.Add('Compile=' + IntToStr(Ord(N > 0)));
       Body.Add('Link=' + IntToStr(Ord(N = 2)));
       Body.Add('Priority=1000');
@@ -406,14 +485,14 @@ begin
   Load;
 end;
 
-procedure TDevProject.AddUnits(const Paths: array of String);
+procedure TDevProject.AddUnits(const Paths: array of String; const Folder: String = '');
 var S: String; I: Integer;
 begin
   for I := 0 to High(Paths) do begin
     S := Paths[I];
     if HasFile(S) then raise Exception.Create('The file is already part of the project: ' + S);
   end;
-  if Length(Paths) > 0 then RewriteUnits('', Paths);
+  if Length(Paths) > 0 then RewriteUnits('', Paths, Folder);
 end;
 
 procedure TDevProject.RemoveUnit(const Path: String);
@@ -425,6 +504,7 @@ constructor TDevProject.Create(const Path: String);
 begin
   inherited Create;
   FOptions := TProjOptions.Create;
+  FFolders := TStringList.Create;
   FFile := ExpandFileName(Path);
   FRoot := ExtractFileDir(FFile);
   FOriginal := RawProject(FFile);
@@ -434,6 +514,7 @@ end;
 destructor TDevProject.Destroy;
 begin
   FOptions.Free;
+  FFolders.Free;
   inherited;
 end;
 
@@ -473,6 +554,7 @@ begin
     FOptions.CustomMakefile := Option('CustomMakefile');
     FOptions.CompilerOptions := TCompilerOptionsValues.FromString(Option('CompilerSettings'));
     FName := Ini.ReadString('Project', 'Name', ChangeFileExt(ExtractFileName(FFile), ''));
+    FFolders.CommaText := Ini.ReadString('Project', 'Folders', '');
     FOptions.Icon := Ini.ReadString('Project', 'Icon', '');
     FOptions.PrivateResource := Ini.ReadString('Project', 'PrivateResource', '');
     FOptions.ResourceIncludes.StrictDelimiter := False; // TStrings.DelimitedText as Project.pas reads it: quoted, ';'-separated
@@ -526,6 +608,7 @@ begin
       U.Priority := Ini.ReadInteger(Section, 'Priority', 1000);
       U.Section := I + 1;
       U.BuildCmd := Ini.ReadString(Section, 'BuildCmd', '');
+      U.Folder := Ini.ReadString(Section, 'Folder', '');
       J := I;
       while (J > 0) and (FUnits[J-1].Priority < U.Priority) do begin
         FUnits[J] := FUnits[J-1];
@@ -738,6 +821,24 @@ end;
 procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
 var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
+  Recipe, CFlagsAll, CppFlagsAll, LibsAll, MakeObjects: String;
+  Rules, Make: TStringList;
+  UseMake: Boolean;
+  // A make target or prerequisite: relative to the project, '/' separators, escaped spaces.
+  function MakePath(const Path: String): String;
+  begin
+    Result := Path;
+    if StartsText(IncludeTrailingPathDelimiter(FRoot), Path) then
+      Result := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Path);
+    Result := StringReplace(StringReplace(Result, '\', '/', [rfReplaceAll]), ' ', '\ ', [rfReplaceAll]);
+  end;
+  procedure Rule(const Target, Prerequisites, Command: String);
+  begin
+    Rules.Add('');
+    Rules.Add(MakePath(Target) + ': ' + Prerequisites);
+    Rules.Add(#9 + Command);
+  end;
+var
   U: TUnitInfo;
   Cmd: TCompileCommand;
   Entries: TArray<TCompileCommand>;
@@ -767,6 +868,17 @@ begin
   if FOptions.typ = dptGUI then Link := Link + ' -mwindows';
   if FOptions.typ = dptDyn then Link := Link + ' -shared';
   Objects := '';
+  MakeObjects := '';
+  // Delphi wrote Makefile.win for every build; it is only needed for make-syntax settings:
+  // custom unit build commands (with $(CPP), $(CXXFLAGS), $@, $<) and make includes.
+  UseMake := (FOptions.MakeIncludes.Count > 0) and not Settings.SyntaxOnly;
+  for U in FUnits do
+    if U.Compile and U.OverrideBuild and (Trim(U.BuildCmd) <> '') and IsSource(U.Path) then UseMake := True;
+  if UseMake and (Settings.SyntaxOnly or Settings.Assembly) then
+    raise Exception.Create('Custom build commands and make includes need a full build. Turn off syntax-only and assembly output.');
+  Rules := TStringList.Create;
+  Make := TStringList.Create;
+  try
   ForceDirectories(ExtractFileDir(FTarget));
   ObjDir := FOptions.ObjectOutput;
   if ObjDir = '' then ObjDir := 'build\lapis-' + VcpkgCompilerKey(Profile);
@@ -775,7 +887,6 @@ begin
   Entries := nil;
   for U in FUnits do begin
     if not U.Compile then Continue;
-    if U.OverrideBuild then raise Exception.Create('Custom unit build commands are not yet supported.');
     if not IsSource(U.Path) then Continue;
     if U.Cpp then begin
       Driver := Profile.CXX;
@@ -791,11 +902,26 @@ begin
     Cmd.Output := IncludeTrailingPathDelimiter(ObjDir) + IntToStr(Length(Entries)) + '-' +
       ChangeFileExt(ExtractFileName(U.Path), '.o');
     if Settings.Assembly then Cmd.Output := ChangeFileExt(Cmd.Output, '.s');
+    Recipe := '';
+    if U.OverrideBuild and (Trim(U.BuildCmd) <> '') then begin
+      // WriteMakeObjFilesRules: the custom recipe must write the object Delphi expects,
+      // <ObjectOutput>\<name>.o or <source>.o, which is what LINKOBJ lists.
+      if FOptions.ObjectOutput <> '' then
+        Cmd.Output := IncludeTrailingPathDelimiter(Resolve(FOptions.ObjectOutput)) + ChangeFileExt(ExtractFileName(U.Path), '.o')
+      else Cmd.Output := ChangeFileExt(U.Path, '.o');
+      Recipe := StringReplace(U.BuildCmd, '<CRTAB>', #10#9, [rfReplaceAll]);
+    end;
     Cmd.Arguments := [Driver, '-c', Cmd.FileName, '-o', Cmd.Output];
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];
-    Commands.Add(Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(Cmd.Output) + ' ' + Flags);
-    if U.Link then Objects := Objects + ' ' + Quote(Cmd.Output);
+    S := Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(Cmd.Output) + ' ' + Flags;
+    if Recipe = '' then Recipe := S;
+    Commands.Add(S);
+    Rule(Cmd.Output, MakePath(Cmd.FileName), Recipe);
+    if U.Link then begin
+      Objects := Objects + ' ' + Quote(Cmd.Output);
+      MakeObjects := MakeObjects + ' ' + MakePath(Cmd.Output);
+    end;
   end;
   if Length(Entries) = 0 then raise Exception.Create('No compilable source in project.');
   // Private resource (Compiler.WriteMakeObjFilesRules): windres -i <project>_private.rc -O coff.
@@ -811,9 +937,16 @@ begin
     for Flags in FOptions.ResourceIncludes do
       if Trim(Flags) <> '' then S := S + ' --include-dir ' + Quote(Resolve(Trim(Flags)));
     Commands.Add(S);
-    if not Settings.SyntaxOnly and (FOptions.typ <> dptStat) then Objects := Objects + ' ' + Quote(Res);
+    Rule(Res, MakePath(Rc), S);
+    if not Settings.SyntaxOnly and (FOptions.typ <> dptStat) then begin
+      Objects := Objects + ' ' + Quote(Res);
+      MakeObjects := MakeObjects + ' ' + MakePath(Res);
+    end;
   end;
-  for S in FOptions.Objfiles do Objects := Objects + ' ' + Quote(Resolve(S));
+  for S in FOptions.Objfiles do begin
+    Objects := Objects + ' ' + Quote(Resolve(S));
+    MakeObjects := MakeObjects + ' ' + MakePath(Resolve(S));
+  end;
   if not Settings.SyntaxOnly and not Settings.Assembly then
     if FOptions.typ = dptStat then begin
       // CreateStaticMakeFile: ar r $(BIN) $(LINKOBJ). Start from an empty archive so removed units do not linger.
@@ -821,6 +954,7 @@ begin
       if not FileExists(Tool) then raise Exception.Create('ar.exe is missing from ' + Profile.BinDir[0]);
       if FileExists(FTarget) and not SysUtils.DeleteFile(FTarget) then RaiseLastOSError;
       Commands.Add(Quote(Tool) + ' r ' + Quote(FTarget) + Objects);
+      Rule(FTarget, '$(OBJ)', Commands[Commands.Count - 1]);
     end else begin
       for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
       Link := Link + Objects + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags;
@@ -833,7 +967,56 @@ begin
         if not Profile.IsClang then Link := Link + ',--add-stdcall-alias';
       end;
       Commands.Add(Link);
+      Rule(FTarget, '$(OBJ)', Link);
     end;
+  if UseMake then begin
+    // Compiler.WriteMakeDefines: the variables custom recipes and make includes rely on.
+    CFlagsAll := Trim(Settings.C + ' ' + FOptions.CompilerCmd);
+    CppFlagsAll := Trim(Settings.Cpp + ' ' + FOptions.CppCompilerCmd);
+    if Debug then begin
+      CFlagsAll := CFlagsAll + ' -g3 -O0 -D__DEBUG__';
+      CppFlagsAll := CppFlagsAll + ' -g3 -O0 -D__DEBUG__';
+    end;
+    LibsAll := '';
+    for S in FOptions.Libs do LibsAll := LibsAll + ' -L' + Quote(Resolve(S));
+    LibsAll := Trim(LibsAll + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags);
+    Make.Add('# Project: ' + FName);
+    Make.Add('# Makefile created by Lapis++ for custom build commands and make includes');
+    Make.Add('');
+    Make.Add('CPP      = ' + Quote(Profile.CXX));
+    Make.Add('CC       = ' + Quote(Profile.CC));
+    Make.Add('WINDRES  = ' + Quote(IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'windres.exe'));
+    Make.Add('OBJ      =' + MakeObjects);
+    Make.Add('LINKOBJ  =' + Objects);
+    Make.Add('LIBS     = ' + LibsAll);
+    Make.Add('INCS     = ' + Trim(CFlags));
+    Make.Add('CXXINCS  = ' + Trim(CFlags));
+    Make.Add('BIN      = ' + Quote(FTarget));
+    Make.Add('CXXFLAGS = $(CXXINCS) ' + CppFlagsAll);
+    Make.Add('CFLAGS   = $(INCS) ' + CFlagsAll);
+    Make.Add('DEL      = del /q');
+    Make.Add('');
+    Make.Add('.PHONY: all all-before all-after clean clean-custom');
+    Make.Add('');
+    Make.Add('all: all-before ' + MakePath(FTarget) + ' all-after');
+    for S in FOptions.MakeIncludes do
+      if Trim(S) <> '' then Make.Add('include ' + MakePath(Resolve(Trim(S))));
+    Make.Add('');
+    Make.Add('clean: clean-custom');
+    Make.Add(#9'-$(DEL)' + StringReplace(Objects, '/', '\', [rfReplaceAll]) + ' ' + Quote(FTarget) + ' 2>nul');
+    Make.AddStrings(Rules);
+    // Make expects the default goal first; the included files may add all-before/all-after rules.
+    Make.SaveToFile(Resolve('Makefile.win'));
+    Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'mingw32-make.exe';
+    if not FileExists(Tool) then raise Exception.Create('mingw32-make.exe is missing from ' + Profile.BinDir[0]);
+    Commands.Clear;
+    Commands.Add(Quote(Tool) + Settings.Make + ' -B -f ' + Quote(Resolve('Makefile.win')) + ' all');
+    Log.Add('Makefile: ' + Resolve('Makefile.win'));
+  end;
+  finally
+    Make.Free;
+    Rules.Free;
+  end;
   case WriteCompileCommands(FRoot, Entries, DB, Err) of
     ccrWritten, ccrUnchanged: Log.Add('Compilation database: ' + DB);
     ccrForeignFileKept: Log.Add('Kept foreign compilation database: ' + DB);

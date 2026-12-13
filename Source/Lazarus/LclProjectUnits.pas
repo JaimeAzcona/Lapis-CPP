@@ -13,6 +13,8 @@ uses Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Dialogs;
 function ChooseUnitsToRemove(const Units: array of String): TArray<Integer>;
 // Program arguments and, for DLL projects, the host application.
 function EditRunParameters(var Args, Host: String; HostEnabled: Boolean): Boolean;
+// Index into Folders of the chosen folder, -1 for the project root, -2 when cancelled.
+function ChooseFolder(const Title: String; const Folders: array of String; Current: Integer): Integer;
 
 implementation
 
@@ -137,6 +139,45 @@ begin
       Args := Params.Text;
       if HostEnabled then Host := F.FHost.Text;
     end;
+  finally F.Free end;
+end;
+
+function ChooseFolder(const Title: String; const Folders: array of String; Current: Integer): Integer;
+var
+  F: TForm;
+  List: TListBox;
+  S: String;
+begin
+  Result := -2;
+  F := TForm.CreateNew(nil);
+  try
+    F.Caption := Title;
+    F.Position := poMainFormCenter;
+    F.BorderStyle := bsDialog;
+    F.ClientWidth := 360;
+    F.ClientHeight := 300;
+    List := TListBox.Create(F);
+    List.Parent := F;
+    List.SetBounds(8, 8, 344, 248);
+    List.Items.Add('(project root)');
+    for S in Folders do List.Items.Add(S);
+    List.ItemIndex := Current + 1;
+    with TButton.Create(F) do begin
+      Parent := F;
+      Caption := 'OK';
+      Default := True;
+      ModalResult := mrOK;
+      SetBounds(184, 266, 80, 26);
+    end;
+    with TButton.Create(F) do begin
+      Parent := F;
+      Caption := 'Cancel';
+      Cancel := True;
+      ModalResult := mrCancel;
+      SetBounds(272, 266, 80, 26);
+    end;
+    F.ActiveControl := List;
+    if (F.ShowModal = mrOK) and (List.ItemIndex >= 0) then Result := List.ItemIndex - 1;
   finally F.Free end;
 end;
 

@@ -200,6 +200,13 @@ try {
             throw "Version info or manifest missing from $built ($($info.ProductName))"
         }
         Write-Host '[PASS] IDE build embeds the version info and manifest'
+        $raw = Join-Path $out 'Raw Build Output.txt'
+        # The formatted log is only written when there are messages; these builds are clean.
+        if (!(Test-Path -LiteralPath $raw) -or
+            ((Select-String -LiteralPath $raw -SimpleMatch 'Appending to log...').Count -lt 2)) {
+            throw 'Compiler log autosave did not append each build'
+        }
+        Write-Host '[PASS] compiler log autosaved after each build'
         $before = (Get-FileHash $src).Hash
     }
     if ($Fixture -eq 'Dev') {

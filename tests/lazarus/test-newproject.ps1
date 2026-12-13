@@ -208,7 +208,7 @@ Write-Host '[PASS] Execute > Parameters saves the project arguments'
 # GCC and Clang builds then link the generated private resource and manifest.
 Invoke-IdeMenu $Main '^Project > Project Options'
 $dialog = Wait-LclWindow $p '\|Window\|Project Options$'
-foreach ($box in 'Support Windows XP Themes', 'Include version info in project') {
+foreach ($box in 'Support Windows XP Themes', 'Include version info in project', 'Compiler log autosave:') {
     $handle = Get-Handle $dialog "\|Button\|$([regex]::Escape($box))$"
     if ([LapisIde]::SendMessage($handle, 0xf0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) { throw "$box already set" }
     [void][LapisIde]::SendMessage($handle, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK
@@ -219,5 +219,7 @@ while ((Get-Content -LiteralPath $dev) -notcontains 'IncludeVersionInfo=1') {
     if ((Get-Date) -gt $deadline) { throw "Project options not saved. $(Get-Content -LiteralPath $dev)" }
     Start-Sleep -Milliseconds 150
 }
-if ((Get-Content -LiteralPath $dev) -notcontains 'SupportXPThemes=1') { throw 'XP themes option not saved' }
-Write-Host '[PASS] Project Options saves General and Version Info settings'
+if ((Get-Content -LiteralPath $dev) -notcontains 'SupportXPThemes=1' -or (Get-Content -LiteralPath $dev) -notcontains 'LogOutputEnabled=1') {
+    throw 'XP themes or log option not saved'
+}
+Write-Host '[PASS] Project Options saves General, Output and Version Info settings'

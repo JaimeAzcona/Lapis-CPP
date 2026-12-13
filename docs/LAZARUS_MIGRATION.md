@@ -417,8 +417,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   `project-options` UI scenario still edits the compiler options, and
   `new-project` turns on XP themes and version info through the dialog, then
   checks that the IDE-built exe carries the manifest and FILEVERSION 1.0.0.0.
-* Not verified: the compiler log autosave and make includes are stored but the
-  LCL build does not use them; icons are not tested.
+* Icons are not tested. Make includes and the compiler log are now used (see
+  [Makefile mode and build log](#makefile-mode-and-build-log)).
 
 ### Project targets checkpoint
 
@@ -444,8 +444,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   reads its own `.rc` string table and `VER_STRING` and embeds the manifest, and
   a static library listed with `ar t` (167 checks with toolchains at that
   point). The `new-project` UI scenario checks Execute > Parameters.
-* Not verified: icons (no fixture `.ico`), 32-bit targets, custom unit build
-  commands (`OverrideBuildCmd`, still refused) and debugging a DLL through its host.
+* Not verified: icons (no fixture `.ico`), 32-bit targets and debugging a DLL
+  through its host.
 
 ### Project units checkpoint
 
@@ -459,8 +459,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   are atomic and refuse a project changed on disk since it was read.
 * Differences: removing a unit leaves its editor (and unsaved changes) open,
   where the Delphi IDE force-closed it; the last unit cannot be removed;
-  duplicates are refused; new units are added at the root, not into a virtual
-  folder.
+  duplicates are refused. New units go into the virtual folder selected in the
+  project tree (Add to Project from the tree's context menu), otherwise the root.
 * Tests: core checks (`ProjectUnits`) and the `new-project` UI scenario
   (adds `helper.h`, removes it again, the file stays on disk).
 
@@ -489,6 +489,66 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 * The widget suite now clicks menu items by caption (`MenuPath`), so inserting
   menu entries no longer shifts the items the tests use.
 
+### Makefile mode and build log
+
+* Custom unit build commands (`OverrideBuildCmd`/`BuildCmd`, `<CRTAB>` becomes a
+  newline plus tab) and make includes (`MakeIncludes`) are built like Delphi's
+  Makefile.win. `TDevProject.Plan` still builds ordinary projects with direct
+  compiler commands. With a make include, or a compiled unit with a non-empty
+  override command, it writes `Makefile.win` next to the .dev instead, with the
+  original variables (`CPP`, `CC`, `WINDRES`, `OBJ`, `LINKOBJ`, `LIBS`, `INCS`,
+  `CXXINCS`, `BIN`, `CXXFLAGS`, `CFLAGS`, `DEL`), the phony targets `all-before`
+  and `all-after`, the include lines and a `clean` rule. It then runs
+  `mingw32-make -B -f Makefile.win all` from the profile's bin folder. Resource
+  and private-resource steps, DLL and static-library link lines are the same as
+  in direct mode. Syntax-only and assembly output are refused in this mode.
+* Project Options > Output > compiler log autosave (`LogOutputEnabled`,
+  `LogOutput`) works like TProject.SaveToLog. After each compile or rebuild of a
+  project, the IDE appends the raw build output to `Raw Build Output.txt` and
+  the messages list (tab-separated) to `Formatted Compiler Output.txt`, each with
+  a "Creating log..." or "Appending to log..." timestamp header. The formatted
+  file is only written when there are messages. Run-only actions are not logged.
+* Tests: toolchain core checks with GCC and Clang build a project whose
+  `custom.cpp` uses a custom command defining `CUSTOM_VALUE=41` and writing a
+  marker file, plus an included `extra.mak` whose `all-after` rule writes another
+  marker. The program prints 42. The `new-project` UI scenario turns on log
+  autosave in Project Options and checks that three IDE builds created and then
+  appended to the raw log.
+
+### Virtual folders
+
+* The project tree shows `[Project] Folders` (comma-separated, `/` for nested
+  folders) and each unit's `Folder` key, like TProject.RebuildNodes, with
+  folders created on demand when only a unit names them. Double-click opens a
+  unit inside a folder and does nothing on a folder.
+* The tree's context menu has Add to Project and Remove from Project, plus New
+  Folder (inside the selected folder), Rename Folder (subfolders and units
+  follow), Remove Folder (its units move to the parent folder, and no file is
+  deleted) and Move to Folder (a list chooser instead of Delphi's drag and drop).
+  `TDevProject.SaveFolders` writes only the changed `Folders` and `Folder` keys
+  with the same atomic, key-preserving writer.
+* Tests: core `VirtualFolders` (load, add into a folder, rename with
+  subfolders, rename collision refused, remove handing units to the parent, save
+  and reload, exact keys on disk) and widget checks for nested folder nodes and
+  double-click. The context menu itself is not driven by a UI test.
+
+### Editor and compiler preferences
+
+* Editor Options adds Show line numbers, Highlight current line (both on by
+  default) and Insert matching brackets and quotes (off by default; original
+  keys `ShowLineNumbers`, `HighCurrLine`, `InsertMatchingBracket`). Matching
+  inserts `)`, `]`, `}`, `"` or `'` only before a blank or a closer, never after
+  a word character or backslash for quotes. Typing a closer over the same
+  character steps past it.
+* A new Compiler page holds "Add to compiler command" and "Add to linker
+  command" (`[Compiler] AddToCompiler`/`AddToLinker`), applied with every
+  compiler profile to single-file builds and to .dev projects (direct and
+  Makefile mode). This replaces the per-compiler-set fields of Delphi's Compiler
+  Options. CMake projects take their flags from CMakeLists.txt.
+* Tests: widget checks for the preference round trip and six bracket cases;
+  toolchain core checks that a project gets `-DADDED_VALUE=5` and a linker
+  option with GCC and Clang.
+
 ## Delphi status
 
 Lazarus is the primary implementation; Delphi is kept as source only.
@@ -511,11 +571,9 @@ State on 2026-12-13, not further investigated by decision:
 
 ## Remaining work
 
-* Continue project management: virtual project folders (`Folders` and unit
-  `Folder` keys are kept but not shown) and custom unit build commands
-  (`OverrideBuildCmd` is editable but still refused by the build).
-* Finish the remaining editor and compiler preferences,
-  language features (signature help currently shows the first signature),
+* Remaining preferences: Delphi's per-compiler-set directories and program
+  names, code templates, editor font styles per token, Find option defaults in
+  devcpp.ini. Remaining language features (signature help currently shows the first signature),
   remaining dialogs and translations. Menus, buttons and tabs still use native
   Windows rendering. Full visual parity is pending.
 * Verify CPU entry, navigation and clipboard actions. Git merge execution,

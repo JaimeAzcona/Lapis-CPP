@@ -183,7 +183,9 @@ begin
     if ExtractFileExt(FFile) = '.c' then Command := Q(FProfile.CC)
     else Command := Q(FProfile.CXX);
     if FAction = baDebug then Command := Command + ' -g3 -O0 -D__DEBUG__';
+    if Trim(FProfile.AddCompiler) <> '' then Command := Command + ' ' + Trim(FProfile.AddCompiler);
     Command := Command + ' ' + Q(FFile) + ' -o ' + Q(FExe);
+    if Trim(FProfile.AddLinker) <> '' then Command := Command + ' ' + Trim(FProfile.AddLinker);
   end;
   StartTool(bsCompile, Command);
 end;

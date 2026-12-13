@@ -6,7 +6,7 @@ unit LclEditor;
 
 interface
 
-uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynHighlighterCpp;
+uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, SynHighlighterCpp;
 
 type
   TEditor = class(TTabSheet)
@@ -16,7 +16,12 @@ type
     FText: TSynEdit;
     FCpp: TSynCppSyn;
     procedure Changed(Sender: TObject);
+    procedure MatchBrackets(Sender: TObject; AfterProcessing: Boolean; var Handled: Boolean;
+      var Command: TSynEditorCommand; var AChar: TUtf8Char; Data, HandlerData: Pointer);
+    procedure SetHighlightLine(Value: Boolean);
   public
+    // Editor Options > 'Insert matching brackets and quotes' (TEditor.EditorKeyPress in Delphi).
+    CloseBrackets: Boolean;
     OnEdit: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
@@ -29,6 +34,8 @@ type
     function SetLspCaret(Line, Offset: Integer): Boolean;
     property FileName: String read FName;
     property Text: TSynEdit read FText;
+    // Assign after SetScheme: the scheme sets the highlight color.
+    property HighlightLine: Boolean write SetHighlightLine;
   end;
 
 implementation
@@ -51,6 +58,7 @@ begin
   FText.ClearUndo;
   FText.Modified := False;
   FText.OnChange := Changed;
+  FText.RegisterCommandHandler(MatchBrackets, nil, [hcfPreExec, hcfPostExec]);
   Changed(Self);
 end;
 
@@ -164,6 +172,48 @@ begin
   FName := ExpandFileName(Path);
   FText.Modified := False;
   Changed(Self);
+end;
+
+procedure TEditor.SetHighlightLine(Value: Boolean);
+begin
+  if not Value then FText.LineHighlightColor.Background := clNone;
+end;
+
+// Typing an opening bracket or quote inserts its partner after the caret when the next
+// character is blank or a closer; typing a closer over the same closer steps past it.
+procedure TEditor.MatchBrackets(Sender: TObject; AfterProcessing: Boolean; var Handled: Boolean;
+  var Command: TSynEditorCommand; var AChar: TUtf8Char; Data, HandlerData: Pointer);
+const
+  Opening = '([{"''';
+  Closing = ')]}"''';
+var
+  Line: String;
+  Caret: TPoint;
+  Next, Prev: Char;
+  K: Integer;
+begin
+  if not CloseBrackets or (Command <> ecChar) or (Length(AChar) <> 1) or FText.SelAvail then Exit;
+  Caret := FText.LogicalCaretXY;
+  if (Caret.Y < 1) or (Caret.Y > FText.Lines.Count) then Exit;
+  Line := FText.Lines[Caret.Y - 1];
+  if Caret.X <= Length(Line) then Next := Line[Caret.X] else Next := #0;
+  if not AfterProcessing then begin
+    if (Pos(AChar[1], Closing) > 0) and (Next = AChar[1]) then begin
+      FText.LogicalCaretXY := Classes.Point(Caret.X + 1, Caret.Y);
+      Handled := True;
+    end;
+    Exit;
+  end;
+  K := Pos(AChar[1], Opening);
+  if K = 0 then Exit;
+  if not ((Next = #0) or (Next in [' ', #9, ')', ']', '}', ';', ','])) then Exit;
+  if K >= 4 then begin
+    // A quote after a word character or backslash is a closing quote or an escape.
+    if Caret.X > 2 then Prev := Line[Caret.X - 2] else Prev := ' ';
+    if Prev in ['A'..'Z', 'a'..'z', '0'..'9', '_', '\'] then Exit;
+  end;
+  FText.TextBetweenPoints[Caret, Caret] := Closing[K];
+  FText.LogicalCaretXY := Caret;
 end;
 
 procedure TEditor.SetTheme(Dark: Boolean);

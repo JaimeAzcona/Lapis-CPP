@@ -24,6 +24,8 @@ type
     procedure Clear;
     procedure Parse(const Line, Root: String; Installing: Boolean);
     procedure Finish(Code: Cardinal; Cancelled: Boolean);
+    // One line per message, columns separated by tabs (TProject.SaveToLog's formatted log).
+    function AsText: String;
   end;
 
 implementation
@@ -134,6 +136,17 @@ begin
   if FDiagnostics.Exec(S) then Add('', '', '', FDiagnostics.Match[6], FDiagnostics.Match[7])
   else if (Pos('undefined reference', S) <> 0) or (Pos('multiple definition', S) <> 0) or
           (Pos('ld.lld: error:', S) <> 0) then Add('', '', '', 'error', S);
+end;
+
+function TBuildMessages.AsText: String;
+var I, J: Integer; S: String;
+begin
+  Result := '';
+  for I := 0 to FRows.Items.Count - 1 do begin
+    S := FRows.Items[I].Caption;
+    for J := 0 to FRows.Items[I].SubItems.Count - 1 do S := S + #9 + FRows.Items[I].SubItems[J];
+    Result := Result + S + LineEnding;
+  end;
 end;
 
 procedure TBuildMessages.Finish(Code: Cardinal; Cancelled: Boolean);
