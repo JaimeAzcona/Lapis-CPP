@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
+**In progress:** item 1 of the daily-use limitations pass, external file change detection (reload, ask, removed files).
+
 **Lazarus is the primary implementation of Lapis++** (decided 2026-12-13).
 Delphi sources are kept and must still compile in principle (keep the
 `{$IFDEF FPC}` branches), but Delphi-specific build, resource and visual
