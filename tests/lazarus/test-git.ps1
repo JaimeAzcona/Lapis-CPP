@@ -199,7 +199,22 @@ try {
         throw 'Merged branch delete failed or dirty tree'
     }
     Write-Host '[PASS] branch deletion checks and confirmation'
+    $head = Invoke-FixtureGit rev-parse HEAD
+    Invoke-GitAction 'Merge'
+    $picker = Wait-GitWindow 'Merge'
+    $list = Get-GitField $picker '\|LCLListBox\|'
+    if ([LapisIde]::SendMessage($list,0x18b,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1) {
+        throw 'Merge picker should list old only'
+    }
+    Invoke-GitButton $picker 'Cancel'
+    Start-Sleep -Milliseconds 350
+    if ((Invoke-FixtureGit rev-parse HEAD) -ne $head) { throw 'Merge cancellation moved HEAD' }
     [IO.File]::WriteAllText($other, "stash fixture$lf")
+    Invoke-GitAction 'Merge'
+    [void](Wait-Output 'commit or stash uncommitted changes first')
+    if ((Invoke-FixtureGit rev-parse HEAD) -ne $head -or
+        [IO.File]::ReadAllText($other) -ne "stash fixture$lf") { throw 'Merge failed to protect edits' }
+    Write-Host '[PASS] merge candidates, cancel and dirty-tree refusal'
     Invoke-GitAction 'Stashes$'
     $stash = Wait-GitWindow 'Stash - .*'
     Invoke-GitButton $stash 'Save\.\.\.'

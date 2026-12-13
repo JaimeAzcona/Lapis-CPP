@@ -127,6 +127,7 @@ type
   end;
 
   {$ELSE}
+function PickName(const Title, Prompt: String; const Names: TArray<String>): String;
 function ChooseBranch(const Branches: TArray<String>; const Current: String;
   out Name: String): TModalResult;
   {$ENDIF}
@@ -1213,7 +1214,8 @@ begin
 end;
 
 // A list of names with OK and Cancel; '' when cancelled
-function PickName(Owner: TGitPanel; const Title, Prompt: String; const Names: TArray<String>): String;
+{$ENDIF}
+function PickName({$IFNDEF FPC}Owner: TGitPanel;{$ENDIF} const Title, Prompt: String; const Names: TArray<String>): String;
 var
   Form: TGitBranchForm;
   List: TGitBranchList;
@@ -1221,6 +1223,11 @@ var
   Bar: TPanel;
   Btn: TButton;
   N: String;
+  function Scale(V: integer): integer;
+  begin
+    {$IFDEF FPC}Result := MulDiv(V, Screen.PixelsPerInch, 96);
+    {$ELSE}Result := Owner.S(V);{$ENDIF}
+  end;
 begin
   Result := '';
   Form := TGitBranchForm.CreateNew(nil);
@@ -1228,36 +1235,41 @@ begin
     Form.Caption := Title;
     Form.BorderStyle := bsDialog;
     Form.Position := poMainFormCenter;
-    Form.ClientWidth := Owner.S(360);
-    Form.ClientHeight := Owner.S(320);
+    Form.ClientWidth := Scale(360);
+    Form.ClientHeight := Scale(320);
     Form.Font.Assign(Application.MainForm.Font);
     Lbl := TLabel.Create(Form);
     Lbl.Parent := Form;
     Lbl.Align := alTop;
-    Lbl.AlignWithMargins := True;
+    {$IFDEF FPC}
+    Lbl.AutoSize := False;
+    Lbl.Height := Scale(50);
+    Lbl.BorderSpacing.Around := Scale(6);
+    {$ELSE}Lbl.AlignWithMargins := True;{$ENDIF}
     Lbl.WordWrap := True;
     Lbl.Caption := Prompt;
     Bar := TPanel.Create(Form);
     Bar.Parent := Form;
     Bar.Align := alBottom;
-    Bar.Height := Owner.S(41);
+    Bar.Height := Scale(41);
     Bar.BevelOuter := bvNone;
     Btn := TButton.Create(Form);
     Btn.Parent := Bar;
     Btn.Caption := 'OK';
     Btn.ModalResult := mrOk;
     Btn.Default := True;
-    Btn.SetBounds(Owner.S(196), Owner.S(8), Owner.S(76), Owner.S(25));
+    Btn.SetBounds(Scale(196), Scale(8), Scale(76), Scale(25));
     Btn := TButton.Create(Form);
     Btn.Parent := Bar;
     Btn.Caption := 'Cancel';
     Btn.ModalResult := mrCancel;
     Btn.Cancel := True;
-    Btn.SetBounds(Owner.S(278), Owner.S(8), Owner.S(76), Owner.S(25));
+    Btn.SetBounds(Scale(278), Scale(8), Scale(76), Scale(25));
     List := TGitBranchList.Create(Form);
     List.Parent := Form;
     List.Align := alClient;
-    List.AlignWithMargins := True;
+    {$IFDEF FPC}List.BorderSpacing.Around := Scale(6);
+    {$ELSE}List.AlignWithMargins := True;{$ENDIF}
     for N in Names do
       List.Items.Add(N);
     if List.Items.Count > 0 then
@@ -1269,6 +1281,7 @@ begin
     Form.Free;
   end;
 end;
+{$IFNDEF FPC}
 
 procedure TGitPanel.MergeClick(Sender: TObject);
 var

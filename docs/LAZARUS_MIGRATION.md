@@ -312,6 +312,13 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   no external remote or push in the fixture. Pull, push and cancellation during
   remote work have not been exercised through these dialogs.
 
+* The shared GitPanel merge chooser omits the current branch and symbolic
+  aliases. The Git test passed cancellation, selection count and refusal when
+  tracked edits were present, along with all preceding cases. The implementation
+  reads MERGE_MSG via git-path, checks conflict markers when staging and offers
+  abort with confirmation. No merge or abort was performed. These final paths
+  remain unverified.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
@@ -321,4 +328,4 @@ remaining language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to restore the original merge chooser, dirty-file refusal and conflict-message handling. Test selection and cancellation without merging branches.
+Next step is to restore Style 9/10 synchronization, editor color choices, tinted status bar and theme tests using the existing palettes.

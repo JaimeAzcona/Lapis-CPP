@@ -39,6 +39,7 @@ type
     procedure ShowStatus;
     function CanChangeFiles: Boolean;
     procedure ReloadChanged(const Root: String);
+    procedure Merge(const Data: String);
     procedure Branches(const Data: String);
     procedure Start(const Dir, Args: String; const MessageText: String = '');
     function Directory: String;
@@ -55,6 +56,7 @@ implementation
 uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs;
 
 const
+  MergeQuery = 'for-each-ref "--format=%(refname)%09%(symref)" refs/heads refs/remotes';
   BranchQuery = 'for-each-ref --format=%(refname:short) refs/heads';
 
 function GitArgument(const S: String): String;
@@ -95,6 +97,11 @@ begin
   FStatus.Ok := ParseGitStatus(R.Output, FStatus);
   R := RunGit(FStatus.Root, 'rev-parse --verify --quiet MERGE_HEAD');
   FStatus.Merging := R.Ok and (R.ExitCode = 0);
+  if FStatus.Merging then begin
+    R := RunGit(FStatus.Root, 'rev-parse --path-format=absolute --git-path MERGE_MSG');
+    if R.Ok and (R.ExitCode = 0) and FileExists(Trim(R.Output)) then
+      FStatus.MergeMsg := TFile.ReadAllText(Trim(R.Output));
+  end;
 end;
 
 procedure TGitWorker.Execute;
@@ -108,7 +115,7 @@ begin
   FTab.FWorker := nil;
   if FSuccess and (FMessage <> '') and (FTab.FMessage.Text = FMessage) then FTab.FMessage.Clear;
   if FWorktree then FTab.ReloadChanged(FDir);
-  if (FArgs <> '') and not ((FArgs = BranchQuery) and FSuccess) then begin
+  if (FArgs <> '') and not (((FArgs = BranchQuery) or (FArgs = MergeQuery)) and FSuccess) then begin
     FTab.FOutput.Text := FText;
     FTab.FLog.PageControl.ActivePage := FTab.FLog;
     if FSuccess and StartsStr('diff ', FArgs) then ShowGitDiff(FDir, FText);
@@ -121,6 +128,8 @@ begin
     FTab.RefreshIfVisible;
   end else if (FArgs = BranchQuery) and FSuccess and FStatus.Ok then
     FTab.Branches(FText)
+  else if (FArgs = MergeQuery) and FSuccess and FStatus.Ok then
+    FTab.Merge(FText)
   else if Assigned(FTab.FAfterRefresh) then begin
     if FStatus.Ok then FTab.Execute(FTab.FAfterRefresh);
     FTab.FAfterRefresh := nil;
@@ -245,7 +254,7 @@ begin
 end;
 
 procedure TGitTab.ShowStatus;
-var Staged, Changed, NewFiles: Integer; E: TGitEntry; S: String;
+var Staged, Changed, NewFiles: Integer; E: TGitEntry; S, Line: String;
 begin
   FFiles.Items.BeginUpdate;
   try
@@ -263,7 +272,12 @@ begin
       end;
     end;
     S := 'Branch: ' + FStatus.Head;
-    if FStatus.Merging then S := S + ' (merging)';
+    if FStatus.Merging then begin
+      S := S + ' (merging)';
+      if Trim(FMessage.Text) = '' then
+        for Line in AdjustLineBreaks(FStatus.MergeMsg, tlbsLF).Split([#10]) do
+          if not StartsStr('#', Line) then FMessage.Lines.Add(Line);
+    end;
     if FStatus.Upstream <> '' then S := S + Format('  +%d -%d', [FStatus.Ahead, FStatus.Behind]);
     FSummary.Caption := S + LineEnding +
       Format('%d staged, %d changed, %d untracked', [Staged, Changed, NewFiles]);
@@ -305,6 +319,37 @@ begin
       on Err: Exception do MainForm.Statusbar.SimpleText := 'Could not reload ' + Path + '. ' + Err.Message;
     end;
   end;
+end;
+
+procedure TGitTab.Merge(const Data: String);
+var Names: TArray<String>; Line, Name: String; E: TGitEntry;
+begin
+  if FStatus.Merging then begin
+    if CanChangeFiles and (MessageDlg('Abort the current merge? Edits made while resolving conflicts will be lost.',
+      mtWarning, [mbYes, mbNo], 0, mbNo) = mrYes) then Start(FStatus.Root, 'merge --abort');
+    Exit;
+  end;
+  if FStatus.Initial then begin FOutput.Text := 'Merge: make the first commit first.'; Exit end;
+  for E in FStatus.Entries do
+    if not E.Untracked then begin
+      FOutput.Text := 'Merge: commit or stash uncommitted changes first.';
+      Exit;
+    end;
+  Names := nil;
+  for Line in AdjustLineBreaks(Data, tlbsLF).Split([#10]) do begin
+    // A symbolic target after the tab identifies an alias such as origin/HEAD.
+    if (Length(Line) < 2) or (Line[Length(Line)] <> #9) then Continue;
+    Name := Copy(Line, 1, Length(Line) - 1);
+    if StartsStr('refs/heads/', Name) then Name := Copy(Name, 12, MaxInt)
+    else if StartsStr('refs/remotes/', Name) then Name := Copy(Name, 14, MaxInt)
+    else Continue;
+    if (Name <> '') and (Name <> FStatus.Head) then Names := Names + [Name];
+  end;
+  if Length(Names) = 0 then begin FOutput.Text := 'No other branch to merge.'; Exit end;
+  Name := PickName('Merge', 'Merge which branch into ' + FStatus.Head + '?', Names);
+  if (Name <> '') and CanChangeFiles and (MessageDlg('Merge ' + Name + ' into ' +
+    FStatus.Head + '?', mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes) then
+    Start(FStatus.Root, 'merge --no-edit -- ' + GitArgument(Name));
 end;
 
 procedure TGitTab.Branches(const Data: String);
@@ -385,7 +430,11 @@ begin
       if (Id = 4) and (E.Untracked or E.Conflicted or not E.Unstaged) then Continue;
       if (Id = 4) and Assigned(MainForm.FindEditor(TPath.Combine(FStatus.Root, E.Path))) then
         raise Exception.Create('Close the selected editor before discarding changes.');
-      Conflicted := Conflicted or E.Conflicted;
+      if (Id = 1) and E.Conflicted then begin
+        FileName := TPath.Combine(FStatus.Root, E.Path);
+        if FileExists(FileName) and HasConflictMarkers(TFile.ReadAllText(FileName)) then
+          Conflicted := True;
+      end;
       Files := Files + ' ' + GitArgument(E.Path);
       if (Id = 2) and (E.OrigPath <> '') then Files := Files + ' ' + GitArgument(E.OrigPath);
     end;
@@ -395,7 +444,7 @@ begin
   end;
   case Id of
     1: begin
-      if Conflicted and not Confirm('Stage selected conflicts and mark them resolved?') then Exit;
+      if Conflicted and not Confirm('Conflict markers remain. Stage these files and mark them resolved?') then Exit;
       Args := 'add --' + Files;
     end;
     2: if FStatus.Initial then Args := 'rm --cached --' + Files else Args := 'restore --staged --' + Files;
@@ -439,8 +488,8 @@ begin
       Args := 'branch -d -- ' + GitArgument(Name);
     end;
     11: begin
-      if not Ask('Branch to merge') or not Confirm('Merge ' + Name + ' into ' + FStatus.Head + '?') then Exit;
-      Args := 'merge --no-edit ' + GitArgument(Name);
+      FLog.PageControl.ActivePage := FLog;
+      Args := MergeQuery;
     end;
     12: begin
       if not CanChangeFiles then Exit;
