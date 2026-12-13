@@ -6,8 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**Stabilization pass (2026-12-13).** The full regression passed 18/18 at 3da9942
-(external file changes included). Task status:
+**Stabilization pass (2026-12-13), complete.** All seven tasks are done, tested and pushed.
+(Before it, the full regression passed 18/18 at 3da9942.) Task status:
 
 1. Done: breakpoints follow edits (see [Breakpoints follow edits](#breakpoints-follow-edits)).
 2. Done: breakpoints, watches and GDB history are saved (see [Debugger session state](#debugger-session-state)).
@@ -37,9 +37,24 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    Fixed: labels on tab pages (Editor Options, the Git summary) were light text on the
    light native page. `test-theme.ps1` checks the title bar in every style. No new
    dependency. Remaining gaps are under Known limitations.
-8. At the end: full regression, rebuild the portable package from scratch (the
-   package in `dist` predates the external file changes), portable regression,
-   check the packaged exe hash, doc, commit, push.
+8. Final verification (2026-12-13), at 4486912 (source unchanged since 673b0ea):
+   * Full regression with `-IncludeVcpkg`: 17 of 18 groups passed; new-project
+     failed on a test race (LCL's hidden application window shares the empty main
+     form's title). Fixed in `test-lcl.ps1`; new-project then passed three runs in a
+     row and Dev once. The full suite was not rerun after that test-only fix.
+   * `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` from scratch into
+     `dist\Lapis++-Lazarus` (1.69 GB). The old package, with its `config-lazarus`
+     settings, was renamed to `dist\Lapis++-Lazarus.before-stabilization`; the
+     older `dist\Lapis++-Lazarus.previous` is untouched. Both can be deleted by the
+     owner when no longer needed.
+   * `test-migration.ps1 -Portable -IncludeVcpkg`: all 17 selected groups passed.
+   * Packaged `devcpp.exe` = tested build, SHA-256 847DB982...EB4B08BF.
+
+**Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
+Remaining work. Suggested order: dark menus and tabs only if owner drawing is
+accepted (it was deliberately left out); Up/Down history recall in the GDB field has
+no automated test; per-compiler-set directories; code templates. Before relying on
+debugger state in shared projects, make sure `*.layout` is ignored by their Git.
 
 Handoff notes (things this session had to discover):
 
@@ -358,7 +373,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   passed implementation lookup, three ordered references, two-file rename,
   per-file undo, disk preservation and the scale argument tip. The native Dev
   fixture passed both compiler runs, search, foreign database and format checks.
-  The completion UI currently displays the first signature only.
+  The completion UI then displayed the first signature only (overloads cycle since the
+  stabilization pass).
 
 * Run now opens a Windows console by default. The original ConsolePauser has a
   Lazarus build path for wide command lines, direct key input and propagation of
@@ -519,8 +535,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   compile only, other files are listed only, CompileCpp follows the project
   language) and every other section, key and line ending keeps its text. Writes
   are atomic and refuse a project changed on disk since it was read.
-* Differences: removing a unit leaves its editor (and unsaved changes) open,
-  where the Delphi IDE force-closed it; the last unit cannot be removed;
+* Differences: removing a unit closes its editor, asking first if it is modified (it
+  was left open until the stabilization pass; the Delphi IDE force-closed it); the last unit cannot be removed;
   duplicates are refused. New units go into the virtual folder selected in the
   project tree (Add to Project from the tree's context menu), otherwise the root.
 * Tests: core checks (`ProjectUnits`) and the `new-project` UI scenario
@@ -597,7 +613,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 ### Editor and compiler preferences
 
 * Editor Options adds Show line numbers, Highlight current line (both on by
-  default) and Insert matching brackets and quotes (off by default; original
+  default) and Insert matching brackets and quotes (on for new settings files since the
+  stabilization pass; original
   keys `ShowLineNumbers`, `HighCurrLine`, `InsertMatchingBracket`). Matching
   inserts `)`, `]`, `}`, `"` or `'` only before a blank or a closer, never after
   a word character or backslash for quotes. Typing a closer over the same
@@ -758,15 +775,10 @@ State on 2026-12-13, not further investigated by decision:
 ## Remaining work
 
 * Remaining preferences: Delphi's per-compiler-set directories and program
-  names, code templates, editor font styles per token, Find option defaults in
-  devcpp.ini. Remaining language features (signature help currently shows the first signature),
-  remaining dialogs and translations. Menus, buttons and tabs still use native
-  Windows rendering. Full visual parity is pending.
-* Verify CPU entry, navigation and clipboard actions. Git merge execution,
-  conflict handling and abort remain untested. Keep destructive scenarios
+  names, code templates, editor font styles per token. Remaining dialogs and
+  translations. Dark menus, tab headers and combo boxes (see Known limitations).
+* Verify CPU entry, navigation and clipboard actions. Keep destructive scenarios
   confined to disposable fixtures and avoid network writes in tests.
 * Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no
-  longer a release gate), rebuild the isolated portable package from scratch
-  with `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` and repeat portable
-  testing. Review redistribution licenses before release. This is a development
-  checkpoint with incomplete feature parity.
+  longer a release gate). Review redistribution licenses before release. This is
+  a development checkpoint with incomplete feature parity.
