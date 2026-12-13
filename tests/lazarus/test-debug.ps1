@@ -1,0 +1,110 @@
+# Debug the same source and expressions as Test-Debug in tests/ide/test-ide.ps1.
+param([string]$Exe, [switch]$CMake)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
+if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+. (Join-Path $PSScriptRoot 'IdeDialogs.ps1')
+$dir = Join-Path $root ('third_party\out\debug-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($dir)
+$file = Join-Path $dir 'dbg.cpp'
+[IO.File]::WriteAllLines($file, @('#include <cstdio>', 'struct P { int a; int b; };',
+    'int twice(int v) { return v * 2; }', 'int main() {', '    P p = {1, 2};', '    int x = 20;',
+    '    int y = twice(x) + p.b;', '    std::printf("%d\n", y);', '    return 0;', '}'))
+if ($CMake) {
+    [IO.File]::WriteAllLines((Join-Path $dir 'CMakeLists.txt'), @('cmake_minimum_required(VERSION 3.20)',
+        'project(debug_fixture LANGUAGES CXX)', 'add_executable(dbg dbg.cpp)'))
+}
+function Wait-Debug([string]$pattern, [int]$seconds = 15) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    do {
+        Start-Sleep -Milliseconds 140
+        $text = (Get-IdeControlTexts $main 'Edit') -join [Environment]::NewLine
+        if ($text -match $pattern) { return $text }
+    } until ($p.HasExited -or (Get-Date) -gt $deadline)
+    throw "Missing $pattern. $([LapisIde]::TopWindows($p.Id)) $text"
+}
+function Invoke-DebugInput([string]$item, [string]$title, [string]$value) {
+    Invoke-IdeMenu $main $item
+    $deadline = (Get-Date).AddSeconds(6)
+    do {
+        Start-Sleep -Milliseconds 100
+        $win = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match "\|$title$" } | Select-Object -First 1
+    } until ($win -or (Get-Date) -gt $deadline)
+    if (!$win) { throw "Did not open $title. $([LapisIde]::TopWindows($p.Id))" }
+    $controls = [LapisIde]::Children([IntPtr][long]($win -split '\|')[0])
+    $edit = $controls | Where-Object { $_ -match '\|Edit\|' } | Select-Object -First 1
+    $ok = $controls | Where-Object { $_ -match '\|Button\|&?OK$' } | Select-Object -First 1
+    if (!$ok) {
+        $ok = $controls | Where-Object { $_ -match '\|Button\|$' } |
+            Sort-Object { [LclLayout]::Left([IntPtr][long]($_ -split '\|')[0]) } | Select-Object -First 1
+    }
+    if (!$edit -or !$ok) { throw "Missing input controls. $controls" }
+    [LapisIde]::SetText([IntPtr][long]($edit -split '\|')[0], $value)
+    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+}
+Add-Type -Name DebugEdit -Namespace Lapis -MemberDefinition @"
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="GetWindowLongW")]
+    public static extern int GetStyle(IntPtr hwnd, int index);
+"@
+foreach ($index in 0,1) {
+    $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + $file + '"') -WindowStyle Hidden -WorkingDirectory $dir -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 150
+            $win = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match 'dbg.cpp - Lapis\+\+' } | Select-Object -First 1
+        } until ($win -or $p.HasExited -or (Get-Date) -gt $deadline)
+        if (!$win) { throw "No editor. $([LapisIde]::TopWindows($p.Id))" }
+        $main = [IntPtr][long]($win -split '\|')[0]
+        $combo = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
+        [void][LapisIde]::SendMessage([IntPtr][long]($combo -split '\|')[0], 0x14e, [IntPtr]$index, [IntPtr]::Zero)
+        Invoke-DebugInput '^Search > Go to Line' 'Go to Line' '7'
+        Invoke-IdeMenu $main '^Debug > Toggle Breakpoint'
+        Invoke-IdeMenu $main '^Debug > Start Debugging'
+        $output = Wait-Debug 'breakpoint-hit in main at .*dbg.cpp:5\b' 45
+        if ($index -and $output -notmatch 'has no gdb\.exe; using .*winlibs-gcc.*gdb\.exe') { throw "Missing fallback. $output" }
+        Invoke-IdeMenu $main '^Debug > Continue'
+        [void](Wait-Debug 'breakpoint-hit in main at .*dbg.cpp:7\b')
+        Write-Host '[PASS] main and user breakpoint at lines 5 and 7'
+        Invoke-IdeMenu $main '^Debug > GDB Command'
+        Start-Sleep -Milliseconds 200
+        $inputBox = [LapisIde]::Children($main) | Where-Object { $_ -match '\|Edit\|' } |
+            ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+            Where-Object { !([Lapis.DebugEdit]::GetStyle($_,-16) -band 4) }
+        if (@($inputBox).Count -ne 1) { throw "Ambiguous command boxes. $([LapisIde]::Children($main))" }
+        if (!$inputBox) { throw 'No GDB command input' }
+        [LapisIde]::SetText($inputBox, 'print x')
+        [void][LapisIde]::SendMessage($inputBox, 0x100, [IntPtr]13, [IntPtr]1)
+        [void][LapisIde]::SendMessage($inputBox, 0x102, [IntPtr]13, [IntPtr]1)
+        [void][LapisIde]::SendMessage($inputBox, 0x101, [IntPtr]13, [IntPtr]1)
+        [void](Wait-Debug '\$\d+ = 20' 6)
+        Invoke-DebugInput '^Debug > Evaluate' 'Evaluate' 'x * 3'
+        [void](Wait-Debug 'x \* 3 = 60')
+        Invoke-DebugInput '^Debug > Add Watch' 'Add Watch' 'p'
+        [void](Wait-Debug 'Watch p = \{a = 1, b = 2\}')
+        Invoke-IdeMenu $main '^Debug > Next Line'
+        [void](Wait-Debug 'end-stepping-range in main at .*dbg.cpp:8\b')
+        Invoke-DebugInput '^Debug > Evaluate' 'Evaluate' 'y'
+        [void](Wait-Debug 'y = 42')
+        Write-Host '[PASS] command input, evaluation, structure watch and next line'
+        Invoke-IdeMenu $main '^Debug > CPU Information'
+        $trace = Wait-Debug '#0 .*main'
+        if ($trace -notmatch 'rip\s+0x' -or $trace -notmatch '=>\s*0x') { throw "Missing registers or disassembly. $trace" }
+        $gdb = @(Get-CimInstance Win32_Process -Filter "Name='gdb.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })
+        $target = @(Get-CimInstance Win32_Process -Filter "Name='dbg.exe'" | Where-Object { $_.ParentProcessId -eq $gdb[0].ProcessId })
+        if ($gdb.Count -ne 1 -or $target.Count -ne 1) { throw 'Expected GDB and its child' }
+        Invoke-IdeMenu $main '^Debug > Stop Debugging'
+        [void](Wait-Debug 'Debugger stopped')
+        foreach ($child in @($gdb[0],$target[0])) {
+            if (Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue) { throw "$($child.Name) survived Stop" }
+        }
+        Write-Host "[PASS] registers, disassembly, backtrace and GDB tree shutdown for profile $index"
+        Invoke-IdeMenu $main '^File > Exit$'
+        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'IDE exit failed' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill() }
+    }
+}

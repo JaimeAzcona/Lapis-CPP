@@ -29,7 +29,7 @@ type
     function HasFile(const Path: String): Boolean;
     function Source: String;
     function UnitFiles: TArray<String>;
-    procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings);
+    procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     property FileName: String read FFile;
     property Root: String read FRoot;
     property Target: String read FTarget;
@@ -151,7 +151,7 @@ begin
   raise Exception.Create('No readable source file in project.');
 end;
 
-procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings);
+procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
 var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err: String;
   U: TUnitInfo;
@@ -202,6 +202,7 @@ begin
       Flags := FOptions.CompilerCmd;
     end;
     Flags := Trim(CFlags + ' ' + Flags);
+    if Debug then Flags := Flags + ' -g3 -O0 -D__DEBUG__';
     Cmd.Directory := FRoot;
     Cmd.FileName := U.Path;
     Cmd.Output := IncludeTrailingPathDelimiter(ObjDir) + IntToStr(Length(Entries)) + '-' +

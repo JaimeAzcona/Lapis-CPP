@@ -10,7 +10,7 @@ interface
 uses Windows, Classes, SysUtils, CompilerProfile, ProcessRun, DevProject;
 
 type
-  TBuildAction = (baCompile, baRun, baCompileRun, baRebuild);
+  TBuildAction = (baCompile, baRun, baCompileRun, baRebuild, baDebug);
   TBuildStage = (bsIdle, bsInstall, bsProject, bsConfigure, bsCompile, bsRun);
   TBuild = class
   private
@@ -34,6 +34,11 @@ type
     destructor Destroy; override;
     procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
     procedure Cancel;
+    property Target: String read FExe;
+    property WorkDir: String read FWork;
+    property Profile: TdevCompilerSet read FProfile;
+    property Project: TDevProject read FProject;
+    property Action: TBuildAction read FAction;
     property Stage: TBuildStage read FStage;
   end;
 
@@ -69,7 +74,7 @@ begin
   Logs := TStringList.Create;
   try
     FCommands.Clear;
-    FProject.Plan(FProfile, FCommands, Logs);
+    FProject.Plan(FProfile, FCommands, Logs, FAction = baDebug);
     for S in Logs do FLog(S);
     StartTool(bsProject, FCommands[0]);
   finally Logs.Free end;
@@ -142,6 +147,8 @@ begin
     Configure := Configure + ' ' + Q('-DCMAKE_TOOLCHAIN_FILE=' + Vcpkg + 'scripts\buildsystems\vcpkg.cmake') +
       ' -DVCPKG_TARGET_TRIPLET=' + VcpkgTriplet(Profile) + ' -DVCPKG_HOST_TRIPLET=' + VcpkgTriplet(Profile);
   end;
+  if FAction = baDebug then Configure := Configure + ' -DCMAKE_BUILD_TYPE=Debug'
+  else Configure := Configure + ' -DCMAKE_BUILD_TYPE=Release';
   CMakeEnsureFileApiQuery(FBuild);
   StartTool(bsConfigure, Configure);
 end;
@@ -155,6 +162,7 @@ begin
   end else begin
     if ExtractFileExt(FFile) = '.c' then Command := Q(FProfile.CC)
     else Command := Q(FProfile.CXX);
+    if FAction = baDebug then Command := Command + ' -g3 -O0 -D__DEBUG__';
     Command := Command + ' ' + Q(FFile) + ' -o ' + Q(FExe);
   end;
   StartTool(bsCompile, Command);
@@ -192,10 +200,9 @@ begin
         Build;
         Exit;
       end;
-      if (Previous = bsCompile) and (FAction = baCompileRun) then begin
+      if (Previous = bsCompile) and (FAction in [baCompileRun, baDebug]) then begin
         if FRoot <> '' then FExe := CMakeExecutableFor(FBuild, FFile);
-        Run;
-        Exit;
+        if FAction = baCompileRun then begin Run; Exit end;
       end;
     except
       on E: Exception do begin

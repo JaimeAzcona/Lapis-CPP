@@ -57,6 +57,10 @@ type
   end;
 
 
+{$IFDEF FPC}
+function BuildEnvironment(const PathPrefix: String; const Extra: TArray<String>): String;
+{$ENDIF}
+
 implementation
 
 uses

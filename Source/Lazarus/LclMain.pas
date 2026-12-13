@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug;
 
 type
   TMainForm = class(TForm)
@@ -33,11 +33,13 @@ type
     FProject: TDevProject;
     FFind: TFindFiles;
     FGit: TGitTab;
+    FDebug: TDebugController;
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
     FFormatOnSave: TMenuItem;
     procedure RestoreSession(Sender: TObject);
+    procedure GoLine(Sender: TObject);
     procedure RefreshTree;
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
@@ -113,6 +115,7 @@ begin
   Category('&Search');
   Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
   Item('Stop Search', '', 1, FFind.Execute);
+  Item('Go to Line...', 'Ctrl+G', 0, GoLine);
   Item('Goto Implementation', 'Shift+F12', 0, FLanguage.Execute);
   Item('Goto Declaration', 'Ctrl+Shift+F12', 1, FLanguage.Execute);
   Item('Code Completion', 'Ctrl+Space', 2, FLanguage.Execute);
@@ -133,6 +136,22 @@ begin
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
+  Category('&Debug');
+  Item('Start Debugging', 'F5', 6, ExecuteActionClick);
+  Item('Toggle Breakpoint', 'F4', 1, FDebug.Execute);
+  Item('Stop Debugging', 'Shift+F5', 2, FDebug.Execute);
+  Item('Continue', 'F6', 3, FDebug.Execute);
+  Item('Next Line', 'F7', 4, FDebug.Execute);
+  Item('Step Into', 'F8', 5, FDebug.Execute);
+  Item('Step Out', 'Shift+F8', 6, FDebug.Execute);
+  Item('Run to Cursor', 'Shift+F4', 7, FDebug.Execute);
+  Item('Evaluate...', 'Ctrl+F5', 8, FDebug.Execute);
+  Item('Add Watch...', '', 9, FDebug.Execute);
+  Item('Remove Watch', '', 10, FDebug.Execute);
+  Item('CPU Information', '', 11, FDebug.Execute);
+  Item('Next Instruction', '', 12, FDebug.Execute);
+  Item('Step Instruction', '', 13, FDebug.Execute);
+  Item('GDB Command', 'Ctrl+L', 14, FDebug.Execute);
   Category('&Git');
   Item('Refresh', '', 0, FGit.Execute);
   Item('Stage', '', 1, FGit.Execute);
@@ -189,6 +208,7 @@ begin
   ProfileChanged(Self);
   cmbCompilers.OnChange := ProfileChanged;
   FFind := TFindFiles.Create;
+  FDebug := TDebugController.Create(LeftPageControl, MessageControl);
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
   RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
@@ -222,6 +242,7 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
   FreeAndNil(EditorRecovery);
+  FreeAndNil(FDebug);
   FreeAndNil(FGit);
   FreeAndNil(FFind);
   FreeAndNil(FLanguage);
@@ -282,6 +303,7 @@ begin
     E.SetTheme(FDark);
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
+    FDebug.Bind(E);
     FLanguage.Attach(E);
     RefreshTree;
   except
@@ -299,6 +321,17 @@ begin
   if Editor = nil then Exit;
   if Editor.FileName <> '' then Caption := Editor.FileName + ' - ' + Caption;
   if Showing and Editor.Text.CanFocus then Editor.Text.SetFocus;
+end;
+
+procedure TMainForm.GoLine(Sender: TObject);
+var S: String; N: Integer;
+begin
+  if Editor = nil then Exit;
+  S := IntToStr(Editor.Text.CaretY);
+  if not InputQuery('Go to Line', 'Line number', S) then Exit;
+  N := StrToIntDef(S, 0);
+  if not Editor.SetLspCaret(N - 1, 0) then
+    Statusbar.SimpleText := 'Line number outside this file.';
 end;
 
 procedure TMainForm.RefreshTree;
@@ -469,6 +502,8 @@ var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
+  if Id = 6 then Id := Ord(baDebug) + 1;
+  if FDebug.Running then begin Statusbar.SimpleText := 'Stop debugging before rebuilding.'; Exit end;
   if (FBuild.Stage <> bsIdle) or (Editor = nil) then Exit;
   I := cmbCompilers.ItemIndex;
   if I < 0 then begin LogLine('No compiler found. Check the Toolchains folder.'); Exit end;
@@ -503,11 +538,24 @@ begin
 end;
 
 procedure TMainForm.Finished(Code: DWORD; Cancelled: Boolean);
+var Args: String;
 begin
   if Cancelled then Statusbar.SimpleText := 'Stopped'
   else Statusbar.SimpleText := 'Exit code ' + IntToStr(Code);
   LogLine(Statusbar.SimpleText);
-  if (Code = 0) and not Cancelled then FLanguage.Server.SettingsChanged;
+  if (Code = 0) and not Cancelled then begin
+    FLanguage.Server.SettingsChanged;
+    if FBuild.Action = baDebug then begin
+      Args := '';
+      if Assigned(FBuild.Project) then Args := FBuild.Project.Options.CmdLineArgs;
+      try
+        FDebug.Start(FBuild.Profile, FBuild.Target, FBuild.WorkDir, Args);
+      except on E: Exception do begin
+        MessageControl.ActivePage := LogSheet;
+        LogLine(E.Message);
+      end end;
+    end;
+  end;
 end;
 
 end.

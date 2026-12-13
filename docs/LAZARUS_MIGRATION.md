@@ -31,6 +31,8 @@ powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1 -CMake
 # With vcpkg and the package cache available
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Packages
 .\scripts\make-portable.ps1 -Lazarus
@@ -187,13 +189,23 @@ of C++ dependencies per checkout as described in BUILDING.md.
   build now uses --build-all for project units. A clean IDE and widget build
   passed along with the Git and recovery scenarios.
 
+* GDB/MI2 sessions use the original DebugReader, Unicode environment and process
+  handles, a kill-on-close Windows job, LCL watch and output panes and SynEdit
+  line markers. F4 toggles a breakpoint, F5 builds with debug info, F6 continues,
+  F7 steps over, and Ctrl+L focuses the GDB command field. Standalone and CMake
+  native tests with both compiler profiles verified stops at main and line 7,
+  print, evaluation, a structure watch, next line, registers, assembly, backtrace
+  and process cleanup. Clang borrowed the WinLibs GDB. CPU information is text in
+  the debug pane. Breakpoints use file and line keys and do not move with edits.
+  Watches, marks and the command history are not persisted.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
 items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, debugger UI, Git dialogs, formatter preferences,
+interactive console, CPU window, Git dialogs, formatter preferences,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to connect DebugReader to GDB/MI startup, the build coordinator and SynEdit breakpoint markers. Verify GCC and Clang using the debug fixture.
+Next step is to bind the LCL Tools and Formatting preferences to the per-instance configuration directory, test validation and restart, and verify project style precedence.
