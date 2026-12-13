@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
+**In progress:** stabilization task 1, breakpoints follow edits (integrating docs/wip/breakpoints-follow-edits.patch). The full regression passed 18/18 at 3da9942.
+
 **Daily-use limitations pass (started 2026-12-13), stopped early for budget.**
 Done: item 1, external file changes (see [External file changes](#external-file-changes)).
 Next, in this order:
