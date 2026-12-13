@@ -114,6 +114,7 @@ type
     ReadBuffer: TBufferReader;
     Profile: TdevCompilerSet;
     ProjectDir: String;
+    IgnoreCMake: Boolean;
     ServerPath, DriverPaths: String;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
@@ -428,7 +429,7 @@ begin
     Exit;
   {$IFDEF FPC}
   if not ReadBuffer(FileName, Buffer) then Exit;
-  Root := FindCMakeRoot(FileName);
+  if IgnoreCMake then Root := '' else Root := FindCMakeRoot(FileName);
   Args := nil;
   if ProjectDir <> '' then CMakeCompileCommandFor(ProjectDir, FileName, Dir, Args);
   if (Length(Args) = 0) and (Root <> '') then

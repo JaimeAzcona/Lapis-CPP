@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions;
 
 var
   Host: TForm;
@@ -303,6 +303,35 @@ begin
     Status.Entries[1].Conflicted and Status.Entries[2].Untracked, 'Git rename, conflict and untracked');
 end;
 
+procedure TestPreferences;
+var A, B: TPreferences; Ini: String;
+begin
+  Ini := ExtractFilePath(Path) + 'settings folder\devcpp.ini';
+  A.Read(Ini);
+  Check(A.UseClangd and A.UseCMake and (A.Recovery = 15) and not A.FormatOnSave, 'default tools');
+  ForceDirectories(ExtractFileDir(Ini));
+  TFile.WriteAllText(Ini, '[Other]' + LineEnding + 'keep=1' + LineEnding);
+  A.ClangdPath := UTF8String('C:\路径 with spaces\clangd.exe');
+  A.CMakePath := 'C:\tools\cmake.exe';
+  A.UseCMake := False;
+  A.UseClangd := False;
+  A.Dark := True;
+  A.Profile := 1;
+  A.Recovery := 30;
+  A.FormatOnSave := True;
+  A.Style := 2;
+  A.Indent := 6;
+  A.Limit := 115;
+  A.Save(Ini);
+  B.Read(Ini);
+  Check((B.ClangdPath = A.ClangdPath) and (B.CMakePath = A.CMakePath) and B.Dark and
+    not B.UseCMake and not B.UseClangd and B.FormatOnSave and (B.Profile = 1) and (B.Recovery = 30),
+    'settings round trip with Unicode and spaces');
+  Check((Pos('keep=1', TFile.ReadAllText(Ini)) > 0) and (Pos('BasedOnStyle: Google', B.Command) > 0)
+    and (Pos('IndentWidth: 6', B.Command) > 0) and (Pos('ColumnLimit: 115', B.Command) > 0),
+    'preserve unrelated keys and generate formatter arguments');
+end;
+
 procedure RunSuite;
 begin
   Application.Initialize;
@@ -327,6 +356,7 @@ begin
     with TSearchTests.Create do try Run finally Free end;
     ProjectTree;
     GitParser;
+    TestPreferences;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;

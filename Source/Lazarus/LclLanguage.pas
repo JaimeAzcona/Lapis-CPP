@@ -13,6 +13,8 @@ type
   TLanguageActions = class
   private
     FServer: TClangd;
+    FDefaultServer: String;
+    FDisabled: Boolean;
     FPopup: TPopupMenu;
     FItems: TClangdCompletionItems;
     FLocations: TClangdLocations;
@@ -38,6 +40,7 @@ type
     procedure Execute(Sender: TObject);
     procedure Attach(E: TEditor);
     procedure Refresh;
+    procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
     property Server: TClangd read FServer;
   end;
 
@@ -55,8 +58,37 @@ begin
   FServer.OnChange := OnChange;
   FServer.Profile := Profile;
   FServer.ServerPath := Tools + 'llvm-mingw\bin\clangd.exe';
+  FDefaultServer := FServer.ServerPath;
   Base := StringReplace(Tools, '\', '/', [rfReplaceAll]);
   FServer.DriverPaths := Base + 'winlibs-gcc/bin/*,' + Base + 'llvm-mingw/bin/*';
+end;
+
+procedure TLanguageActions.Configure(Enabled, UseCMake: Boolean; const Path: String);
+var NewPath, Drivers, ProjectDir: String; Profile: TdevCompilerSet; I: Integer;
+begin
+  NewPath := Path;
+  if NewPath = '' then NewPath := FDefaultServer;
+  if not Enabled then NewPath := '';
+  FDisabled := not Enabled;
+  if (FServer.ServerPath = NewPath) and (FServer.IgnoreCMake <> UseCMake) then Exit;
+  Drivers := FServer.DriverPaths;
+  ProjectDir := FServer.ProjectDir;
+  Profile := FServer.Profile;
+  FServer.OnChange := nil;
+  FServer.Free;
+  FBusy := False;
+  FServer := TClangd.Create;
+  FServer.ServerPath := NewPath;
+  FServer.DriverPaths := Drivers;
+  FServer.ProjectDir := ProjectDir;
+  FServer.IgnoreCMake := not UseCMake;
+  FServer.Profile := Profile;
+  FServer.ReadBuffer := ReadBuffer;
+  FServer.OnChange := OnChange;
+  if Enabled then
+    for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
+      FServer.DocumentOpened(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
+  Refresh;
 end;
 
 destructor TLanguageActions.Destroy;
@@ -78,12 +110,12 @@ procedure TLanguageActions.Attach(E: TEditor);
 begin
   E.OnEdit := Edited;
   E.Text.OnPaint := Paint;
-  FServer.DocumentOpened(E.FileName);
+  if not FDisabled then FServer.DocumentOpened(E.FileName);
 end;
 
 procedure TLanguageActions.Edited(Sender: TObject);
 begin
-  FServer.DocumentChanged(TEditor(Sender).FileName);
+  if not FDisabled then FServer.DocumentChanged(TEditor(Sender).FileName);
 end;
 
 procedure TLanguageActions.Refresh;
@@ -92,7 +124,8 @@ begin
   E := MainForm.Editor;
   if Assigned(E) then begin
     E.Text.Invalidate;
-    MainForm.LanguageStatus.Caption := FServer.StatusText(E.FileName);
+    if FDisabled then MainForm.LanguageStatus.Caption := 'clangd disabled'
+    else MainForm.LanguageStatus.Caption := FServer.StatusText(E.FileName);
   end else MainForm.LanguageStatus.Caption := '';
 end;
 

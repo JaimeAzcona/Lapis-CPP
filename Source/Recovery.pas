@@ -49,6 +49,7 @@ type
     destructor Destroy; override;
     // Writes copies of all modified buffers now (also done on the timer)
     procedure Snapshot;
+    {$IFDEF FPC}procedure SetInterval(Seconds: Integer);{$ENDIF}
     // The editor was saved or is being closed: its copy goes
     procedure Forget(E: TEditor);
     // Normal exit: delete this session's folder
@@ -216,6 +217,17 @@ begin
     {$ENDIF}
   end;
 end;
+
+{$IFDEF FPC}
+procedure TRecovery.SetInterval(Seconds: Integer);
+begin
+  fTimer.Enabled := False;
+  if Seconds > 0 then begin
+    fTimer.Interval := Seconds * 1000;
+    fTimer.Enabled := True;
+  end;
+end;
+{$ENDIF}
 
 procedure TRecovery.Tick(Sender: TObject);
 begin

@@ -31,6 +31,7 @@ powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Fixture Dev
 powershell.exe -NoProfile -File tests\lazarus\test-recovery.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-git.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-options.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1
 powershell.exe -NoProfile -File tests\lazarus\test-debug.ps1 -CMake
 # With vcpkg and the package cache available
@@ -42,7 +43,8 @@ powershell.exe -NoProfile -File tests\lazarus\test-lcl.ps1 -Exe dist\Lapis++-Laz
 The package target requires a fresh dist/Lapis++-Lazarus directory name.
 For optional vcpkg use fetch-vcpkg.ps1 first and add -IncludeVcpkg.
 Keep this local until corresponding sources and all license notices are assembled.
-The new UI currently stores no persistent preferences. It leaves the Delphi profile alone.
+Settings live in config-lazarus next to the executable or a folder supplied with
+-c. Use a separate folder from Delphi. All application tests use disposable settings.
 SDK, binaries and test scratch data stay in ignored third_party. Use separate copies
 of C++ dependencies per checkout as described in BUILDING.md.
 
@@ -137,7 +139,7 @@ of C++ dependencies per checkout as described in BUILDING.md.
   The editor suite now passes 32 checks including project style, cursor, Unicode,
   undo, error preservation and unchanged disk content. The application test also
   verified Format on Save. Without a style file the current default is LLVM.
-  No settings persistence yet. The widget harness now reports exceptions directly.
+  The widget harness now reports exceptions directly.
   A transient Windows access-denied error occurred during replacement in one run.
   Temporary locks are retried briefly before reporting a failed save.
 
@@ -199,13 +201,22 @@ of C++ dependencies per checkout as described in BUILDING.md.
   the debug pane. Breakpoints use file and line keys and do not move with edits.
   Watches, marks and the command history are not persisted.
 
+* Environment Options and Format Options persist the tool toggles and overrides,
+  recovery interval, formatter options, compiler profile and palette. Original
+  [Options] and [FormatterClang] key names are used. Reads and writes are local.
+  45 widget checks passed, including Unicode and unknown key preservation. The
+  running IDE refused invalid paths and short recovery times, applied changes,
+  honored disabled clangd on restart, applied format-on-save, cancelled a reset
+  without changing settings, then restarted clangd on accepting defaults.
+  The mixed project and search checks passed with explicit -c isolation.
+
 ## Remaining work
 
 This is not a release. The Delphi implementation remains in Source. Outstanding
-items include .dev project and compiler options, wizard, persistent configuration,
-interactive console, CPU window, Git dialogs, formatter preferences,
+items include .dev project and compiler options, wizard, remaining editor and compiler preferences,
+interactive console, CPU window, Git dialogs,
 automatic clangd triggers, language features and dialogs, complete themes and adapting
 the full IDE driver to LCL.
 No parity claim is made for these features or the supplied package.
 
-Next step is to bind the LCL Tools and Formatting preferences to the per-instance configuration directory, test validation and restart, and verify project style precedence.
+Next step is to port the compiler output rules from Compiler.pas into the LCL messages view and exercise compiler, CMake and custom make failures.

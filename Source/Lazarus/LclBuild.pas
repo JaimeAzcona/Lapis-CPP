@@ -30,6 +30,8 @@ type
     procedure Run;
     procedure Finished(Code: DWORD; Cancelled: Boolean);
   public
+    UseCMake: Boolean;
+    CMakePath: String;
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
     destructor Destroy; override;
     procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
@@ -54,6 +56,7 @@ end;
 constructor TBuild.Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
 begin
   inherited Create;
+  UseCMake := True;
   FTools := IncludeTrailingPathDelimiter(Tools);
   if DirectoryExists(ExtractFilePath(ParamStr(0)) + 'Tools') then
     FTools := ExtractFilePath(ParamStr(0)) + 'Tools\';
@@ -117,7 +120,7 @@ begin
     ProjectBuild;
     Exit;
   end;
-  FRoot := FindCMakeRoot(FFile);
+  if UseCMake then FRoot := FindCMakeRoot(FFile) else FRoot := '';
   FWork := ExtractFileDir(FFile);
   if FRoot = '' then begin
     FExe := ChangeFileExt(FFile, '.exe');
@@ -135,7 +138,8 @@ begin
     Run;
     Exit;
   end;
-  FCMake := FindCMakeTool('cmake.exe', FTools + 'cmake\bin\cmake.exe', Profile);
+  if CMakePath <> '' then FCMake := CMakePath
+  else FCMake := FindCMakeTool('cmake.exe', FTools + 'cmake\bin\cmake.exe', Profile);
   Ninja := FindCMakeTool('ninja.exe', FTools + 'ninja\ninja.exe', Profile);
   if (FCMake = '') or (Ninja = '') then raise Exception.Create('CMake and Ninja are required.');
   Configure := Q(FCMake) + ' -S ' + Q(FRoot) + ' -B ' + Q(FBuild) + ' -G Ninja ' +

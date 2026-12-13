@@ -1,0 +1,100 @@
+# Per-instance options validation, cancel, defaults and restart.
+param([string]$Exe)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
+if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE\devcpp.exe' }
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
+$dir = Join-Path $root ('third_party\out\options-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($dir)
+$ini = Join-Path $dir 'devcpp.ini'
+$src = Join-Path $dir 'main.cpp'
+[IO.File]::WriteAllText($src, 'int main(){return 0;}')
+[IO.File]::WriteAllLines($ini, @('[Other]', 'keep=1','[Options]','RecoveryInterval=15'))
+function Wait-Window([string]$pattern) {
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 150
+        $w = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match $pattern } | Select-Object -First 1
+        if ($w) { return [IntPtr][long]($w -split '\|')[0] }
+    } until ($p.HasExited -or (Get-Date) -gt $deadline)
+    throw "Expected $pattern. $([LapisIde]::TopWindows($p.Id))"
+}
+function Get-Field([IntPtr]$owner, [string]$pattern) {
+    $w = [LapisIde]::Children($owner) | Where-Object { $_ -match $pattern } | Select-Object -First 1
+    if (!$w) { throw "Missing $pattern. $([LapisIde]::Children($owner))" }
+    return [IntPtr][long]($w -split '\|')[0]
+}
+function Invoke-Button([IntPtr]$button) {
+    [void][LapisIde]::PostMessage($button, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 350
+}
+function Open-Options {
+    Invoke-IdeMenu $main '^Tools > Environment Options' | Out-Host
+    return Wait-Window '\|Environment Options$'
+}
+function Assert-Invalid([IntPtr]$field, [string]$value) {
+    [LapisIde]::SetText($field, $value)
+    Invoke-Button (Get-Field $dlg '\|Button\|OK$')
+    $errorBox = Wait-Window '\|Error$'
+    Invoke-Button (Get-Field $errorBox '\|Button\|')
+    if ((Get-FileHash $ini).Hash -ne $before -or (Wait-Window '\|Environment Options$') -ne $dlg) {
+        throw 'Invalid setting persisted or closed options'
+    }
+}
+foreach ($pass in 1,2) {
+    $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + $src + '"') -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+    try {
+        $main = Wait-Window '\|Window\|.*main.cpp - Lapis'
+        $dlg = Open-Options
+        $before = (Get-FileHash $ini).Hash
+        if ($pass -eq 1) {
+            $recovery = Get-Field $dlg '\|Edit\|15$'
+            Assert-Invalid $recovery '3'
+            [LapisIde]::SetText($recovery, '30')
+            $blank = Get-Field $dlg '\|Edit\|$'
+            Assert-Invalid $blank 'Z:\missing\tool.exe'
+            [LapisIde]::SetText($blank, '')
+            Write-Host '[PASS] refused invalid recovery and tool settings without saving'
+            Invoke-Button (Get-Field $dlg '\|Button\|Use clangd')
+            Invoke-Button (Get-Field $dlg '\|Button\|Build the files')
+            Invoke-Button (Get-Field $dlg '\|Button\|OK$')
+            Invoke-IdeMenu $main '^Format > Format on Save'
+            Invoke-IdeMenu $main '^View > Lapis\+\+ Dark'
+            Start-Sleep -Milliseconds 700
+            $settings = Get-Content -LiteralPath $ini
+            foreach ($entry in 'keep=1','RecoveryInterval=30','UseClangd=0','UseCMake=0','FormatOnSave=1','Dark=1') {
+                if ($settings -notcontains $entry) { throw "Missing $entry. $settings" }
+            }
+            Write-Host '[PASS] preference changes saved to the selected folder'
+        } else {
+            $recovery = Get-Field $dlg '\|Edit\|30$'
+            if (Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }) {
+                throw 'Disabled clangd launched after restart'
+            }
+            Invoke-Button (Get-Field $dlg '\|Button\|Defaults$')
+            if ([LapisIde]::Text($recovery) -ne '15') { throw "Defaults left recovery at $([LapisIde]::Text($recovery)). $([LapisIde]::TopWindows($p.Id))" }
+            Invoke-Button (Get-Field $dlg '\|Button\|Cancel$')
+            if ((Get-FileHash $ini).Hash -ne $before) { throw 'Cancel changed settings' }
+            Invoke-IdeMenu $main '^File > Save$'
+            Start-Sleep -Milliseconds 600
+            if ([IO.File]::ReadAllText($src) -notmatch 'int main\(\) \{ return 0; \}') { throw 'Format on save was lost' }
+            $dlg = Open-Options
+            Invoke-Button (Get-Field $dlg '\|Button\|Defaults$')
+            Invoke-Button (Get-Field $dlg '\|Button\|OK$')
+            Start-Sleep -Milliseconds 1200
+            $settings = Get-Content -LiteralPath $ini
+            foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0') {
+                if ($settings -notcontains $entry) { throw "Defaults missing $entry. $settings" }
+            }
+            if (!(Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id })) {
+                throw 'Enabling clangd failed'
+            }
+            Write-Host '[PASS] restart, cancel, format on save, defaults and live clangd restart'
+        }
+        Invoke-IdeMenu $main '^File > Exit$'
+        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'IDE exit failed' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill() }
+    }
+}

@@ -46,6 +46,10 @@ function FindClangFormatStyleFile(const FileName: String): String;
 // text changed). On failure the buffer is untouched and Error says why.
 function ClangFormatEditor(E: TEditor; out Error: String): boolean;
 
+{$IFDEF FPC}
+var DefaultFormatStyle: String = '--style=LLVM';
+{$ENDIF}
+
 implementation
 
 uses
@@ -229,7 +233,7 @@ begin
   if StyleFile <> '' then
     StyleArg := '--style=file'
   else
-    {$IFDEF FPC}StyleArg := '--style=LLVM';{$ELSE}StyleArg := devFormatterClang.FullCommand;{$ENDIF} // --style="{...}" from Format options
+    {$IFDEF FPC}StyleArg := DefaultFormatStyle;{$ELSE}StyleArg := devFormatterClang.FullCommand;{$ENDIF} // --style="{...}" from Format options
 
   {$IFDEF FPC}
   // clang-format and SynEdit both count UTF-8 bytes. Use CRLF explicitly

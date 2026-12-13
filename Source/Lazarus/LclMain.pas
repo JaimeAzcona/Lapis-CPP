@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug;
+  Graphics, Dialogs, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions;
 
 type
   TMainForm = class(TForm)
@@ -37,10 +37,15 @@ type
     FBuild: TBuild;
     FLanguage: TLanguageActions;
     FDark: Boolean;
+    FPrefs: TPreferences;
+    FSettings: String;
     FFormatOnSave: TMenuItem;
     procedure RestoreSession(Sender: TObject);
     procedure GoLine(Sender: TObject);
     procedure RefreshTree;
+    procedure OptionsAction(Sender: TObject);
+    procedure ApplySettings;
+    procedure ApplyTheme;
     procedure FormatAction(Sender: TObject);
     procedure ProfileChanged(Sender: TObject);
     procedure CreateMenus;
@@ -65,7 +70,7 @@ implementation
 
 {$R *.lfm}
 
-uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery, IniFiles;
+uses Version, CMakeSupport, LCLProc, FormatSupport, Recovery;
 
 procedure TMainForm.CreateMenus;
 var
@@ -130,6 +135,9 @@ begin
   Item('Format Current File', 'Ctrl+Shift+I', 0, FormatAction);
   Item('Format on Save', '', 1, FormatAction);
   FFormatOnSave := Group.Items[1];
+  Item('Format Options...', '', 1, OptionsAction);
+  Category('&Tools');
+  Item('Environment Options...', '', 0, OptionsAction);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
   Item('&Run', 'F10', 2, ExecuteActionClick);
@@ -183,8 +191,7 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Tools: String;
-  I, Interval: Integer;
-  Ini: TMemIniFile;
+  I: Integer;
   procedure Detect(const SubDir: String; Clang: Boolean);
   var Profile: TdevCompilerSet;
   begin
@@ -203,7 +210,15 @@ begin
   FBuild := TBuild.Create(Tools, LogLine, Finished);
   Detect('winlibs-gcc', False);
   Detect('llvm-mingw', True);
-  if cmbCompilers.Items.Count > 0 then cmbCompilers.ItemIndex := 0;
+  RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
+  for I := 1 to ParamCount - 1 do
+    if ParamStr(I) = '-c' then RecoveryConfig := ExpandFileName(ParamStr(I+1));
+  FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
+  FPrefs.Read(FSettings);
+  if cmbCompilers.Items.Count > 0 then begin
+    if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
+    cmbCompilers.ItemIndex := FPrefs.Profile;
+  end;
   FLanguage := TLanguageActions.Create(Tools, nil);
   ProfileChanged(Self);
   cmbCompilers.OnChange := ProfileChanged;
@@ -211,25 +226,41 @@ begin
   FDebug := TDebugController.Create(LeftPageControl, MessageControl);
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
-  RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
+  ApplySettings;
+  if Assigned(EditorRecovery) then OnShow := RestoreSession;
   I := 1;
   while I <= ParamCount do begin
-    if (ParamStr(I) = '-c') and (I < ParamCount) then begin
-      Inc(I);
-      RecoveryConfig := ExpandFileName(ParamStr(I));
-    end
+    if ParamStr(I) = '-c' then Inc(I)
     else if FileExists(ParamStr(I)) then OpenFile(ParamStr(I));
     Inc(I);
   end;
   if Editor = nil then OpenFile('');
-  Ini := TMemIniFile.Create(IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini');
+end;
+
+procedure TMainForm.ApplySettings;
+begin
+  FBuild.UseCMake := FPrefs.UseCMake;
+  FBuild.CMakePath := FPrefs.CMakePath;
+  FFormatOnSave.Checked := FPrefs.FormatOnSave;
+  DefaultFormatStyle := FPrefs.Command;
+  FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
+  FDark := FPrefs.Dark;
+  ApplyTheme;
+  if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
+  else if FPrefs.Recovery > 0 then EditorRecovery := TRecovery.Create(FPrefs.Recovery);
+end;
+
+procedure TMainForm.OptionsAction(Sender: TObject);
+var D: TOptionsDialog; Value: TPreferences;
+begin
+  Value := FPrefs;
+  D := TOptionsDialog.Create(Self);
   try
-    Interval := Ini.ReadInteger('Options', 'RecoveryInterval', 15);
-  finally Ini.Free end;
-  if (Interval > 0) and (Interval <= 86400) then begin
-    EditorRecovery := TRecovery.Create(Interval);
-    OnShow := RestoreSession;
-  end;
+    if not D.Edit(Value, TComponent(Sender).Tag = 1) then Exit;
+    Value.Save(FSettings);
+    FPrefs := Value;
+    ApplySettings;
+  finally D.Free end;
 end;
 
 procedure TMainForm.RestoreSession(Sender: TObject);
@@ -259,6 +290,10 @@ end;
 procedure TMainForm.ProfileChanged(Sender: TObject);
 begin
   if cmbCompilers.ItemIndex < 0 then Exit;
+  if Sender = cmbCompilers then begin
+    FPrefs.Profile := cmbCompilers.ItemIndex;
+    FPrefs.Save(FSettings);
+  end;
   FLanguage.Server.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
   FLanguage.Server.SettingsChanged;
 end;
@@ -388,7 +423,7 @@ begin
   E.Save(Path);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
-  FLanguage.Server.DocumentSaved(E.FileName);
+  if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(E.FileName);
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -470,7 +505,9 @@ procedure TMainForm.FormatAction(Sender: TObject);
 var Err: String;
 begin
   if Sender = FFormatOnSave then begin
-    FFormatOnSave.Checked := not FFormatOnSave.Checked;
+    FPrefs.FormatOnSave := not FFormatOnSave.Checked;
+    FPrefs.Save(FSettings);
+    FFormatOnSave.Checked := FPrefs.FormatOnSave;
     Exit;
   end;
   if (Editor <> nil) and not ClangFormatEditor(Editor, Err) then
@@ -478,9 +515,16 @@ begin
 end;
 
 procedure TMainForm.ThemeAction(Sender: TObject);
+begin
+  FPrefs.Dark := TComponent(Sender).Tag = 1;
+  FPrefs.Save(FSettings);
+  FDark := FPrefs.Dark;
+  ApplyTheme;
+end;
+
+procedure TMainForm.ApplyTheme;
 var I: Integer;
 begin
-  FDark := TComponent(Sender).Tag = 1;
   for I := 0 to EditorPageControlLeft.PageCount - 1 do
     TEditor(EditorPageControlLeft.Pages[I]).SetTheme(FDark);
   if FDark then begin

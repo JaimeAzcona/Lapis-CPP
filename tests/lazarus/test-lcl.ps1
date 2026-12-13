@@ -32,7 +32,7 @@ $originalPath = $env:Path
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 $env:VCPKG_ROOT = $null
 $env:LAPIS_LSP_LOG = Join-Path $out 'clangd.log'
-$p = Start-Process -FilePath $Exe -ArgumentList ('"' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
+$p = Start-Process -FilePath $Exe -ArgumentList ('-c "' + $out + '\config" "' + $open + '"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
 $env:Path = $originalPath
 try {
     $deadline = (Get-Date).AddSeconds(30)
@@ -101,7 +101,11 @@ try {
         if (!$field -or !$find) { throw "Find dialog missing required controls. $controls" }
         [LapisIde]::SetText([IntPtr][long]($field -split '\|')[0], 'geometry.h')
         [void][LapisIde]::PostMessage([IntPtr][long]($find -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
-        $list = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLListBox\|' } | Select-Object -First 1
+        $bottom = [LapisIde]::Children($main) | Where-Object { $_ -match '\|SysTabControl32\|' } |
+            ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+            Where-Object { [LapisIde]::TabCaptions($_) -contains 'Compile Log' } | Select-Object -First 1
+        if (!$bottom) { throw 'Missing output tabs' }
+        $list = [LapisIde]::Children($bottom) | Where-Object { $_ -match '\|LCLListBox\|' } | Select-Object -First 1
         $deadline = (Get-Date).AddSeconds(10)
         do {
             Start-Sleep -Milliseconds 200
