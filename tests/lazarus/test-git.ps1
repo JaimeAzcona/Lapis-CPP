@@ -386,3 +386,49 @@ try {
 } finally {
     if (!$p.HasExited) { $p.Kill() }
 }
+# Git > Initialize Repository in a folder outside any repository (the ceiling stops the
+# search at the fixture folder): No changes nothing; Yes creates the repository and adds the
+# personal session files to the existing .gitignore; a second run reports the repository.
+$fresh = Join-Path $base 'new project'
+[void][IO.Directory]::CreateDirectory($fresh)
+$freshSource = Join-Path $fresh 'main.cpp'
+[IO.File]::WriteAllText($freshSource, "int main() { return 0; }$lf")
+[IO.File]::WriteAllText((Join-Path $fresh '.gitignore'), 'build/')
+$env:GIT_CEILING_DIRECTORIES = $base
+$p = Start-Process $Exe -ArgumentList ('-c "' + $base + '" "' + $freshSource + '"') -WindowStyle Hidden -WorkingDirectory $base -PassThru
+try {
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 200
+        $window = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|Window\|.*main\.cpp - Lapis' } | Select-Object -First 1
+    } until ($window -or $p.HasExited -or (Get-Date) -gt $deadline)
+    if (!$window) { throw "No IDE window for the new folder. $([LapisIde]::TopWindows($p.Id))" }
+    $main = [IntPtr][long]($window -split '\|')[0]
+    Invoke-IdeMenu $main '^Git > Initialize Repository'
+    Invoke-LclAnswer $p 'No' 10
+    Start-Sleep -Milliseconds 500
+    if (Test-Path (Join-Path $fresh '.git')) { throw 'Initialize Repository ignored No' }
+    Invoke-IdeMenu $main '^Git > Initialize Repository'
+    Invoke-LclAnswer $p 'Yes' 10
+    $deadline = (Get-Date).AddSeconds(10)
+    while (!(Test-Path (Join-Path $fresh '.git\HEAD')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    Start-Sleep -Milliseconds 500
+    $ignore = [IO.File]::ReadAllText((Join-Path $fresh '.gitignore'))
+    $wanted = "build/`r`n`r`n# Lapis++ personal session files`r`n*.layout`r`n"
+    if ($ignore -cne $wanted) { throw "Unexpected .gitignore: $ignore" }
+    [IO.File]::WriteAllText((Join-Path $fresh 'main.layout'), "[Editors]$lf")
+    & git -C $fresh check-ignore -q main.cpp
+    if (!$LASTEXITCODE) { throw 'The source file is ignored' }
+    & git -C $fresh check-ignore -q main.layout
+    if ($LASTEXITCODE) { throw 'The project layout is not ignored' }
+    Invoke-IdeMenu $main '^Git > Initialize Repository'
+    Invoke-LclAnswer $p 'OK' 10
+    Start-Sleep -Milliseconds 300
+    if ([IO.File]::ReadAllText((Join-Path $fresh '.gitignore')) -cne $wanted) { throw 'A second run changed .gitignore' }
+    Write-Host '[PASS] initialize repository: confirmation, .gitignore keeps its lines and ignores personal session files'
+    Invoke-IdeMenu $main '^File > Exit$'
+    if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw "IDE exit failed. $([LapisIde]::TopWindows($p.Id))" }
+} finally {
+    if (!$p.HasExited) { $p.Kill() }
+    $env:GIT_CEILING_DIRECTORIES = $null
+}

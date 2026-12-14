@@ -44,12 +44,20 @@ type
     procedure Start(const Dir, Args: String; const MessageText: String = '');
     function Directory: String;
     function Busy: Boolean;
+    procedure InitRepository;
   public
     constructor Create(Left, Bottom: TPageControl);
     procedure RefreshIfVisible;
     procedure Execute(Sender: TObject);
     property Running: Boolean read Busy;
   end;
+
+const
+  // Personal session files: caret, folds, open tabs and debugger state (.layout, as Delphi).
+  PersonalIgnores: array[0..0] of String = ('*.layout');
+
+// Adds the personal-file patterns that Root\.gitignore lacks; keeps everything else.
+procedure AddPersonalIgnores(const Root: String);
 
 implementation
 
@@ -64,6 +72,27 @@ begin
   if (Pos('"', S) <> 0) or (Pos(#13, S) <> 0) or (Pos(#10, S) <> 0) or
      ((S <> '') and (S[Length(S)] = '\')) then raise Exception.Create('Invalid Git argument.');
   Result := AnsiQuotedStr(S, '"');
+end;
+
+procedure AddPersonalIgnores(const Root: String);
+var Lines: TStringList; Name, Missing, S, Text: String; Found: Boolean;
+begin
+  Name := IncludeTrailingPathDelimiter(Root) + '.gitignore';
+  Text := '';
+  if FileExists(Name) then Text := TFile.ReadAllText(Name);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Text;
+    Missing := '';
+    for S in PersonalIgnores do begin
+      Found := Lines.IndexOf(S) >= 0;
+      if not Found then Missing := Missing + S + LineEnding;
+    end;
+  finally Lines.Free end;
+  if Missing = '' then Exit;
+  if (Text <> '') and not (Text[Length(Text)] in [#10, #13]) then Text := Text + LineEnding;
+  if Text <> '' then Text := Text + LineEnding;
+  TFile.WriteAllText(Name, Text + '# Lapis++ personal session files' + LineEnding + Missing);
 end;
 
 procedure TGitWorker.Query;
@@ -236,6 +265,40 @@ begin
     StartsStr('pull ', Args);
   FWorker.FreeOnTerminate := True;
   FWorker.Start;
+end;
+
+// Git > Initialize Repository: the project folder, else the current file's folder.
+procedure TGitTab.InitRepository;
+var Dir: String; R: TGitRun;
+begin
+  if Assigned(MainForm.Project) then Dir := MainForm.Project.Root else Dir := Directory;
+  if Dir = '' then begin
+    MessageDlg('Open a file or project first.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  R := RunGit(Dir, 'rev-parse --show-toplevel');
+  if R.Ok and (R.ExitCode = 0) then begin
+    MessageDlg(Dir + ' is already in the Git repository ' + Trim(R.Output) + '.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if MessageDlg('Create a Git repository in ' + Dir + '?' + LineEnding + LineEnding +
+    '.gitignore will exclude personal session files (' + String.Join(', ', PersonalIgnores) + ').',
+    mtConfirmation, [mbYes, mbNo], 0, mbNo) <> mrYes then Exit;
+  R := RunGit(Dir, 'init');
+  if not R.Ok or (R.ExitCode <> 0) then begin
+    FOutput.Text := 'Git failed (' + IntToStr(R.ExitCode) + ')' + LineEnding + R.Output + R.Error;
+    FLog.PageControl.ActivePage := FLog;
+    Exit;
+  end;
+  try
+    AddPersonalIgnores(Dir);
+    FOutput.Text := R.Output + 'Added personal session files to .gitignore.';
+  except
+    on E: Exception do FOutput.Text := R.Output + 'Could not update .gitignore: ' + E.Message;
+  end;
+  FLog.PageControl.ActivePage := FLog;
+  FSheet.PageControl.ActivePage := FSheet;
+  RefreshIfVisible;
 end;
 
 procedure TGitTab.RefreshIfVisible;
@@ -417,6 +480,7 @@ var
 begin
   if Busy then Exit;
   Id := TComponent(Sender).Tag;
+  if Id = 21 then begin InitRepository; Exit end;
   if (Id = 0) or (FSheet.PageControl.ActivePage <> FSheet) then begin
     if Id <> 0 then FAfterRefresh := Sender;
     FSheet.PageControl.ActivePage := FSheet;

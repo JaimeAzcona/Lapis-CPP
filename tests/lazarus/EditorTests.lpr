@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint;
 
 var
   Host: TForm;
@@ -741,6 +741,30 @@ begin
   end;
 end;
 
+// Dark painting subclasses windows and keeps a state record per tab control: switching to
+// the light style must release every one of them, however often the style changes.
+procedure ThemeSwitching;
+var I, Tabs, Windows: Integer; Light, Dark: TMenuItem;
+begin
+  if not DarkPaintAvailable then begin Check(True, 'dark painting unavailable: theme switching skipped'); Exit end;
+  Light := MenuPath('View|Lapis++ Light');
+  Dark := MenuPath('View|Lapis++ Dark');
+  Dark.Click;
+  Tabs := DarkTabStateCount;
+  Windows := DarkWindowCount;
+  Check((Tabs > 0) and (Windows >= Tabs), Format('dark style paints %d tab controls, %d windows', [Tabs, Windows]));
+  for I := 1 to 20 do begin
+    Light.Click;
+    if (DarkTabStateCount <> 0) or (DarkWindowCount <> 0) then Break;
+    Dark.Click;
+    if (DarkTabStateCount <> Tabs) or (DarkWindowCount <> Windows) then Break;
+  end;
+  Check(I = 20, Format('20 style switches: %d tab states, %d windows after switch %d',
+    [DarkTabStateCount, DarkWindowCount, I]));
+  Light.Click;
+  Check((DarkTabStateCount = 0) and (DarkWindowCount = 0), 'light style releases every tab state and subclass');
+end;
+
 function JoinList(L: TStrings): String;
 var S: String;
 begin
@@ -943,6 +967,7 @@ begin
     RemoveUnits(D);
     Folding(D);
     EditorLayout(D);
+    ThemeSwitching;
   finally MainForm.Free; MainForm := nil end;
 end;
 

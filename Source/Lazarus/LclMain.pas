@@ -239,6 +239,7 @@ begin
   Item('Step Instruction', '', 13, FDebug.Execute);
   Item('GDB Command', 'Ctrl+L', 14, FDebug.Execute);
   Category('&Git');
+  Item('Initialize Repository...', '', 21, FGit.Execute);
   Item('Refresh', '', 0, FGit.Execute);
   Item('Stage', '', 1, FGit.Execute);
   Item('Unstage', '', 2, FGit.Execute);

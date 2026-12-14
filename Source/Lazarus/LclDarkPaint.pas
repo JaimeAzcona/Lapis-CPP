@@ -38,6 +38,8 @@ procedure DarkFrame(Wnd: HWND; Dark: Boolean);
 procedure DarkMenu(Menu: TMenu; Dark: Boolean);
 // Number of windows currently painted by this unit (for tests).
 function DarkWindowCount: Integer;
+// Tab state records still allocated: equals the dark tab controls.
+function DarkTabStateCount: Integer;
 // Recreates the menu and list brushes from DarkColors.
 procedure UpdateDarkBrushes;
 
@@ -88,6 +90,7 @@ type
     Data: DWORD_PTR): LRESULT; stdcall;
   TSetWindowSubclass = function(Wnd: HWND; Proc: TSubclassProc; Id: UINT_PTR; Data: DWORD_PTR): BOOL; stdcall;
   TRemoveWindowSubclass = function(Wnd: HWND; Proc: TSubclassProc; Id: UINT_PTR): BOOL; stdcall;
+  TGetWindowSubclass = function(Wnd: HWND; Proc: TSubclassProc; Id: UINT_PTR; out Data: DWORD_PTR): BOOL; stdcall;
   TDefSubclassProc = function(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM): LRESULT; stdcall;
   TGetComboBoxInfo = function(Wnd: HWND; var Info: TComboInfo): BOOL; stdcall;
   TSetMenuInfo = function(Menu: HMENU; const Info: TMenuInfo): BOOL; stdcall;
@@ -117,6 +120,8 @@ type
 var
   SetSubclass: TSetWindowSubclass;
   RemoveSubclass: TRemoveWindowSubclass;
+  GetSubclass: TGetWindowSubclass;
+  TabStates: Integer; // allocated tab state records (tests check none are left behind)
   DefSubclass: TDefSubclassProc;
   ComboInfo: TGetComboBoxInfo;
   SetMenuInfoW: TSetMenuInfo;
@@ -138,6 +143,11 @@ end;
 function DarkWindowCount: Integer;
 begin
   Result := Windows_.Count + Frames.Count;
+end;
+
+function DarkTabStateCount: Integer;
+begin
+  Result := TabStates;
 end;
 
 function RGBOf(C: TColor): COLORREF;
@@ -309,6 +319,7 @@ begin
       RemoveSubclass(Wnd, TabProc, Id);
       Windows_.Remove(Pointer(Wnd));
       Dispose(State);
+      Dec(TabStates);
     end;
   end;
   Result := DefSubclass(Wnd, Msg, WP, LP);
@@ -320,18 +331,25 @@ begin
 end;
 
 procedure DarkTabs(Wnd: HWND; Dark: Boolean);
-var State: PTabState;
+var State: PTabState; Data: DWORD_PTR;
 begin
   if not DarkPaintAvailable or (Wnd = 0) then Exit;
   if Dark and (Windows_.IndexOf(Pointer(Wnd)) < 0) then begin
     New(State);
     State^.Hot := -1;
-    if SetSubclass(Wnd, TabProc, TabsId, DWORD_PTR(State)) then Windows_.Add(Pointer(Wnd))
-    else Dispose(State);
+    if SetSubclass(Wnd, TabProc, TabsId, DWORD_PTR(State)) then begin
+      Windows_.Add(Pointer(Wnd));
+      Inc(TabStates);
+    end else Dispose(State);
     RedrawAll(Wnd);
   end else if not Dark and (Windows_.IndexOf(Pointer(Wnd)) >= 0) then begin
-    // The state record is freed on WM_NCDESTROY only; a few bytes per toggled control.
-    RemoveSubclass(Wnd, TabProc, TabsId);
+    // The subclass holds the state record: take it back before removing the subclass.
+    Data := 0;
+    if not Assigned(GetSubclass) or not GetSubclass(Wnd, TabProc, TabsId, Data) then Data := 0;
+    if RemoveSubclass(Wnd, TabProc, TabsId) and (Data <> 0) then begin
+      Dispose(PTabState(Data));
+      Dec(TabStates);
+    end;
     Windows_.Remove(Pointer(Wnd));
     RedrawAll(Wnd);
   end;
@@ -828,6 +846,7 @@ initialization
   if Lib <> 0 then begin
     SetSubclass := TSetWindowSubclass(GetProcAddress(Lib, 'SetWindowSubclass'));
     RemoveSubclass := TRemoveWindowSubclass(GetProcAddress(Lib, 'RemoveWindowSubclass'));
+    GetSubclass := TGetWindowSubclass(GetProcAddress(Lib, 'GetWindowSubclass'));
     DefSubclass := TDefSubclassProc(GetProcAddress(Lib, 'DefSubclassProc'));
   end;
   Lib := GetModuleHandle('user32.dll');

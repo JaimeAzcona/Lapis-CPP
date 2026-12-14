@@ -61,13 +61,22 @@ verification. Progress:
    (see [Compiler sets](#compiler-sets)).
 4. Done: GDB history recall test; breakpoints in files changed outside the IDE
    (see [Breakpoints in changed files](#breakpoints-in-changed-files)).
-5. In progress: personal state and Git, Delphi parity, usability audit.
+5. Done: personal session state stays in `.layout` (decision below); Git > Initialize
+   Repository writes `*.layout` to `.gitignore`. Dark tab state records are freed when
+   the light style is chosen (they were kept until the window closed).
+6. In progress: Delphi parity (code templates, token font styles, menus), usability audit.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
-Remaining work. Suggested order: dark menus and tabs only if owner drawing is
-accepted (it was deliberately left out); Up/Down history recall in the GDB field has
-no automated test; per-compiler-set directories; code templates. Before relying on
-debugger state in shared projects, make sure `*.layout` is ignored by their Git.
+Remaining work.
+
+**Decision: personal state stays in `.layout`.** Delphi Dev-C++ already keeps the
+personal side of a project (open tabs, carets) in `<project>.layout` next to the shared
+`<project>.dev`; Lapis++ adds its debugger and fold state there in sections Delphi
+ignores. Moving it elsewhere would lose it for existing projects and for users who
+switch between the builds. The shared `.dev` is never written with personal state.
+Repositories made with Git > Initialize Repository ignore `*.layout`; existing
+repositories should add it themselves (the IDE does not edit a `.gitignore` it did not
+create a repository for).
 
 Handoff notes (things this session had to discover):
 
@@ -717,8 +726,8 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
 * A project's state goes in its `.layout` sidecar, never the `.dev`; paths inside
   the project folder are stored relative. A file opened without a project keeps
   its state in `<config>\debug\<md5 of the lower-case path>.ini`, so nothing is
-  written next to it. The `.layout` can hold personal state: projects in Git
-  should ignore `*.layout` (Dev-C++ projects usually do).
+  written next to it. The `.layout` holds personal state: projects in Git should
+  ignore `*.layout` (Git > Initialize Repository adds it to `.gitignore`).
 * Watches and history belong to the open project, otherwise to the active file
   (`TMainForm.SetDebugOwner`, not while debugging). Breakpoints of every open
   single file load when it opens. State is saved when an editor or the project
