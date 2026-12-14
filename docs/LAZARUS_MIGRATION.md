@@ -6,25 +6,36 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.7 asynchronous language server startup, retirement and bounded crash recovery. M1.6 full regression running on its frozen sources.
+**Checkpoint 2026-12-14. M1 is incomplete. Resume at M1.7.** Read the
+[session handoff](LSP_HANDOFF.md) before coding. The verified source commit
+is 4734577. All 19 development groups passed with -IncludeVcpkg. The earlier
+intermittent .layout assertion passed this session and remains unexplained.
+Investigate if it recurs. The old portable package predates M1.
 
-**In progress** M1.6 extract a shared session and route documents by language and workspace. No new third-party tools.
+M1.7 was planned only. Commit a fresh In progress line here before the next
+change. Start with failing tests for automatic restart with unsaved edits and
+nonblocking shutdown. Finish lifecycle, stale response checks and the M1
+verification and performance pass before M2. Keep the attached
+`lazarus-migration` branch isolated. Lazarus is primary. No new dependencies
+without approval.
 
-**M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
-and [Architecture notes](#architecture-notes) are below. Work only in the attached
-`lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
-in principle. No new dependencies without approval.
+## Product roadmap
 
-**M1 in progress.** See [M1 shared language server work](#m1-shared-language-server-work)
-for results and the intermittent .layout assertion (M1.1). Investigate if
-it recurs. Keep real clangd tests intact. No portable rebuild since the
-completion pass. M1.3 document synchronization passed 10/10 selected groups.
-M1.4 sync and encoding negotiation passed 12/12 selected groups.
-M1.5 workspace requests passed nine selected groups.
+| Milestone | Status and scope |
+| --- | --- |
+| M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
+| M1 | Partial. [M1.1 through M1.6](#m1-shared-language-server-work) verified. M1.7 lifecycle and M1 exit checks pending. |
+| M2 | Outstanding. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
+| M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
+| M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
+| M5 | Outstanding. Configurable shortcuts, quick open, snippets and selected legacy commands. |
+| M6 | Outstanding. Native interactive Windows ConPTY terminal. |
+| M7 | Outstanding. Package management through the selected Python interpreter and offline tests. |
+| M8 | Outstanding. Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
 
-Remaining M1 work includes stale response handling beyond hints, asynchronous
-startup and shutdown, crash recovery and replay. Recheck C/C++ workflows
-and performance before Python work.
+After M8 or on explicit request, repeat full development and portable
+regression, rebuild the package from scratch, check SHA-256 and portability,
+repeat measurements and review notices. No new runtimes or tools this session.
 
 ## Historical migration handoff
 
@@ -339,6 +350,22 @@ IDE build, project, CMake, options, diagnostics, project-options and
 new-project. Native logs in `third_party/out/m1-checks-b16f9f6f525f4412b44a3b1e2d252edc`.
 The .layout assertion passed. Real clangd received the navigation fixture
 folder. Pyright configuration remains untested and is reserved for M2.
+
+### M1.6 shared sessions and workspace routing (2026-12-14)
+
+Verified source 4734577. TLspSession owns protocol requests, dispatch,
+document sync and diagnostics. TClangd retains C/C++ configuration.
+TLspManager binds a file to one adapter and normalized root on demand.
+LclLanguage routes commands and buffer updates by binding. The native
+project path assigns the incoming root before opening its first source.
+Closing the last bound file releases the session. Process waits are still
+synchronous. See the [handoff](LSP_HANDOFF.md) for remaining work.
+
+Full development `test-migration.ps1 -IncludeVcpkg` passed 19/19, including
+262 core checks and 340 widget PASS lines, both GDB and both package groups.
+The concurrency test used three local peer processes across two adapter
+types and two roots. Only clangd is enabled in the IDE. No live Python
+server or new package was tested.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 
