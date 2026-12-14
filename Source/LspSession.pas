@@ -1,0 +1,913 @@
+{
+    This file is part of Lapis++ (a fork of Embarcadero Dev-C++).
+
+    Lapis++ is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    Lapis++ is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+}
+
+// Shared document requests and notifications for one language server.
+unit LspSession;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
+
+interface
+
+uses
+  SysUtils, Classes, LspClient, LspDocuments,
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace;
+  {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
+
+type
+  TLspDiagnostic = record
+    // SynEdit buffer coordinates (1-based line and character)
+    StartLine, StartChar, EndLine, EndChar: integer;
+    Severity: integer; // 1 error, 2 warning, 3 information, 4 hint (LSP DiagnosticSeverity)
+    Message: String;
+  end;
+  TLspDiagnostics = TArray<TLspDiagnostic>;
+
+  TLspState = (csIdle, csNotFound, csStarting, csReady, csStopped);
+
+  // A location from the server (1-based line and character); FileName '' if the server found none
+  TLspLocationProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const FileName: String; Line, Char: integer){$IFDEF FPC} of object{$ENDIF};
+
+  // One completion proposal from the server
+  TLspCompletionItem = record
+    Name: String; // identifier to insert, e.g. "area"
+    Signature: String; // what follows the name in the server's label, e.g. "() const"; '' if none
+    Detail: String; // type or return type, e.g. "int"
+    Kind: integer; // LSP CompletionItemKind
+    SortText: String;
+  end;
+  TLspCompletionItems = TArray<TLspCompletionItem>;
+  // Incomplete: the server sent only its best matches (it may send others once more text is typed)
+  TLspCompletionProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Items: TLspCompletionItems; Incomplete: boolean){$IFDEF FPC} of object{$ENDIF};
+
+  // A range in a file (1-based lines and characters, like SynEdit's buffer coordinates)
+  TLspLocation = record
+    FileName: String;
+    Line, Char, EndLine, EndChar: integer;
+  end;
+  TLspLocations = TArray<TLspLocation>;
+  TLspLocationsProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Locations: TLspLocations; const Error: String){$IFDEF FPC} of object{$ENDIF};
+
+  TLspTextEdit = record
+    StartLine, StartChar, EndLine, EndChar: integer; // 1-based
+    NewText: String;
+  end;
+  TLspFileEdits = record
+    FileName: String;
+    Edits: TArray<TLspTextEdit>;
+  end;
+  TLspWorkspaceEdit = TArray<TLspFileEdits>;
+  TLspRenameProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Changes: TLspWorkspaceEdit; const Error: String){$IFDEF FPC} of object{$ENDIF};
+
+  // The signatures of the function being called, e.g. "max(int a, int b) -> int" (overloads too)
+  TLspSignaturesProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Labels: TArray<String>){$IFDEF FPC} of object{$ENDIF};
+
+  {$IFDEF FPC}
+  // The LCL document adapter supplies snapshots on the main thread.
+  TBufferReader = TLspBufferReader;
+  {$ENDIF}
+
+  TLspSession = class
+  private
+    fClient: TLspClient;
+    fState: TLspState;
+    fExe: String;
+    fRestarts: integer;
+    {$IFDEF FPC}
+    fFeatures: TLspFeatures;
+    fSync: TLspSync;
+    fWorkspace: TLspWorkspace;
+    {$ENDIF}
+    fDocuments: TLspDocuments;
+    fDiags: TDictionary<String, TLspDiagnostics>;
+    fOnChange: TNotifyEvent;
+    class function Key(const FileName: String): String; static;
+
+    {$IFDEF FPC}function GetEncoding: TLspEncoding;{$ENDIF}
+    procedure EnsureStarted(const FileName: String);
+    procedure Initialized;
+    function Snapshot(const FileName: String; out Text: String): Boolean;
+
+    procedure HandleNotification(const Method: String; Params: TJSONValue);
+    procedure HandleExit(Sender: TObject);
+    procedure Changed(const FileName: String);
+    function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
+  protected
+    function FindServer: String; virtual; abstract;
+    function Arguments: String; virtual; abstract;
+    procedure PrepareOpen(const FileName: String); virtual;
+    property Client: TLspClient read fClient;
+  public
+    {$IFDEF FPC}
+    ReadBuffer: TBufferReader;
+    ServerPath, WorkspaceRoot: String;
+    OnSetting: TLspSettingReader;
+    property Features: TLspFeatures read fFeatures;
+    property Encoding: TLspEncoding read GetEncoding;
+    procedure Cancel(RequestId: Integer);
+    procedure InitializeReply(Value: TJSONValue; const Error: String);
+    {$ENDIF}
+    class function ServerName: String; virtual; abstract;
+    class function LanguageId(const FileName: String): String; virtual; abstract;
+    constructor Create; virtual;
+    destructor Destroy; override;
+    procedure DocumentOpened(const FileName: String);
+    procedure DocumentChanged(const FileName: String);
+    procedure DocumentSaved(const FileName: String);
+    procedure DocumentClosed(const FileName: String);
+    // Reopen documents with updated language settings.
+    procedure SettingsChanged;
+    procedure Shutdown;
+    function Diagnostics(const FileName: String): TLspDiagnostics;
+    // Asks the server where the symbol at Line/Char (1-based buffer coordinates) of an open file is
+    // defined (or, with Declaration, declared). False if the server cannot answer for this file now;
+    // otherwise OnResult is called later, on the UI thread.
+    function FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
+      const OnResult: TLspLocationProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    // Asks the server for completions at Line/Char (1-based buffer coordinates, the caret) of an open
+    // file. False if the server cannot answer for this file now; otherwise OnResult is called later, on
+    // the UI thread, with the items in the server's order of relevance (possibly none).
+    function Complete(const FileName: String; Line, Char: integer; const OnResult: TLspCompletionProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    // Signature help at Line/Char (just after the opening parenthesis of a call). False if the server
+    // cannot answer for this file now; otherwise OnResult is called later (no labels: none known).
+    function SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TLspSignaturesProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    // References include the declaration. Coverage depends on the server and its index.
+    function References(const FileName: String; Line, Char: integer; const OnResult: TLspLocationsProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    // The edits that rename the symbol at Line/Char to NewName; nothing is changed here
+    function Rename(const FileName: String; Line, Char: integer; const NewName: String;
+      const OnResult: TLspRenameProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    // Short text for the status bar, e.g. "the server: 1 error, 2 warnings"; '' when not applicable
+    function StatusText(const FileName: String): String;
+    property State: TLspState read fState;
+    property ExePath: String read fExe;
+    // Fired when diagnostics or the state change (FileName '' for all files)
+    property OnChange: TNotifyEvent read fOnChange write fOnChange;
+  end;
+
+implementation
+
+uses Windows, StrUtils
+  {$IFNDEF FPC}, System.Generics.Defaults, main, Editor{$ENDIF};
+
+{$IFDEF FPC}
+type
+  TJSONBool = TJSONBoolean;
+  TJSONNumber = TJSONIntegerNumber;
+  TLspReply = class
+    Location: TLspLocationProc;
+    Completion: TLspCompletionProc;
+    Signatures: TLspSignaturesProc;
+    Locations: TLspLocationsProc;
+    Rename: TLspRenameProc;
+    procedure DefinitionResult(Res: TJSONValue; const Error: String);
+    procedure CompletionResult(Res: TJSONValue; const Error: String);
+    procedure SignatureResult(Res: TJSONValue; const Error: String);
+    procedure ReferencesResult(Res: TJSONValue; const Error: String);
+    procedure RenameResult(Res: TJSONValue; const Error: String);
+  end;
+{$ENDIF}
+
+constructor TLspSession.Create;
+begin
+  inherited Create;
+  fDocuments := TLspDocuments.Create(Snapshot, PrepareOpen);
+  fDiags := TDictionary<String, TLspDiagnostics>.Create;
+  fState := csIdle;
+end;
+
+destructor TLspSession.Destroy;
+begin
+  Shutdown;
+  FreeAndNil(fDiags);
+  FreeAndNil(fDocuments);
+  inherited;
+end;
+
+class function TLspSession.Key(const FileName: String): String;
+begin
+  Result := TLspDocuments.Key(FileName);
+end;
+
+procedure TLspSession.EnsureStarted(const FileName: String);
+var
+  Err: String;
+  Params: TJSONObject;
+  {$IFDEF FPC}Root: String;{$ELSE}Caps, TextDoc: TJSONObject;{$ENDIF}
+begin
+  if fState in [csStarting, csReady] then
+    Exit;
+  if (fState = csStopped) and (fRestarts >= 3) then
+    Exit; // it keeps failing: do not loop
+  if fState = csStopped then
+    Inc(fRestarts);
+
+  fExe := FindServer;
+  if fExe = '' then begin
+    fState := csNotFound;
+    Changed('');
+    Exit;
+  end;
+
+  if not Assigned(fClient) then begin
+    fClient := TLspClient.Create;
+    fClient.OnNotification := HandleNotification;
+    fClient.OnExit := HandleExit;
+  end;
+  if not fClient.Start(fExe, Arguments, ExtractFilePath(fExe), Err) then begin
+    fState := csStopped;
+    Changed('');
+    Exit;
+  end;
+  fState := csStarting;
+
+  {$IFDEF FPC}
+  Root := WorkspaceRoot;
+  if Root = '' then Root := ExtractFileDir(FileName);
+  FreeAndNil(fWorkspace);
+  fWorkspace := TLspWorkspace.Create(Root);
+  fWorkspace.OnSetting := OnSetting;
+  fClient.OnRequest := fWorkspace.Request;
+  Params := fWorkspace.InitializeParams;
+  {$ELSE}
+  TextDoc := TJSONObject.Create;
+  TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
+  TextDoc.AddPair('publishDiagnostics', TJSONObject.Create.AddPair('versionSupport', TJSONBool.Create(True)));
+  // Plain text only: the IDE inserts the name and adds "()" itself
+  TextDoc.AddPair('completion', TJSONObject.Create.AddPair('completionItem',
+    TJSONObject.Create.AddPair('snippetSupport', TJSONBool.Create(False))));
+  TextDoc.AddPair('signatureHelp', TJSONObject.Create);
+  TextDoc.AddPair('references', TJSONObject.Create);
+  TextDoc.AddPair('rename', TJSONObject.Create);
+  Caps := TJSONObject.Create;
+  Caps.AddPair('textDocument', TextDoc);
+  Params := TJSONObject.Create;
+  Params.AddPair('processId', TJSONNumber.Create(GetCurrentProcessId));
+  Params.AddPair('clientInfo', TJSONObject.Create.AddPair('name', 'Lapis++'));
+  Params.AddPair('rootUri', TJSONNull.Create);
+  Params.AddPair('capabilities', Caps);
+  {$ENDIF}
+  {$IFDEF FPC}
+  fClient.Request('initialize', Params, InitializeReply);
+  Changed('');
+end;
+
+function TLspSession.GetEncoding: TLspEncoding;
+begin
+  Result := fSync.Encoding;
+end;
+
+procedure TLspSession.Cancel(RequestId: Integer);
+begin
+  if Assigned(fClient) then fClient.Cancel(RequestId);
+end;
+
+procedure TLspSession.InitializeReply(Value: TJSONValue; const Error: String);
+  {$ELSE}
+  fClient.Request('initialize', Params,
+    procedure(Result: TJSONValue; const Error: String)
+  {$ENDIF}
+    begin
+      if (Error <> '') {$IFDEF FPC}or not ReadSync(Value, fSync){$ENDIF} then begin
+        fState := csStopped;
+        Changed('');
+      end else begin
+        {$IFDEF FPC}fFeatures := ReadLspFeatures(Value);{$ENDIF}
+        Initialized;
+      end;
+    {$IFNDEF FPC}end);{$ENDIF}
+  Changed('');
+end;
+
+procedure TLspSession.Initialized;
+begin
+  fClient.Notify('initialized', TJSONObject.Create);
+  fState := csReady;
+  fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
+  Changed('');
+end;
+
+function TLspSession.Snapshot(const FileName: String; out Text: String): Boolean;
+{$IFNDEF FPC}var E: TEditor;{$ENDIF}
+begin
+  {$IFDEF FPC}
+  Result := Assigned(ReadBuffer) and ReadBuffer(FileName, Text);
+  {$ELSE}
+  E := MainForm.EditorList.FileIsOpen(FileName);
+  Result := Assigned(E);
+  if Result then Text := E.Text.Lines.Text;
+  {$ENDIF}
+end;
+
+procedure TLspSession.PrepareOpen(const FileName: String);
+begin
+  // Optional language-specific settings sent before didOpen.
+end;
+
+procedure TLspSession.DocumentOpened(const FileName: String);
+var Lang: String;
+begin
+  Lang := LanguageId(FileName);
+  if Lang = '' then Exit;
+  fDocuments.Open(FileName, Lang);
+  EnsureStarted(FileName);
+end;
+
+procedure TLspSession.DocumentChanged(const FileName: String);
+var K: String;
+begin
+  fDocuments.Edit(FileName);
+  K := Key(FileName);
+  if fDiags.ContainsKey(K) then begin
+    fDiags.Remove(K);
+    Changed(FileName);
+  end;
+end;
+
+procedure TLspSession.DocumentSaved(const FileName: String);
+begin
+  if not fDocuments.Save(FileName) then DocumentOpened(FileName);
+end;
+
+procedure TLspSession.DocumentClosed(const FileName: String);
+begin
+  fDocuments.Close(FileName);
+  fDiags.Remove(Key(FileName));
+end;
+
+procedure TLspSession.SettingsChanged;
+begin
+  if fState <> csReady then Exit;
+  fDiags.Clear;
+  fDocuments.Reopen;
+  Changed('');
+end;
+
+procedure TLspSession.HandleNotification(const Method: String; Params: TJSONValue);
+var
+  Uri, K, FileName: String;
+  Arr: TJSONArray;
+  Item: TJSONValue;
+  D: TLspDiagnostic;
+  List: TList<TLspDiagnostic>;
+  L, C, I: integer;
+begin
+  if Method <> 'textDocument/publishDiagnostics' then
+    Exit;
+  if not (Params is TJSONObject) or not (Params.TryGetValue<String>('uri', Uri)) then
+    Exit;
+  FileName := UriToPath(Uri);
+  K := Key(FileName);
+  if not fDocuments.AcceptDiagnostics(FileName, TJSONObject(Params).GetValue('version')) then Exit;
+  List := TList<TLspDiagnostic>.Create;
+  try
+    if (Params.TryGetValue<TJSONArray>('diagnostics', Arr)) then
+      for I := 0 to Arr.Count - 1 do begin
+        Item := Arr.Items[I];
+        D := Default(TLspDiagnostic);
+        if (Item.TryGetValue<integer>('range.start.line', L)) and (Item.TryGetValue<integer>('range.start.character', C)) then begin
+          D.StartLine := L + 1;
+          D.StartChar := C + 1;
+        end;
+        if (Item.TryGetValue<integer>('range.end.line', L)) and (Item.TryGetValue<integer>('range.end.character', C)) then begin
+          D.EndLine := L + 1;
+          D.EndChar := C + 1;
+        end;
+        if not (Item.TryGetValue<integer>('severity', D.Severity)) then
+          D.Severity := 1;
+        Item.TryGetValue<String>('message', D.Message);
+        List.Add(D);
+      end;
+    fDiags.AddOrSetValue(K, List.ToArray);
+  finally
+    List.Free;
+  end;
+  Changed(FileName);
+end;
+
+procedure TLspSession.HandleExit(Sender: TObject);
+begin
+  // The server ended (crash, or killed): forget its state; the next opened file restarts it
+  fState := csStopped;
+  {$IFDEF FPC}fFeatures := [];{$ENDIF}
+  fDocuments.Disconnect;
+  fDiags.Clear;
+  Changed('');
+end;
+
+procedure TLspSession.Changed(const FileName: String);
+{$IFDEF FPC}
+begin
+{$ELSE}
+var
+  E: TEditor;
+  I: integer;
+begin
+  // Repaint the affected editors
+  for I := 0 to MainForm.EditorList.PageCount - 1 do begin
+    E := MainForm.EditorList.Editors[I];
+    if Assigned(E) and ((FileName = '') or SameText(Key(E.FileName), Key(FileName))) then
+      E.Text.Invalidate;
+  end;
+  {$ENDIF}
+  if Assigned(fOnChange) then
+    fOnChange(Self);
+end;
+
+procedure TLspSession.Shutdown;
+begin
+  if Assigned(fDocuments) then fDocuments.Disconnect;
+  if Assigned(fDiags) then fDiags.Clear;
+  if Assigned(fClient) then begin
+    fClient.OnExit := nil;
+    fClient.OnNotification := nil;
+    {$IFDEF FPC}fClient.OnRequest := nil;{$ENDIF}
+    fClient.Stop(2000);
+    FreeAndNil(fClient);
+  end;
+  fState := csIdle;
+  {$IFDEF FPC}
+  FreeAndNil(fWorkspace);
+  fFeatures := [];
+  {$ENDIF}
+end;
+
+function TLspSession.Diagnostics(const FileName: String): TLspDiagnostics;
+begin
+  if not fDiags.TryGetValue(Key(FileName), Result) then
+    Result := nil;
+end;
+
+procedure ReadDefinitionReply(Res: TJSONValue; const Error: String; const OnResult: TLspLocationProc);
+var
+  Loc, Start: TJSONValue;
+  Uri: String;
+begin
+  // Location, Location[] or LocationLink[] (or null)
+  Loc := nil;
+  if (Error = '') and Assigned(Res) then begin
+    if Res is TJSONArray then begin
+      if TJSONArray(Res).Count > 0 then
+        Loc := TJSONArray(Res).Items[0];
+    end else if Res is TJSONObject then
+      Loc := Res;
+  end;
+  Start := nil;
+  Uri := '';
+  if Assigned(Loc) then begin
+    if not (Loc.TryGetValue<String>('targetUri', Uri)) then
+      Loc.TryGetValue<String>('uri', Uri);
+    if not (Loc.TryGetValue<TJSONValue>('targetSelectionRange.start', Start)) then
+      Loc.TryGetValue<TJSONValue>('range.start', Start);
+  end;
+  if (Uri <> '') and Assigned(Start) then
+    OnResult(UriToPath(Uri), (Start.GetValue<integer>('line', 0)) + 1, (Start.GetValue<integer>('character', 0)) + 1)
+  else
+    OnResult('', 0, 0);
+end;
+
+{$IFDEF FPC}
+procedure TLspReply.DefinitionResult(Res: TJSONValue; const Error: String);
+begin
+  ReadDefinitionReply(Res, Error, Location);
+end;
+{$ENDIF}
+
+function TLspSession.FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
+  const OnResult: TLspLocationProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+var
+  {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
+  Method: String;
+  Params: TJSONObject;
+begin
+  {$IFDEF FPC}
+  if (Declaration and not (lfDeclaration in fFeatures)) or
+     (not Declaration and not (lfDefinition in fFeatures)) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  if not Assigned(Params) then Exit(False);
+  if Declaration then
+    Method := 'textDocument/declaration'
+  else
+    Method := 'textDocument/definition';
+
+  {$IFDEF FPC}
+  Reply := TLspReply.Create;
+  Reply.Location := OnResult;
+  Id := fClient.Request(Method, Params, Reply.DefinitionResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  {$ELSE}
+  fClient.Request(Method, Params,
+    procedure(Res: TJSONValue; const Error: String)
+    begin
+      ReadDefinitionReply(Res, Error, OnResult);
+    end);
+  {$ENDIF}
+  Result := True;
+end;
+
+{$IFDEF FPC}
+function CompareItems(constref A, B: TLspCompletionItem): Integer;
+begin
+  Result := CompareStr(A.SortText, B.SortText);
+end;
+
+function CompareLocs(constref A, B: TLspLocation): Integer;
+begin
+  Result := CompareText(A.FileName, B.FileName);
+  if Result = 0 then Result := A.Line - B.Line;
+  if Result = 0 then Result := A.Char - B.Char;
+end;
+{$ENDIF}
+
+procedure ReadCompletionReply(Res: TJSONValue; const Error: String; const OnResult: TLspCompletionProc);
+var
+  Arr: TJSONArray;
+  V: TJSONValue;
+  Items: TLspCompletionItems;
+  Item: TLspCompletionItem;
+  L: String;
+  I: integer;
+  Incomplete: boolean;
+begin
+  Items := nil;
+  Arr := nil;
+  Incomplete := False;
+  if (Error = '') and Assigned(Res) then begin
+    if Res is TJSONArray then
+      Arr := TJSONArray(Res)
+    else if Res is TJSONObject then begin
+      Res.TryGetValue<TJSONArray>('items', Arr); // CompletionList
+      Res.TryGetValue<boolean>('isIncomplete', Incomplete);
+    end;
+  end;
+  if Assigned(Arr) then
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[I];
+      Item := Default(TLspCompletionItem);
+      L := Trim((V.GetValue<String>('label', '')));
+      {$IFDEF FPC}
+      if StartsStr(#$E2#$80#$A2, L) then L := Trim(Copy(L, 4, MaxInt));
+      {$ELSE}
+      if StartsStr(#$2022, L) then // the server marks items that would need an #include with a bullet
+        L := Trim(Copy(L, 2, MaxInt));
+      {$ENDIF}
+      if not (V.TryGetValue<String>('filterText', Item.Name)) then
+        if not (V.TryGetValue<String>('insertText', Item.Name)) then
+          Item.Name := L;
+      Item.Name := Trim(Item.Name);
+      if Item.Name = '' then
+        Continue;
+      if StartsStr(Item.Name, L) then
+        Item.Signature := Copy(L, Length(Item.Name) + 1, MaxInt);
+      Item.Detail := (V.GetValue<String>('detail', ''));
+      Item.Kind := (V.GetValue<integer>('kind', 1));
+      Item.SortText := (V.GetValue<String>('sortText', ''));
+      Items := Items + [Item];
+    end;
+  {$IFDEF FPC}
+  TArrayHelper<TLspCompletionItem>.Sort(Items, TComparer<TLspCompletionItem>.Construct(CompareItems));
+  {$ELSE}
+  TArray.Sort<TLspCompletionItem>(Items, TComparer<TLspCompletionItem>.Construct(
+    function(const A, B: TLspCompletionItem): integer
+    begin
+      Result := CompareStr(A.SortText, B.SortText);
+    end));
+  {$ENDIF}
+  OnResult(Items, Incomplete);
+end;
+
+{$IFDEF FPC}
+procedure TLspReply.CompletionResult(Res: TJSONValue; const Error: String);
+begin
+  ReadCompletionReply(Res, Error, Completion);
+end;
+{$ENDIF}
+
+function TLspSession.Complete(const FileName: String; Line, Char: integer; const OnResult: TLspCompletionProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+var
+  {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
+  Params: TJSONObject;
+begin
+  {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfCompletion in fFeatures) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  if not Assigned(Params) then Exit(False);
+
+  {$IFDEF FPC}
+  Reply := TLspReply.Create;
+  Reply.Completion := OnResult;
+  Id := fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  {$ELSE}
+  fClient.Request('textDocument/completion', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    begin
+      ReadCompletionReply(Res, Error, OnResult);
+    end);
+  {$ENDIF}
+  Result := True;
+end;
+
+function TLspSession.PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
+var
+  P: TJSONObject;
+begin
+  Result := nil;
+  if (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit;
+  P := TJSONObject.Create;
+  P.AddPair('line', TJSONNumber.Create(Line - 1));
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies negotiated units
+  Result := TJSONObject.Create;
+  Result.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
+  Result.AddPair('position', P);
+end;
+
+// LSP range (0-based) -> 1-based coordinates; False if V has none
+function ReadRange(V: TJSONValue; out StartLine, StartChar, EndLine, EndChar: integer): boolean;
+begin
+  Result := Assigned(V) and (V.TryGetValue<integer>('range.start.line', StartLine)) and
+    (V.TryGetValue<integer>('range.start.character', StartChar)) and
+    (V.TryGetValue<integer>('range.end.line', EndLine)) and (V.TryGetValue<integer>('range.end.character', EndChar));
+  if Result then begin
+    Inc(StartLine);
+    Inc(StartChar);
+    Inc(EndLine);
+    Inc(EndChar);
+  end;
+end;
+
+procedure ReadSignatureReply(Res: TJSONValue; const Error: String; const OnResult: TLspSignaturesProc);
+var
+  Arr: TJSONArray;
+  V: TJSONValue;
+  Labels: TArray<String>;
+  I, Active: Integer;
+  L: String;
+begin
+  Labels := nil;
+  if (Error = '') and Assigned(Res) and (Res.TryGetValue<TJSONArray>('signatures', Arr)) then begin
+    // The server's best match (activeSignature) first, then the other overloads in order.
+    Active := Res.GetValue<Integer>('activeSignature', 0);
+    if (Active < 0) or (Active >= Arr.Count) then Active := 0;
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[(Active + I) mod Arr.Count];
+      L := Trim((V.GetValue<String>('label', '')));
+      if L <> '' then
+        Labels := Labels + [L];
+    end;
+  end;
+  OnResult(Labels);
+end;
+
+{$IFDEF FPC}
+procedure TLspReply.SignatureResult(Res: TJSONValue; const Error: String);
+begin
+  ReadSignatureReply(Res, Error, Signatures);
+end;
+{$ENDIF}
+
+function TLspSession.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TLspSignaturesProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+var
+  {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
+  Params: TJSONObject;
+begin
+  {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfSignatureHelp in fFeatures) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  {$IFDEF FPC}
+  Reply := TLspReply.Create;
+  Reply.Signatures := OnResult;
+  Id := fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  {$ELSE}
+  fClient.Request('textDocument/signatureHelp', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    begin
+      ReadSignatureReply(Res, Error, OnResult);
+    end);
+  {$ENDIF}
+end;
+
+procedure ReadReferencesReply(Res: TJSONValue; const Error: String; const OnResult: TLspLocationsProc);
+var
+  V: TJSONValue;
+  I: Integer;
+  Locs: TLspLocations;
+  Loc: TLspLocation;
+  Uri: String;
+begin
+  Locs := nil;
+  if (Error = '') and (Res is TJSONArray) then
+    for I := 0 to TJSONArray(Res).Count - 1 do begin
+      V := TJSONArray(Res).Items[I];
+      Loc := Default(TLspLocation);
+      if (V.TryGetValue<String>('uri', Uri)) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
+        Loc.FileName := UriToPath(Uri);
+        Locs := Locs + [Loc];
+      end;
+    end;
+  // In file order, then by position
+  {$IFDEF FPC}
+  TArrayHelper<TLspLocation>.Sort(Locs, TComparer<TLspLocation>.Construct(CompareLocs));
+  {$ELSE}
+  TArray.Sort<TLspLocation>(Locs, TComparer<TLspLocation>.Construct(
+    function(const A, B: TLspLocation): integer
+    begin
+      Result := CompareText(A.FileName, B.FileName);
+      if Result = 0 then
+        Result := A.Line - B.Line;
+      if Result = 0 then
+        Result := A.Char - B.Char;
+    end));
+  {$ENDIF}
+  OnResult(Locs, Error);
+end;
+
+{$IFDEF FPC}
+procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
+begin
+  ReadReferencesReply(Res, Error, Locations);
+end;
+{$ENDIF}
+
+function TLspSession.References(const FileName: String; Line, Char: integer; const OnResult: TLspLocationsProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+var
+  {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
+  Params: TJSONObject;
+begin
+  {$IFDEF FPC}
+  if not (lfReferences in fFeatures) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  Params.AddPair('context', TJSONObject.Create.AddPair('includeDeclaration', TJSONBool.Create(True)));
+  {$IFDEF FPC}
+  Reply := TLspReply.Create;
+  Reply.Locations := OnResult;
+  Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  {$ELSE}
+  fClient.Request('textDocument/references', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    begin
+      ReadReferencesReply(Res, Error, OnResult);
+    end);
+  {$ENDIF}
+end;
+
+// Adds the TextEdits of one file of a WorkspaceEdit to Changes
+procedure AddFileEdits(var Changes: TLspWorkspaceEdit; const Uri: String; Edits: TJSONArray);
+var
+  I: Integer;
+  F: TLspFileEdits;
+  E: TLspTextEdit;
+  V: TJSONValue;
+begin
+  F := Default(TLspFileEdits);
+  F.FileName := UriToPath(Uri);
+  for I := 0 to Edits.Count - 1 do begin
+    V := Edits.Items[I];
+    E := Default(TLspTextEdit);
+    if ReadRange(V, E.StartLine, E.StartChar, E.EndLine, E.EndChar) then begin
+      E.NewText := (V.GetValue<String>('newText', ''));
+      F.Edits := F.Edits + [E];
+    end;
+  end;
+  if Length(F.Edits) > 0 then
+    Changes := Changes + [F];
+end;
+
+procedure ReadRenameReply(Res: TJSONValue; const Error: String; const OnResult: TLspRenameProc);
+var
+  Changes: TLspWorkspaceEdit;
+  Obj: TJSONObject;
+  I: Integer;
+  {$IFNDEF FPC}Pair: TJSONPair;{$ENDIF}
+  Arr, Edits: TJSONArray;
+  V: TJSONValue;
+  Uri: String;
+begin
+  Changes := nil;
+  if (Error = '') and (Res is TJSONObject) then begin
+    // WorkspaceEdit: "changes" {uri: TextEdit[]} or "documentChanges" [{textDocument, edits}]
+    if (Res.TryGetValue<TJSONObject>('changes', Obj)) then begin
+      {$IFDEF FPC}
+      for I := 0 to Obj.Count - 1 do
+        if Obj.Items[I] is TJSONArray then
+          AddFileEdits(Changes, Obj.Names[I], TJSONArray(Obj.Items[I]));
+      {$ELSE}
+      for Pair in Obj do
+        if Pair.JsonValue is TJSONArray then
+          AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue));
+      {$ENDIF}
+    end else if (Res.TryGetValue<TJSONArray>('documentChanges', Arr)) then
+      for I := 0 to Arr.Count - 1 do begin
+        V := Arr.Items[I];
+        if (V.TryGetValue<String>('textDocument.uri', Uri)) and (V.TryGetValue<TJSONArray>('edits', Edits)) then
+          AddFileEdits(Changes, Uri, Edits);
+      end;
+  end;
+  OnResult(Changes, Error);
+end;
+
+{$IFDEF FPC}
+procedure TLspReply.RenameResult(Res: TJSONValue; const Error: String);
+begin
+  ReadRenameReply(Res, Error, Rename);
+end;
+{$ENDIF}
+
+function TLspSession.Rename(const FileName: String; Line, Char: integer; const NewName: String;
+  const OnResult: TLspRenameProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+var
+  {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
+  Params: TJSONObject;
+begin
+  {$IFDEF FPC}
+  if not (lfRename in fFeatures) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  Result := Assigned(Params);
+  if not Result then
+    Exit;
+  Params.AddPair('newName', NewName);
+  {$IFDEF FPC}
+  Reply := TLspReply.Create;
+  Reply.Rename := OnResult;
+  Id := fClient.Request('textDocument/rename', Params, Reply.RenameResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  {$ELSE}
+  fClient.Request('textDocument/rename', Params,
+    procedure(Res: TJSONValue; const Error: String)
+    begin
+      ReadRenameReply(Res, Error, OnResult);
+    end);
+  {$ENDIF}
+end;
+
+function TLspSession.StatusText(const FileName: String): String;
+var
+  D: TLspDiagnostic;
+  Errors, Warnings: integer;
+
+  function Plural(N: integer; const Word: String): String;
+  begin
+    Result := IntToStr(N) + ' ' + Word;
+    if N <> 1 then
+      Result := Result + 's';
+  end;
+
+begin
+  Result := '';
+  if LanguageId(FileName) = '' then
+    Exit;
+  case fState of
+    csNotFound: Exit(ServerName + ': not found');
+    csStarting: Exit(ServerName + ': starting');
+    csStopped: Exit(ServerName + ': stopped');
+    csIdle: Exit('');
+  end;
+  if not fDiags.ContainsKey(Key(FileName)) then
+    Exit(ServerName + ': checking');
+  Errors := 0;
+  Warnings := 0;
+  for D in Diagnostics(FileName) do
+    if D.Severity = 1 then
+      Inc(Errors)
+    else if D.Severity = 2 then
+      Inc(Warnings);
+  if (Errors = 0) and (Warnings = 0) then
+    Result := ServerName + ': no problems'
+  else
+    Result := ServerName + ': ' + Plural(Errors, 'error') + ', ' + Plural(Warnings, 'warning');
+end;
+
+end.

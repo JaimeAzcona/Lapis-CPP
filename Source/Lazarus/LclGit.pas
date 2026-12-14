@@ -381,7 +381,7 @@ begin
       Ed.OpenFile(Path);
       Ed.Text.LogicalCaretXY := P;
       Ed.Text.TopLine := Top;
-      MainForm.Language.Server.DocumentSaved(Path);
+      MainForm.Language.DocumentSaved(Path);
     except
       on Err: Exception do MainForm.Statusbar.SimpleText := 'Could not reload ' + Path + '. ' + Err.Message;
     end;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// LCL binding for ClangdSupport and the validation rules in ClangdActions.
+// Route editor commands and unsaved buffers through their workspace session.
 unit LclLanguage;
 
 {$mode delphi}{$H+}
@@ -8,12 +8,15 @@ interface
 
 uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   SynEditKeyCmds, LCLType,
-  LclEditor, ClangdSupport, CompilerProfile;
+  LclEditor, ClangdSupport, LspManager, LspSession, CompilerProfile;
 
 type
   TLanguageActions = class
   private
-    FServer: TClangd;
+    FManager: TLspManager;
+    FServerPath, FDriverPaths: String;
+    FUseCMake: Boolean;
+    FRequestEncoding: TLspEncoding;
     FDefaultServer: String;
     FDisabled: Boolean;
     FPopup: TListBox;
@@ -26,16 +29,20 @@ type
     FPendingCaret: TPoint;
     FAction, FPending, FStart: Integer;
     FIncomplete: Boolean;
-    FItems: TClangdCompletionItems;
-    FLocations: TClangdLocations;
+    FItems: TLspCompletionItems;
+    FLocations: TLspLocations;
     FLocationsEncoding: TLspEncoding;
     FRequested, FOld, FNew: String;
     FStamp: Int64;
     FCaret: TPoint;
     FBusy: Boolean;
-    FHintRequest: Integer;
+    FRequestId: Integer;
     FLabels: TArray<String>; // overloads of the signature tip; FLabel is shown
     FLabel: Integer;
+    procedure CancelPending;
+    procedure Setup(Session: TLspSession);
+    function Bind(const Path: String): TLspSession;
+    procedure BindEditors;
     procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
     procedure Processed(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
     procedure KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -48,16 +55,18 @@ type
     function Current: Boolean;
     procedure OnChange(Sender: TObject);
     procedure Definition(const Path: String; Line, Col: Integer);
-    procedure Completions(const Items: TClangdCompletionItems; Incomplete: Boolean);
+    procedure Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
     procedure Choose(Sender: TObject);
     procedure Signatures(const Labels: TArray<String>);
     procedure ShowSignature;
-    procedure References(const Locations: TClangdLocations; const Error: String);
-    procedure Rename(const Changes: TClangdWorkspaceEdit; const Error: String);
+    procedure References(const Locations: TLspLocations; const Error: String);
+    procedure Rename(const Changes: TLspWorkspaceEdit; const Error: String);
     procedure Paint(Sender: TObject; Canvas: TCanvas);
     procedure Edited(Sender: TObject);
     procedure Follow(Sender: TObject);
   public
+    Profile: TdevCompilerSet;
+    ProjectDir: String;
     constructor Create(const Tools: String; Profile: TdevCompilerSet);
     destructor Destroy; override;
     procedure Execute(Sender: TObject);
@@ -67,12 +76,14 @@ type
     property SignatureTip: TStaticText read FTip;
     procedure Refresh;
     procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
-    property Server: TClangd read FServer;
+    procedure SettingsChanged;
+    procedure DocumentSaved(const Path: String);
+    procedure DocumentClosed(const Path: String);
   end;
 
 implementation
 
-uses StrUtils, Math, LclMain, SynEdit, FolderSearch, LspCapabilities;
+uses StrUtils, Math, LclMain, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -94,48 +105,96 @@ begin
   FTip.Color := clInfoBk;
   FTip.Font.Color := clInfoText;
   FTip.ShowAccelChar := False;
-  FServer := TClangd.Create;
-  FServer.ReadBuffer := ReadBuffer;
-  FServer.OnChange := OnChange;
-  FServer.Profile := Profile;
-  FServer.ServerPath := Tools + 'llvm-mingw\bin\clangd.exe';
-  FDefaultServer := FServer.ServerPath;
+  FManager := TLspManager.Create(Setup);
+  Self.Profile := Profile;
+  FDefaultServer := Tools + 'llvm-mingw\bin\clangd.exe';
+  FServerPath := FDefaultServer;
   Base := StringReplace(Tools, '\', '/', [rfReplaceAll]);
-  FServer.DriverPaths := Base + 'winlibs-gcc/bin/*,' + Base + 'llvm-mingw/bin/*';
+  FDriverPaths := Base + 'winlibs-gcc/bin/*,' + Base + 'llvm-mingw/bin/*';
+end;
+
+procedure TLanguageActions.Setup(Session: TLspSession);
+var Cpp: TClangd;
+begin
+  Session.ReadBuffer := ReadBuffer;
+  Session.OnChange := OnChange;
+  if Session is TClangd then begin
+    Cpp := TClangd(Session);
+    Cpp.ServerPath := FServerPath;
+    Cpp.DriverPaths := FDriverPaths;
+    Cpp.IgnoreCMake := not FUseCMake;
+    Cpp.Profile := Profile;
+    if SameFileName(ExcludeTrailingPathDelimiter(ProjectDir), Cpp.WorkspaceRoot) then
+      Cpp.ProjectDir := ProjectDir
+    else Cpp.ProjectDir := '';
+  end;
+end;
+
+function TLanguageActions.Bind(const Path: String): TLspSession;
+var Root: String;
+begin
+  Result := nil;
+  if FDisabled or (TClangd.LanguageId(Path) = '') then Exit;
+  Root := '';
+  if (ProjectDir <> '') and (StartsText(IncludeTrailingPathDelimiter(ProjectDir), Path) or
+     (Assigned(MainForm.Project) and SameFileName(ProjectDir, MainForm.Project.Root) and
+      MainForm.Project.HasFile(Path))) then Root := ProjectDir;
+  if (Root = '') and FUseCMake then Root := FindCMakeRoot(Path);
+  Result := FManager.Bind(Path, Root, TClangd);
+end;
+
+procedure TLanguageActions.BindEditors;
+var I: Integer;
+begin
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
+    Bind(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
 end;
 
 procedure TLanguageActions.Configure(Enabled, UseCMake: Boolean; const Path: String);
-var NewPath, Drivers, ProjectDir: String; Profile: TdevCompilerSet; I: Integer;
+var NewPath: String;
 begin
   NewPath := Path;
   if NewPath = '' then NewPath := FDefaultServer;
-  if not Enabled then NewPath := '';
+  if (FDisabled = not Enabled) and (FServerPath = NewPath) and (FUseCMake = UseCMake) then Exit;
+  CancelPending;
   Dismiss(nil);
   FDisabled := not Enabled;
-  if (FServer.ServerPath = NewPath) and (FServer.IgnoreCMake <> UseCMake) then Exit;
-  Drivers := FServer.DriverPaths;
-  ProjectDir := FServer.ProjectDir;
-  Profile := FServer.Profile;
-  FServer.OnChange := nil;
-  FServer.Free;
-  FBusy := False;
-  FServer := TClangd.Create;
-  FServer.ServerPath := NewPath;
-  FServer.DriverPaths := Drivers;
-  FServer.ProjectDir := ProjectDir;
-  FServer.IgnoreCMake := not UseCMake;
-  FServer.Profile := Profile;
-  FServer.ReadBuffer := ReadBuffer;
-  FServer.OnChange := OnChange;
-  if Enabled then
-    for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
-      FServer.DocumentOpened(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
+  FServerPath := NewPath;
+  FUseCMake := UseCMake;
+  FManager.Clear;
+  BindEditors;
   Refresh;
+end;
+
+procedure TLanguageActions.SettingsChanged;
+begin
+  CancelPending;
+  Dismiss(nil);
+  BindEditors;
+  FManager.SettingsChanged;
+  Refresh;
+end;
+
+procedure TLanguageActions.DocumentSaved(const Path: String);
+var Session: TLspSession;
+begin
+  Session := FManager.Find(Path);
+  if Assigned(Session) then Session.DocumentSaved(Path) else Bind(Path);
+end;
+
+procedure TLanguageActions.DocumentClosed(const Path: String);
+begin
+  if SameFileName(Path, FRequested) then begin
+    CancelPending;
+    Dismiss(nil);
+    FRequested := '';
+  end;
+  FManager.Close(Path);
 end;
 
 destructor TLanguageActions.Destroy;
 begin
-  FServer.Free;
+  FManager.Free;
   FDelay.Free;
   FPopup.Free;
   FTip.Free;
@@ -158,16 +217,18 @@ begin
   E.Text.OnCommandProcessed := Processed;
   E.Text.OnKeyDown := KeyDown;
   E.Text.OnClick := Dismiss;
-  if not FDisabled then FServer.DocumentOpened(E.FileName);
+  Bind(E.FileName);
 end;
 
 procedure TLanguageActions.Edited(Sender: TObject);
-var Command: TSynEditorCommand;
+var Command: TSynEditorCommand; Session: TLspSession;
 begin
   Command := FCommand;
   FCommand := ecNone;
-  if FDisabled then Exit;
-  FServer.DocumentChanged(TEditor(Sender).FileName);
+  Session := FManager.Find(TEditor(Sender).FileName);
+  if Session = nil then Exit;
+  if FBusy and (SameFileName(FRequested, TEditor(Sender).FileName) or (FAction = 5)) then CancelPending;
+  Session.DocumentChanged(TEditor(Sender).FileName);
   if Sender = MainForm.Editor then begin
     if Command = ecNone then Dismiss(nil)
     else AfterInput(TEditor(Sender), Command, FTyped);
@@ -175,38 +236,42 @@ begin
 end;
 
 procedure TLanguageActions.Refresh;
-var E: TEditor;
+var E: TEditor; Session: TLspSession;
 begin
   E := MainForm.Editor;
-  if Assigned(E) then begin
-    E.Text.Invalidate;
-    if FDisabled then MainForm.LanguageStatus.Caption := 'clangd disabled'
-    else MainForm.LanguageStatus.Caption := FServer.StatusText(E.FileName);
-  end else MainForm.LanguageStatus.Caption := '';
+  MainForm.LanguageStatus.Caption := '';
+  if E = nil then Exit;
+  E.Text.Invalidate;
+  Session := FManager.Find(E.FileName);
+  if Assigned(Session) then MainForm.LanguageStatus.Caption := Session.StatusText(E.FileName)
+  else if FDisabled then MainForm.LanguageStatus.Caption := 'clangd disabled';
 end;
 
 procedure TLanguageActions.OnChange(Sender: TObject);
 begin
+  if FBusy and (Sender = FManager.Find(FRequested)) and (TLspSession(Sender).State = csStopped) then
+    FBusy := False;
   Refresh;
-  if FServer.State = csStopped then FBusy := False;
 end;
 
 procedure TLanguageActions.Paint(Sender: TObject; Canvas: TCanvas);
 var
   E: TEditor;
-  D: TClangdDiagnostic;
+  D: TLspDiagnostic;
+  Server: TLspSession;
   S: String;
   X1, X2, X, Y: Integer;
   A, B: TPoint;
 begin
   E := TEditor(TSynEdit(Sender).Parent);
-  if (FServer = nil) or (E.FileName = '') then Exit;
-  for D in FServer.Diagnostics(E.FileName) do begin
+  Server := FManager.Find(E.FileName);
+  if Server = nil then Exit;
+  for D in Server.Diagnostics(E.FileName) do begin
     if (D.StartLine < E.Text.TopLine) or (D.StartLine > E.Text.TopLine + E.Text.LinesInWindow) or
        (D.StartLine > E.Text.Lines.Count) then Continue;
     S := E.Text.Lines[D.StartLine - 1];
-    if not TryEditorColumn(S, D.StartChar - 1, X1, FServer.Encoding) then Continue;
-    if (D.EndLine <> D.StartLine) or not TryEditorColumn(S, D.EndChar - 1, X2, FServer.Encoding) then
+    if not TryEditorColumn(S, D.StartChar - 1, X1, Server.Encoding) then Continue;
+    if (D.EndLine <> D.StartLine) or not TryEditorColumn(S, D.EndChar - 1, X2, Server.Encoding) then
       X2 := Length(S) + 1;
     A := E.Text.RowColumnToPixels(E.Text.LogicalToPhysicalPos(Point(X1, D.StartLine)));
     B := E.Text.RowColumnToPixels(E.Text.LogicalToPhysicalPos(Point(X2, D.StartLine)));
@@ -246,15 +311,23 @@ procedure TLanguageActions.Request(Action: Integer);
 var
   E: TEditor;
   L, C: Integer;
-  D: TClangdDiagnostic;
+  D: TLspDiagnostic;
+  Server: TLspSession;
 begin
   E := MainForm.Editor;
-  if (E = nil) or FBusy or not E.LspCaret(L, C, FServer.Encoding) then Exit;
+  if (E = nil) or FBusy then Exit;
+  Server := FManager.Find(E.FileName);
+  if Server = nil then begin
+    MainForm.Statusbar.SimpleText := 'No language server enabled for this document.';
+    Exit;
+  end;
+  FRequestEncoding := Server.Encoding;
+  if not E.LspCaret(L, C, FRequestEncoding) then Exit;
   Inc(L);
   Inc(C);
   Dismiss(nil);
-  if (FServer.State = csReady) and (Action in [Low(Required)..High(Required)]) and
-     not (Required[Action] in FServer.Features) then begin
+  if (Server.State = csReady) and (Action in [Low(Required)..High(Required)]) and
+     not (Required[Action] in Server.Features) then begin
     MainForm.Statusbar.SimpleText := 'The language server does not support this command.';
     Exit;
   end;
@@ -263,26 +336,27 @@ begin
   FStamp := E.Text.ChangeStamp;
   FCaret := E.Text.LogicalCaretXY;
   case Action of
-    0, 1: FBusy := FServer.FindDefinition(FRequested, L, C, Action = 1, Definition);
-    2: FBusy := FServer.Complete(FRequested, L, C, Completions, @FHintRequest);
-    3: FBusy := FServer.SignatureHelp(FRequested, L, C, Signatures, @FHintRequest);
+    0, 1: FBusy := Server.FindDefinition(FRequested, L, C, Action = 1, Definition, @FRequestId);
+    2: FBusy := Server.Complete(FRequested, L, C, Completions, @FRequestId);
+    3: FBusy := Server.SignatureHelp(FRequested, L, C, Signatures, @FRequestId);
     4: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
-      FBusy := FServer.References(FRequested, L, C, References);
+      FBusy := Server.References(FRequested, L, C, References, @FRequestId);
     end;
     5: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
       FNew := FOld;
       if (FOld = '') or not InputQuery('Rename Symbol', 'New name for ' + FOld, FNew) or
          (FNew = '') or (FNew = FOld) then Exit;
-      FBusy := FServer.Rename(FRequested, L, C, FNew, Rename);
+      if not Current or (FManager.Find(FRequested) <> Server) then Exit;
+      FBusy := Server.Rename(FRequested, L, C, FNew, Rename, @FRequestId);
     end;
     6: begin
-      FLocationsEncoding := FServer.Encoding;
+      FLocationsEncoding := FRequestEncoding;
       FLocations := nil;
       CancelFolderSearch;
       MainForm.FindOutput.Clear;
-      for D in FServer.Diagnostics(FRequested) do begin
+      for D in Server.Diagnostics(FRequested) do begin
         SetLength(FLocations, Length(FLocations) + 1);
         with FLocations[High(FLocations)] do begin
           FileName := FRequested;
@@ -296,7 +370,7 @@ begin
       Exit;
     end;
   end;
-  if not FBusy then MainForm.Statusbar.SimpleText := 'clangd is not ready for this document.';
+  if not FBusy then MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
 end;
 
 procedure TLanguageActions.Definition(const Path: String; Line, Col: Integer);
@@ -305,7 +379,16 @@ begin
   if not Current then Exit;
   if Path = '' then begin MainForm.Statusbar.SimpleText := 'No definition found.'; Exit end;
   MainForm.OpenFile(Path);
-  MainForm.Editor.SetLspCaret(Line - 1, Col - 1, FServer.Encoding);
+  MainForm.Editor.SetLspCaret(Line - 1, Col - 1, FRequestEncoding);
+end;
+
+procedure TLanguageActions.CancelPending;
+var Session: TLspSession;
+begin
+  if not FBusy then Exit;
+  Session := FManager.Find(FRequested);
+  FBusy := False;
+  if Assigned(Session) then Session.Cancel(FRequestId);
 end;
 
 procedure TLanguageActions.Dismiss(Sender: TObject);
@@ -314,11 +397,8 @@ begin
   FCommand := ecNone;
   FPopup.Hide;
   FTip.Hide;
-  if FBusy and (FAction in [2, 3]) then begin
-    FRequested := '';
-    FServer.Cancel(FHintRequest);
-    FBusy := False;
-  end;
+  if FBusy and ((FAction in [2, 3]) or (MainForm.Editor = nil) or
+    not SameFileName(MainForm.Editor.FileName, FRequested)) then CancelPending;
 end;
 
 procedure TLanguageActions.Trigger(Sender: TObject);
@@ -350,7 +430,7 @@ begin
 end;
 
 procedure TLanguageActions.AfterInput(E: TEditor; Command: TSynEditorCommand; const AChar: TUTF8Char);
-var P: TPoint; S, Prefix: String; X: Integer;
+var P: TPoint; S, Prefix: String; X: Integer; Server: TLspSession;
 begin
   P := E.Text.LogicalCaretXY;
   S := E.Text.LineText;
@@ -369,7 +449,9 @@ begin
   if (AChar = '(') or (AChar = ',') then FPending := 3
   else if EndsStr('.', Prefix) or (Prefix = '->') or (Prefix = '::') then FPending := 2
   else Exit;
-  if (FServer.State = csReady) and not (Required[FPending] in FServer.Features) then Exit;
+  Server := FManager.Find(E.FileName);
+  if Server = nil then Exit;
+  if (Server.State = csReady) and not (Required[FPending] in Server.Features) then Exit;
   FPendingFile := E.FileName;
   FPendingCaret := P;
   FPendingStamp := E.Text.ChangeStamp;
@@ -439,7 +521,7 @@ begin
   ShowAtCaret(FPopup, 410, Min(9, FPopup.Count) * FPopup.ItemHeight + 6);
 end;
 
-procedure TLanguageActions.Completions(const Items: TClangdCompletionItems; Incomplete: Boolean);
+procedure TLanguageActions.Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
 begin
   FBusy := False;
   if not Current then Exit;
@@ -484,13 +566,13 @@ begin
   ShowAtCaret(FTip, MainForm.Canvas.TextWidth(S) + 32, MainForm.Editor.Text.LineHeight + 8);
 end;
 
-procedure TLanguageActions.References(const Locations: TClangdLocations; const Error: String);
-var Loc: TClangdLocation;
+procedure TLanguageActions.References(const Locations: TLspLocations; const Error: String);
+var Loc: TLspLocation;
 begin
   FBusy := False;
   if not Current then Exit;
   CancelFolderSearch;
-  FLocationsEncoding := FServer.Encoding;
+  FLocationsEncoding := FRequestEncoding;
   FLocations := Locations;
   MainForm.FindOutput.Clear;
   for Loc in Locations do
@@ -512,7 +594,7 @@ begin
   end;
 end;
 
-procedure TLanguageActions.Rename(const Changes: TClangdWorkspaceEdit; const Error: String);
+procedure TLanguageActions.Rename(const Changes: TLspWorkspaceEdit; const Error: String);
 type
   TReplacement = record
     E: TEditor;
@@ -520,8 +602,8 @@ type
   end;
 var
   Replacements: array of TReplacement;
-  FileEdits: TClangdFileEdits;
-  Edit: TClangdTextEdit;
+  FileEdits: TLspFileEdits;
+  Edit: TLspTextEdit;
   R: TReplacement;
   Original, E: TEditor;
   I, J: Integer;
@@ -546,8 +628,8 @@ begin
       R.A.Y := Edit.StartLine;
       R.B.Y := Edit.EndLine;
       S := E.Text.Lines[R.A.Y - 1];
-      if not TryEditorColumn(S, Edit.StartChar - 1, R.A.X, FServer.Encoding) or
-         not TryEditorColumn(S, Edit.EndChar - 1, R.B.X, FServer.Encoding) or
+      if not TryEditorColumn(S, Edit.StartChar - 1, R.A.X, FRequestEncoding) or
+         not TryEditorColumn(S, Edit.EndChar - 1, R.B.X, FRequestEncoding) or
          (Copy(S, R.A.X, R.B.X - R.A.X) <> FOld) then Exit;
       J := Length(Replacements);
       SetLength(Replacements, J + 1);

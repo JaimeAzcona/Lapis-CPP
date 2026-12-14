@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LspTestPeer, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, LspTestPeer, LspManager, LspSession, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -569,6 +569,102 @@ begin
     Server.DocumentSaved(Name);
     Expect('save v2 ' + Buffer);
   finally Server.Free end;
+end;
+
+// The second adapter is a test-only stdio peer, never a product dependency.
+type
+  TSecondPeer = class(TLspSession)
+  protected
+    function FindServer: String; override;
+    function Arguments: String; override;
+  public
+    class function LanguageId(const FileName: String): String; override;
+    class function ServerName: String; override;
+  end;
+
+  TRouteTests = class
+    function Snapshot(const FileName: String; out Text: String): Boolean;
+    procedure Setup(Session: TLspSession);
+    procedure Run;
+  end;
+
+function TSecondPeer.FindServer: String;
+begin
+  Result := ParamStr(0);
+end;
+
+function TSecondPeer.Arguments: String;
+begin
+  Result := '--rpc-peer';
+end;
+
+class function TSecondPeer.LanguageId(const FileName: String): String;
+begin
+  if ExtractFileExt(FileName) = '.py' then Result := 'python' else Result := '';
+end;
+
+class function TSecondPeer.ServerName: String;
+begin
+  Result := 'Test peer';
+end;
+
+function TRouteTests.Snapshot(const FileName: String; out Text: String): Boolean;
+begin
+  Text := ExtractFileName(FileName);
+  Result := True;
+end;
+
+procedure TRouteTests.Setup(Session: TLspSession);
+begin
+  Session.ServerPath := ParamStr(0);
+  Session.ReadBuffer := Snapshot;
+end;
+
+procedure TRouteTests.Run;
+var
+  Manager: TLspManager;
+  Root, A, B, C, Header: String;
+  Deadline: QWord;
+  function Received(const FileName: String): Boolean;
+  var D: TLspDiagnostics;
+  begin
+    D := Manager.Find(FileName).Diagnostics(FileName);
+    Result := (Length(D) = 1) and EndsStr('v1 ' + ExtractFileName(FileName), D[0].Message);
+  end;
+begin
+  Root := ExtractFilePath(ParamStr(0));
+  A := Root + 'first.cpp';
+  Header := Root + 'first.h';
+  B := Root + 'sub\other.c';
+  C := Root + 'module.py';
+  Manager := TLspManager.Create(Setup);
+  try
+    Check((Manager.Bind(Root + 'readme.txt', Root, TClangd) = nil) and
+      (Manager.Count = 0), 'unsupported file launches no server');
+    Manager.Bind(A, Root, TClangd);
+    Manager.Bind(Header, Root + '.', TClangd);
+    Check((Manager.Find(A) = Manager.Find(Header)) and (Manager.Count = 1),
+      'one C-family session per normalized workspace');
+    Manager.Bind(B, ExtractFileDir(B), TClangd);
+    Manager.Bind(C, Root, TSecondPeer);
+    Check((Manager.Count = 3) and (Manager.Find(A) <> Manager.Find(B)) and
+      (Manager.Find(C) is TSecondPeer), 'same language across roots and two languages in one root');
+    Deadline := GetTickCount64 + 6000;
+    while not (Received(A) and Received(B) and Received(C) and Received(Header)) and
+      (GetTickCount64 < Deadline) do Pump;
+    Check(Received(A) and Received(B) and Received(C) and Received(Header),
+      'three simultaneous servers return only their bound document snapshots');
+    Manager.Bind(B, Root, TClangd);
+    Check((Manager.Count = 2) and (Manager.Find(B) = Manager.Find(A)),
+      'changing roots releases the old session and reuses the target');
+    Manager.Close(A);
+    Manager.Close(Header);
+    Manager.Close(B);
+    Check((Manager.Count = 1) and (Manager.Find(A) = nil) and Received(C),
+      'closing C-family files leaves the other session alive');
+    Manager.Close(C);
+    Check(Manager.Count = 0, 'last close releases its server');
+  finally Manager.Free end;
 end;
 
 procedure TypeText(Ed: TEditor; const S: String);
@@ -1925,10 +2021,11 @@ end;
 
 procedure RunSuite;
 begin
-  if ParamStr(1) = '--background-index=false' then begin RpcPeer; Exit end;
+  if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
   if ParamStr(1) = '--prepare-recovery' then PrepareRecovery;
   with TDocumentTests.Create do try RunDocuments finally Free end;
+  with TRouteTests.Create do try Run finally Free end;
   if ParamStr(1) = '--documents' then Exit;
   if ParamStr(1) = '--toolchains' then
     with TClangdTests.Create do

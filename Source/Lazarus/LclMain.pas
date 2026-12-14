@@ -501,7 +501,7 @@ begin
   try
     try
       if D.Edit(Profiles, cmbCompilers.ItemIndex, FSettings) then begin
-        FLanguage.Server.SettingsChanged;
+        FLanguage.SettingsChanged;
         Statusbar.SimpleText := 'Compiler options saved.';
       end;
     except
@@ -559,7 +559,7 @@ begin
   if I < 0 then raise Exception.Create('No compiler profile available.');
   if TComponent(Sender).Tag = 1 then begin
     if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]), FBuild.VcpkgRoot) then
-      FLanguage.Server.SettingsChanged;
+      FLanguage.SettingsChanged;
     Exit;
   end;
   D := TProjectDialog.CreateFor(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]));
@@ -596,7 +596,7 @@ begin
     with TFileStream.Create(Path, fmCreate) do Free;
   end;
   FProject.AddUnits([Path], SelectedFolder);
-  FLanguage.Server.SettingsChanged;
+  FLanguage.SettingsChanged;
   RefreshTree;
   OpenFile(Path);
   Statusbar.SimpleText := 'Added ' + ExtractFileName(Path) + ' to the project.';
@@ -653,7 +653,7 @@ begin
     for I := 0 to High(Chosen) do Files := Files + [FProject.UnitFiles[Chosen[I]]];
     if not RemoveProjectUnits(Files) then Exit;
   end;
-  FLanguage.Server.SettingsChanged;
+  FLanguage.SettingsChanged;
   RefreshTree;
 end;
 
@@ -685,7 +685,7 @@ begin
   end;
   Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
   Result := True;
-  FLanguage.Server.SettingsChanged;
+  FLanguage.SettingsChanged;
   RefreshTree;
   EditorPageChanged(Self);
 end;
@@ -892,8 +892,8 @@ begin
     FPrefs.Profile := cmbCompilers.ItemIndex;
     FPrefs.Save(FSettings);
   end;
-  FLanguage.Server.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
-  FLanguage.Server.SettingsChanged;
+  FLanguage.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
+  FLanguage.SettingsChanged;
 end;
 
 function TMainForm.FindEditor(const Path: String): TEditor;
@@ -908,14 +908,21 @@ begin
 end;
 
 procedure TMainForm.OpenFile(const Path: String);
-var E: TEditor; Project: TDevProject;
+var E: TEditor; Project: TDevProject; PreviousRoot: String;
 begin
   if SameText(ExtractFileExt(Path), '.dev') then begin
     if FBuild.Stage <> bsIdle then raise Exception.Create('Wait for the current task to finish.');
     Project := TDevProject.Create(Path);
+    // Route the initial source using the incoming project, even in a subfolder.
+    PreviousRoot := FLanguage.ProjectDir;
+    FLanguage.ProjectDir := Project.Root;
     try
       OpenFile(Project.Source);
-    except Project.Free; raise end;
+    except
+      FLanguage.ProjectDir := PreviousRoot;
+      Project.Free;
+      raise;
+    end;
     if Assigned(FProject) then begin
       SaveProjectLayout;
       RememberFile(FProject.FileName, True);
@@ -923,8 +930,7 @@ begin
     FProject.Free;
     FProject := Project;
     RememberFile(Project.FileName, False);
-    FLanguage.Server.ProjectDir := Project.Root;
-    FLanguage.Server.SettingsChanged;
+    FLanguage.SettingsChanged;
     LeftProjectSheet.Caption := ExtractFileName(Path);
     RefreshTree;
     SetDebugOwner(Project.FileName);
@@ -1064,8 +1070,8 @@ begin
   end;
   E.Save(Path);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-  if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.Server.DocumentClosed(OldPath);
-  if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(E.FileName);
+  if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
+  FLanguage.DocumentSaved(E.FileName);
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -1114,7 +1120,7 @@ begin
             FDebugNotes := '';
             FDebug.ReloadEditor(E);
             if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-            if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
+            FLanguage.DocumentSaved(Path);
             Statusbar.SimpleText := 'Reloaded ' + Path;
             if FDebugNotes <> '' then Statusbar.SimpleText := Statusbar.SimpleText + '. ' + FDebugNotes;
           end else if Status <> dsSame then begin
@@ -1131,7 +1137,7 @@ begin
             end else if Answer = mrYes then begin
               FDebug.ReloadEditor(E);
               if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-              if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
+              FLanguage.DocumentSaved(Path);
             end else E.KeepBuffer;
           end;
         except
@@ -1827,7 +1833,7 @@ begin
   SaveDebugState;
   SaveEditorLayout(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-  FLanguage.Server.DocumentClosed(E.FileName);
+  FLanguage.DocumentClosed(E.FileName);
   E.Free;
 end;
 
@@ -1854,8 +1860,8 @@ begin
   FDebugOwner := '';
   RememberFile(FProject.FileName, True);
   FreeAndNil(FProject);
-  FLanguage.Server.ProjectDir := '';
-  FLanguage.Server.SettingsChanged;
+  FLanguage.ProjectDir := '';
+  FLanguage.SettingsChanged;
   LeftProjectSheet.Caption := 'Project';
   RefreshTree;
   EditorPageChanged(Self);
@@ -2043,7 +2049,7 @@ begin
   FMessages.Clear;
   LogOutput.Clear;
   try
-    if FLanguage.Server.Profile <> cmbCompilers.Items.Objects[I] then ProfileChanged(Self);
+    if FLanguage.Profile <> cmbCompilers.Items.Objects[I] then ProfileChanged(Self);
     FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1), Project);
     // Clean of files finishes at once and has already reported.
     if FBuild.Stage <> bsIdle then Statusbar.SimpleText := 'Running...';
@@ -2074,7 +2080,7 @@ begin
       FBuild.Project.SaveBuildLog(LogOutput.Lines.Text, FMessages.AsText);
     except on E: Exception do LogOutput.Lines.Add('Could not save the compiler log: ' + E.Message) end;
   if (Code = 0) and not Cancelled then begin
-    FLanguage.Server.SettingsChanged;
+    FLanguage.SettingsChanged;
     if FBuild.Action = baDebug then begin
       Args := '';
       Exe := FBuild.Target;

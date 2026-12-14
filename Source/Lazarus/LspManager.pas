@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+unit LspManager;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, SysUtils, Generics.Collections, LspSession, LspDocuments;
+
+type
+  TLspSessionClass = class of TLspSession;
+  TLspSetup = procedure(Session: TLspSession) of object;
+
+  // Bind at open or when workspace membership changes. Subsequent edits and
+  // requests use the binding, without scanning parent folders per keystroke.
+  TLspManager = class
+  private
+    FSessions: TObjectList<TLspSession>;
+    FBindings: TDictionary<String, TLspSession>;
+    FSetup: TLspSetup;
+    function GetCount: Integer;
+  public
+    constructor Create(Setup: TLspSetup);
+    destructor Destroy; override;
+    function Bind(const Path, Root: String; Kind: TLspSessionClass): TLspSession;
+    function Find(const Path: String): TLspSession;
+    procedure Close(const Path: String);
+    procedure Clear;
+    procedure SettingsChanged;
+    property Count: Integer read GetCount;
+  end;
+
+implementation
+
+constructor TLspManager.Create(Setup: TLspSetup);
+begin
+  inherited Create;
+  FSetup := Setup;
+  FSessions := TObjectList<TLspSession>.Create(True);
+  FBindings := TDictionary<String, TLspSession>.Create;
+end;
+
+destructor TLspManager.Destroy;
+begin
+  FBindings.Free;
+  FSessions.Free;
+  inherited;
+end;
+
+function TLspManager.GetCount: Integer;
+begin
+  Result := FSessions.Count;
+end;
+
+function TLspManager.Find(const Path: String): TLspSession;
+begin
+  if (Path = '') or not FBindings.TryGetValue(TLspDocuments.Key(Path), Result) then Result := nil;
+end;
+
+procedure TLspManager.Close(const Path: String);
+var Session: TLspSession;
+begin
+  Session := Find(Path);
+  if Session = nil then Exit;
+  FBindings.Remove(TLspDocuments.Key(Path));
+  Session.DocumentClosed(Path);
+  if not FBindings.ContainsValue(Session) then begin
+    Session.OnChange := nil;
+    FSessions.Remove(Session);
+  end;
+end;
+
+function TLspManager.Bind(const Path, Root: String; Kind: TLspSessionClass): TLspSession;
+var Workspace: String; Session: TLspSession;
+begin
+  Result := nil;
+  if Path = '' then Exit;
+  if (Kind = nil) or (Kind.LanguageId(Path) = '') then begin
+    Close(Path);
+    Exit;
+  end;
+  if Root = '' then Workspace := ExtractFileDir(ExpandFileName(Path))
+  else Workspace := ExpandFileName(Root);
+  if Length(Workspace) > 3 then Workspace := ExcludeTrailingPathDelimiter(Workspace);
+  for Session in FSessions do
+    if (Session.ClassType = Kind) and SameFileName(Session.WorkspaceRoot, Workspace) then begin
+      Result := Session;
+      Break;
+    end;
+  if Assigned(Result) and (Find(Path) = Result) then Exit;
+  Close(Path);
+  if Result = nil then begin
+    Result := Kind.Create;
+    try
+      Result.WorkspaceRoot := Workspace;
+      FSetup(Result);
+      FSessions.Add(Result);
+    except
+      Result.Free;
+      raise;
+    end;
+  end;
+  FBindings.Add(TLspDocuments.Key(Path), Result);
+  Result.DocumentOpened(Path);
+end;
+
+procedure TLspManager.SettingsChanged;
+var Session: TLspSession;
+begin
+  for Session in FSessions do begin
+    FSetup(Session);
+    Session.SettingsChanged;
+  end;
+end;
+
+procedure TLspManager.Clear;
+var Session: TLspSession;
+begin
+  for Session in FSessions do Session.OnChange := nil;
+  FBindings.Clear;
+  FSessions.Clear;
+end;
+
+end.
