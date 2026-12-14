@@ -64,7 +64,10 @@ verification. Progress:
 5. Done: personal session state stays in `.layout` (decision below); Git > Initialize
    Repository writes `*.layout` to `.gitignore`. Dark tab state records are freed when
    the light style is chosen (they were kept until the window closed).
-6. In progress: Delphi parity (code templates, token font styles, menus), usability audit.
+6. Done: CPU window copy shortcuts as Delphi (Ctrl+C, Ctrl+Shift+C Copy All, Ctrl+A;
+   Ctrl+C on the register and backtrace tables copies the selected rows) and Enter on a
+   backtrace frame opens it like a click (widget test `CpuWindow`).
+7. In progress: Delphi parity (code templates, token font styles, menus), usability audit.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work.

@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils;
 
 var
   Host: TForm;
@@ -741,6 +741,67 @@ begin
   end;
 end;
 
+var Copied: String;
+procedure CaptureCopy(const S: String);
+begin
+  Copied := S;
+end;
+
+// CPU window: current instruction selected, Delphi's copy shortcuts, row copy, and a
+// backtrace frame followed with Enter as with a click.
+procedure CpuWindow(const D: String);
+var F: TCPUForm; Rec: TMIRecord; Key: Word; Src, Code: String; Saved: procedure(const S: String);
+begin
+  Src := D + 'cpu frame.cpp';
+  TFile.WriteAllText(Src, 'int f() {'#13#10'  return 1;'#13#10'}'#13#10'int main() { return f(); }'#13#10);
+  Code := 'Dump of assembler code for function f():'#13#10'   0x1 <+0>: push %rbp'#13#10 +
+    '=> 0x2 <+1>: mov %rsp,%rbp'#13#10'End of assembler dump.';
+  Saved := CopyText;
+  CopyText := CaptureCopy;
+  F := TCPUForm.CreateFor(nil, True);
+  Rec := ParseMILine(TEncoding.UTF8.GetBytes('^done,stack=[frame={level="0",func="f",file="cpu frame.cpp",fullname="' +
+    StringReplace(Src, '\', '\\', [rfReplaceAll]) + '",line="2"},frame={level="1",func="main",line="4"}]'));
+  try
+    F.Show;
+    F.SetAssembly(Code);
+    F.SetRegisters('rax 0x1 1'#10'rip 0x2 0x2 <f()+1>');
+    F.SetStack(Rec.Results.Get('stack'));
+    Check(StartsStr('=> 0x2', F.Assembly.SelText), 'current instruction selected: ' + F.Assembly.SelText);
+    F.ActiveControl := F.Assembly;
+    Key := VK_C;
+    F.ShortcutKey(F, Key, [ssCtrl]);
+    Check((Copied = F.Assembly.SelText) and (Key = 0), 'Ctrl+C copies the selected instruction');
+    Key := VK_C;
+    F.ShortcutKey(F, Key, [ssCtrl, ssShift]);
+    Check(Copied = F.Assembly.Text, 'Ctrl+Shift+C copies all of the disassembly');
+    Key := VK_A;
+    F.ShortcutKey(F, Key, [ssCtrl]);
+    Check(F.Assembly.SelLength = Length(F.Assembly.Text), 'Ctrl+A selects all of the disassembly');
+    F.ActiveControl := F.RegisterTable;
+    F.RegisterTable.Items[1].Selected := True;
+    Key := VK_C;
+    F.ShortcutKey(F, Key, [ssCtrl]);
+    Check(Copied = 'RIP'#9'0x2'#9'0x2 <f()+1>' + LineEnding, 'Ctrl+C copies selected register rows: ' + Copied);
+    F.ActiveControl := F.Backtrace;
+    F.Backtrace.Items[0].Selected := True;
+    Key := VK_RETURN;
+    F.Backtrace.OnKeyDown(F.Backtrace, Key, []);
+    Check(Assigned(MainForm.Editor) and SameFileName(MainForm.Editor.FileName, Src) and
+      (MainForm.Editor.Text.CaretY = 2), 'Enter on a backtrace frame opens its file at the line');
+    F.Backtrace.Items[0].Selected := False;
+    F.Backtrace.Items[1].Selected := True;
+    Key := VK_RETURN;
+    F.Backtrace.OnKeyDown(F.Backtrace, Key, []);
+    Check(SameFileName(MainForm.Editor.FileName, Src), 'a frame without a file changes nothing');
+  finally
+    F.Free;
+    Rec.Free;
+    CopyText := Saved;
+  end;
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+end;
+
 // Dark painting subclasses windows and keeps a state record per tab control: switching to
 // the light style must release every one of them, however often the style changes.
 procedure ThemeSwitching;
@@ -968,6 +1029,7 @@ begin
     Folding(D);
     EditorLayout(D);
     ThemeSwitching;
+    CpuWindow(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 

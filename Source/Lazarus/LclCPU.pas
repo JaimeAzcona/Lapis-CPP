@@ -21,7 +21,14 @@ type
     procedure FunctionKey(Sender: TObject; var Key: Char);
     procedure Follow(Sender: TObject);
     procedure CopyAction(Sender: TObject);
+    procedure FrameKey(Sender: TObject; var Key: Word; Shift: TShiftState);
   public
+    // Delphi's shortcuts: Ctrl+C copies the selection (table rows: tab separated),
+    // Ctrl+Shift+C all of the disassembly, Ctrl+A selects it.
+    procedure ShortcutKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+    property Assembly: TMemo read Code;
+    property Backtrace: TListView read Frames;
+    property RegisterTable: TListView read Registers;
     constructor CreateFor(RefreshView: TNotifyEvent; UseATT: Boolean);
     procedure SetRegisters(const Data: String);
     procedure SetAssembly(const Data: String);
@@ -30,9 +37,13 @@ type
     function Expression: String;
   end;
 
+var
+  // Where the CPU window's copies go; tests replace it to leave the clipboard alone.
+  CopyText: procedure(const S: String);
+
 implementation
 
-uses StrUtils, LclMain, Clipbrd;
+uses StrUtils, LclMain, Clipbrd, LCLType;
 
 constructor TCPUForm.CreateFor(RefreshView: TNotifyEvent; UseATT: Boolean);
 var LeftPane, TopBar: TPanel; Popup: TPopupMenu;
@@ -48,11 +59,12 @@ var LeftPane, TopBar: TPanel; Popup: TPopupMenu;
     with Result.Columns.Add do begin Caption := B; Width := W2 end;
     with Result.Columns.Add do begin Caption := C; Width := W3 end;
   end;
-  procedure MenuItem(const Title: String; Id: Integer);
+  procedure MenuItem(const Title, Key: String; Id: Integer);
   var M: TMenuItem;
   begin
     M := TMenuItem.Create(Popup);
-    M.Caption := Title;
+    // Shown only: ShortcutKey handles the keys, so they work without the menu.
+    M.Caption := Title + #9 + Key;
     M.Tag := Id;
     M.OnClick := CopyAction;
     Popup.Items.Add(M);
@@ -127,19 +139,66 @@ begin
   Code.ScrollBars := ssBoth;
   Code.HideSelection := False;
   Popup := TPopupMenu.Create(Self);
-  MenuItem('Copy', 0);
-  MenuItem('Copy All', 1);
-  MenuItem('Select All', 2);
+  MenuItem('Copy', 'Ctrl+C', 0);
+  MenuItem('Copy All', 'Ctrl+Shift+C', 1);
+  MenuItem('Select All', 'Ctrl+A', 2);
   Code.PopupMenu := Popup;
   FRefresh := RefreshView;
+  KeyPreview := True;
+  OnKeyDown := ShortcutKey;
+  Frames.OnKeyDown := FrameKey;
 end;
 
 procedure TCPUForm.CopyAction(Sender: TObject);
 begin
   case TMenuItem(Sender).Tag of
-    0: Code.CopyToClipboard;
-    1: Clipboard.AsText := Code.Text;
+    0: if Code.SelLength > 0 then CopyText(Code.SelText);
+    1: CopyText(Code.Text);
     2: Code.SelectAll;
+  end;
+end;
+
+procedure ClipboardCopy(const S: String);
+begin
+  Clipboard.AsText := S;
+end;
+
+function RowsText(View: TListView): String;
+var Row: TListItem; I: Integer; Line: String;
+begin
+  Result := '';
+  for Row in View.Items do
+    if Row.Selected then begin
+      Line := Row.Caption;
+      for I := 0 to Row.SubItems.Count - 1 do Line := Line + #9 + Row.SubItems[I];
+      Result := Result + Line + LineEnding;
+    end;
+end;
+
+procedure TCPUForm.ShortcutKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+var Text: String;
+begin
+  if (Key = VK_C) and (Shift = [ssCtrl, ssShift]) then begin
+    CopyText(Code.Text);
+    Key := 0;
+  end else if (Key = VK_C) and (Shift = [ssCtrl]) and (ActiveControl = Code) then begin
+    if Code.SelLength > 0 then CopyText(Code.SelText);
+    Key := 0;
+  end else if (Key = VK_A) and (Shift = [ssCtrl]) and (ActiveControl = Code) then begin
+    Code.SelectAll;
+    Key := 0;
+  end else if (Key = VK_C) and (Shift = [ssCtrl]) and (ActiveControl is TListView) then begin
+    Text := RowsText(TListView(ActiveControl));
+    if Text <> '' then CopyText(Text);
+    Key := 0;
+  end;
+end;
+
+procedure TCPUForm.FrameKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_RETURN) and (Shift = []) then begin
+    Follow(Sender);
+    Key := 0;
   end;
 end;
 
@@ -240,5 +299,8 @@ begin
   MainForm.Editor.SetLspCaret(StrToIntDef(Row.SubItems[1], 1) - 1, 0);
   MainForm.BringToFront;
 end;
+
+initialization
+  CopyText := ClipboardCopy;
 
 end.
