@@ -28,7 +28,7 @@ interface
 
 uses
   SysUtils, Classes, ExtCtrls, LspClient,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -90,6 +90,7 @@ type
     fState: TClangdState;
     fExe: String;
     fRestarts: integer;
+    {$IFDEF FPC}fFeatures: TLspFeatures;{$ENDIF}
     fPaths: TDictionary<String, String>; // key -> file name, for every open C/C++ document
     fVersions: TDictionary<String, integer>; // key -> version sent (documents opened in clangd)
     fDiags: TDictionary<String, TClangdDiagnostics>;
@@ -116,6 +117,7 @@ type
     ProjectDir: String;
     IgnoreCMake: Boolean;
     ServerPath, DriverPaths: String;
+    property Features: TLspFeatures read fFeatures;
     procedure Cancel(RequestId: Integer);
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
@@ -404,8 +406,10 @@ procedure TClangd.InitializeReply(Value: TJSONValue; const Error: String);
       if Error <> '' then begin
         fState := csStopped;
         Changed('');
-      end else
+      end else begin
+        {$IFDEF FPC}fFeatures := ReadLspFeatures(Value);{$ENDIF}
         Initialized;
+      end;
     {$IFNDEF FPC}end);{$ENDIF}
   Changed('');
 end;
@@ -664,6 +668,7 @@ procedure TClangd.HandleExit(Sender: TObject);
 begin
   // clangd ended (crash, or killed): forget its state; the next opened file restarts it
   fState := csStopped;
+  {$IFDEF FPC}fFeatures := [];{$ENDIF}
   fVersions.Clear;
   fDiags.Clear;
   Changed('');
@@ -699,6 +704,7 @@ begin
     FreeAndNil(fClient);
   end;
   fState := csIdle;
+  {$IFDEF FPC}fFeatures := [];{$ENDIF}
 end;
 
 function TClangd.Diagnostics(const FileName: String): TClangdDiagnostics;
@@ -746,27 +752,15 @@ function TClangd.FindDefinition(const FileName: String; Line, Char: integer; Dec
   const OnResult: TClangdLocationProc): boolean;
 var
   {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
-  K, Method: String;
-  Params, Doc, P: TJSONObject;
+  Method: String;
+  Params: TJSONObject;
 begin
-  Result := False;
-  K := Key(FileName);
-  if (fState <> csReady) or not fVersions.ContainsKey(K) then
-    Exit;
-  // Edits not sent yet go first, so the position refers to the text clangd has
-  if fDirty.Contains(K) then begin
-    fDirty.Remove(K);
-    SendChange(K);
-  end;
-
-  Doc := TJSONObject.Create;
-  Doc.AddPair('uri', PathToUri(FileName));
-  P := TJSONObject.Create;
-  P.AddPair('line', TJSONNumber.Create(Line - 1));
-  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies UTF-16 units
-  Params := TJSONObject.Create;
-  Params.AddPair('textDocument', Doc);
-  Params.AddPair('position', P);
+  {$IFDEF FPC}
+  if (Declaration and not (lfDeclaration in fFeatures)) or
+     (not Declaration and not (lfDefinition in fFeatures)) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  if not Assigned(Params) then Exit(False);
   if Declaration then
     Method := 'textDocument/declaration'
   else
@@ -868,26 +862,14 @@ function TClangd.Complete(const FileName: String; Line, Char: integer; const OnR
       {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TClangdReply; Id: Integer;{$ENDIF}
-  K: String;
-  Params, Doc, P: TJSONObject;
+  Params: TJSONObject;
 begin
-  Result := False;
-  K := Key(FileName);
-  if (fState <> csReady) or not fVersions.ContainsKey(K) then
-    Exit;
-  if fDirty.Contains(K) then begin
-    fDirty.Remove(K);
-    SendChange(K);
-  end;
-
-  Doc := TJSONObject.Create;
-  Doc.AddPair('uri', PathToUri(FileName));
-  P := TJSONObject.Create;
-  P.AddPair('line', TJSONNumber.Create(Line - 1));
-  P.AddPair('character', TJSONNumber.Create(Char - 1));
-  Params := TJSONObject.Create;
-  Params.AddPair('textDocument', Doc);
-  Params.AddPair('position', P);
+  {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfCompletion in fFeatures) then Exit(False);
+  {$ENDIF}
+  Params := PositionParams(FileName, Line, Char);
+  if not Assigned(Params) then Exit(False);
 
   {$IFDEF FPC}
   Reply := TClangdReply.Create;
@@ -976,6 +958,10 @@ var
   {$IFDEF FPC}Reply: TClangdReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
 begin
+  {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfSignatureHelp in fFeatures) then Exit(False);
+  {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);
   if not Result then
@@ -1041,6 +1027,9 @@ var
   {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   Params: TJSONObject;
 begin
+  {$IFDEF FPC}
+  if not (lfReferences in fFeatures) then Exit(False);
+  {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);
   if not Result then
@@ -1127,6 +1116,9 @@ var
   {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
   Params: TJSONObject;
 begin
+  {$IFDEF FPC}
+  if not (lfRename in fFeatures) then Exit(False);
+  {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);
   if not Result then

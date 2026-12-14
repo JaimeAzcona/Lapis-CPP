@@ -6,16 +6,29 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.2 shared capability parsing and gating of existing editor requests.
-
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
 `lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
 in principle. No new dependencies without approval.
 
-[M1.1](#m11-request-lifetime-and-cancellation-2026-12-14) verified. Preserve
-the real clangd tests. M1 still needs document synchronization and versions,
-negotiated encoding, workspace routing, async lifecycle and recovery before M2.
+**M1 partially complete.** [M1.1](#m11-request-lifetime-and-cancellation-2026-12-14)
+at 97d2852 passed 19/19 development groups. [M1.2](#m12-static-request-capabilities-2026-12-14)
+passed all seven selected groups. No portable rebuild since the completion
+pass. One earlier intermittent project-state assertion is recorded under M1.1.
+
+**Next item M1.3** — commit an in-progress line here first. Extract shared
+document tracking from ClangdSupport and test stale diagnostics before fixing
+them. Exercise unsaved edits during startup and debounce, flush before a
+request, save, close and reopen. The current clangd fixture expects version 1
+on reopen. Keep that coverage. The M1.1 test peer in CoreTests is available
+for deterministic stdio scenarios.
+
+Still needed in M1: negotiated sync and position encodings, language and
+workspace routing, simultaneous on-demand sessions, server configuration
+requests, stale response handling beyond hints, asynchronous lifecycle and
+bounded automatic restart with buffer replay. Preserve clangd compiler and
+CMake settings and verify C/C++ workflows before M2. Recheck performance
+after the milestone. Pyright and Python integration have not started.
 
 ## Historical migration handoff
 
@@ -243,6 +256,29 @@ Use separate copies of C++ dependencies per checkout as described in BUILDING.md
   The subsequent restore passed and both final files were byte-identical
   to those of the successful run. Cause unknown. Keep this assertion intact
   and capture the intermediate contents and close status if it recurs.
+
+### M1.2 static request capabilities (2026-12-14)
+
+`LspCapabilities.ReadLspFeatures` reads the initialize result without retaining
+JSON objects. Definition, declaration, references and rename accept booleans
+or options. Completion and signature help require options. Each TClangd
+stores its own feature set and clears it on exit or shutdown. The LCL editor
+skips unsupported automatic hints and reports unsupported manual commands
+before prompting for a rename. The adapter also checks before dispatch.
+Definition and completion now share the existing PositionParams path with
+the other requests, including flushing pending text before the request.
+
+Verified 244 core checks with toolchains (including mixed, missing, null and
+malformed providers), IDE rebuild, 319 widget PASS lines with real clangd,
+and native project, cmake, options and diagnostics groups (7/7 including
+core, widgets and build). UI group logs under
+`third_party/out/m1-checks-f724badc2e24443181fbeac30a46a11d`. Development
+IDE SHA-256 `71170F222ABA7B7E9FD6D72474D635429ACDE3368DD955990EB19049E1BB1153`.
+The .layout check passed again. The bundled clangd offers all six features.
+The unsupported-provider cases use JSON fixtures. The unavailable-command
+message has not been exercised with a reduced-capability server in the GUI.
+Dynamic registration is not advertised. Sync capability, workspace and
+position negotiation remain open. No new dependencies or package changes.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

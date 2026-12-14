@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, FpcJsonAccess,
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, LspCapabilities, FpcJsonAccess,
   ProjectTemplates, DevProject;
 
 var
@@ -331,6 +331,25 @@ begin
   Inc(Replies);
   Received := True;
   Last := Value.AsString;
+end;
+
+procedure FeatureNegotiation;
+  function Features(const JSON: String): TLspFeatures;
+  var Reply: TJSONData;
+  begin
+    Reply := GetJSON(JSON);
+    try Result := ReadLspFeatures(Reply) finally Reply.Free end;
+  end;
+begin
+  Check((ReadLspFeatures(nil) = []) and (Features('{}') = []) and
+    (Features('{"capabilities":null}') = []), 'no providers from an absent initialize result');
+  Check(Features('{"capabilities":{"definitionProvider":true,"declarationProvider":false,' +
+    '"completionProvider":{},"signatureHelpProvider":{"triggerCharacters":["("]},' +
+    '"referencesProvider":null,"renameProvider":{"prepareProvider":false}}}') =
+    [lfDefinition, lfCompletion, lfSignatureHelp, lfRename], 'mixed LSP provider options and flags');
+  Check(Features('{"capabilities":{"declarationProvider":{},"referencesProvider":true,' +
+    '"renameProvider":false,"signatureHelpProvider":false,"completionProvider":"false"}}') =
+    [lfDeclaration, lfReferences], 'feature sets are independent and malformed providers stay disabled');
 end;
 
 procedure Transport;
@@ -985,6 +1004,7 @@ begin
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
+  FeatureNegotiation;
   Transport;
   Workers;
   Check(SizeOf(Pointer) = 8, 'expected 64-bit');

@@ -71,7 +71,7 @@ type
 
 implementation
 
-uses StrUtils, Math, LclMain, EditorPositions, SynEdit, FolderSearch;
+uses StrUtils, Math, LclMain, EditorPositions, SynEdit, FolderSearch, LspCapabilities;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -236,6 +236,11 @@ begin
   Request(TComponent(Sender).Tag);
 end;
 
+// Search menu tags 0..5. Diagnostics (6) reads cached notifications.
+const
+  Required: array[0..5] of TLspFeature = (lfDefinition, lfDeclaration, lfCompletion,
+    lfSignatureHelp, lfReferences, lfRename);
+
 procedure TLanguageActions.Request(Action: Integer);
 var
   E: TEditor;
@@ -247,6 +252,11 @@ begin
   Inc(L);
   Inc(C);
   Dismiss(nil);
+  if (FServer.State = csReady) and (Action in [Low(Required)..High(Required)]) and
+     not (Required[Action] in FServer.Features) then begin
+    MainForm.Statusbar.SimpleText := 'The language server does not support this command.';
+    Exit;
+  end;
   FAction := Action;
   FRequested := E.FileName;
   FStamp := E.Text.ChangeStamp;
@@ -357,6 +367,7 @@ begin
   if (AChar = '(') or (AChar = ',') then FPending := 3
   else if EndsStr('.', Prefix) or (Prefix = '->') or (Prefix = '::') then FPending := 2
   else Exit;
+  if (FServer.State = csReady) and not (Required[FPending] in FServer.Features) then Exit;
   FPendingFile := E.FileName;
   FPendingCaret := P;
   FPendingStamp := E.Text.ChangeStamp;
