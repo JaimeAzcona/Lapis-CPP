@@ -1022,6 +1022,53 @@ begin
   Copied := S;
 end;
 
+var NewUnitAnswer: Boolean; NewUnitChoice: String;
+function TestNewUnitPrompt: Boolean;
+begin
+  Result := NewUnitAnswer;
+end;
+function TestNewUnitFile(const Suggested: String): String;
+begin
+  if NewUnitChoice = '*' then Result := Suggested else Result := NewUnitChoice;
+end;
+
+// File > New Source File with a project open, and Project > New Unit.
+procedure NewUnits(const D: String);
+var Count: Integer; Dev: String; OldPrompt: TNewUnitPrompt; OldFile: TNewUnitFile;
+begin
+  OldPrompt := NewUnitPrompt;
+  OldFile := NewUnitFile;
+  NewUnitPrompt := TestNewUnitPrompt;
+  NewUnitFile := TestNewUnitFile;
+  Count := Length(MainForm.Project.UnitFiles);
+  NewUnitAnswer := True;
+  NewUnitChoice := '*';
+  MenuPath('File|New Source File').Click;
+  Check((Length(MainForm.Project.UnitFiles) = Count + 1) and FileExists(D + 'untitled1.cpp') and
+    MainForm.Project.HasFile(D + 'untitled1.cpp') and SameFileName(MainForm.Editor.FileName, D + 'untitled1.cpp'),
+    'New Source File, Yes: a new unit in the project folder, opened');
+  Dev := TFile.ReadAllText(MainForm.Project.FileName);
+  Check(Pos('FileName=untitled1.cpp', Dev) > 0, 'and saved in the .dev');
+  MenuPath('Project|New Unit').Click;
+  Check(MainForm.Project.HasFile(D + 'untitled2.cpp'), 'Project > New Unit suggests the next free name');
+  NewUnitAnswer := False;
+  MenuPath('File|New Source File').Click;
+  Check((MainForm.Editor.FileName = '') and (Length(MainForm.Project.UnitFiles) = Count + 2),
+    'No: an untitled file outside the project');
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  NewUnitChoice := '';
+  MenuPath('Project|New Unit').Click;
+  Check(Length(MainForm.Project.UnitFiles) = Count + 2, 'cancelling the file name adds nothing');
+  TFile.WriteAllText(D + 'existing extra.cpp', 'int kept = 1;'#13#10);
+  NewUnitChoice := D + 'existing extra.cpp';
+  MenuPath('Project|New Unit').Click;
+  Check(MainForm.Project.HasFile(NewUnitChoice) and (TFile.ReadAllText(NewUnitChoice) = 'int kept = 1;'#13#10),
+    'an existing file is added as it is, never emptied');
+  NewUnitPrompt := OldPrompt;
+  NewUnitFile := OldFile;
+end;
+
 // The editor's and the Messages list's context menus (Delphi's EditorPopup and MessagePopup).
 procedure ContextMenus(const D: String);
 var Src, Saved: String; Popup: TPopupMenu; I: Integer; Names: String; Rows: TListView;
@@ -1108,6 +1155,7 @@ begin
   Check(Assigned(MainForm.Project) and SameFileName(MainForm.Project.FileName, D + 'dropped.dev') and
     ((MainForm.Editor = nil) or not SameFileName(MainForm.Editor.FileName, D + 'dropped one.cpp')),
     'a dropped project opens alone, as Delphi''s OpenFileList');
+  NewUnits(D);
   MenuPath('File|Close Project').Click;
   while Assigned(MainForm.Editor) do begin
     MainForm.Editor.Text.Modified := False;

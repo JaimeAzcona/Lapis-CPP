@@ -867,6 +867,12 @@ Ported from Delphi's main form, with Delphi's shortcuts (tests: widget `FileComm
 * Window: Next (Ctrl+Tab), Previous (Ctrl+Shift+Tab), Swap Header/Source (Ctrl+Q; same
   name in the folder, then project units elsewhere).
 * Help: About (version, the Dev-C++ origin, licence, compiler sets).
+* Project > New Unit, and File > New Source File with a project open ("Add new file to the
+  current project?", as Delphi): asks for the file name (the next free `untitledN.cpp`, or
+  `.c` for C projects, in the project folder), creates it empty unless it exists (an
+  existing file is added unchanged), adds it to the selected virtual folder and opens it.
+* Dropping files on the main window opens them; when a `.dev` is among them only the
+  first project opens, as Delphi's OpenFileList. Folders are skipped.
 * Window position: the main window's size, place and maximized state, and the widths of
   the project panel and messages panel, are saved on exit and restored, in Delphi's keys
   (`[Options.WindowState]` Left/Top/Right/Bottom/ShowCmd/Flags from GetWindowPlacement,

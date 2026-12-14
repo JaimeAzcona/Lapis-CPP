@@ -16,6 +16,12 @@ type
   TDiskPrompt = function(const Path: String; Missing, Modified: Boolean): TModalResult;
   // Save changes to a modified editor before closing it: mrYes, mrNo or mrCancel.
   TSavePrompt = function(const Caption: String): TModalResult;
+  // File > New Source File with a project open: add the new file to the project? (Delphi's
+  // "Add new file to the current project?") Replaceable for tests.
+  TNewUnitPrompt = function: Boolean;
+  // The path of a new project unit, from Suggested (a free name in the project folder);
+  // '' cancels. Replaceable for tests.
+  TNewUnitFile = function(const Suggested: String): String;
 
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
@@ -67,6 +73,9 @@ type
     procedure EditorPopupShow(Sender: TObject);
     procedure RestoreWindowState;
     procedure FirstShow(Sender: TObject);
+    // Project > New Unit (actProjectNewExecute): a new file in the project folder, added to
+    // the selected virtual folder and opened.
+    procedure NewProjectUnit;
   public
     // Files dropped on the window, as Delphi's OpenFileList: the first .dev project only,
     // else every file. Folders are skipped.
@@ -151,6 +160,8 @@ var
   MainForm: TMainForm;
   DiskPrompt: TDiskPrompt;
   SavePrompt: TSavePrompt;
+  NewUnitPrompt: TNewUnitPrompt;
+  NewUnitFile: TNewUnitFile;
 
 implementation
 
@@ -288,6 +299,7 @@ begin
   FFormatOnSave := Group.Items[1];
   Item('Format Options...', '', 1, OptionsAction);
   Category('&Project');
+  Item('&New Unit...', '', 4, ProjectAction);
   Item('&Add to Project...', '', 2, ProjectAction);
   Item('&Remove from Project...', '', 3, ProjectAction);
   Item('-', '', 0, nil);
@@ -539,6 +551,10 @@ begin
     ChangeProjectUnits(TComponent(Sender).Tag = 2);
     Exit;
   end;
+  if TComponent(Sender).Tag = 4 then begin
+    NewProjectUnit;
+    Exit;
+  end;
   I := cmbCompilers.ItemIndex;
   if I < 0 then raise Exception.Create('No compiler profile available.');
   if TComponent(Sender).Tag = 1 then begin
@@ -550,6 +566,59 @@ begin
   try
     if D.ShowModal = mrOK then Statusbar.SimpleText := 'Project options saved. Compile to refresh the database.';
   finally D.Free end;
+end;
+
+procedure TMainForm.NewProjectUnit;
+var N: Integer; Ext, Suggested, Path: String;
+begin
+  if not Assigned(FProject) then Exit;
+  if (FBuild.Stage <> bsIdle) or FDebug.Running then begin
+    Statusbar.SimpleText := 'Wait until building and debugging finish.';
+    Exit;
+  end;
+  if FProject.Options.useGPP then Ext := '.cpp' else Ext := '.c';
+  N := 1;
+  repeat
+    Suggested := IncludeTrailingPathDelimiter(FProject.Root) + 'untitled' + IntToStr(N) + Ext;
+    Inc(N);
+  until not FileExists(Suggested) and not FProject.HasFile(Suggested);
+  Path := NewUnitFile(Suggested);
+  if Path = '' then Exit;
+  Path := ExpandFileName(Path);
+  if FProject.HasFile(Path) then begin
+    OpenFile(Path);
+    Statusbar.SimpleText := ExtractFileName(Path) + ' is already in the project.';
+    Exit;
+  end;
+  // A file that exists is added as it is; a new one starts empty, as Delphi's new unit.
+  if not FileExists(Path) then begin
+    ForceDirectories(ExtractFileDir(Path));
+    with TFileStream.Create(Path, fmCreate) do Free;
+  end;
+  FProject.AddUnits([Path], SelectedFolder);
+  FLanguage.Server.SettingsChanged;
+  RefreshTree;
+  OpenFile(Path);
+  Statusbar.SimpleText := 'Added ' + ExtractFileName(Path) + ' to the project.';
+end;
+
+function AskAddToProject: Boolean;
+begin
+  Result := MessageDlg('Add new file to the current project?', mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+end;
+
+function AskNewUnitFile(const Suggested: String): String;
+begin
+  Result := '';
+  with TSaveDialog.Create(nil) do try
+    Title := 'New Unit';
+    Filter := 'C/C++ files (*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.hh;*.hxx)|*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.hh;*.hxx|All files (*.*)|*.*';
+    InitialDir := ExtractFileDir(Suggested);
+    FileName := ExtractFileName(Suggested);
+    DefaultExt := Copy(ExtractFileExt(Suggested), 2, MaxInt);
+    Options := Options + [ofPathMustExist];
+    if Execute then Result := FileName;
+  finally Free end;
 end;
 
 // Project > Add to Project and Remove from Project (actProjectAdd/RemoveExecute).
@@ -1649,7 +1718,7 @@ var D: TOpenDialog; E: TEditor; I: Integer;
 begin
   E := Editor;
   case TComponent(Sender).Tag of
-    0: OpenFile('');
+    0: if Assigned(FProject) and NewUnitPrompt() then NewProjectUnit else OpenFile('');
     1: begin
       D := TOpenDialog.Create(Self);
       try
@@ -2025,4 +2094,6 @@ end;
 initialization
   DiskPrompt := AskAboutDisk;
   SavePrompt := AskToSave;
+  NewUnitPrompt := AskAddToProject;
+  NewUnitFile := AskNewUnitFile;
 end.
