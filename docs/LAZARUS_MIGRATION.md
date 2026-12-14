@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.7 asynchronous language server startup, retirement and bounded crash recovery. M1.6 full regression running on its frozen sources.
+
 **In progress** M1.6 extract a shared session and route documents by language and workspace. No new third-party tools.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
