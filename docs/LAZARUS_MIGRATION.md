@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
+**In progress** M0.3 focused architecture audit while the M0.2 development suite runs.
+
 **In progress** M0.2 independent build and full development regression on the clean lazarus-migration baseline 93e04a8 (local and origin verified).
 
 **Stabilization pass (2026-12-13), complete.** All seven tasks are done, tested and pushed.
