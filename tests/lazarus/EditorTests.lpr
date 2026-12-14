@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, LspTestPeer, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -476,6 +476,85 @@ procedure Pump;
 begin
   Application.ProcessMessages;
   Sleep(10);
+end;
+
+// Run the same adapter as the IDE against the deterministic local stdio peer.
+type
+  TDocumentTests = class(TClangdTests)
+    Server: TClangd;
+    LastLine, LastCol: Integer;
+    procedure SeePosition(const FileName: String; Line, Col: Integer);
+    function Note: String;
+    procedure Expect(const Expected: String);
+    procedure RunDocuments;
+  end;
+
+procedure TDocumentTests.SeePosition(const FileName: String; Line, Col: Integer);
+begin
+  LastLine := Line;
+  LastCol := Col;
+  Inc(Answers);
+end;
+
+function TDocumentTests.Note: String;
+var Items: TClangdDiagnostics;
+begin
+  Items := Server.Diagnostics(Name);
+  if Length(Items) = 1 then Result := Items[0].Message else Result := '';
+end;
+
+procedure TDocumentTests.Expect(const Expected: String);
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 4000;
+  while (Note <> Expected) and (Server.State <> csStopped) and
+        (GetTickCount64 < Deadline) do Pump;
+  Check(Note = Expected, 'document snapshot ' + Expected + ' got ' + Note);
+end;
+
+procedure TDocumentTests.RunDocuments;
+var Deadline: QWord;
+begin
+  Name := ExtractFilePath(ParamStr(0)) + 'unsaved.cpp';
+  Buffer := 'first';
+  Server := TClangd.Create;
+  try
+    Server.ServerPath := ParamStr(0);
+    Server.ReadBuffer := Read;
+    Server.DocumentOpened(Name);
+    Buffer := 'startup';
+    Server.DocumentChanged(Name);
+    Expect('open 1/0 v1 startup');
+    Check(not Server.Complete(Name, 1, 1, Completion), 'peer advertises no completion');
+    Buffer := 'second';
+    Server.DocumentChanged(Name);
+    Check(Note = '', 'edits invalidate published diagnostics immediately');
+    Buffer := 'latest';
+    Server.DocumentChanged(Name);
+    Check(Server.FindDefinition(Name, 1, 1, False, SeePosition), 'request pending document');
+    Deadline := GetTickCount64 + 4000;
+    while (Answers = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((Answers = 1) and (LastLine = 3) and (LastCol = 7), 'flush latest text before request');
+    Check(Note = 'change v2 latest', 'reject out-of-order diagnostics, got ' + Note);
+    Buffer := 'saved';
+    Server.DocumentChanged(Name);
+    Server.DocumentSaved(Name);
+    Expect('save v3 saved');
+    Buffer := 'idle';
+    Server.DocumentChanged(Name);
+    Expect('change v4 idle');
+    Buffer := 'discard';
+    Server.DocumentChanged(Name);
+    Server.DocumentClosed(Name);
+    Check(Note = '', 'close clears diagnostics');
+    Buffer := 'reopened';
+    Server.DocumentOpened(Name);
+    Expect('open 2/1 v1 reopened');
+    Server.DocumentOpened(Name);
+    Deadline := GetTickCount64 + 550;
+    while GetTickCount64 < Deadline do Pump;
+    Check(Note = 'open 2/1 v1 reopened', 'no duplicate open or delayed change from previous generation');
+  finally Server.Free end;
 end;
 
 procedure TypeText(Ed: TEditor; const S: String);
@@ -1832,8 +1911,11 @@ end;
 
 procedure RunSuite;
 begin
+  if ParamStr(1) = '--background-index=false' then begin RpcPeer; Exit end;
   Application.Initialize;
   if ParamStr(1) = '--prepare-recovery' then PrepareRecovery;
+  with TDocumentTests.Create do try RunDocuments finally Free end;
+  if ParamStr(1) = '--documents' then Exit;
   if ParamStr(1) = '--toolchains' then
     with TClangdTests.Create do
       try Run finally Free end;

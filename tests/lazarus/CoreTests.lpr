@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspClient, LspCapabilities, FpcJsonAccess,
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspClient, LspCapabilities, FpcJsonAccess,
   ProjectTemplates, DevProject;
 
 var
@@ -246,58 +246,6 @@ begin
   Deadline := GetTickCount64 + 15000;
   while not Flag and (GetTickCount64 < Deadline) do CheckSynchronize(20);
   Check(Flag, Name);
-end;
-
-// Local stdio peer for transport lifecycle tests. It deliberately replies to
-// cancelled requests so that ignoring the late response is the client's job.
-procedure RpcPeer;
-var
-  PipeIn, PipeOut: THandleStream;
-  Header, Body, Method: String;
-  Ch: AnsiChar;
-  Msg: TJSONObject;
-  Held, Cancelled: Integer;
-
-  procedure Reply(Id: Integer; const Value: String);
-  var Frame: String;
-  begin
-    Frame := '{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"result":"' + Value + '"}';
-    Frame := 'Content-Length: ' + IntToStr(Length(Frame)) + #13#10#13#10 + Frame;
-    PipeOut.WriteBuffer(Frame[1], Length(Frame));
-  end;
-
-begin
-  PipeIn := THandleStream.Create(GetStdHandle(STD_INPUT_HANDLE));
-  PipeOut := THandleStream.Create(GetStdHandle(STD_OUTPUT_HANDLE));
-  Held := 0;
-  Cancelled := 0;
-  try
-    repeat
-      Header := '';
-      repeat
-        if PipeIn.Read(Ch, 1) <> 1 then Exit;
-        Header := Header + Ch;
-      until EndsStr(#13#10#13#10, Header);
-      SetLength(Body, StrToInt(Trim(Copy(Header, Length('Content-Length: ') + 1, MaxInt))));
-      PipeIn.ReadBuffer(Body[1], Length(Body));
-      Msg := GetJSON(Body) as TJSONObject;
-      try
-        Method := Msg.Get('method', '');
-        if Method = 'exit' then Exit
-        else if Method = 'crash' then Halt(17)
-        else if Method = 'hold' then Held := Msg.Get('id', 0)
-        else if Method = '$/cancelRequest' then begin
-          if (Held = 0) or (Msg.GetPath('params.id').AsInteger <> Held) then Halt(18);
-          Inc(Cancelled);
-          Reply(Held, 'late');
-        end else
-          Reply(Msg.Get('id', 0), 'cancellations=' + IntToStr(Cancelled));
-      finally Msg.Free end;
-    until False;
-  finally
-    PipeOut.Free;
-    PipeIn.Free;
-  end;
 end;
 
 type

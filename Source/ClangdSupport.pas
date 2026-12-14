@@ -27,7 +27,7 @@ unit ClangdSupport;
 interface
 
 uses
-  SysUtils, Classes, ExtCtrls, LspClient,
+  SysUtils, Classes, LspClient, LspDocuments,
   {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
@@ -81,7 +81,7 @@ type
 
   {$IFDEF FPC}
   // The LCL document adapter supplies snapshots on the main thread.
-  TBufferReader = function(const FileName: String; out Text: String): Boolean of object;
+  TBufferReader = TLspBufferReader;
   {$ENDIF}
 
   TClangd = class
@@ -91,11 +91,8 @@ type
     fExe: String;
     fRestarts: integer;
     {$IFDEF FPC}fFeatures: TLspFeatures;{$ENDIF}
-    fPaths: TDictionary<String, String>; // key -> file name, for every open C/C++ document
-    fVersions: TDictionary<String, integer>; // key -> version sent (documents opened in clangd)
+    fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TClangdDiagnostics>;
-    fDirty: TList<String>;
-    fTimer: TTimer;
     fOnChange: TNotifyEvent;
     class function Key(const FileName: String): String; static;
     class function IsCSource(const FileName: String): boolean; static;
@@ -103,9 +100,8 @@ type
     function QueryDriverArg: String;
     procedure EnsureStarted;
     procedure Initialized;
-    procedure SendOpen(const K: String);
-    procedure SendChange(const K: String);
-    procedure FlushChanges(Sender: TObject);
+    function Snapshot(const FileName: String; out Text: String): Boolean;
+    procedure PrepareOpen(const FileName: String);
     procedure HandleNotification(const Method: String; Params: TJSONValue);
     procedure HandleExit(Sender: TObject);
     procedure Changed(const FileName: String);
@@ -217,31 +213,22 @@ end;
 constructor TClangd.Create;
 begin
   inherited Create;
-  fPaths := TDictionary<String, String>.Create;
-  fVersions := TDictionary<String, integer>.Create;
+  fDocuments := TLspDocuments.Create(Snapshot, PrepareOpen);
   fDiags := TDictionary<String, TClangdDiagnostics>.Create;
-  fDirty := TList<String>.Create;
-  fTimer := TTimer.Create(nil);
-  fTimer.Enabled := False;
-  fTimer.Interval := 400; // debounce typing
-  fTimer.OnTimer := FlushChanges;
   fState := csIdle;
 end;
 
 destructor TClangd.Destroy;
 begin
   Shutdown;
-  FreeAndNil(fTimer);
-  FreeAndNil(fDirty);
   FreeAndNil(fDiags);
-  FreeAndNil(fVersions);
-  FreeAndNil(fPaths);
+  FreeAndNil(fDocuments);
   inherited;
 end;
 
 class function TClangd.Key(const FileName: String): String;
 begin
-  Result := AnsiLowerCase(ExpandFileName(FileName));
+  Result := TLspDocuments.Key(FileName);
 end;
 
 class function TClangd.IsCSource(const FileName: String): boolean;
@@ -369,11 +356,10 @@ begin
     Exit;
   end;
   fState := csStarting;
-  fVersions.Clear;
 
   TextDoc := TJSONObject.Create;
   TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
-  TextDoc.AddPair('publishDiagnostics', TJSONObject.Create);
+  TextDoc.AddPair('publishDiagnostics', TJSONObject.Create.AddPair('versionSupport', TJSONBool.Create(True)));
   // Plain text only: the IDE inserts the name and adds "()" itself
   TextDoc.AddPair('completion', TJSONObject.Create.AddPair('completionItem',
     TJSONObject.Create.AddPair('snippetSupport', TJSONBool.Create(False))));
@@ -415,32 +401,34 @@ procedure TClangd.InitializeReply(Value: TJSONValue; const Error: String);
 end;
 
 procedure TClangd.Initialized;
-var
-  K: String;
 begin
   fClient.Notify('initialized', TJSONObject.Create);
   fState := csReady;
-  // Open everything that was opened while clangd was starting
-  for K in fPaths.Keys do
-    SendOpen(K);
+  fDocuments.Connect(fClient);
   Changed('');
 end;
 
-procedure TClangd.SendOpen(const K: String);
+function TClangd.Snapshot(const FileName: String; out Text: String): Boolean;
+{$IFNDEF FPC}var E: TEditor;{$ENDIF}
+begin
+  {$IFDEF FPC}
+  Result := Assigned(ReadBuffer) and ReadBuffer(FileName, Text);
+  {$ELSE}
+  E := MainForm.EditorList.FileIsOpen(FileName);
+  Result := Assigned(E);
+  if Result then Text := E.Text.Lines.Text;
+  {$ENDIF}
+end;
+
+procedure TClangd.PrepareOpen(const FileName: String);
 var
-  FileName, LangId, Dir: String;
-  {$IFDEF FPC}Buffer: String;{$ELSE}E: TEditor;{$ENDIF}
+  Dir, Root, A: String;
   Args: TArray<String>;
   Cmd: TJSONArray;
-  A: String;
-  Entry, Changes, Settings, Doc: TJSONObject;
-  {$IFNDEF FPC}Proj: TProject;{$ENDIF}
-  Root: String;
+  Entry, Changes, Settings: TJSONObject;
+  {$IFNDEF FPC}Proj: TProject; E: TEditor;{$ENDIF}
 begin
-  if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) then
-    Exit;
   {$IFDEF FPC}
-  if not ReadBuffer(FileName, Buffer) then Exit;
   if IgnoreCMake then Root := '' else Root := FindCMakeRoot(FileName);
   Args := nil;
   if ProjectDir <> '' then CMakeCompileCommandFor(ProjectDir, FileName, Dir, Args);
@@ -489,136 +477,45 @@ begin
     fClient.Notify('workspace/didChangeConfiguration', TJSONObject.Create.AddPair('settings', Settings));
   end;
 
-  if MatchText(ExtractFileExt(FileName), ['.c']) then
-    LangId := 'c'
-  else
-    LangId := 'cpp';
-  Doc := TJSONObject.Create;
-  Doc.AddPair('uri', PathToUri(FileName));
-  Doc.AddPair('languageId', LangId);
-  Doc.AddPair('version', TJSONNumber.Create(1));
-  Doc.AddPair('text', {$IFDEF FPC}Buffer{$ELSE}E.Text.Lines.Text{$ENDIF});
-  fClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
-  fVersions.AddOrSetValue(K, 1);
-end;
-
-procedure TClangd.SendChange(const K: String);
-var
-  FileName: String;
-  {$IFDEF FPC}Buffer: String;{$ELSE}E: TEditor;{$ENDIF}
-  V: integer;
-  Doc: TJSONObject;
-  Params: TJSONObject;
-begin
-  if (fState <> csReady) or not fPaths.TryGetValue(K, FileName) or not fVersions.TryGetValue(K, V) then
-    Exit;
-  {$IFDEF FPC}
-  if not ReadBuffer(FileName, Buffer) then Exit;
-  {$ELSE}
-  E := MainForm.EditorList.FileIsOpen(FileName);
-  if not Assigned(E) then Exit;
-  {$ENDIF}
-  Inc(V);
-  fVersions[K] := V;
-  Doc := TJSONObject.Create;
-  Doc.AddPair('uri', PathToUri(FileName));
-  Doc.AddPair('version', TJSONNumber.Create(V));
-  Params := TJSONObject.Create;
-  Params.AddPair('textDocument', Doc);
-  {$IFDEF FPC}
-  Params.AddPair('contentChanges', TJSONArray.Create([TJSONObject.Create(['text', Buffer])]));
-  {$ELSE}
-  Params.AddPair('contentChanges', TJSONArray.Create.Add(TJSONObject.Create.AddPair('text', E.Text.Lines.Text)));
-  {$ENDIF}
-  fClient.Notify('textDocument/didChange', Params);
-end;
-
-procedure TClangd.FlushChanges(Sender: TObject);
-var
-  K: String;
-begin
-  fTimer.Enabled := False;
-  for K in fDirty do
-    SendChange(K);
-  fDirty.Clear;
 end;
 
 procedure TClangd.DocumentOpened(const FileName: String);
-var
-  K: String;
+var Lang: String;
 begin
-  if not IsCSource(FileName) then
-    Exit;
-  K := Key(FileName);
-  fPaths.AddOrSetValue(K, FileName);
+  if not IsCSource(FileName) then Exit;
+  if SameText(ExtractFileExt(FileName), '.c') then Lang := 'c' else Lang := 'cpp';
+  fDocuments.Open(FileName, Lang);
   EnsureStarted;
-  if fState = csReady then
-    SendOpen(K);
 end;
 
 procedure TClangd.DocumentChanged(const FileName: String);
-var
-  K: String;
+var K: String;
 begin
+  fDocuments.Edit(FileName);
   K := Key(FileName);
-  if not fPaths.ContainsKey(K) then
-    Exit;
-  if not fDirty.Contains(K) then
-    fDirty.Add(K);
-  fTimer.Enabled := False;
-  fTimer.Enabled := True;
+  if fDiags.ContainsKey(K) then begin
+    fDiags.Remove(K);
+    Changed(FileName);
+  end;
 end;
 
 procedure TClangd.DocumentSaved(const FileName: String);
-var
-  K: String;
 begin
-  K := Key(FileName);
-  if not fPaths.ContainsKey(K) then begin
-    DocumentOpened(FileName); // e.g. a new file saved for the first time
-    Exit;
-  end;
-  if fDirty.Contains(K) then begin
-    fDirty.Remove(K);
-    SendChange(K);
-  end;
-  if (fState = csReady) and fVersions.ContainsKey(K) then
-    fClient.Notify('textDocument/didSave',
-      TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName))));
+  if not fDocuments.Save(FileName) then DocumentOpened(FileName);
 end;
 
 procedure TClangd.DocumentClosed(const FileName: String);
-var
-  K: String;
 begin
-  K := Key(FileName);
-  if not fPaths.ContainsKey(K) then
-    Exit;
-  fDirty.Remove(K);
-  if (fState = csReady) and fVersions.ContainsKey(K) then
-    fClient.Notify('textDocument/didClose',
-      TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName))));
-  fPaths.Remove(K);
-  fVersions.Remove(K);
-  fDiags.Remove(K);
+  fDocuments.Close(FileName);
+  fDiags.Remove(Key(FileName));
 end;
 
 procedure TClangd.SettingsChanged;
-var
-  K: String;
-  Keys: TArray<String>;
 begin
-  if fState <> csReady then
-    Exit;
-  // Close and reopen, so every file gets its new compile command
-  Keys := fPaths.Keys.ToArray;
-  for K in Keys do
-    if fVersions.ContainsKey(K) then begin
-      fClient.Notify('textDocument/didClose',
-        TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(fPaths[K]))));
-      fVersions.Remove(K);
-      SendOpen(K);
-    end;
+  if fState <> csReady then Exit;
+  fDiags.Clear;
+  fDocuments.Reopen;
+  Changed('');
 end;
 
 procedure TClangd.HandleNotification(const Method: String; Params: TJSONValue);
@@ -632,12 +529,11 @@ var
 begin
   if Method <> 'textDocument/publishDiagnostics' then
     Exit;
-  if not (Params.TryGetValue<String>('uri', Uri)) then
+  if not (Params is TJSONObject) or not (Params.TryGetValue<String>('uri', Uri)) then
     Exit;
   FileName := UriToPath(Uri);
   K := Key(FileName);
-  if not fPaths.ContainsKey(K) then
-    Exit; // closed in the meantime
+  if not fDocuments.AcceptDiagnostics(FileName, TJSONObject(Params).GetValue('version')) then Exit;
   List := TList<TClangdDiagnostic>.Create;
   try
     if (Params.TryGetValue<TJSONArray>('diagnostics', Arr)) then
@@ -661,7 +557,7 @@ begin
   finally
     List.Free;
   end;
-  Changed(fPaths[K]);
+  Changed(FileName);
 end;
 
 procedure TClangd.HandleExit(Sender: TObject);
@@ -669,7 +565,7 @@ begin
   // clangd ended (crash, or killed): forget its state; the next opened file restarts it
   fState := csStopped;
   {$IFDEF FPC}fFeatures := [];{$ENDIF}
-  fVersions.Clear;
+  fDocuments.Disconnect;
   fDiags.Clear;
   Changed('');
 end;
@@ -695,8 +591,8 @@ end;
 
 procedure TClangd.Shutdown;
 begin
-  if Assigned(fTimer) then
-    fTimer.Enabled := False;
+  if Assigned(fDocuments) then fDocuments.Disconnect;
+  if Assigned(fDiags) then fDiags.Clear;
   if Assigned(fClient) then begin
     fClient.OnExit := nil;
     fClient.OnNotification := nil;
@@ -888,18 +784,10 @@ end;
 
 function TClangd.PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
 var
-  K: String;
   P: TJSONObject;
 begin
   Result := nil;
-  K := Key(FileName);
-  if (fState <> csReady) or not fVersions.ContainsKey(K) then
-    Exit;
-  // Edits not sent yet go first, so the position refers to the text clangd has
-  if fDirty.Contains(K) then begin
-    fDirty.Remove(K);
-    SendChange(K);
-  end;
+  if (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit;
   P := TJSONObject.Create;
   P.AddPair('line', TJSONNumber.Create(Line - 1));
   P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies UTF-16 units

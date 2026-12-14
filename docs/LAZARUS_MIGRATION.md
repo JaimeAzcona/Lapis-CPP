@@ -6,31 +6,25 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.3 reproduce stale diagnostics, extract shared document tracking and verify buffer synchronization.
-
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
 `lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
 in principle. No new dependencies without approval.
 
-**M1 partially complete.** [M1.1](#m11-request-lifetime-and-cancellation-2026-12-14)
-at 97d2852 passed 19/19 development groups. [M1.2](#m12-static-request-capabilities-2026-12-14)
-passed all seven selected groups. No portable rebuild since the completion
-pass. One earlier intermittent project-state assertion is recorded under M1.1.
+**M1 in progress.** See [M1 shared language server work](#m1-shared-language-server-work)
+for results and the intermittent .layout assertion (M1.1). Investigate if
+it recurs. Keep real clangd tests intact. No portable rebuild since the
+completion pass. M1.3 document synchronization passed 10/10 selected groups.
 
-**Next item M1.3** — commit an in-progress line here first. Extract shared
-document tracking from ClangdSupport and test stale diagnostics before fixing
-them. Exercise unsaved edits during startup and debounce, flush before a
-request, save, close and reopen. The current clangd fixture expects version 1
-on reopen. Keep that coverage. The M1.1 test peer in CoreTests is available
-for deterministic stdio scenarios.
+**Next item M1.4** — record the start here before coding. Negotiate
+textDocumentSync and position encoding in the shared layer. Preserve UTF-16
+defaults for editor layout and other callers. Test with the local LspTestPeer
+and real clangd. The latter currently advertises incremental sync.
 
-Still needed in M1: negotiated sync and position encodings, language and
-workspace routing, simultaneous on-demand sessions, server configuration
-requests, stale response handling beyond hints, asynchronous lifecycle and
-bounded automatic restart with buffer replay. Preserve clangd compiler and
-CMake settings and verify C/C++ workflows before M2. Recheck performance
-after the milestone. Pyright and Python integration have not started.
+M1 also needs workspace and language routing, simultaneous on-demand sessions,
+configuration requests, stale response checks for other requests, async process
+lifecycle and bounded recovery with buffer replay. Recheck C/C++ workflows
+and performance before M2. No Python integration or new dependencies yet.
 
 ## Historical migration handoff
 
@@ -281,6 +275,29 @@ The unsupported-provider cases use JSON fixtures. The unavailable-command
 message has not been exercised with a reduced-capability server in the GUI.
 Dynamic registration is not advertised. Sync capability, workspace and
 position negotiation remain open. No new dependencies or package changes.
+
+### M1.3 document state and diagnostic versions (2026-12-14)
+
+`LspDocuments.TLspDocuments` tracks paths, language IDs, versions and dirty
+state per connection. The adapter supplies an in-memory reader and a hook
+for clangd compile commands. The tracker takes a fresh snapshot at startup
+or reconnect, debounces typing for 400 ms and flushes before requests or
+save. Closing drops queued changes. Reopening starts at v1 as before.
+
+The shared local `LspTestPeer` now serves CoreTests and EditorTests. The
+widget peer failed against e0ad554 on cached diagnostics after an edit,
+out-of-order notifications and duplicate opens. All three now pass. An
+edit clears diagnostics immediately. Closed or dirty documents reject
+notifications, and a supplied version must match exactly. A server omitting
+the version, or reusing v1 across reopen, cannot identify which earlier
+snapshot produced a delayed diagnostic. The client advertises version
+support. See `EditorTests.exe --documents` for a focused rerun.
+
+IDE rebuilt, 244 core checks and 330 widget checks with toolchains passed,
+including the previously intermittent .layout assertion. Native project,
+CMake, options, diagnostics, external, project-options and new-project
+passed (10/10 selected groups including build, core and widgets). UI logs in
+`third_party/out/m1-checks-d866937103654105b51ba7c4691b20ba`. No new tools.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

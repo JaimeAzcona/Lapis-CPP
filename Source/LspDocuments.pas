@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+unit LspDocuments;
+{$IFDEF FPC}{$mode delphi}{$H+}{$ENDIF}
+
+interface
+
+uses SysUtils, Classes, ExtCtrls, LspClient,
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections;
+  {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
+
+type
+  TLspBufferReader = function(const FileName: String; out Text: String): Boolean of object;
+  TLspPrepareOpen = procedure(const FileName: String) of object;
+
+  // One set per server. UI-thread only. Keep editor identities across restarts,
+  // but never replay saved snapshots over a more recent unsaved buffer.
+  TLspDocuments = class
+  private type
+    TDocument = class
+      Path, Language: String;
+      Version: Integer; // zero until the server has received didOpen
+      Dirty: Boolean;
+    end;
+  private
+    FItems: TObjectDictionary<String, TDocument>;
+    FTimer: TTimer;
+    FClient: TLspClient; // borrowed only between Connect and Disconnect
+    FRead: TLspBufferReader;
+    FPrepare: TLspPrepareOpen;
+    procedure SendOpen(D: TDocument);
+    procedure SendClose(D: TDocument);
+    function Flush(D: TDocument): Boolean;
+    procedure OnTimer(Sender: TObject);
+  public
+    constructor Create(Read: TLspBufferReader; Prepare: TLspPrepareOpen);
+    destructor Destroy; override;
+    class function Key(const Path: String): String; static;
+    procedure Connect(Client: TLspClient);
+    procedure Disconnect;
+    procedure Reopen;
+    procedure Open(const Path, Language: String);
+    procedure Edit(const Path: String);
+    function Save(const Path: String): Boolean;
+    procedure Close(const Path: String);
+    function BeforeRequest(const Path: String): Boolean;
+    function AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
+  end;
+
+implementation
+
+constructor TLspDocuments.Create(Read: TLspBufferReader; Prepare: TLspPrepareOpen);
+begin
+  inherited Create;
+  FRead := Read;
+  FPrepare := Prepare;
+  FItems := TObjectDictionary<String, TDocument>.Create([doOwnsValues]);
+  FTimer := TTimer.Create(nil);
+  FTimer.Enabled := False;
+  FTimer.Interval := 400;
+  FTimer.OnTimer := OnTimer;
+end;
+
+destructor TLspDocuments.Destroy;
+begin
+  FTimer.Free;
+  FItems.Free;
+  inherited;
+end;
+
+class function TLspDocuments.Key(const Path: String): String;
+begin
+  Result := AnsiLowerCase(ExpandFileName(Path));
+end;
+
+procedure TLspDocuments.Connect(Client: TLspClient);
+var D: TDocument;
+begin
+  FClient := Client;
+  for D in FItems.Values do SendOpen(D);
+end;
+
+procedure TLspDocuments.Disconnect;
+var D: TDocument;
+begin
+  FTimer.Enabled := False;
+  FClient := nil;
+  for D in FItems.Values do begin
+    D.Version := 0;
+    D.Dirty := False;
+  end;
+end;
+
+procedure TLspDocuments.SendOpen(D: TDocument);
+var Text: String; Doc: TJSONObject;
+begin
+  if not Assigned(FClient) or (D.Version <> 0) or not FRead(D.Path, Text) then Exit;
+  if Assigned(FPrepare) then FPrepare(D.Path);
+  Doc := TJSONObject.Create;
+  Doc.AddPair('uri', PathToUri(D.Path));
+  Doc.AddPair('languageId', D.Language);
+  Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(1));
+  Doc.AddPair('text', Text);
+  FClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
+  D.Version := 1;
+  D.Dirty := False;
+end;
+
+function DocumentId(const Path: String): TJSONObject;
+begin
+  Result := TJSONObject.Create.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(Path)));
+end;
+
+procedure TLspDocuments.SendClose(D: TDocument);
+begin
+  if D.Version > 0 then FClient.Notify('textDocument/didClose', DocumentId(D.Path));
+  D.Version := 0;
+  D.Dirty := False;
+end;
+
+procedure TLspDocuments.Reopen;
+var D: TDocument;
+begin
+  for D in FItems.Values do begin
+    SendClose(D);
+    SendOpen(D);
+  end;
+end;
+
+procedure TLspDocuments.Open(const Path, Language: String);
+var K: String; D: TDocument;
+begin
+  K := Key(Path);
+  if not FItems.TryGetValue(K, D) then begin
+    D := TDocument.Create;
+    D.Path := Path;
+    D.Language := Language;
+    FItems.Add(K, D);
+  end;
+  SendOpen(D);
+end;
+
+procedure TLspDocuments.Close(const Path: String);
+var K: String; D: TDocument;
+begin
+  K := Key(Path);
+  if not FItems.TryGetValue(K, D) then Exit;
+  SendClose(D);
+  FItems.Remove(K);
+end;
+
+procedure TLspDocuments.Edit(const Path: String);
+var D: TDocument;
+begin
+  // During startup didOpen will read the latest contents itself.
+  if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
+  D.Dirty := True;
+  FTimer.Enabled := False;
+  FTimer.Enabled := True;
+end;
+
+function TLspDocuments.Flush(D: TDocument): Boolean;
+var Text: String; Doc, Params, Change: TJSONObject; Changes: TJSONArray;
+begin
+  if D.Version = 0 then Exit(False);
+  if not D.Dirty then Exit(True);
+  if not FRead(D.Path, Text) then Exit(False);
+  Inc(D.Version);
+  Doc := TJSONObject.Create.AddPair('uri', PathToUri(D.Path));
+  Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(D.Version));
+  Change := TJSONObject.Create.AddPair('text', Text);
+  Changes := TJSONArray.Create;
+  Changes.Add(Change);
+  Params := TJSONObject.Create.AddPair('textDocument', Doc);
+  Params.AddPair('contentChanges', Changes);
+  FClient.Notify('textDocument/didChange', Params);
+  D.Dirty := False;
+  Result := True;
+end;
+
+procedure TLspDocuments.OnTimer(Sender: TObject);
+var D: TDocument;
+begin
+  FTimer.Enabled := False;
+  for D in FItems.Values do
+    if D.Dirty then Flush(D);
+end;
+
+function TLspDocuments.BeforeRequest(const Path: String): Boolean;
+var D: TDocument;
+begin
+  Result := FItems.TryGetValue(Key(Path), D) and Flush(D);
+end;
+
+// False for a new file saved for the first time. The adapter picks its language.
+function TLspDocuments.Save(const Path: String): Boolean;
+var D: TDocument;
+begin
+  Result := FItems.TryGetValue(Key(Path), D);
+  if Result and Flush(D) then FClient.Notify('textDocument/didSave', DocumentId(D.Path));
+end;
+
+function TLspDocuments.AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
+var D: TDocument;
+begin
+  Result := FItems.TryGetValue(Key(Path), D) and (D.Version > 0) and not D.Dirty;
+  if not Result or not Assigned(Version) or (Version is TJSONNull) then Exit;
+  {$IFDEF FPC}
+  Result := (Version is TJSONNumber) and (Version.AsInt64 = D.Version);
+  {$ELSE}
+  Result := (Version is TJSONNumber) and (TJSONNumber(Version).AsInt = D.Version);
+  {$ENDIF}
+end;
+
+end.
