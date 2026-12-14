@@ -6,7 +6,7 @@ unit LclLanguage;
 
 interface
 
-uses SysUtils, Classes, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
+uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   SynEditKeyCmds, LCLType,
   LclEditor, ClangdSupport, CompilerProfile;
 
@@ -28,6 +28,7 @@ type
     FIncomplete: Boolean;
     FItems: TClangdCompletionItems;
     FLocations: TClangdLocations;
+    FLocationsEncoding: TLspEncoding;
     FRequested, FOld, FNew: String;
     FStamp: Int64;
     FCaret: TPoint;
@@ -71,7 +72,7 @@ type
 
 implementation
 
-uses StrUtils, Math, LclMain, EditorPositions, SynEdit, FolderSearch, LspCapabilities;
+uses StrUtils, Math, LclMain, SynEdit, FolderSearch, LspCapabilities;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -204,8 +205,8 @@ begin
     if (D.StartLine < E.Text.TopLine) or (D.StartLine > E.Text.TopLine + E.Text.LinesInWindow) or
        (D.StartLine > E.Text.Lines.Count) then Continue;
     S := E.Text.Lines[D.StartLine - 1];
-    if not TryEditorColumn(S, D.StartChar - 1, X1) then Continue;
-    if (D.EndLine <> D.StartLine) or not TryEditorColumn(S, D.EndChar - 1, X2) then
+    if not TryEditorColumn(S, D.StartChar - 1, X1, FServer.Encoding) then Continue;
+    if (D.EndLine <> D.StartLine) or not TryEditorColumn(S, D.EndChar - 1, X2, FServer.Encoding) then
       X2 := Length(S) + 1;
     A := E.Text.RowColumnToPixels(E.Text.LogicalToPhysicalPos(Point(X1, D.StartLine)));
     B := E.Text.RowColumnToPixels(E.Text.LogicalToPhysicalPos(Point(X2, D.StartLine)));
@@ -248,7 +249,7 @@ var
   D: TClangdDiagnostic;
 begin
   E := MainForm.Editor;
-  if (E = nil) or FBusy or not E.LspCaret(L, C) then Exit;
+  if (E = nil) or FBusy or not E.LspCaret(L, C, FServer.Encoding) then Exit;
   Inc(L);
   Inc(C);
   Dismiss(nil);
@@ -277,6 +278,7 @@ begin
       FBusy := FServer.Rename(FRequested, L, C, FNew, Rename);
     end;
     6: begin
+      FLocationsEncoding := FServer.Encoding;
       FLocations := nil;
       CancelFolderSearch;
       MainForm.FindOutput.Clear;
@@ -303,7 +305,7 @@ begin
   if not Current then Exit;
   if Path = '' then begin MainForm.Statusbar.SimpleText := 'No definition found.'; Exit end;
   MainForm.OpenFile(Path);
-  MainForm.Editor.SetLspCaret(Line - 1, Col - 1);
+  MainForm.Editor.SetLspCaret(Line - 1, Col - 1, FServer.Encoding);
 end;
 
 procedure TLanguageActions.Dismiss(Sender: TObject);
@@ -488,6 +490,7 @@ begin
   FBusy := False;
   if not Current then Exit;
   CancelFolderSearch;
+  FLocationsEncoding := FServer.Encoding;
   FLocations := Locations;
   MainForm.FindOutput.Clear;
   for Loc in Locations do
@@ -505,7 +508,7 @@ begin
   if (I < 0) or (I >= Length(FLocations)) then Exit;
   with FLocations[I] do begin
     MainForm.OpenFile(FileName);
-    MainForm.Editor.SetLspCaret(Line - 1, Char - 1);
+    MainForm.Editor.SetLspCaret(Line - 1, Char - 1, FLocationsEncoding);
   end;
 end;
 
@@ -543,8 +546,8 @@ begin
       R.A.Y := Edit.StartLine;
       R.B.Y := Edit.EndLine;
       S := E.Text.Lines[R.A.Y - 1];
-      if not TryEditorColumn(S, Edit.StartChar - 1, R.A.X) or
-         not TryEditorColumn(S, Edit.EndChar - 1, R.B.X) or
+      if not TryEditorColumn(S, Edit.StartChar - 1, R.A.X, FServer.Encoding) or
+         not TryEditorColumn(S, Edit.EndChar - 1, R.B.X, FServer.Encoding) or
          (Copy(S, R.A.X, R.B.X - R.A.X) <> FOld) then Exit;
       J := Length(Replacements);
       SetLength(Replacements, J + 1);

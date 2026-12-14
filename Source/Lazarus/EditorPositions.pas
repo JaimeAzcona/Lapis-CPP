@@ -6,14 +6,18 @@ unit EditorPositions;
 interface
 
 // Logical SynEdit columns are one-based UTF-8 byte positions. LSP positions
-// are zero-based UTF-16 units. Reject partial sequences and split surrogates.
-function TryLspOffset(const Line: UTF8String; Column: Integer; out Offset: Integer): Boolean;
-function TryEditorColumn(const Line: UTF8String; Offset: Integer; out Column: Integer): Boolean;
+// default to UTF-16. Reject partial sequences and split surrogates.
+type TLspEncoding = (lpeUtf16, lpeUtf8, lpeUtf32);
+
+function TryLspOffset(const Line: UTF8String; Column: Integer; out Offset: Integer;
+  Encoding: TLspEncoding = lpeUtf16): Boolean;
+function TryEditorColumn(const Line: UTF8String; Offset: Integer; out Column: Integer;
+  Encoding: TLspEncoding = lpeUtf16): Boolean;
 
 implementation
 
 function Locate(const Line: UTF8String; Target: Integer; FromEditor: Boolean;
-  out Dest: Integer): Boolean;
+  out Dest: Integer; Encoding: TLspEncoding): Boolean;
 var
   P, Units, N, I, Lead, B: Integer;
 begin
@@ -51,19 +55,24 @@ begin
         end;
     end;
     Inc(P, N);
-    Inc(Units);
-    if N = 4 then Inc(Units);
+    case Encoding of
+      lpeUtf8: Inc(Units, N);
+      lpeUtf16: Inc(Units, 1 + Ord(N = 4));
+      lpeUtf32: Inc(Units);
+    end;
   end;
 end;
 
-function TryLspOffset(const Line: UTF8String; Column: Integer; out Offset: Integer): Boolean;
+function TryLspOffset(const Line: UTF8String; Column: Integer; out Offset: Integer;
+  Encoding: TLspEncoding = lpeUtf16): Boolean;
 begin
-  Result := Locate(Line, Column, True, Offset);
+  Result := Locate(Line, Column, True, Offset, Encoding);
 end;
 
-function TryEditorColumn(const Line: UTF8String; Offset: Integer; out Column: Integer): Boolean;
+function TryEditorColumn(const Line: UTF8String; Offset: Integer; out Column: Integer;
+  Encoding: TLspEncoding = lpeUtf16): Boolean;
 begin
-  Result := Locate(Line, Offset, False, Column);
+  Result := Locate(Line, Offset, False, Column, Encoding);
 end;
 
 end.

@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspClient, LspCapabilities, FpcJsonAccess,
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
   ProjectTemplates, DevProject;
 
 var
@@ -279,6 +279,49 @@ begin
   Inc(Replies);
   Received := True;
   Last := Value.AsString;
+end;
+
+procedure SyncOptions;
+var S: TLspSync; V: TJSONObject; N: Integer; Data: TJSONData;
+  function Parse(const Caps: String): Boolean;
+  begin
+    Data := GetJSON('{"capabilities":' + Caps + '}');
+    try Result := ReadSync(Data, S) finally Data.Free end;
+  end;
+  procedure Delta(const A, B, Inserted: UTF8String; Encoding: TLspEncoding;
+    L1, C1, L2, C2: Integer);
+  begin
+    V := IncrementalChange(A, B, Encoding);
+    try
+      Check((V.Get('text','?') = Inserted) and
+        (V.GetPath('range.start.line').AsInteger = L1) and
+        (V.GetPath('range.start.character').AsInteger = C1) and
+        (V.GetPath('range.end.line').AsInteger = L2) and
+        (V.GetPath('range.end.character').AsInteger = C2), 'incremental change ' + V.AsJSON);
+    finally V.Free end;
+  end;
+begin
+  Check(Parse('{}') and (S.Encoding = lpeUtf16) and not S.OpenClose and
+    (S.Change = lcNone) and not S.Save, 'sync defaults');
+  Check(Parse('{"textDocumentSync":1}') and S.OpenClose and (S.Change = lcFull), 'numeric sync');
+  Check(Parse('{"positionEncoding":"utf-32","textDocumentSync":{"change":2,"openClose":true,' +
+    '"save":{"includeText":true}}}') and S.Save and S.IncludeText and S.OpenClose and
+    (S.Encoding = lpeUtf32) and (S.Change = lcIncremental), 'sync options and encoding');
+  Check(Parse('{"textDocumentSync":{"save":false}}') and not S.Save and not S.IncludeText,
+    'disabled save after reconnect');
+  Check(not Parse('{"positionEncoding":"other"}'), 'reject unknown encoding');
+  Check(TryLspOffset('é😀x', 7, N, lpeUtf8) and (N = 6) and
+    TryEditorColumn('é😀x', 6, N, lpeUtf8) and (N = 7), 'UTF-8 scalar round trip');
+  Check(not TryEditorColumn('é😀x', 3, N, lpeUtf8), 'UTF-8 split scalar rejected');
+  Check(TryLspOffset('é😀x', 7, N, lpeUtf32) and (N = 2) and
+    TryEditorColumn('é😀x', 2, N, lpeUtf32) and (N = 7), 'UTF-32 scalar round trip');
+  Delta('a'#13#10'b', 'a'#10'b', #10, lpeUtf16, 0,1,1,0);
+  Delta('a'#13#10'b', 'a'#13'b', #13, lpeUtf8, 0,1,1,0);
+  Delta('é😀a', 'é😁a', '😁', lpeUtf16, 0,1,0,3);
+  Delta('é😀a', 'é😀', '', lpeUtf32, 0,2,0,3);
+  Delta('é😀a', 'é😀b', 'b', lpeUtf8, 0,6,0,7);
+  Delta('', 'one'#10'two', 'one'#10'two', lpeUtf16, 0,0,0,0);
+  Delta('one'#13'two'#10'x', 'one'#13'two'#10'x!', '!', lpeUtf16, 2,1,2,1);
 end;
 
 procedure FeatureNegotiation;
@@ -952,6 +995,7 @@ begin
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
+  SyncOptions;
   FeatureNegotiation;
   Transport;
   Workers;

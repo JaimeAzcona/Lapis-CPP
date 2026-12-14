@@ -6,7 +6,7 @@ unit LclEditor;
 
 interface
 
-uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold, LclPalette;
+uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold, LclPalette, EditorPositions;
 
 type
   TDiskStatus = (dsSame, dsChanged, dsMissing);
@@ -50,8 +50,8 @@ type
     procedure SetScheme(Index: Integer); overload;
     // The scheme with the per-token changes of Editor Options > Colors.
     procedure SetScheme(Index: Integer; const Tokens: TTokenStyles); overload;
-    function LspCaret(out Line, Offset: Integer): Boolean;
-    function SetLspCaret(Line, Offset: Integer): Boolean;
+    function LspCaret(out Line, Offset: Integer; Encoding: TLspEncoding = lpeUtf16): Boolean;
+    function SetLspCaret(Line, Offset: Integer; Encoding: TLspEncoding = lpeUtf16): Boolean;
     procedure Fold(Command: TFoldCommand);
     // Delphi's Comment (Ctrl+.), Uncomment (Ctrl+,), Toggle Comment (Ctrl+/) on the
     // selected lines (a selection ending in column 1 leaves that line out), and Toggle
@@ -75,7 +75,7 @@ type
 
 implementation
 
-uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5, StrUtils, Math, LclCodeIns;
+uses Windows, FpcFiles, LConvEncoding, MD5, StrUtils, Math, LclCodeIns;
 
 type TSynEditAccess = class(TSynEdit); // TextBuffer is protected
 
@@ -525,18 +525,18 @@ begin
   ApplyPalette(FText, FCpp.Cpp, Index, Tokens);
 end;
 
-function TEditor.LspCaret(out Line, Offset: Integer): Boolean;
+function TEditor.LspCaret(out Line, Offset: Integer; Encoding: TLspEncoding = lpeUtf16): Boolean;
 begin
   Line := FText.LogicalCaretXY.Y - 1;
   Result := (Line >= 0) and (Line < FText.Lines.Count) and
-    TryLspOffset(FText.Lines[Line], FText.LogicalCaretXY.X, Offset);
+    TryLspOffset(FText.Lines[Line], FText.LogicalCaretXY.X, Offset, Encoding);
 end;
 
-function TEditor.SetLspCaret(Line, Offset: Integer): Boolean;
+function TEditor.SetLspCaret(Line, Offset: Integer; Encoding: TLspEncoding = lpeUtf16): Boolean;
 var Col: Integer;
 begin
   Result := (Line >= 0) and (Line < FText.Lines.Count) and
-    TryEditorColumn(FText.Lines[Line], Offset, Col);
+    TryEditorColumn(FText.Lines[Line], Offset, Col, Encoding);
   if Result then FText.LogicalCaretXY := Classes.Point(Col, Line + 1);
 end;
 

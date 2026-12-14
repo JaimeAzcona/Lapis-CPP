@@ -5,7 +5,7 @@ unit LspDocuments;
 interface
 
 uses SysUtils, Classes, ExtCtrls, LspClient,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, LspSync;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -18,13 +18,16 @@ type
   private type
     TDocument = class
       Path, Language: String;
-      Version: Integer; // zero until the server has received didOpen
+      {$IFDEF FPC}SentText: UTF8String; // retained only for incremental sync
+      {$ENDIF}
+      Version: Integer; // zero while disconnected
       Dirty: Boolean;
     end;
   private
     FItems: TObjectDictionary<String, TDocument>;
     FTimer: TTimer;
     FClient: TLspClient; // borrowed only between Connect and Disconnect
+    {$IFDEF FPC}FSync: TLspSync;{$ENDIF}
     FRead: TLspBufferReader;
     FPrepare: TLspPrepareOpen;
     procedure SendOpen(D: TDocument);
@@ -35,7 +38,7 @@ type
     constructor Create(Read: TLspBufferReader; Prepare: TLspPrepareOpen);
     destructor Destroy; override;
     class function Key(const Path: String): String; static;
-    procedure Connect(Client: TLspClient);
+    procedure Connect(Client: TLspClient{$IFDEF FPC}; const Sync: TLspSync{$ENDIF});
     procedure Disconnect;
     procedure Reopen;
     procedure Open(const Path, Language: String);
@@ -72,9 +75,10 @@ begin
   Result := AnsiLowerCase(ExpandFileName(Path));
 end;
 
-procedure TLspDocuments.Connect(Client: TLspClient);
+procedure TLspDocuments.Connect(Client: TLspClient{$IFDEF FPC}; const Sync: TLspSync{$ENDIF});
 var D: TDocument;
 begin
+  {$IFDEF FPC}FSync := Sync;{$ENDIF}
   FClient := Client;
   for D in FItems.Values do SendOpen(D);
 end;
@@ -86,6 +90,7 @@ begin
   FClient := nil;
   for D in FItems.Values do begin
     D.Version := 0;
+    {$IFDEF FPC}D.SentText := '';{$ENDIF}
     D.Dirty := False;
   end;
 end;
@@ -95,14 +100,18 @@ var Text: String; Doc: TJSONObject;
 begin
   if not Assigned(FClient) or (D.Version <> 0) or not FRead(D.Path, Text) then Exit;
   if Assigned(FPrepare) then FPrepare(D.Path);
+  D.Version := 1;
+  D.Dirty := False;
+  {$IFDEF FPC}
+  if FSync.Change = lcIncremental then D.SentText := Text;
+  if not FSync.OpenClose then Exit;
+  {$ENDIF}
   Doc := TJSONObject.Create;
   Doc.AddPair('uri', PathToUri(D.Path));
   Doc.AddPair('languageId', D.Language);
   Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(1));
   Doc.AddPair('text', Text);
   FClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
-  D.Version := 1;
-  D.Dirty := False;
 end;
 
 function DocumentId(const Path: String): TJSONObject;
@@ -112,7 +121,9 @@ end;
 
 procedure TLspDocuments.SendClose(D: TDocument);
 begin
-  if D.Version > 0 then FClient.Notify('textDocument/didClose', DocumentId(D.Path));
+  if (D.Version > 0) {$IFDEF FPC}and FSync.OpenClose{$ENDIF} then
+    FClient.Notify('textDocument/didClose', DocumentId(D.Path));
+  {$IFDEF FPC}D.SentText := '';{$ENDIF}
   D.Version := 0;
   D.Dirty := False;
 end;
@@ -163,11 +174,18 @@ var Text: String; Doc, Params, Change: TJSONObject; Changes: TJSONArray;
 begin
   if D.Version = 0 then Exit(False);
   if not D.Dirty then Exit(True);
+  {$IFDEF FPC}if FSync.Change = lcNone then Exit(False);{$ENDIF}
   if not FRead(D.Path, Text) then Exit(False);
   Inc(D.Version);
   Doc := TJSONObject.Create.AddPair('uri', PathToUri(D.Path));
   Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(D.Version));
-  Change := TJSONObject.Create.AddPair('text', Text);
+  {$IFDEF FPC}
+  if FSync.Change = lcIncremental then begin
+    Change := IncrementalChange(D.SentText, Text, FSync.Encoding);
+    D.SentText := Text;
+  end else
+  {$ENDIF}
+    Change := TJSONObject.Create.AddPair('text', Text);
   Changes := TJSONArray.Create;
   Changes.Add(Change);
   Params := TJSONObject.Create.AddPair('textDocument', Doc);
@@ -193,10 +211,23 @@ end;
 
 // False for a new file saved for the first time. The adapter picks its language.
 function TLspDocuments.Save(const Path: String): Boolean;
-var D: TDocument;
+var D: TDocument; Params: TJSONObject;
+  {$IFDEF FPC}Text: String;{$ENDIF}
 begin
   Result := FItems.TryGetValue(Key(Path), D);
-  if Result and Flush(D) then FClient.Notify('textDocument/didSave', DocumentId(D.Path));
+  if not Result or (D.Version = 0) then Exit;
+  {$IFDEF FPC}
+  // With sync disabled the server only has access to the disk copy.
+  if FSync.Change = lcNone then D.Dirty := False;
+  {$ENDIF}
+  if not Flush(D) then Exit;
+  {$IFDEF FPC}
+  if not FSync.Save then Exit;
+  if FSync.IncludeText and not FRead(D.Path, Text) then Exit;
+  {$ENDIF}
+  Params := DocumentId(D.Path);
+  {$IFDEF FPC}if FSync.IncludeText then Params.AddPair('text', Text);{$ENDIF}
+  FClient.Notify('textDocument/didSave', Params);
 end;
 
 function TLspDocuments.AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;

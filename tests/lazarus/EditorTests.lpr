@@ -554,6 +554,20 @@ begin
     Deadline := GetTickCount64 + 550;
     while GetTickCount64 < Deadline do Pump;
     Check(Note = 'open 2/1 v1 reopened', 'no duplicate open or delayed change from previous generation');
+    FreeAndNil(Server);
+    Server := TClangd.Create;
+    Server.ServerPath := ParamStr(0);
+    Server.DriverPaths := 'lapis-incremental';
+    Server.ReadBuffer := Read;
+    Buffer := UTF8String('line'#13#10'é😀好!');
+    Server.DocumentOpened(Name);
+    Expect('open 1/0 v1 ' + Buffer);
+    // The two emoji share three leading bytes. Never split the code point.
+    Buffer := UTF8String('line'#13#10'é😁好!');
+    Server.DocumentChanged(Name);
+    Expect(UTF8String('range 1:2-1:6 😁'));
+    Server.DocumentSaved(Name);
+    Expect('save v2 ' + Buffer);
   finally Server.Free end;
 end;
 

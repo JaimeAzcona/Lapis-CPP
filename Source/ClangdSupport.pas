@@ -28,7 +28,7 @@ interface
 
 uses
   SysUtils, Classes, LspClient, LspDocuments,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities, EditorPositions, LspSync;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -90,7 +90,10 @@ type
     fState: TClangdState;
     fExe: String;
     fRestarts: integer;
-    {$IFDEF FPC}fFeatures: TLspFeatures;{$ENDIF}
+    {$IFDEF FPC}
+    fFeatures: TLspFeatures;
+    fSync: TLspSync;
+    {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TClangdDiagnostics>;
     fOnChange: TNotifyEvent;
@@ -98,6 +101,7 @@ type
     class function IsCSource(const FileName: String): boolean; static;
     function FindClangd: String;
     function QueryDriverArg: String;
+    {$IFDEF FPC}function GetEncoding: TLspEncoding;{$ENDIF}
     procedure EnsureStarted;
     procedure Initialized;
     function Snapshot(const FileName: String; out Text: String): Boolean;
@@ -114,6 +118,7 @@ type
     IgnoreCMake: Boolean;
     ServerPath, DriverPaths: String;
     property Features: TLspFeatures read fFeatures;
+    property Encoding: TLspEncoding read GetEncoding;
     procedure Cancel(RequestId: Integer);
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
@@ -367,6 +372,10 @@ begin
   TextDoc.AddPair('references', TJSONObject.Create);
   TextDoc.AddPair('rename', TJSONObject.Create);
   Caps := TJSONObject.Create;
+  {$IFDEF FPC}
+  Caps.Add('general', TJSONObject.Create(['positionEncodings',
+    TJSONArray.Create(['utf-16', 'utf-8', 'utf-32'])]));
+  {$ENDIF}
   Caps.AddPair('textDocument', TextDoc);
   Params := TJSONObject.Create;
   Params.AddPair('processId', TJSONNumber.Create(GetCurrentProcessId));
@@ -376,6 +385,11 @@ begin
   {$IFDEF FPC}
   fClient.Request('initialize', Params, InitializeReply);
   Changed('');
+end;
+
+function TClangd.GetEncoding: TLspEncoding;
+begin
+  Result := fSync.Encoding;
 end;
 
 procedure TClangd.Cancel(RequestId: Integer);
@@ -389,7 +403,7 @@ procedure TClangd.InitializeReply(Value: TJSONValue; const Error: String);
     procedure(Result: TJSONValue; const Error: String)
   {$ENDIF}
     begin
-      if Error <> '' then begin
+      if (Error <> '') {$IFDEF FPC}or not ReadSync(Value, fSync){$ENDIF} then begin
         fState := csStopped;
         Changed('');
       end else begin
@@ -404,7 +418,7 @@ procedure TClangd.Initialized;
 begin
   fClient.Notify('initialized', TJSONObject.Create);
   fState := csReady;
-  fDocuments.Connect(fClient);
+  fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
   Changed('');
 end;
 
@@ -790,7 +804,7 @@ begin
   if (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit;
   P := TJSONObject.Create;
   P.AddPair('line', TJSONNumber.Create(Line - 1));
-  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies UTF-16 units
+  P.AddPair('character', TJSONNumber.Create(Char - 1)); // caller supplies negotiated units
   Result := TJSONObject.Create;
   Result.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
   Result.AddPair('position', P);

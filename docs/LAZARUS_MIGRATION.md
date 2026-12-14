@@ -6,9 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.5 workspace initialization and server requests. M1.4 native UI regression continues on the built executable.
-
-**In progress** M1.4 negotiate textDocumentSync and UTF-8, UTF-16 or UTF-32 positions while preserving layout and debugger defaults.
+**In progress** M1.5 workspace initialization and server requests. Add peer coverage before changing server request dispatch.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
@@ -19,11 +17,7 @@ in principle. No new dependencies without approval.
 for results and the intermittent .layout assertion (M1.1). Investigate if
 it recurs. Keep real clangd tests intact. No portable rebuild since the
 completion pass. M1.3 document synchronization passed 10/10 selected groups.
-
-**Next item M1.4** — record the start here before coding. Negotiate
-textDocumentSync and position encoding in the shared layer. Preserve UTF-16
-defaults for editor layout and other callers. Test with the local LspTestPeer
-and real clangd. The latter currently advertises incremental sync.
+M1.4 sync and encoding negotiation passed 12/12 selected groups.
 
 M1 also needs workspace and language routing, simultaneous on-demand sessions,
 configuration requests, stale response checks for other requests, async process
@@ -302,6 +296,30 @@ including the previously intermittent .layout assertion. Native project,
 CMake, options, diagnostics, external, project-options and new-project
 passed (10/10 selected groups including build, core and widgets). UI logs in
 `third_party/out/m1-checks-d866937103654105b51ba7c4691b20ba`. No new tools.
+
+### M1.4 synchronization and position negotiation (2026-12-14)
+
+`LspSync` reads numeric and object textDocumentSync options and negotiates
+UTF-16 (default), UTF-8 or UTF-32. The editor now uses the session encoding
+for requests, diagnostics, navigation, references and rename. Saved layouts
+and debugger navigation retain their UTF-16 defaults. The language client
+honors open/close, full, incremental or no changes, and save/includeText.
+Incremental sessions retain one last sent snapshot per document. Each flush
+compares prefix and suffix to produce a single replacement without splitting
+a UTF-8 character or CRLF. This is linear in document size on the UI thread.
+Large-file responsiveness remains to be checked. No new runtime.
+
+Before implementation the test peer received full changes and no save text
+despite requesting incremental changes and includeText. The same test now
+receives the single replacement emoji at UTF-8 positions 1:2 to 1:6 and the
+full saved text. Core cases also cover UTF-32 and newline changes. Real
+clangd 23.1.7 selected UTF-16 with incremental changes. Trace in
+`third_party/out/m1-trace-db8519a5-aec6-4a82-908b-cc3ebabc01df.log`.
+
+Verified IDE build, 259 core checks, 333 widget checks, project, CMake,
+options, diagnostics, external, project-options, new-project, debug and
+debug-cmake (12/12 selected groups). The .layout assertion passed. Logs in
+`third_party/out/m1-checks-43150c37b9ed4e7d8abe321adbdbeb5e`.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 
