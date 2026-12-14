@@ -28,7 +28,7 @@ interface
 
 uses
   SysUtils, Classes, LspClient, LspDocuments,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities, EditorPositions, LspSync;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, CompilerProfile, LspCapabilities, EditorPositions, LspSync, LspWorkspace;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -93,6 +93,7 @@ type
     {$IFDEF FPC}
     fFeatures: TLspFeatures;
     fSync: TLspSync;
+    fWorkspace: TLspWorkspace;
     {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TClangdDiagnostics>;
@@ -102,7 +103,7 @@ type
     function FindClangd: String;
     function QueryDriverArg: String;
     {$IFDEF FPC}function GetEncoding: TLspEncoding;{$ENDIF}
-    procedure EnsureStarted;
+    procedure EnsureStarted(const FileName: String);
     procedure Initialized;
     function Snapshot(const FileName: String; out Text: String): Boolean;
     procedure PrepareOpen(const FileName: String);
@@ -116,7 +117,8 @@ type
     Profile: TdevCompilerSet;
     ProjectDir: String;
     IgnoreCMake: Boolean;
-    ServerPath, DriverPaths: String;
+    ServerPath, DriverPaths, WorkspaceRoot: String;
+    OnSetting: TLspSettingReader;
     property Features: TLspFeatures read fFeatures;
     property Encoding: TLspEncoding read GetEncoding;
     procedure Cancel(RequestId: Integer);
@@ -330,10 +332,11 @@ end;
 
 {$ENDIF}
 
-procedure TClangd.EnsureStarted;
+procedure TClangd.EnsureStarted(const FileName: String);
 var
   Err: String;
-  Params, Caps, TextDoc: TJSONObject;
+  Params: TJSONObject;
+  {$IFDEF FPC}Root: String;{$ELSE}Caps, TextDoc: TJSONObject;{$ENDIF}
 begin
   if fState in [csStarting, csReady] then
     Exit;
@@ -362,6 +365,17 @@ begin
   end;
   fState := csStarting;
 
+  {$IFDEF FPC}
+  Root := WorkspaceRoot;
+  if Root = '' then Root := ProjectDir;
+  if (Root = '') and not IgnoreCMake then Root := FindCMakeRoot(FileName);
+  if Root = '' then Root := ExtractFileDir(FileName);
+  FreeAndNil(fWorkspace);
+  fWorkspace := TLspWorkspace.Create(Root);
+  fWorkspace.OnSetting := OnSetting;
+  fClient.OnRequest := fWorkspace.Request;
+  Params := fWorkspace.InitializeParams;
+  {$ELSE}
   TextDoc := TJSONObject.Create;
   TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
   TextDoc.AddPair('publishDiagnostics', TJSONObject.Create.AddPair('versionSupport', TJSONBool.Create(True)));
@@ -372,16 +386,13 @@ begin
   TextDoc.AddPair('references', TJSONObject.Create);
   TextDoc.AddPair('rename', TJSONObject.Create);
   Caps := TJSONObject.Create;
-  {$IFDEF FPC}
-  Caps.Add('general', TJSONObject.Create(['positionEncodings',
-    TJSONArray.Create(['utf-16', 'utf-8', 'utf-32'])]));
-  {$ENDIF}
   Caps.AddPair('textDocument', TextDoc);
   Params := TJSONObject.Create;
   Params.AddPair('processId', TJSONNumber.Create(GetCurrentProcessId));
   Params.AddPair('clientInfo', TJSONObject.Create.AddPair('name', 'Lapis++'));
   Params.AddPair('rootUri', TJSONNull.Create);
   Params.AddPair('capabilities', Caps);
+  {$ENDIF}
   {$IFDEF FPC}
   fClient.Request('initialize', Params, InitializeReply);
   Changed('');
@@ -499,7 +510,7 @@ begin
   if not IsCSource(FileName) then Exit;
   if SameText(ExtractFileExt(FileName), '.c') then Lang := 'c' else Lang := 'cpp';
   fDocuments.Open(FileName, Lang);
-  EnsureStarted;
+  EnsureStarted(FileName);
 end;
 
 procedure TClangd.DocumentChanged(const FileName: String);
@@ -610,11 +621,15 @@ begin
   if Assigned(fClient) then begin
     fClient.OnExit := nil;
     fClient.OnNotification := nil;
+    {$IFDEF FPC}fClient.OnRequest := nil;{$ENDIF}
     fClient.Stop(2000);
     FreeAndNil(fClient);
   end;
   fState := csIdle;
-  {$IFDEF FPC}fFeatures := [];{$ENDIF}
+  {$IFDEF FPC}
+  FreeAndNil(fWorkspace);
+  fFeatures := [];
+  {$ENDIF}
 end;
 
 function TClangd.Diagnostics(const FileName: String): TClangdDiagnostics;

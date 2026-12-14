@@ -4,7 +4,7 @@ program CoreTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
-  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
+  CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
   ProjectTemplates, DevProject;
 
 var
@@ -258,6 +258,7 @@ type
     Replies: Integer;
     Last: String;
     procedure Closed(Sender: TObject);
+    function Setting(const Section, ScopeUri: String): TJSONData;
     procedure Response(Value: TJSONValue; const Error: String);
   end;
 
@@ -267,6 +268,12 @@ destructor TResponseOwner.Destroy;
 begin
   Inc(Released);
   inherited;
+end;
+
+function TTransportProbe.Setting(const Section, ScopeUri: String): TJSONData;
+begin
+  if Section = 'example' then Result := TJSONString.Create(Section + '@' + ScopeUri)
+  else Result := nil;
 end;
 
 procedure TTransportProbe.Closed(Sender: TObject);
@@ -347,6 +354,8 @@ procedure Transport;
 var
   Client: TLspClient;
   Probe: TTransportProbe;
+  Workspace: TLspWorkspace;
+  Init: TJSONObject;
   Dir, Err: String;
   Id: Integer;
 begin
@@ -354,7 +363,16 @@ begin
   Dir := ExtractFileDir(ParamStr(0));
   Client := TLspClient.Create;
   Probe := TTransportProbe.Create;
+  Workspace := TLspWorkspace.Create(Dir);
+  Workspace.OnSetting := Probe.Setting;
+  Client.OnRequest := Workspace.Request;
   try
+    Init := Workspace.InitializeParams;
+    try
+      Check((Init.GetPath('rootUri').AsString = PathToUri(Dir)) and
+        (Init.GetPath('workspaceFolders[0].uri').AsString = PathToUri(Dir)) and
+        Init.GetPath('capabilities.workspace.configuration').AsBoolean, 'initial workspace folder');
+    finally Init.Free end;
     Client.OnExit := Probe.Closed;
     Check(not Client.Start(Dir + '\missing-lsp-' + IntToHex(GetTickCount64, 16) + '.exe', '', Dir, Err)
       and (Err <> '') and not Client.Running, 'missing server reports launch error');
@@ -380,9 +398,15 @@ begin
     Await(Probe.Received, 'response following cancellation');
     Check((Probe.Replies = 2) and (Probe.Last = 'cancellations=1') and (Released = 5),
       'one cancellation on the wire, late response ignored');
+    Probe.Received := False;
+    Client.Request('ask', nil, Probe.Response);
+    Await(Probe.Received, 'server initiated requests');
+    Check(Probe.Last = PathToUri(Dir) + '|example@file:///scope|-32601',
+      'workspace folders, ordered settings and unknown method error, got ' + Probe.Last);
     Client.Stop;
   finally
     Client.Free;
+    Workspace.Free;
     Probe.Free;
   end;
 end;

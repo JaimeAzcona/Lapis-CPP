@@ -36,6 +36,9 @@ type
   TLspNotificationEvent = procedure(const Method: String; Params: TJSONValue) of object;
   // Result is nil on error; it is freed after the call
   {$IFDEF FPC}
+  // Return a newly allocated result, or nil with a JSON-RPC error code.
+  TLspRequestHandler = function(const Method: String; Params: TJSONValue;
+    out ErrorCode: Integer): TJSONValue of object;
   TLspResponseProc = procedure(Result: TJSONValue; const Error: String) of object;
   {$ELSE}
   TLspResponseProc = reference to procedure(Result: TJSONValue; const Error: String);
@@ -54,6 +57,7 @@ type
     fPending: TDictionary<integer, TLspResponseProc>;
     {$IFDEF FPC}fReplyOwners: TObjectDictionary<Integer, TObject>;{$ENDIF}
     fRunning: boolean;
+    {$IFDEF FPC}fOnRequest: TLspRequestHandler;{$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
     procedure Send(Msg: TJSONObject); // takes ownership
@@ -75,6 +79,7 @@ type
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     property Running: boolean read fRunning;
+    {$IFDEF FPC}property OnRequest: TLspRequestHandler read fOnRequest write fOnRequest;{$ENDIF}
     property OnNotification: TLspNotificationEvent read fOnNotification write fOnNotification;
     property OnExit: TNotifyEvent read fOnExit write fOnExit;
   end;
@@ -592,7 +597,7 @@ var
   Method, ErrText: String;
   Id: integer;
   Handler: TLspResponseProc;
-  {$IFDEF FPC}Owner: TObject;{$ENDIF}
+  {$IFDEF FPC}Owner: TObject; Code: Integer;{$ENDIF}
   Reply: TJSONObject;
 begin
   if not (Msg is TJSONObject) then
@@ -604,11 +609,32 @@ begin
 
   if Method <> '' then begin
     if Assigned(IdValue) then begin
-      // A request from the server (e.g. window/workDoneProgress/create): answer with an empty result
+      // Preserve the server's ID type. Server IDs are separate from fPending.
       Reply := TJSONObject.Create;
       Reply.AddPair('jsonrpc', '2.0');
       Reply.AddPair('id', IdValue.Clone as TJSONValue);
+      {$IFDEF FPC}
+      Code := -32601;
+      Res := nil;
+      if Assigned(fOnRequest) then begin
+        try
+          Res := fOnRequest(Method, Obj.GetValue('params'), Code);
+        except
+          on E: Exception do Code := -32603;
+        end;
+      end;
+      if Assigned(Res) then Reply.Add('result', Res)
+      else begin
+        case Code of
+          -32601: ErrText := 'Method not found';
+          -32602: ErrText := 'Invalid params';
+          else begin Code := -32603; ErrText := 'Internal error' end;
+        end;
+        Reply.Add('error', TJSONObject.Create(['code',Code,'message',ErrText]));
+      end;
+      {$ELSE}
       Reply.AddPair('result', TJSONNull.Create);
+      {$ENDIF}
       Send(Reply);
     end else if Assigned(fOnNotification) then begin
       Params := Obj.GetValue('params');

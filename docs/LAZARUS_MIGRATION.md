@@ -6,9 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.6 extract the language-independent session and add per-workspace lazy routing. M1.5 native checks running on the built IDE.
-
-**In progress** M1.5 workspace initialization and server requests. Add peer coverage before changing server request dispatch.
+**In progress** M1.6 extract a shared session and route documents by language and workspace. No new third-party tools.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
@@ -20,11 +18,11 @@ for results and the intermittent .layout assertion (M1.1). Investigate if
 it recurs. Keep real clangd tests intact. No portable rebuild since the
 completion pass. M1.3 document synchronization passed 10/10 selected groups.
 M1.4 sync and encoding negotiation passed 12/12 selected groups.
+M1.5 workspace requests passed nine selected groups.
 
-M1 also needs workspace and language routing, simultaneous on-demand sessions,
-configuration requests, stale response checks for other requests, async process
-lifecycle and bounded recovery with buffer replay. Recheck C/C++ workflows
-and performance before M2. No Python integration or new dependencies yet.
+Remaining M1 work includes stale response handling beyond hints, asynchronous
+startup and shutdown, crash recovery and replay. Recheck C/C++ workflows
+and performance before Python work.
 
 ## Historical migration handoff
 
@@ -322,6 +320,23 @@ Verified IDE build, 259 core checks, 333 widget checks, project, CMake,
 options, diagnostics, external, project-options, new-project, debug and
 debug-cmake (12/12 selected groups). The .layout assertion passed. Logs in
 `third_party/out/m1-checks-43150c37b9ed4e7d8abe321adbdbeb5e`.
+
+### M1.5 workspace initialization and server requests (2026-12-14)
+
+The FPC client now sends rootUri and workspaceFolders from one workspace
+instance and handles workspace/workspaceFolders and workspace/configuration.
+Configuration is a per-session callback (section, scope URI) with ordered
+results and nulls for missing values. No language-specific defaults are
+embedded in the transport. Unknown methods return -32601. The peer test
+previously received null instead of the expected data and error. It now
+verifies both numeric and string request IDs. Each session keeps one fixed
+root. The IDE still needs separate sessions for unrelated roots.
+
+Verified 9/9 selected groups including 262 core and 333 widget checks,
+IDE build, project, CMake, options, diagnostics, project-options and
+new-project. Native logs in `third_party/out/m1-checks-b16f9f6f525f4412b44a3b1e2d252edc`.
+The .layout assertion passed. Real clangd received the navigation fixture
+folder. Pyright configuration remains untested and is reserved for M2.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

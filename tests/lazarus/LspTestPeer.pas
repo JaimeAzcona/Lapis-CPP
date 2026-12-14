@@ -22,6 +22,8 @@ var
   Held, Cancelled, Version, Opens, Closes: Integer;
   Uri, Text: String;
   Incremental: Boolean;
+  Asking: Integer;
+  Answers: String;
 
   procedure Send(Message: TJSONObject);
   var Frame: String;
@@ -98,6 +100,7 @@ var
 begin
   PipeIn := THandleStream.Create(GetStdHandle(STD_INPUT_HANDLE));
   PipeOut := THandleStream.Create(GetStdHandle(STD_OUTPUT_HANDLE));
+  Asking := 0;
   Incremental := ParamStr(ParamCount) = '--query-driver=lapis-incremental';
   Held := 0;
   Cancelled := 0;
@@ -116,7 +119,28 @@ begin
       Msg := GetJSON(Body) as TJSONObject;
       try
         Method := Msg.Get('method', '');
-        if Method = 'exit' then Exit
+        if Method = 'ask' then begin
+          Asking := Msg.Get('id',0);
+          Answers := '';
+          Send(TJSONObject.Create(['jsonrpc','2.0','id','folders','method','workspace/workspaceFolders']));
+          Send(TJSONObject.Create(['jsonrpc','2.0','id',17,'method','workspace/configuration',
+            'params', TJSONObject.Create(['items',TJSONArray.Create([
+            TJSONObject.Create(['section','example','scopeUri','file:///scope']),
+            TJSONObject.Create(['section','missing'])])])]));
+          Send(TJSONObject.Create(['jsonrpc','2.0','id','unknown','method','unimplemented']));
+        end else if (Asking <> 0) and (Method = '') then begin
+          if Msg.GetPath('id').AsString = 'folders' then begin
+            if Assigned(Msg.FindPath('result[0].uri')) then Answers := Msg.GetPath('result[0].uri').AsString;
+          end else if Msg.GetPath('id').AsString = '17' then begin
+            if (Msg.GetPath('id') is TJSONNumber) and (Msg.FindPath('result[1]') is TJSONNull)
+               and Assigned(Msg.FindPath('result[0]')) then
+              Answers := Answers + '|' + Msg.GetPath('result[0]').AsString;
+          end else if Msg.GetPath('id').AsString = 'unknown' then begin
+            if Assigned(Msg.FindPath('error.code')) then Answers := Answers + '|' + Msg.GetPath('error.code').AsString;
+            Reply(Asking, Answers);
+            Asking := 0;
+          end;
+        end else if Method = 'exit' then Exit
         else if Method = 'crash' then Halt(17)
         else if Method = 'initialize' then Initialize
         else if StartsStr('textDocument/', Method) then DocumentMessage
