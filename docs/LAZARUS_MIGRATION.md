@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.3 reproduce stale diagnostics, extract shared document tracking and verify buffer synchronization.
+
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
 `lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
