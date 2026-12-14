@@ -10,7 +10,8 @@ interface
 uses Windows, Classes, SysUtils, CompilerProfile, ProcessRun, DevProject;
 
 type
-  TBuildAction = (baCompile, baRun, baCompileRun, baRebuild, baDebug);
+  // baSyntax: Execute > Syntax Check Current File; baClean: Execute > Clean.
+  TBuildAction = (baCompile, baRun, baCompileRun, baRebuild, baDebug, baSyntax, baClean);
   TBuildStage = (bsIdle, bsInstall, bsProject, bsConfigure, bsCompile, bsRun);
   TBuild = class
   private
@@ -27,6 +28,7 @@ type
     procedure StartTool(Stage: TBuildStage; const Command: String);
     procedure ProjectBuild;
     procedure Build;
+    function SyntaxOrClean: Boolean;
     procedure Run;
     procedure Finished(Code: DWORD; Cancelled: Boolean);
   public
@@ -113,6 +115,9 @@ begin
   FFile := FileName;
   FAction := Action;
   FProject := Project;
+  if Action in [baSyntax, baClean] then begin
+    if SyntaxOrClean then Exit;
+  end;
   if Assigned(FProject) then begin
     FRoot := '';
     with Profile.Flags(Project.Options.CompilerOptions, Action = baDebug) do
@@ -173,12 +178,59 @@ begin
   StartTool(bsConfigure, Configure);
 end;
 
+// Syntax check of one file, or Clean of a project or single file. True when handled here;
+// a CMake Clean goes on through Start (configure, then build --target clean).
+function TBuild.SyntaxOrClean: Boolean;
+var Path, Ext: String; Removed: Integer;
+begin
+  Result := True;
+  Ext := LowerCase(ExtractFileExt(FFile));
+  if FAction = baSyntax then begin
+    if Assigned(FProject) then begin
+      FWork := FProject.Root;
+      StartTool(bsCompile, FProject.SyntaxCommand(FProfile, FFile));
+      Exit;
+    end;
+    if (Ext <> '.c') and (Ext <> '.cpp') and (Ext <> '.cc') and (Ext <> '.cxx') then
+      raise Exception.Create('Select a C or C++ source file to check.');
+    if UseCMake and (FindCMakeRoot(FFile) <> '') then
+      raise Exception.Create('Syntax Check works on single files and .dev projects. Compile the CMake project instead.');
+    FWork := ExtractFileDir(FFile);
+    if Ext = '.c' then Path := Q(FProfile.CC) else Path := Q(FProfile.CXX);
+    StartTool(bsCompile, Path + FProfile.CompileExtras(Ext = '.c') + ' -fsyntax-only ' + Q(FFile));
+    Exit;
+  end;
+  // Clean: delete what a build writes, nothing else.
+  if not Assigned(FProject) and UseCMake and (FindCMakeRoot(FFile) <> '') then Exit(False);
+  Removed := 0;
+  if Assigned(FProject) then begin
+    for Path in FProject.BuildOutputs(FProfile) do
+      if FileExists(Path) then begin
+        if not SysUtils.DeleteFile(Path) then raise Exception.Create('Could not delete ' + Path);
+        FLog('Deleted ' + Path);
+        Inc(Removed);
+      end;
+  end else begin
+    Path := ChangeFileExt(FFile, '.exe');
+    if SameFilePath(Path, FFile) then raise Exception.Create('Select a C or C++ source file to clean.');
+    if FileExists(Path) then begin
+      if not SysUtils.DeleteFile(Path) then raise Exception.Create('Could not delete ' + Path);
+      FLog('Deleted ' + Path);
+      Inc(Removed);
+    end;
+  end;
+  if Removed = 0 then FLog('Nothing to clean.');
+  FLastStage := bsIdle;
+  FDone(0, False);
+end;
+
 procedure TBuild.Build;
 var Command: String;
 begin
   if FRoot <> '' then begin
     Command := Q(FCMake) + ' --build ' + Q(FBuild);
     if FAction = baRebuild then Command := Command + ' --clean-first';
+    if FAction = baClean then Command := Command + ' --target clean';
   end else begin
     if ExtractFileExt(FFile) = '.c' then Command := Q(FProfile.CC)
     else Command := Q(FProfile.CXX);

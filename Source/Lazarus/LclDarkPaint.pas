@@ -369,6 +369,8 @@ var
   Len: Integer;
   OldFont: HGDIOBJ;
   Focused, Dropped: Boolean;
+  Index: LRESULT;
+  Item: TDrawItemStruct;
 begin
   GetClientRect(Wnd, R);
   Focused := GetFocus = Wnd;
@@ -384,6 +386,24 @@ begin
   InflateRect(T, -3, -3);
   if Focused and not Dropped then begin
     Fill(DC, T, DarkColors.Select);
+  end;
+  // An owner-drawn combo box (a color box) draws its own item, as Windows asks it to for the
+  // closed box: WM_DRAWITEM to the parent with ODS_COMBOBOXEDIT.
+  if GetWindowLong(Wnd, GWL_STYLE) and (CBS_OWNERDRAWFIXED or CBS_OWNERDRAWVARIABLE) <> 0 then begin
+    Index := SendMessage(Wnd, CB_GETCURSEL, 0, 0);
+    if Index < 0 then Exit;
+    FillChar(Item, SizeOf(Item), 0);
+    Item.CtlType := ODT_COMBOBOX;
+    Item.CtlID := GetDlgCtrlID(Wnd);
+    Item.itemID := Index;
+    Item.itemAction := ODA_DRAWENTIRE;
+    Item.itemState := ODS_COMBOBOXEDIT;
+    Item.hwndItem := Wnd;
+    Item.hDC := DC;
+    Item.rcItem := T;
+    Item.itemData := SendMessage(Wnd, CB_GETITEMDATA, Index, 0);
+    SendMessage(GetParent(Wnd), WM_DRAWITEM, Item.CtlID, LPARAM(@Item));
+    Exit;
   end;
   Len := GetWindowTextW(Wnd, @Buf[0], Length(Buf));
   OldFont := SelectObject(DC, SendMessage(Wnd, WM_GETFONT, 0, 0));
@@ -737,7 +757,8 @@ var
   Hot, Bar, Enabled: Boolean;
   Flags: UINT;
   Back: TColor;
-  S: WideString;
+  S, Keys: WideString;
+  Tab: Integer;
   P: HPEN;
   OldPen: HGDIOBJ;
   Gap, Y: Integer;
@@ -784,11 +805,17 @@ begin
   end;
   R.Left := ARect.Left + Gap + 4;
   R.Right := ARect.Right - Gap;
-  DrawTextW(DC, PWideChar(S), Length(S), R, Flags or DT_LEFT);
-  if Item.ShortCut <> 0 then begin
-    S := UTF8Decode(ShortCutToText(Item.ShortCut));
-    DrawTextW(DC, PWideChar(S), Length(S), R, DT_SINGLELINE or DT_VCENTER or DT_RIGHT or DT_NOPREFIX);
+  // A tab in the caption starts a shortcut shown only (as Windows menus do).
+  Keys := '';
+  Tab := Pos(#9, S);
+  if Tab > 0 then begin
+    Keys := Copy(S, Tab + 1, MaxInt);
+    S := Copy(S, 1, Tab - 1);
   end;
+  DrawTextW(DC, PWideChar(S), Length(S), R, Flags or DT_LEFT);
+  if Item.ShortCut <> 0 then Keys := UTF8Decode(ShortCutToText(Item.ShortCut));
+  if Keys <> '' then
+    DrawTextW(DC, PWideChar(Keys), Length(Keys), R, DT_SINGLELINE or DT_VCENTER or DT_RIGHT or DT_NOPREFIX);
   if Item.Count > 0 then begin
     Check := Types.Rect(ARect.Right - Gap, ARect.Top, ARect.Right, ARect.Bottom);
     if Enabled then Chevron(DC, Check, DarkColors.Ink, False) else Chevron(DC, Check, DarkColors.Dim, False);

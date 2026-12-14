@@ -29,6 +29,9 @@ type
     procedure WriteRaw(const Data: String);
     procedure RewriteUnits(const Remove: String; const Add: array of String; const Folder: String = '');
     function ResourceUnits: TArray<String>;
+    function ObjectFolder(Profile: TdevCompilerSet): String;
+    function UnitOutput(const ObjDir: String; Index: Integer; const U: TUnitInfo; Assembly: Boolean): String;
+    function IncludeFlags(Profile: TdevCompilerSet; out LibFlags: String): String;
   public
     constructor Create(const Path: String);
     destructor Destroy; override;
@@ -53,6 +56,12 @@ type
     procedure SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
     function Units: TArray<TUnitInfo>;
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
+    // Execute > Syntax Check Current File for a unit: its compiler, the project's include
+    // folders and options, and -fsyntax-only.
+    function SyntaxCommand(Profile: TdevCompilerSet; const Path: String): String;
+    // Execute > Clean (Delphi's make clean): the objects, resource and target a build writes
+    // (not the extra object files the project links).
+    function BuildOutputs(Profile: TdevCompilerSet): TArray<String>;
     // TProject.BuildPrivateResource: writes <project>_private.rc/.h (and the XP manifest)
     // and returns the .rc path, or '' when the project needs no private resource.
     function WritePrivateResource: String;
@@ -819,6 +828,77 @@ begin
   end;
 end;
 
+function TDevProject.ObjectFolder(Profile: TdevCompilerSet): String;
+begin
+  Result := FOptions.ObjectOutput;
+  if Result = '' then Result := 'build\lapis-' + VcpkgCompilerKey(Profile);
+  Result := Resolve(Result);
+end;
+
+// The object Plan writes for the Index-th compiled unit.
+function TDevProject.UnitOutput(const ObjDir: String; Index: Integer; const U: TUnitInfo; Assembly: Boolean): String;
+begin
+  Result := IncludeTrailingPathDelimiter(ObjDir) + IntToStr(Index) + '-' + ChangeFileExt(ExtractFileName(U.Path), '.o');
+  if Assembly then Result := ChangeFileExt(Result, '.s');
+  if U.OverrideBuild and (Trim(U.BuildCmd) <> '') then
+    // WriteMakeObjFilesRules: the custom recipe must write the object Delphi expects,
+    // <ObjectOutput>\<name>.o or <source>.o, which is what LINKOBJ lists.
+    if FOptions.ObjectOutput <> '' then
+      Result := IncludeTrailingPathDelimiter(Resolve(FOptions.ObjectOutput)) + ChangeFileExt(ExtractFileName(U.Path), '.o')
+    else Result := ChangeFileExt(U.Path, '.o');
+end;
+
+// vcpkg and the project's include folders; LibFlags gets vcpkg's libraries.
+function TDevProject.IncludeFlags(Profile: TdevCompilerSet; out LibFlags: String): String;
+var Manifest, S: String; Problems: TStringList;
+begin
+  Result := '';
+  LibFlags := '';
+  Manifest := Resolve(VCPKG_MANIFEST);
+  if FileExists(Manifest) then begin
+    Problems := TStringList.Create;
+    try
+      VcpkgBuildFlags(Manifest, VcpkgInstallRoot(FRoot, Profile), VcpkgTriplet(Profile),
+        Result, LibFlags, Problems);
+      if Problems.Count > 0 then raise Exception.Create(Problems.Text);
+    finally Problems.Free end;
+  end;
+  for S in FOptions.Includes do Result := Result + ' -I' + Quote(Resolve(S));
+end;
+
+function TDevProject.SyntaxCommand(Profile: TdevCompilerSet; const Path: String): String;
+var U: TUnitInfo; Settings: TCompilerFlags; Libs, Flags: String;
+begin
+  for U in FUnits do
+    if SameFileName(U.Path, Path) then begin
+      if not IsSource(U.Path) then raise Exception.Create('Select a C or C++ source file to check.');
+      Settings := Profile.Flags(FOptions.CompilerOptions, False);
+      if U.Cpp then Flags := Quote(Profile.CXX) + ' ' + Settings.Cpp + ' ' + FOptions.CppCompilerCmd
+      else Flags := Quote(Profile.CC) + ' ' + Settings.C + ' ' + FOptions.CompilerCmd;
+      Exit(Trim(Flags + IncludeFlags(Profile, Libs)) + ' -fsyntax-only ' + Quote(U.Path));
+    end;
+  raise Exception.Create(ExtractFileName(Path) + ' is not a unit of this project.');
+end;
+
+function TDevProject.BuildOutputs(Profile: TdevCompilerSet): TArray<String>;
+var U: TUnitInfo; ObjDir, Rc, LibBase: String; Index: Integer;
+begin
+  Result := nil;
+  ObjDir := ObjectFolder(Profile);
+  Index := 0;
+  for U in FUnits do begin
+    if not U.Compile or not IsSource(U.Path) then Continue;
+    Result := Result + [UnitOutput(ObjDir, Index, U, False), UnitOutput(ObjDir, Index, U, True)];
+    Inc(Index);
+  end;
+  Rc := ChangeFileExt(FFile, '_private.rc');
+  Result := Result + [IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res'), FTarget];
+  if FOptions.typ = dptDyn then begin
+    LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
+    Result := Result + [ChangeFileExt(LibBase, '.def'), ChangeFileExt(LibBase, '.a')];
+  end;
+end;
+
 procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
 var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
@@ -853,18 +933,7 @@ begin
     Exit;
   end;
 
-  CFlags := '';
-  LibFlags := '';
-  Manifest := Resolve(VCPKG_MANIFEST);
-  if FileExists(Manifest) then begin
-    Problems := TStringList.Create;
-    try
-      VcpkgBuildFlags(Manifest, VcpkgInstallRoot(FRoot, Profile), VcpkgTriplet(Profile),
-        CFlags, LibFlags, Problems);
-      if Problems.Count > 0 then raise Exception.Create(Problems.Text);
-    finally Problems.Free end;
-  end;
-  for S in FOptions.Includes do CFlags := CFlags + ' -I' + Quote(Resolve(S));
+  CFlags := IncludeFlags(Profile, LibFlags);
   if FOptions.useGPP then Link := Quote(Profile.CXX) else Link := Quote(Profile.CC);
   if FOptions.typ = dptGUI then Link := Link + ' -mwindows';
   if FOptions.typ = dptDyn then Link := Link + ' -shared';
@@ -881,9 +950,7 @@ begin
   Make := TStringList.Create;
   try
   ForceDirectories(ExtractFileDir(FTarget));
-  ObjDir := FOptions.ObjectOutput;
-  if ObjDir = '' then ObjDir := 'build\lapis-' + VcpkgCompilerKey(Profile);
-  ObjDir := Resolve(ObjDir);
+  ObjDir := ObjectFolder(Profile);
   ForceDirectories(ObjDir);
   Entries := nil;
   for U in FUnits do begin
@@ -900,18 +967,10 @@ begin
     if Debug then Flags := Flags + ' -g3 -O0 -D__DEBUG__';
     Cmd.Directory := FRoot;
     Cmd.FileName := U.Path;
-    Cmd.Output := IncludeTrailingPathDelimiter(ObjDir) + IntToStr(Length(Entries)) + '-' +
-      ChangeFileExt(ExtractFileName(U.Path), '.o');
-    if Settings.Assembly then Cmd.Output := ChangeFileExt(Cmd.Output, '.s');
+    Cmd.Output := UnitOutput(ObjDir, Length(Entries), U, Settings.Assembly);
     Recipe := '';
-    if U.OverrideBuild and (Trim(U.BuildCmd) <> '') then begin
-      // WriteMakeObjFilesRules: the custom recipe must write the object Delphi expects,
-      // <ObjectOutput>\<name>.o or <source>.o, which is what LINKOBJ lists.
-      if FOptions.ObjectOutput <> '' then
-        Cmd.Output := IncludeTrailingPathDelimiter(Resolve(FOptions.ObjectOutput)) + ChangeFileExt(ExtractFileName(U.Path), '.o')
-      else Cmd.Output := ChangeFileExt(U.Path, '.o');
+    if U.OverrideBuild and (Trim(U.BuildCmd) <> '') then
       Recipe := StringReplace(U.BuildCmd, '<CRTAB>', #10#9, [rfReplaceAll]);
-    end;
     Cmd.Arguments := [Driver, '-c', Cmd.FileName, '-o', Cmd.Output];
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];

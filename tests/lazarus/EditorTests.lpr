@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -47,6 +47,8 @@ function MenuPath(const Path: String): TMenuItem;
   function Plain(const S: String): String;
   begin
     Result := StringReplace(StringReplace(S, '&', '', [rfReplaceAll]), '...', '', [rfReplaceAll]);
+    // A tab starts a shortcut shown in the caption only.
+    if Pos(#9, Result) > 0 then Result := Copy(Result, 1, Pos(#9, Result) - 1);
   end;
 var Parts: TStringArray; Part: String; I: Integer; Found: Boolean;
 begin
@@ -63,6 +65,8 @@ begin
     if not Found then raise Exception.Create('No menu item ' + Path);
   end;
 end;
+procedure TestTokenStyles; forward;
+
 procedure TestPalettes;
 var I, J: Integer; Complete: Boolean;
 begin
@@ -80,6 +84,61 @@ begin
     Check((E.Text.Color = clWhite) and (PaletteEntry(14, 11) = '$00913D0B, clNone, 1, 0, 0'),
       'Lapis Light background and keyword');
   finally E.Free end;
+  TestTokenStyles;
+end;
+
+// Editor Options > Colors: Delphi's "fg, bg, bold, italic, underline" per token, over the scheme.
+procedure TestTokenStyles;
+var T: TTokenStyle; Tokens: TTokenStyles; P: TPreferences; Ini: String; Lines: TStringList;
+begin
+  Check(ParseTokenStyle('$00913D0B, clNone, 1, 0, 0', T) and (T.Foreground = $00913D0B) and (T.Background = clNone) and
+    (T.Style = [fsBold]), 'Delphi token style parsed');
+  Check(FormatTokenStyle(T) = '$00913D0B, clNone, 1, 0, 0', 'and written back the same way ' + FormatTokenStyle(T));
+  Check(ParseTokenStyle('clRed, clWhite, 0, 1, 1', T) and (T.Foreground = clRed) and (T.Style = [fsItalic, fsUnderline]),
+    'named colors and other styles');
+  Check(not ParseTokenStyle('nonsense, clNone, 0, 0, 0', T) and not ParseTokenStyle('clRed, clNone, 0', T) and
+    not ParseTokenStyle('clRed, clNone, 2, 0, 0', T), 'damaged styles refused');
+  Tokens := Default(TTokenStyles);
+  Tokens[1] := '$000000FF, clNone, 0, 0, 1';  // Comment
+  Tokens[7] := 'clNone, $00123456, 0, 0, 0';  // Space: the editor background
+  Tokens[6] := 'broken';                      // Reserved word: back to the scheme
+  E := TEditor.Create(Tabs);
+  try
+    E.PageControl := Tabs;
+    E.SetScheme(14, Tokens);
+    with (E.Text.Highlighter as TSynLapisCppSyn).Cpp do
+      Check((CommentAttri.Foreground = $000000FF) and (CommentAttri.Style = [fsUnderline]) and
+        (KeyAttri.Foreground = $00913D0B) and (KeyAttri.Style = [fsBold]), 'token changes over Lapis Light');
+    Check(E.Text.Color = $00123456, 'a Space change sets the editor background');
+    E.SetScheme(14);
+    Check(((E.Text.Highlighter as TSynLapisCppSyn).Cpp.CommentAttri.Style <> [fsUnderline]) and (E.Text.Color = clWhite),
+      'the scheme alone drops the changes');
+  finally E.Free end;
+  // Saved in [Editor.TokenStyles]; a cleared change removes its key; damaged values are ignored.
+  Ini := GetTempDir + 'lapis-tokens.ini';
+  DeleteFile(Ini);
+  P.Defaults;
+  P.Tokens := Tokens;
+  P.Tokens[6] := '';
+  P.Save(Ini);
+  P.Read(Ini);
+  Check((P.Tokens[1] = Tokens[1]) and (P.Tokens[7] = Tokens[7]) and (P.Tokens[6] = '') and (P.Tokens[0] = ''),
+    'token styles round-trip through devcpp.ini');
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(Ini);
+    Check((Lines.IndexOf('[Editor.TokenStyles]') >= 0) and (Lines.IndexOf('Comment=$000000FF, clNone, 0, 0, 1') >= 0),
+      'Delphi''s key names and value form');
+    Lines.Add('ReservedWord=clBogus, clNone, 1, 0, 0');
+    Lines.SaveToFile(Ini);
+    P.Read(Ini);
+    Check(P.Tokens[6] = '', 'a damaged entry falls back to the scheme');
+    P.Tokens[1] := '';
+    P.Save(Ini);
+    Lines.LoadFromFile(Ini);
+    Check(Lines.IndexOf('Comment=$000000FF, clNone, 0, 0, 1') < 0, 'a cleared change leaves no key');
+  finally Lines.Free end;
+  DeleteFile(Ini);
 end;
 
 procedure Edit;
@@ -741,6 +800,222 @@ begin
   end;
 end;
 
+procedure FileCommands(const D: String); forward;
+
+// Edit menu: Delphi's comment commands, indent, line commands and bookmarks.
+procedure EditCommands(const D: String);
+var Ed: TSynEdit;
+  procedure Run(const Path: String);
+  begin
+    MenuPath(Path).Click;
+  end;
+  function Body: String;
+  begin
+    Result := StringReplace(TrimRight(Ed.Lines.Text), LineEnding, '|', [rfReplaceAll]);
+  end;
+  procedure Select(X1, Y1, X2, Y2: Integer);
+  begin
+    Ed.BlockBegin := Point(X1, Y1);
+    Ed.BlockEnd := Point(X2, Y2);
+  end;
+begin
+  MainForm.OpenFile('');
+  Ed := MainForm.Editor.Text;
+  Ed.Lines.Text := 'int a;'#13#10'  int b;'#13#10'int c;'#13#10'int d;';
+  Ed.LogicalCaretXY := Point(4, 1);
+  Run('Edit|Comment');
+  Check((Body = '//int a;|  int b;|int c;|int d;') and (Ed.LogicalCaretXY.X = 6), 'Comment: the caret line, caret kept ' + Body);
+  Select(3, 2, 1, 4);
+  Run('Edit|Comment');
+  Check(Body = '//int a;|//  int b;|//int c;|int d;', 'Comment: a selection ending in column 1 leaves that line out ' + Body);
+  Ed.Undo;
+  Check(Body = '//int a;|  int b;|int c;|int d;', 'one undo restores every commented line ' + Body);
+  Ed.Redo;
+  Select(1, 1, 3, 3);
+  Run('Edit|Toggle Comment');
+  Check(Body = 'int a;|  int b;|int c;|int d;', 'Toggle Comment uncomments fully commented lines ' + Body);
+  Select(1, 3, 3, 4);
+  Run('Edit|Toggle Comment');
+  Run('Edit|Toggle Comment');
+  Check(Body = 'int a;|  int b;|int c;|int d;', 'Toggle Comment twice restores ' + Body);
+  Ed.Lines[1] := '  // int b;';
+  Ed.LogicalCaretXY := Point(1, 2);
+  Ed.BlockBegin := Ed.LogicalCaretXY;
+  Ed.BlockEnd := Ed.LogicalCaretXY;
+  Run('Edit|Uncomment');
+  Check(Ed.Lines[1] = '   int b;', 'Uncomment removes // after the indentation: "' + Ed.Lines[1] + '"');
+  Ed.Lines[2] := 'int c = 1 + 2;';
+  Select(9, 3, 14, 3);
+  Run('Edit|Toggle Inline Comment');
+  Check((Ed.Lines[2] = 'int c = /*1 + 2*/;') and (Ed.SelText = '/*1 + 2*/'), 'Toggle Inline Comment wraps the selection ' + Ed.Lines[2]);
+  Run('Edit|Toggle Inline Comment');
+  Check((Ed.Lines[2] = 'int c = 1 + 2;') and (Ed.SelText = '1 + 2'), 'and unwraps it ' + Ed.Lines[2]);
+  Ed.Lines.Text := 'a'#13#10'b'#13#10'c';
+  Select(1, 1, 2, 2);
+  Run('Edit|Indent');
+  Check(StartsStr(' ', Ed.Lines[0]) and StartsStr(' ', Ed.Lines[1]) and (Ed.Lines[2] = 'c'), 'Indent shifts the selected lines ' + Body);
+  Run('Edit|Unindent');
+  Check(Body = 'a|b|c', 'Unindent shifts them back ' + Body);
+  Ed.LogicalCaretXY := Point(1, 1);
+  Ed.BlockBegin := Ed.LogicalCaretXY;
+  Ed.BlockEnd := Ed.LogicalCaretXY;
+  Run('Edit|Duplicate Line');
+  Check(Body = 'a|a|b|c', 'Duplicate Line ' + Body);
+  Run('Edit|Delete Line');
+  Check(Body = 'a|b|c', 'Delete Line ' + Body);
+  Ed.LogicalCaretXY := Point(1, 3);
+  Run('Edit|Move Selection Up');
+  Check((Body = 'a|c|b') and (Ed.CaretY = 2), 'Move Selection Up ' + Body);
+  Run('Edit|Move Selection Down');
+  Check((Body = 'a|b|c') and (Ed.CaretY = 3), 'Move Selection Down ' + Body);
+  Select(1, 1, 1, 3);
+  Run('Edit|Move Selection Down');
+  Check((Body = 'c|a|b') and (Ed.BlockBegin.Y = 2) and (Ed.SelText = 'a' + LineEnding + 'b'),
+    'two selected lines move down, selection follows ' + Body + ' / ' + Ed.SelText);
+  Ed.Undo;
+  Check(Body = 'a|b|c', 'one undo puts them back ' + Body);
+  Ed.LogicalCaretXY := Point(1, 3);
+  Ed.BlockBegin := Ed.LogicalCaretXY;
+  Ed.BlockEnd := Ed.LogicalCaretXY;
+  Run('Edit|Move Selection Down');
+  Check(Body = 'a|b|c', 'the last line does not move down');
+  Ed.LogicalCaretXY := Point(1, 2);
+  Run('Edit|Toggle Bookmark|Bookmark 3');
+  Ed.LogicalCaretXY := Point(1, 3);
+  Run('Edit|Goto Bookmark|Bookmark 3');
+  Check(Ed.CaretY = 2, 'Goto Bookmark returns to the toggled line');
+  Run('Edit|Toggle Bookmark|Bookmark 3');
+  Ed.LogicalCaretXY := Point(1, 3);
+  Run('Edit|Goto Bookmark|Bookmark 3');
+  Check(Ed.CaretY = 3, 'toggling again removes the bookmark');
+  Check((MenuPath('Edit|Comment').ShortCut = ShortCut(VK_OEM_PERIOD, [ssCtrl])) and
+    (MenuPath('Edit|Toggle Comment').ShortCut = ShortCut(VK_OEM_2, [ssCtrl])) and
+    (MenuPath('Edit|Duplicate Line').ShortCut = ShortCut(VK_E, [ssCtrl])) and
+    (MenuPath('Edit|Indent').ShortCut = 0), 'Delphi shortcuts; Tab stays the editor''s');
+  Ed.Modified := False;
+  Run('File|Close');
+end;
+
+// Window > Next/Previous/Swap Header/Source, Search Again Backwards and Help > About.
+procedure WindowCommands(const D: String);
+var Src, Hdr, Other: String; Search: TSearchSettings;
+begin
+  Src := D + 'swap.cpp';
+  Hdr := D + 'swap.hpp';
+  Other := D + 'lonely.c';
+  TFile.WriteAllText(Src, 'x x x'#13#10);
+  TFile.WriteAllText(Hdr, '#pragma once'#13#10);
+  TFile.WriteAllText(Other, 'int y;'#13#10);
+  MainForm.OpenFile(Src);
+  MenuPath('Window|Swap Header/Source').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Hdr), 'Swap Header/Source opens the header');
+  MenuPath('Window|Swap Header/Source').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Src), 'and goes back to the source');
+  MainForm.OpenFile(Other);
+  MenuPath('Window|Swap Header/Source').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Other) and (Pos('No matching', MainForm.Statusbar.SimpleText) > 0),
+    'no counterpart: stays, with a message');
+  // Tabs: swap.cpp, swap.hpp, lonely.c.
+  MainForm.OpenFile(Hdr);
+  MenuPath('Window|Next').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Other), 'Next goes to the following tab');
+  MenuPath('Window|Next').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Src), 'Next wraps to the first tab');
+  MenuPath('Window|Previous').Click;
+  Check(SameFileName(MainForm.Editor.FileName, Other), 'Previous wraps to the last tab');
+  Check((MenuPath('Window|Next').ShortCut = ShortCut(VK_TAB, [ssCtrl])) and
+    (MenuPath('Window|Swap Header/Source').ShortCut = ShortCut(VK_Q, [ssCtrl])), 'Delphi window shortcuts');
+  // Search Again Backwards after a search: from the caret towards the start.
+  MainForm.OpenFile(Src);
+  with MainForm.Editor.Text do begin
+    LogicalCaretXY := Point(6, 1);
+    BlockBegin := LogicalCaretXY;
+    BlockEnd := LogicalCaretXY;
+  end;
+  Search := MainForm.SearchSettings;
+  Search.Find := 'x';
+  Search.WholeWord := False;
+  Search.MatchCase := False;
+  MainForm.SearchSettings := Search;
+  MenuPath('Search|Search Again Backwards').Click;
+  Check(MainForm.Editor.Text.BlockBegin.X = 5, 'Search Again Backwards finds the previous match ' +
+    IntToStr(MainForm.Editor.Text.BlockBegin.X));
+  MenuPath('Search|Search Again Backwards').Click;
+  Check(MainForm.Editor.Text.BlockBegin.X = 3, 'and the one before ' + IntToStr(MainForm.Editor.Text.BlockBegin.X));
+  MenuPath('Search|Search Again').Click;
+  Check(MainForm.Editor.Text.BlockBegin.X = 5, 'Search Again goes forwards again');
+  Check(MenuPath('Search|Search Again Backwards').ShortCut = ShortCut(VK_F3, [ssShift]), 'Shift+F3');
+  while Assigned(MainForm.Editor) do begin
+    MainForm.Editor.Text.Modified := False;
+    MenuPath('File|Close').Click;
+  end;
+  Check(Assigned(MenuPath('Help|About')), 'Help > About exists');
+end;
+
+// Edit > Insert: Delphi's default templates in codeinsertion.ini, the caret at '*|*',
+// replacing a selection, one undo step, and templates read back from the file.
+procedure InsertCommands(const D: String);
+var Ini, Src: String; T: TCodeTemplates; S: String; L, C: Integer; Saved: TStringList;
+begin
+  Ini := ExtractFilePath(MainForm.SettingsFile) + 'codeinsertion.ini';
+  Check(FileExists(Ini), 'first start writes the default code templates');
+  T := TCodeTemplates.Create;
+  Saved := TStringList.Create;
+  try
+    T.Load(Ini);
+    Check((T.Count = 15) and (T[0].Caption = 'MessageBox') and (T[4].Caption = 'for()') and (T[4].Sep = 2) and
+      (T[14].Caption = '#ifndef/else'), 'Delphi''s fifteen default templates ' + IntToStr(T.Count));
+    Saved.LoadFromFile(Ini);
+    Check((Saved.IndexOf('[Main_Window_Proc]') >= 0) and (Saved.IndexOf('Line=for(*|*;;) {$_}') >= 0),
+      'Delphi''s file format: spaces as _, lines joined with $_');
+    S := 'ab'#13#10'c*|*d';
+    Check(TemplateCaret(S, L, C) and (S = 'ab'#13#10'cd') and (L = 1) and (C = 2), 'caret mark position');
+    Src := D + 'insert.cpp';
+    TFile.WriteAllText(Src, 'int main() {'#13#10'    x;'#13#10'}'#13#10);
+    MainForm.OpenFile(Src);
+    with MainForm.Editor.Text do begin
+      // Select "x" and insert for(): the selection is replaced and the caret lands in for(|;;).
+      BlockBegin := Classes.Point(5, 2);
+      BlockEnd := Classes.Point(6, 2);
+    end;
+    MenuPath('Edit|Insert|for()').Click;
+    with MainForm.Editor.Text do begin
+      Check((Lines[1] = '    for(;;) {') and (Lines[2] = '};') and (LogicalCaretXY.X = 9) and (LogicalCaretXY.Y = 2),
+        'for() replaces the selection, caret at the mark: ' + Lines[1] + '|' + Lines[2] + ' ' +
+        IntToStr(LogicalCaretXY.X) + ',' + IntToStr(LogicalCaretXY.Y));
+      Undo;
+      Check(Lines[1] = '    x;', 'one undo removes the template');
+      LogicalCaretXY := Classes.Point(1, 1);
+      BlockBegin := LogicalCaretXY;
+      BlockEnd := LogicalCaretXY;
+    end;
+    MenuPath('Edit|Insert|Comment Header').Click;
+    with MainForm.Editor.Text do begin
+      Check((Lines[0] = '/*') and (TrimRight(Lines[1]) = #9'Name:') and (Pos(#9'Date: ', Lines[4]) = 1) and (Lines[6] = '*/') and
+        (Lines[7] = 'int main() {') and (LogicalCaretXY.Y = 1) and (LogicalCaretXY.X = 1),
+        'Comment Header above the code, caret where it started: ' + StringReplace(Copy(Text, 1, 80), #13#10, '|', [rfReplaceAll]) +
+        ' ' + IntToStr(LogicalCaretXY.X) + ',' + IntToStr(LogicalCaretXY.Y));
+      Undo;
+    end;
+    // Templates come from the file: an edited file shows its templates after a restart.
+    T.Clear;
+    T.Add('Hello & Bye', 'greeting', 'puts("*|*");', 1);
+    T.Add('Second', '', 'a'#13#10'b', 2);
+    T.Save(Ini);
+    T.Load(Ini);
+    Check((T.Count = 2) and (T[0].Caption = 'Hello & Bye') and (T[1].Code = 'a'#13#10'b') and (T[0].Code = 'puts("*|*");'),
+      'templates round-trip through codeinsertion.ini');
+    Check(Assigned(MenuPath('Edit|Insert|Code Templates')), 'Code Templates editor in the menu');
+  finally
+    T.Free;
+    Saved.Free;
+  end;
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  // Leave Delphi's defaults for the next test run.
+  DeleteFile(Ini);
+end;
+
 var Copied: String;
 procedure CaptureCopy(const S: String);
 begin
@@ -919,6 +1194,103 @@ begin
   Inc(SaveAsked);
 end;
 
+// File > Reopen (Delphi's [History]), Save All, Close All and Close All Except This.
+procedure FileCommands(const D: String);
+var A, B, C, Ini: String; R: TRecentFiles; I: Integer; Names: TStringList; Old: TSavePrompt;
+  function Reopen: String;
+  var J: Integer; M: TMenuItem;
+  begin
+    Result := '';
+    M := MenuPath('File|Reopen');
+    for J := 0 to M.Count - 1 do
+      if M.Items[J].Hint <> '' then Result := Result + ExtractFileName(M.Items[J].Hint) + ' ';
+    Result := Trim(Result);
+  end;
+  procedure CloseAll;
+  begin
+    while Assigned(MainForm.Editor) do begin
+      MainForm.Editor.Text.Modified := False;
+      MenuPath('File|Close').Click;
+    end;
+  end;
+begin
+  CloseAll;
+  Ini := ExtractFilePath(ParamStr(0)) + 'config-lazarus\devcpp.ini';
+  MenuPath('File|Reopen|Clear History').Click;
+  Check((Reopen = '') and not MenuPath('File|Reopen|Clear History').Enabled, 'Clear History empties Reopen');
+  A := D + 'recent a.cpp';
+  B := D + 'recent b.cpp';
+  C := D + 'recent c.cpp';
+  TFile.WriteAllText(A, 'int a;'#13#10);
+  TFile.WriteAllText(B, 'int b;'#13#10);
+  TFile.WriteAllText(C, 'int c;'#13#10);
+  MainForm.OpenFile(A);
+  MainForm.OpenFile(B);
+  MenuPath('File|Close').Click;
+  MenuPath('File|Close').Click;
+  Check(Reopen = 'recent a.cpp recent b.cpp', 'closed files listed, last closed first: ' + Reopen);
+  with TMemIniFile.Create(Ini) do try
+    Check(SameFileName(ReadString('History', '0', ''), A) and SameFileName(ReadString('History', '1', ''), B),
+      'saved as Delphi''s [History] 0=, 1=');
+  finally Free end;
+  MenuPath('File|Reopen').Items[1].Click;
+  Check(SameFileName(MainForm.Editor.FileName, B) and (Reopen = 'recent a.cpp'), 'Reopen opens a file and drops it from the list');
+  MainForm.OpenFile(A);
+  MainForm.OpenFile(C);
+  // Save All: every modified buffer.
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
+    with TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text do begin
+      Lines.Add('// saved');
+      Modified := True;
+    end;
+  MenuPath('File|Save All').Click;
+  Check((Pos('// saved', TFile.ReadAllText(A)) > 0) and (Pos('// saved', TFile.ReadAllText(B)) > 0) and
+    (Pos('// saved', TFile.ReadAllText(C)) > 0) and not MainForm.Editor.Text.Modified, 'Save All saves every modified file');
+  MainForm.OpenFile(B);
+  MenuPath('File|Close All Except This').Click;
+  Check((MainForm.EditorPageControlLeft.PageCount = 1) and SameFileName(MainForm.Editor.FileName, B),
+    'Close All Except This keeps the active file');
+  MainForm.OpenFile(A);
+  MenuPath('File|Close All').Click;
+  Check(MainForm.EditorPageControlLeft.PageCount = 0, 'Close All closes every file');
+  // Tabs were b, a: Close All closes from the last tab, so b is the newest entry.
+  Check(Reopen = 'recent b.cpp recent a.cpp recent c.cpp', 'closed files back on Reopen: ' + Reopen);
+  // A modified file asks; Cancel stops Close All with that file still open.
+  MainForm.OpenFile(A);
+  MainForm.Editor.Text.Lines.Add('// unsaved');
+  MainForm.Editor.Text.Modified := True;
+  MainForm.OpenFile(B);
+  Old := SavePrompt;
+  SavePrompt := AnswerSave;
+  SaveAnswers := [mrCancel];
+  SaveAsked := 0;
+  try
+    MenuPath('File|Close All').Click;
+  finally SavePrompt := Old end;
+  Check((SaveAsked = 1) and Assigned(MainForm.Editor) and SameFileName(MainForm.Editor.FileName, A),
+    'Cancel keeps the modified file open');
+  CloseAll;
+  // Order and limit as Delphi's AddtoHistory and RebuildMRU; missing files are dropped.
+  R := TRecentFiles.Create;
+  Names := TStringList.Create;
+  try
+    R.Add(A);
+    R.Add(D + 'LegacyProject.dev');
+    R.Add(B);
+    R.Add(D + 'missing.cpp');
+    Check((R.Items.Count = 3) and SameText(ExtractFileName(R.Items[0]), 'LegacyProject.dev') and
+      SameFileName(R.Items[1], B), 'projects first, then the newest file: ' + R.Items.CommaText);
+    R.Max := 2;
+    Check(Length(R.Shown) = 2, 'at most MRUMax entries shown');
+    SysUtils.DeleteFile(C);
+    R.Add(C);
+    Check(R.Items.IndexOf(C) < 0, 'a missing file is not added');
+  finally
+    Names.Free;
+    R.Free;
+  end;
+end;
+
 // Removing units closes their editors; a modified one asks first and Cancel keeps all.
 procedure RemoveUnits(const D: String);
 var Dev, A, B, C, DevText: String; E: TEditor; Old: TSavePrompt;
@@ -1030,6 +1402,10 @@ begin
     EditorLayout(D);
     ThemeSwitching;
     CpuWindow(D);
+    FileCommands(D);
+    EditCommands(D);
+    WindowCommands(D);
+    InsertCommands(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 

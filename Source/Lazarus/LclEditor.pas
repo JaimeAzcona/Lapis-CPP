@@ -6,11 +6,12 @@ unit LclEditor;
 
 interface
 
-uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold;
+uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold, LclPalette;
 
 type
   TDiskStatus = (dsSame, dsChanged, dsMissing);
   // Edit > Code Folding (Delphi's Collapse All and Uncollapse All, plus the block at the caret).
+  TCommentCommand = (ccComment, ccUncomment, ccToggle, ccInline);
   TFoldCommand = (fcCollapseAll, fcExpandAll, fcCollapseCurrent, fcExpandCurrent);
 
   TEditor = class(TTabSheet)
@@ -46,10 +47,23 @@ type
     procedure KeepBuffer;
     procedure Save(const Path: String);
     procedure SetTheme(Dark: Boolean);
-    procedure SetScheme(Index: Integer);
+    procedure SetScheme(Index: Integer); overload;
+    // The scheme with the per-token changes of Editor Options > Colors.
+    procedure SetScheme(Index: Integer; const Tokens: TTokenStyles); overload;
     function LspCaret(out Line, Offset: Integer): Boolean;
     function SetLspCaret(Line, Offset: Integer): Boolean;
     procedure Fold(Command: TFoldCommand);
+    // Delphi's Comment (Ctrl+.), Uncomment (Ctrl+,), Toggle Comment (Ctrl+/) on the
+    // selected lines (a selection ending in column 1 leaves that line out), and Toggle
+    // Inline Comment (/* */ around the selection). One undo step each.
+    procedure Comment(Command: TCommentCommand);
+    // Delphi's Move Selection Up/Down (Ctrl+Shift+Up/Down): the caret line or the selected
+    // lines swap with the line above (Delta -1) or below (+1); caret and selection follow.
+    // SynEdit's ecMoveLineDown refuses the line before the last one.
+    procedure MoveLines(Delta: Integer);
+    // Delphi's TEditor.InsertString(Value, True): replaces the selection; the caret goes to
+    // the '*|*' mark (removed), or stays where the insertion started. One undo step.
+    procedure InsertTemplate(const Code: String);
     // SynEdit's folded blocks as text. Setting it folds only blocks that still exist with the
     // same lines; anything that no longer matches the text is left unfolded.
     property FoldState: String read GetFoldState write SetFoldState;
@@ -61,7 +75,7 @@ type
 
 implementation
 
-uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5, LclPalette;
+uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5, StrUtils, Math, LclCodeIns;
 
 type TSynEditAccess = class(TSynEdit); // TextBuffer is protected
 
@@ -217,6 +231,158 @@ begin
   end;
 end;
 
+procedure TEditor.Comment(Command: TCommentCommand);
+var
+  First, Last, Y, X: Integer;
+  B, E: TPoint;
+  S: String;
+  Had: Boolean;
+  function Commented(const Line: String): Boolean;
+  begin
+    Result := StartsStr('//', TrimLeft(Line));
+  end;
+  // Position of '//' after leading blanks, 0 if none.
+  function Slashes(const Line: String): Integer;
+  begin
+    Result := 1;
+    while (Result <= Length(Line)) and (Line[Result] <= ' ') do Inc(Result);
+    if Copy(Line, Result, 2) <> '//' then Result := 0;
+  end;
+  procedure Shift(var P: TPoint; Line, Col, Delta: Integer);
+  begin
+    if (P.Y = Line) and (P.X > Col) then P.X := Max(Col, P.X + Delta);
+  end;
+begin
+  if FText.ReadOnly then Exit;
+  B := FText.BlockBegin;
+  E := FText.BlockEnd;
+  Had := FText.SelAvail;
+  if Command = ccInline then begin
+    if not Had then Exit;
+    S := FText.SelText;
+    FText.BeginUndoBlock;
+    try
+      X := 1;
+      while (X <= Length(S)) and (S[X] in [#9, ' ']) do Inc(X);
+      Y := Length(S);
+      while (Y > 0) and (S[Y] in [#9, ' ']) do Dec(Y);
+      if (Copy(S, X, 2) = '/*') and (Y - 1 > X) and (Copy(S, Y - 1, 2) = '*/') then begin
+        S := Copy(S, 1, X - 1) + Copy(S, X + 2, Y - X - 3) + Copy(S, Y + 1, MaxInt);
+        FText.SelText := S;
+        if E.Y = B.Y then Dec(E.X, 4) else Dec(E.X, 2);
+      end else begin
+        FText.SelText := '/*' + S + '*/';
+        if E.Y = B.Y then Inc(E.X, 4) else Inc(E.X, 2);
+      end;
+    finally FText.EndUndoBlock end;
+    FText.BlockBegin := B;
+    FText.BlockEnd := E;
+    Exit;
+  end;
+  if Had then begin
+    First := B.Y;
+    Last := E.Y;
+    if (E.X = 1) and (Last > First) then Dec(Last);
+  end else begin
+    First := FText.CaretY;
+    Last := First;
+    E := FText.LogicalCaretXY;
+  end;
+  if Command = ccToggle then begin
+    Command := ccUncomment;
+    for Y := First to Last do
+      if not Commented(FText.Lines[Y - 1]) then begin Command := ccComment; Break end;
+  end;
+  FText.BeginUndoBlock;
+  try
+    for Y := First to Last do
+      if Command = ccComment then begin
+        FText.TextBetweenPoints[Classes.Point(1, Y), Classes.Point(1, Y)] := '//';
+        Shift(B, Y, 1, 2);
+        Shift(E, Y, 1, 2);
+      end else begin
+        X := Slashes(FText.Lines[Y - 1]);
+        if X = 0 then Continue;
+        FText.TextBetweenPoints[Classes.Point(X, Y), Classes.Point(X + 2, Y)] := '';
+        Shift(B, Y, X, -2);
+        Shift(E, Y, X, -2);
+      end;
+  finally FText.EndUndoBlock end;
+  if Had then begin FText.BlockBegin := B; FText.BlockEnd := E end
+  else FText.LogicalCaretXY := E;
+end;
+procedure TEditor.InsertTemplate(const Code: String);
+var S: String; Line, Column: Integer; Start: TPoint; Marked: Boolean;
+begin
+  S := AdjustLineBreaks(Code, tlbsCRLF);
+  Marked := TemplateCaret(S, Line, Column);
+  Text.BeginUndoBlock;
+  try
+    if Text.SelAvail then Start := Text.BlockBegin else Start := Text.LogicalCaretXY;
+    Text.SelText := S;
+    if Marked then begin
+      if Line = 0 then Column := Start.X + Column - 1;
+      Text.LogicalCaretXY := Classes.Point(Column, Start.Y + Line);
+    end else
+      Text.LogicalCaretXY := Start;
+    Text.BlockBegin := Text.LogicalCaretXY;
+    Text.BlockEnd := Text.LogicalCaretXY;
+  finally Text.EndUndoBlock end;
+end;
+
+procedure TEditor.MoveLines(Delta: Integer);
+var First, Last, Y: Integer; B, E, C: TPoint; Had: Boolean; Moved: String; Parts: TStringList;
+begin
+  if FText.ReadOnly or (FText.Lines.Count = 0) then Exit;
+  Had := FText.SelAvail;
+  B := FText.BlockBegin;
+  E := FText.BlockEnd;
+  C := FText.LogicalCaretXY;
+  if Had then begin
+    First := B.Y;
+    Last := E.Y;
+    if (E.X = 1) and (Last > First) then Dec(Last);
+  end else begin
+    First := C.Y;
+    Last := First;
+  end;
+  if ((Delta < 0) and (First <= 1)) or ((Delta > 0) and (Last >= FText.Lines.Count)) then Exit;
+  Parts := TStringList.Create;
+  try
+    if Delta < 0 then begin
+      for Y := First to Last do Parts.Add(FText.Lines[Y - 1]);
+      Parts.Add(FText.Lines[First - 2]);
+      Moved := Parts[0];
+      for Y := 1 to Parts.Count - 1 do Moved := Moved + LineEnding + Parts[Y];
+      FText.BeginUndoBlock;
+      try
+        FText.TextBetweenPoints[Classes.Point(1, First - 1),
+          Classes.Point(Length(FText.Lines[Last - 1]) + 1, Last)] := Moved;
+      finally FText.EndUndoBlock end;
+    end else begin
+      Parts.Add(FText.Lines[Last]);
+      for Y := First to Last do Parts.Add(FText.Lines[Y - 1]);
+      Moved := Parts[0];
+      for Y := 1 to Parts.Count - 1 do Moved := Moved + LineEnding + Parts[Y];
+      FText.BeginUndoBlock;
+      try
+        FText.TextBetweenPoints[Classes.Point(1, First),
+          Classes.Point(Length(FText.Lines[Last]) + 1, Last + 1)] := Moved;
+      finally FText.EndUndoBlock end;
+    end;
+  finally Parts.Free end;
+  Inc(B.Y, Delta);
+  Inc(E.Y, Delta);
+  Inc(C.Y, Delta);
+  // A selection that ended at the start of the next line now ends past the last line.
+  if E.Y > FText.Lines.Count then E := Classes.Point(Length(FText.Lines[FText.Lines.Count - 1]) + 1, FText.Lines.Count);
+  if C.Y > FText.Lines.Count then C := E;
+  FText.LogicalCaretXY := C;
+  if Had then begin
+    FText.BlockBegin := B;
+    FText.BlockEnd := E;
+  end;
+end;
 procedure TEditor.Fold(Command: TFoldCommand);
 const Commands: array[TFoldCommand] of TSynEditorCommand =
   (EcFoldLevel1, EcFoldLevel0, EcFoldCurrent, EcUnFoldCurrent);
@@ -352,6 +518,11 @@ end;
 procedure TEditor.SetScheme(Index: Integer);
 begin
   ApplyPalette(FText, FCpp.Cpp, Index);
+end;
+
+procedure TEditor.SetScheme(Index: Integer; const Tokens: TTokenStyles);
+begin
+  ApplyPalette(FText, FCpp.Cpp, Index, Tokens);
 end;
 
 function TEditor.LspCaret(out Line, Offset: Integer): Boolean;

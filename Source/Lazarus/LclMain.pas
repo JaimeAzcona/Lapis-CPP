@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages;
+  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -46,6 +46,10 @@ type
     FPrefs: TPreferences;
     FSettings: String;
     FFormatOnSave: TMenuItem;
+    FReopen: TMenuItem;           // File > Reopen
+    FRecent: TRecentFiles;
+    FInsert: TMenuItem;
+    FTemplates: TCodeTemplates;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
@@ -55,6 +59,14 @@ type
     FDebugNotes: String;          // breakpoint messages of the current reload
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
+    procedure WindowAction(Sender: TObject);
+    procedure InsertAction(Sender: TObject);
+    procedure RebuildInsert;
+    procedure AboutAction(Sender: TObject);
+    procedure RebuildReopen;
+    procedure RememberFile(const Path: String; Add: Boolean);
+    procedure ReopenClick(Sender: TObject);
+    function CloseEditors(Keep: TEditor): Boolean;
     procedure DiskTimer(Sender: TObject);
     function DebugStore(const Owner: String): String;
     procedure SetDebugOwner(const Owner: String);
@@ -108,6 +120,10 @@ type
     procedure SaveLayouts;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
+    // Find/Replace settings of this session (Search Again uses them).
+    property SearchSettings: TSearchSettings read FSearch write FSearch;
+    // devcpp.ini of this session; the other configuration files sit next to it.
+    property SettingsFile: String read FSettings;
     property Debugger: TDebugController read FDebug;
     // Remove units from the project and close their editors. Modified editors ask first;
     // Cancel (or a failed save) leaves every editor and the project unchanged.
@@ -127,8 +143,9 @@ implementation
 
 {$R *.lfm}
 
-uses Math, LclCompilerSets, SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
-  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt;
+uses Math, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+  ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
+  ShellApi, LclCodeInsDlg, LclPalette;
 
 procedure TMainForm.CreateMenus;
 var
@@ -149,6 +166,27 @@ var
     if Key <> '' then M.ShortCut := TextToShortCutRaw(Key);
     Group.Add(M);
   end;
+  // Keys without a name LCL parses (punctuation): the virtual key.
+  procedure KeyItem(const S: String; VK: Word; Shift: TShiftState; Id: Integer; Handler: TNotifyEvent);
+  begin
+    Item(S, '', Id, Handler);
+    Group.Items[Group.Count - 1].ShortCut := ShortCut(VK, Shift);
+  end;
+  // Bookmarks 1..9: SynEdit's own keys, shown in the caption only.
+  procedure Bookmarks(const S, Keys: String; Base: Integer);
+  var Sub, M: TMenuItem; N: Integer;
+  begin
+    Sub := TMenuItem.Create(MainMenu);
+    Sub.Caption := S;
+    Group.Add(Sub);
+    for N := 1 to 9 do begin
+      M := TMenuItem.Create(MainMenu);
+      M.Caption := Format('Bookmark &%d'#9'%s%d', [N, Keys, N]);
+      M.Tag := Base + N;
+      M.OnClick := EditAction;
+      Sub.Add(M);
+    end;
+  end;
   procedure Button(const S: String; LeftPos, Id: Integer; Handler: TNotifyEvent);
   var B: TButton;
   begin
@@ -165,10 +203,21 @@ begin
   Item('&New Source File', 'Ctrl+N', 0, FileAction);
   Item('New &Project...', '', 6, FileAction);
   Item('&Open...', 'Ctrl+O', 1, FileAction);
+  FReopen := TMenuItem.Create(MainMenu);
+  FReopen.Caption := '&Reopen';
+  Group.Add(FReopen);
+  Item('-', '', 0, nil);
   Item('&Save', 'Ctrl+S', 2, FileAction);
-  Item('Save &As...', 'Ctrl+Shift+S', 3, FileAction);
+  Item('Save &As...', '', 3, FileAction);
+  Item('Save A&ll', 'Ctrl+Shift+S', 8, FileAction);
+  Item('-', '', 0, nil);
   Item('&Close', 'Ctrl+W', 4, FileAction);
+  Item('Close All', 'Ctrl+Shift+W', 9, FileAction);
+  Item('Close All Except This', '', 10, FileAction);
   Item('Close Project', '', 7, FileAction);
+  Item('-', '', 0, nil);
+  Item('Open Containing Folder', 'Ctrl+B', 11, FileAction);
+  Item('-', '', 0, nil);
   Item('E&xit', 'Alt+F4', 5, FileAction);
   Category('&Edit');
   Item('&Undo', 'Ctrl+Z', 0, EditAction);
@@ -177,6 +226,25 @@ begin
   Item('&Copy', 'Ctrl+C', 3, EditAction);
   Item('&Paste', 'Ctrl+V', 4, EditAction);
   Item('Select &All', 'Ctrl+A', 5, EditAction);
+  Item('-', '', 0, nil);
+  KeyItem('Co&mment', VK_OEM_PERIOD, [ssCtrl], 10, EditAction);
+  KeyItem('Uncomm&ent', VK_OEM_COMMA, [ssCtrl], 11, EditAction);
+  KeyItem('To&ggle Comment', VK_OEM_2, [ssCtrl], 12, EditAction);
+  KeyItem('Toggle &Inline Comment', VK_OEM_1, [ssCtrl], 13, EditAction);
+  // Tab and Shift+Tab stay the editor's keys (they indent a selection there).
+  Item('In&dent'#9'Tab', '', 14, EditAction);
+  Item('Unin&dent'#9'Shift+Tab', '', 15, EditAction);
+  Item('-', '', 0, nil);
+  Item('De&lete Line', 'Ctrl+D', 16, EditAction);
+  Item('D&uplicate Line', 'Ctrl+E', 17, EditAction);
+  KeyItem('Move Selection U&p', VK_UP, [ssCtrl, ssShift], 18, EditAction);
+  KeyItem('Move Selection Do&wn', VK_DOWN, [ssCtrl, ssShift], 19, EditAction);
+  Item('-', '', 0, nil);
+  FInsert := TMenuItem.Create(MainMenu);
+  FInsert.Caption := 'I&nsert';
+  Group.Add(FInsert);
+  Bookmarks('Toggle &Bookmark', 'Ctrl+Shift+', 100);
+  Bookmarks('Goto Boo&kmark', 'Ctrl+', 200);
   Item('-', '', 0, nil);
   // SynEdit's own fold keys (Alt+Shift+1 folds every level, Alt+Shift+0 unfolds).
   Item('C&ollapse All', 'Alt+Shift+1', 6, EditAction);
@@ -187,6 +255,7 @@ begin
   Item('&Find...', 'Ctrl+F', 0, SearchAction);
   Item('&Replace...', 'Ctrl+R', 1, SearchAction);
   Item('Search Again', 'F3', 2, SearchAction);
+  Item('Search Again Backwards', 'Shift+F3', 3, SearchAction);
   Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
   Item('Stop Search', '', 1, FFind.Execute);
   Item('Go to Line...', 'Ctrl+G', 0, GoLine);
@@ -220,6 +289,8 @@ begin
   Item('&Run', 'F10', 2, ExecuteActionClick);
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
+  Item('&Syntax Check Current File', 'Ctrl+F9', 7, ExecuteActionClick);
+  Item('C&lean', '', 8, ExecuteActionClick);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
   Item('&Parameters...', '', 0, ParametersAction);
   Category('&Debug');
@@ -238,6 +309,10 @@ begin
   Item('Next Instruction', '', 12, FDebug.Execute);
   Item('Step Instruction', '', 13, FDebug.Execute);
   Item('GDB Command', 'Ctrl+L', 14, FDebug.Execute);
+  Category('&Window');
+  Item('&Next', 'Ctrl+Tab', 0, WindowAction);
+  Item('&Previous', 'Ctrl+Shift+Tab', 1, WindowAction);
+  Item('&Swap Header/Source', 'Ctrl+Q', 2, WindowAction);
   Category('&Git');
   Item('Initialize Repository...', '', 21, FGit.Execute);
   Item('Refresh', '', 0, FGit.Execute);
@@ -261,6 +336,8 @@ begin
   Item('Fetch...', '', 18, FGit.Execute);
   Item('Pull...', '', 19, FGit.Execute);
   Item('Push...', '', 20, FGit.Execute);
+  Category('&Help');
+  Item('&About...', '', 0, AboutAction);
   Button('Open', 6, 1, FileAction);
   Button('Save', 100, 2, FileAction);
   Button('Compile', 194, 1, ExecuteActionClick);
@@ -336,6 +413,23 @@ begin
   FDebug.OnNote := DebugNote;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
+  FRecent := TRecentFiles.Create;
+  try
+    FRecent.Load(FSettings);
+  except
+    on E: Exception do LogLine('Could not read the Reopen list. ' + E.Message);
+  end;
+  RebuildReopen;
+  FTemplates := TCodeTemplates.Create;
+  try
+    FTemplates.Load(ExtractFilePath(FSettings) + 'codeinsertion.ini');
+  except
+    on E: Exception do begin
+      FTemplates.Defaults;
+      LogLine('Could not read the code templates; using the defaults. ' + E.Message);
+    end;
+  end;
+  RebuildInsert;
   Statusbar.Top := ClientHeight;
   ApplySettings;
   if Assigned(EditorRecovery) then OnShow := RestoreSession;
@@ -643,6 +737,8 @@ begin
   FreeAndNil(FGit);
   FreeAndNil(FFind);
   FreeAndNil(FFindHistory);
+  FreeAndNil(FRecent);
+  FreeAndNil(FTemplates);
   FreeAndNil(FReplaceHistory);
   FreeAndNil(FLanguage);
   FMessages.Free;
@@ -694,9 +790,13 @@ begin
     try
       OpenFile(Project.Source);
     except Project.Free; raise end;
-    if Assigned(FProject) then SaveProjectLayout;
+    if Assigned(FProject) then begin
+      SaveProjectLayout;
+      RememberFile(FProject.FileName, True);
+    end;
     FProject.Free;
     FProject := Project;
+    RememberFile(Project.FileName, False);
     FLanguage.Server.ProjectDir := Project.Root;
     FLanguage.Server.SettingsChanged;
     LeftProjectSheet.Caption := ExtractFileName(Path);
@@ -726,6 +826,8 @@ begin
     E.Free;
     raise;
   end;
+  // As Delphi: a file leaves the Reopen list while open, and returns when closed.
+  if (Path <> '') and not (Assigned(FProject) and FProject.HasFile(Path)) then RememberFile(Path, False);
   EditorPageChanged(Self);
 end;
 
@@ -1184,10 +1286,197 @@ begin
   if Assigned(EditorRecovery) then EditorRecovery.Finish;
   SaveDebugState;
   SaveLayouts;
+  // Exit closes everything: open files and the project go back on the Reopen list.
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do
+    with TEditor(EditorPageControlLeft.Pages[I]) do
+      if (FileName <> '') and not (Assigned(FProject) and FProject.HasFile(FileName)) then
+        FRecent.Add(FileName);
+  if Assigned(FProject) then FRecent.Add(FProject.FileName);
+  RememberFile('', True);
+end;
+
+// Window > Next / Previous (actNext, actPrev) and Swap Header/Source (actSwapHeaderSource):
+// the file with the same name and the other kind of extension, in the editors, the folder or
+// the project.
+procedure TMainForm.WindowAction(Sender: TObject);
+var N, I: Integer; Ext, Base, Path: String; Sources, Headers, Other: TArray<String>; U: TUnitInfo;
+begin
+  Sources := ['.cpp', '.c', '.cc', '.cxx', '.c++'];
+  Headers := ['.h', '.hpp', '.hh', '.hxx', '.h++'];
+  N := EditorPageControlLeft.PageCount;
+  case TComponent(Sender).Tag of
+    0, 1: if N > 1 then begin
+      I := EditorPageControlLeft.ActivePageIndex;
+      if TComponent(Sender).Tag = 0 then I := (I + 1) mod N else I := (I + N - 1) mod N;
+      EditorPageControlLeft.ActivePageIndex := I;
+      EditorPageChanged(Self);
+    end;
+    2: begin
+      if (Editor = nil) or (Editor.FileName = '') then Exit;
+      Ext := LowerCase(ExtractFileExt(Editor.FileName));
+      if AnsiIndexText(Ext, Sources) >= 0 then Other := Headers
+      else if AnsiIndexText(Ext, Headers) >= 0 then Other := Sources
+      else begin
+        Statusbar.SimpleText := 'Swap Header/Source works on C and C++ files.';
+        Exit;
+      end;
+      Base := ChangeFileExt(Editor.FileName, '');
+      for Ext in Other do begin
+        Path := Base + Ext;
+        if Assigned(FindEditor(Path)) or FileExists(Path) then begin OpenFile(Path); Exit end;
+      end;
+      // Project units with the same name in another folder.
+      if Assigned(FProject) then
+        for U in FProject.Units do
+          if SameText(ChangeFileExt(ExtractFileName(U.Path), ''), ExtractFileName(Base)) and
+             (AnsiIndexText(LowerCase(ExtractFileExt(U.Path)), Other) >= 0) and FileExists(U.Path) then begin
+            OpenFile(U.Path);
+            Exit;
+          end;
+      Statusbar.SimpleText := 'No matching header or source file for ' + ExtractFileName(Editor.FileName) + '.';
+    end;
+  end;
+end;
+
+// Edit > Insert, as Delphi's InsertItem: Date/Time, Comment Header, then the templates of
+// codeinsertion.ini with a separator before each new section, and the template editor.
+procedure TMainForm.RebuildInsert;
+var I, Sep: Integer;
+  procedure Add(const S: String; Id: Integer);
+  var M: TMenuItem;
+  begin
+    M := TMenuItem.Create(FInsert);
+    M.Caption := S;
+    M.Tag := Id;
+    if S <> '-' then M.OnClick := InsertAction;
+    FInsert.Add(M);
+  end;
+begin
+  FInsert.Clear;
+  Add('&Date/Time', 0);
+  Add('&Comment Header', 1);
+  Sep := -1;
+  for I := 0 to FTemplates.Count - 1 do begin
+    if (I = 0) or (FTemplates[I].Sep > Sep) then begin
+      Add('-', -1);
+      Sep := FTemplates[I].Sep;
+    end;
+    Add(StringReplace(FTemplates[I].Caption, '&', '&&', [rfReplaceAll]), 1000 + I);
+    FInsert.Items[FInsert.Count - 1].Hint := FTemplates[I].Desc;
+  end;
+  Add('-', -1);
+  Add('Code &Templates...', 2);
+end;
+
+procedure TMainForm.InsertAction(Sender: TObject);
+var Id: Integer; Stamp: String;
+begin
+  Id := TComponent(Sender).Tag;
+  if Id = 2 then begin
+    with TCodeTemplatesDialog.Create(Self) do try
+      if not Edit(FTemplates) then Exit;
+    finally Free end;
+    try
+      FTemplates.Save(ExtractFilePath(FSettings) + 'codeinsertion.ini');
+    except
+      on E: Exception do MessageDlg('Could not save the code templates. ' + E.Message, mtError, [mbOK], 0);
+    end;
+    RebuildInsert;
+    Exit;
+  end;
+  if Editor = nil then Exit;
+  Stamp := FormatDateTime('dd/mm/yy hh:nn', Now);
+  case Id of
+    0: Editor.InsertTemplate(Stamp);
+    1: Editor.InsertTemplate('/*'#13#10#9'Name: '#13#10#9'Copyright: '#13#10#9'Author: '#13#10 +
+      #9'Date: ' + Stamp + #13#10#9'Description: '#13#10'*/'#13#10);
+  else
+    if Id - 1000 < FTemplates.Count then Editor.InsertTemplate(FTemplates[Id - 1000].Code);
+  end;
+end;
+
+procedure TMainForm.AboutAction(Sender: TObject);
+var I: Integer; Sets: String;
+begin
+  Sets := '';
+  for I := 0 to cmbCompilers.Items.Count - 1 do Sets := Sets + LineEnding + '  ' + cmbCompilers.Items[I];
+  if Sets = '' then Sets := LineEnding + '  (none found)';
+  MessageDlg('About ' + LAPIS, LAPIS + ' ' + LAPIS_VERSION + LineEnding +
+    'Based on Dev-C++ ' + DEVCPP_VERSION + ' (Bloodshed Software, Orwell, Embarcadero).' + LineEnding +
+    'Free software under the GNU General Public License, version 2 or later.' + LineEnding +
+    'Built with Lazarus and Free Pascal.' + LineEnding + LineEnding +
+    'Compiler sets:' + Sets + LineEnding + LineEnding + LAPIS_URL, mtInformation, [mbOK], 0);
+end;
+
+// File > Reopen: projects first, then files, numbered as Delphi's RebuildMRU.
+procedure TMainForm.RebuildReopen;
+var Item: TMenuItem; Shown: TArray<String>; I: Integer;
+begin
+  FReopen.Clear;
+  Shown := FRecent.Shown;
+  for I := 0 to High(Shown) do begin
+    Item := TMenuItem.Create(FReopen);
+    Item.Caption := Format('&%1x %s', [I, Shown[I]]);
+    Item.Hint := Shown[I];
+    Item.OnClick := ReopenClick;
+    FReopen.Add(Item);
+  end;
+  if Length(Shown) > 0 then FReopen.AddSeparator;
+  Item := TMenuItem.Create(FReopen);
+  Item.Caption := '&Clear History';
+  Item.Tag := 12;
+  Item.OnClick := FileAction;
+  Item.Enabled := Length(Shown) > 0;
+  FReopen.Add(Item);
+end;
+
+// Add (closed) or remove (opened) a path, then save [History]; '' only saves.
+procedure TMainForm.RememberFile(const Path: String; Add: Boolean);
+begin
+  if not Assigned(FRecent) then Exit;
+  if Path <> '' then
+    if Add then FRecent.Add(Path) else FRecent.Remove(Path);
+  try
+    FRecent.Save(FSettings);
+  except
+    on E: Exception do Statusbar.SimpleText := 'Could not save the Reopen list. ' + E.Message;
+  end;
+  RebuildReopen;
+end;
+
+procedure TMainForm.ReopenClick(Sender: TObject);
+var Path: String;
+begin
+  Path := TMenuItem(Sender).Hint;
+  if not FileExists(Path) then begin
+    MessageDlg(Path + ' no longer exists.', mtWarning, [mbOK], 0);
+    RememberFile(Path, False);
+    Exit;
+  end;
+  OpenFile(Path);
+end;
+
+// Close All (Keep = nil) and Close All Except This: one by one, asking about changes,
+// stopping when one is not closed (Cancel). Project units close as other files.
+function TMainForm.CloseEditors(Keep: TEditor): Boolean;
+var I: Integer; E: TEditor;
+begin
+  Result := False;
+  I := EditorPageControlLeft.PageCount - 1;
+  while I >= 0 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if E <> Keep then begin
+      if not ConfirmClose(E) then Exit;
+      CloseEditor(E);
+    end;
+    Dec(I);
+    if I >= EditorPageControlLeft.PageCount then I := EditorPageControlLeft.PageCount - 1;
+  end;
+  Result := True;
 end;
 
 procedure TMainForm.FileAction(Sender: TObject);
-var D: TOpenDialog; E: TEditor;
+var D: TOpenDialog; E: TEditor; I: Integer;
 begin
   E := Editor;
   case TComponent(Sender).Tag of
@@ -1208,6 +1497,23 @@ begin
     5: Close;
     6: NewProject;
     7: CloseProject;
+    8: for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if (E.Text.Modified or (E.FileName = '')) and not SaveEditor(E, False) then Break;
+    end;
+    9, 10: begin
+      if TComponent(Sender).Tag = 9 then CloseEditors(nil) else CloseEditors(E);
+      RefreshTree;
+      EditorPageChanged(Self);
+    end;
+    11: if (E <> nil) and (E.FileName <> '') then
+      ShellExecuteW(Handle, 'open', 'explorer.exe',
+        PWideChar(UTF8Decode('/select,"' + E.FileName + '"')), nil, 1 {SW_SHOWNORMAL})
+    else Statusbar.SimpleText := 'Save the file first.';
+    12: begin
+      FRecent.Clear;
+      RememberFile('', True);
+    end;
   end;
 end;
 
@@ -1229,12 +1535,12 @@ begin
   Id := TComponent(Sender).Tag;
   S := FSearch;
   R := mrOK;
-  if (Id = 2) and (S.Find <> '') then begin
-    // Like actSearchAgainExecute: from the cursor and forwards.
+  if (Id in [2, 3]) and (S.Find <> '') then begin
+    // Like actSearchAgainExecute (and actRevSearchAgainExecute): from the cursor.
     S.EntireScope := False;
-    S.Backward := False;
+    S.Backward := Id = 3;
   end else begin
-    if Id = 2 then Id := 0;
+    if Id in [2, 3] then Id := 0;
     if Ed.SelAvail and (Ed.BlockBegin.Y = Ed.BlockEnd.Y) then S.Find := Ed.SelText;
     D := TSearchDialog.CreateFor(Id = 1, S, FFindHistory, FReplaceHistory);
     try
@@ -1273,11 +1579,13 @@ begin
   end
   else if Id = 1 then
     Statusbar.SimpleText := Format('Replaced %d occurrence(s).', [Count]);
-  if Ed.CanFocus then Ed.SetFocus;
+  if Showing and Ed.CanFocus then Ed.SetFocus;
 end;
 
 procedure TMainForm.CloseEditor(E: TEditor);
 begin
+  if (E.FileName <> '') and not (Assigned(FProject) and FProject.HasFile(E.FileName)) then
+    RememberFile(E.FileName, True);
   SaveDebugState;
   SaveEditorLayout(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
@@ -1306,6 +1614,7 @@ begin
   end;
   SaveDebugState;
   FDebugOwner := '';
+  RememberFile(FProject.FileName, True);
   FreeAndNil(FProject);
   FLanguage.Server.ProjectDir := '';
   FLanguage.Server.SettingsChanged;
@@ -1385,6 +1694,18 @@ begin
     7: Editor.Fold(fcExpandAll);
     8: Editor.Fold(fcCollapseCurrent);
     9: Editor.Fold(fcExpandCurrent);
+    10: Editor.Comment(ccComment);
+    11: Editor.Comment(ccUncomment);
+    12: Editor.Comment(ccToggle);
+    13: Editor.Comment(ccInline);
+    14: Editor.Text.CommandProcessor(ecBlockIndent, #0, nil);
+    15: Editor.Text.CommandProcessor(ecBlockUnindent, #0, nil);
+    16: Editor.Text.CommandProcessor(ecDeleteLine, #0, nil);
+    17: Editor.Text.CommandProcessor(ecDuplicateLine, #0, nil);
+    18: Editor.MoveLines(-1);
+    19: Editor.MoveLines(1);
+    101..109: Editor.Text.CommandProcessor(ecToggleMarker0 + TComponent(Sender).Tag - 100, #0, nil);
+    201..209: Editor.Text.CommandProcessor(ecGotoMarker0 + TComponent(Sender).Tag - 200, #0, nil);
   end;
 end;
 
@@ -1406,13 +1727,15 @@ begin
   FPrefs.SystemStyle := False;
   FPrefs.Dark := TComponent(Sender).Tag = 1;
   FPrefs.Scheme := 14 + Ord(FPrefs.Dark);
+  // A new scheme starts without token changes, as choosing a scheme in Delphi's Editor Options.
+  FPrefs.Tokens := Default(TTokenStyles);
   FPrefs.Save(FSettings);
   ApplyTheme;
 end;
 
 procedure TMainForm.StyleEditor(E: TEditor);
 begin
-  E.SetScheme(FPrefs.Scheme);
+  E.SetScheme(FPrefs.Scheme, FPrefs.Tokens);
   E.Text.Font.Name := FPrefs.EditorFont;
   E.Text.Font.Size := FPrefs.EditorSize;
   E.Text.TabWidth := FPrefs.EditorTab;
@@ -1460,7 +1783,9 @@ var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
-  if Id = 6 then Id := Ord(baDebug) + 1;
+  if Id = 6 then Id := Ord(baDebug) + 1
+  else if Id = 7 then Id := Ord(baSyntax) + 1
+  else if Id = 8 then Id := Ord(baClean) + 1;
   if FDebug.Running then begin Statusbar.SimpleText := 'Stop debugging before rebuilding.'; Exit end;
   if (FBuild.Stage <> bsIdle) or (Editor = nil) then Exit;
   I := cmbCompilers.ItemIndex;
@@ -1482,7 +1807,8 @@ begin
   try
     if FLanguage.Server.Profile <> cmbCompilers.Items.Objects[I] then ProfileChanged(Self);
     FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1), Project);
-    Statusbar.SimpleText := 'Running...';
+    // Clean of files finishes at once and has already reported.
+    if FBuild.Stage <> bsIdle then Statusbar.SimpleText := 'Running...';
   except
     on Err: Exception do begin
       LogLine(Err.Message);

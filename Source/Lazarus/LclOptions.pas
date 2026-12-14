@@ -6,7 +6,7 @@ unit LclOptions;
 
 interface
 
-uses Classes, SysUtils, Forms, Controls, StdCtrls, ComCtrls;
+uses Classes, SysUtils, Forms, Controls, StdCtrls, ComCtrls, ExtCtrls, ColorBox, Graphics, SynEdit, SynHighlighterCpp, LclPalette;
 
 const
   BaseStyles: array[1..7] of String = ('LLVM', 'Google', 'Chromium', 'Mozilla', 'WebKit', 'Microsoft', 'GNU');
@@ -24,6 +24,8 @@ type
     AddCompiler, AddLinker: String;
     Recovery, Style, Bracket, Indent, Tab, Limit, Profile: Integer;
     ClangdPath, CMakePath, VcpkgPath: String;
+    // Editor Options > Colors: changes to single tokens of the scheme ([Editor.TokenStyles]).
+    Tokens: TTokenStyles;
     function InterfaceStyle: Integer;
     procedure Defaults;
     procedure Read(const FileName: String);
@@ -38,7 +40,14 @@ type
     Appearance, Scheme, Face: TComboBox;
     SizeEdit, TabEdit, EdgeEdit: TEdit;
     IndentAuto, UseSpaces, Numbers, CurrentLine, AutoClose: TCheckBox;
-    CompilerPage: TTabSheet;
+    CompilerPage, ColorsPage: TTabSheet;
+    TokenList: TListBox;
+    Fore, Back: TColorBox;
+    BoldBox, ItalicBox, UnderlineBox: TCheckBox;
+    Preview: TSynEdit;
+    PreviewCpp: TSynCppSyn;
+    FTokens: TTokenStyles;
+    FShowing: Boolean;
     CompilerAdd, LinkerAdd: TEdit;
     Capture, Pause, Clangd, CMake, OnSave, Braced: TCheckBox;
     ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
@@ -48,6 +57,11 @@ type
     procedure ChangeStyle(Sender: TObject);
     procedure DefaultsClick(Sender: TObject);
     procedure Accept(Sender: TObject);
+    procedure SchemeChange(Sender: TObject);
+    procedure ShowToken(Sender: TObject);
+    procedure TokenChange(Sender: TObject);
+    procedure ResetToken(Sender: TObject);
+    procedure UpdatePreview;
   public
     constructor Create(AOwner: TComponent); override;
     function Edit(var Value: TPreferences; Page: Integer): Boolean;
@@ -55,7 +69,13 @@ type
 
 implementation
 
-uses LapisTheme, LclPalette, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt;
+uses LapisTheme, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt;
+
+const
+  TokenCaptions: array[0..9] of String = ('Assembler', 'Comment', 'Identifier', 'Illegal character',
+    'Number', 'Preprocessor', 'Reserved word', 'Space (background)', 'String', 'Symbol');
+  PreviewText = '#include <stdio.h>'#13#10'/* Comment */'#13#10'int main(void) {'#13#10 +
+    '    char *s = "text";'#13#10'    asm { nop }'#13#10'    return 0x1F + 2 @ 3;'#13#10'}';
 
 function TPreferences.InterfaceStyle: Integer;
 begin
@@ -85,7 +105,7 @@ begin
 end;
 
 procedure TPreferences.Read(const FileName: String);
-var Appearance: Integer;
+var Appearance, I: Integer; Token: TTokenStyle;
 begin
   Defaults;
   if not FileExists(FileName) then Exit;
@@ -131,11 +151,16 @@ begin
       Tab := EnsureRange(ReadInteger('FormatterClang', 'TabWidth', 4), 1, 32);
     if ReadBool('FormatterClang', 'ModifyColumnLimit', False) then
       Limit := EnsureRange(ReadInteger('FormatterClang', 'ColumnLimit', 80), 1, 1000);
+    // Only styles that parse: a damaged entry falls back to the scheme instead of failing.
+    for I := Low(Tokens) to High(Tokens) do begin
+      Tokens[I] := Trim(ReadString('Editor.TokenStyles', TokenNames[I], ''));
+      if not ParseTokenStyle(Tokens[I], Token) then Tokens[I] := '';
+    end;
   finally Free end;
 end;
 
 procedure TPreferences.Save(const FileName: String);
-var Tmp: String; ID: TGUID;
+var Tmp: String; ID: TGUID; I: Integer;
 begin
   ForceDirectories(ExtractFileDir(FileName));
   CreateGUID(ID);
@@ -185,6 +210,9 @@ begin
       WriteInteger('FormatterClang', 'TabWidth', Tab);
       WriteInteger('FormatterClang', 'ModifyColumnLimit', Ord(Limit > 0));
       WriteInteger('FormatterClang', 'ColumnLimit', Limit);
+      for I := Low(Tokens) to High(Tokens) do
+        if Tokens[I] <> '' then WriteString('Editor.TokenStyles', TokenNames[I], Tokens[I])
+        else DeleteKey('Editor.TokenStyles', TokenNames[I]);
       UpdateFile;
     finally Free end;
     if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(FileName)),
@@ -281,6 +309,7 @@ begin
   Scheme.SetBounds(202, 12, 303, 26);
   Scheme.Style := csDropDownList;
   for I := Low(SchemeNames) to High(SchemeNames) do Scheme.Items.Add(SchemeNames[I]);
+  Scheme.OnChange := SchemeChange;
   LabelAt(EditorPage, 'Font', 52);
   Face := TComboBox.Create(Self);
   Face.Parent := EditorPage;
@@ -310,6 +339,71 @@ begin
   Braced := Toggle(FormatPage, 'Use C++11 braced lists', 187);
   OnSave := Toggle(FormatPage, 'Format on Save', 213);
   LabelAt(FormatPage, 'Blank widths keep the style defaults. Project style files take priority.', 235);
+  // Colors: Delphi's per-token list on top of the scheme chosen on the Editor page.
+  ColorsPage := TTabSheet.Create(Self);
+  ColorsPage.PageControl := Pages;
+  ColorsPage.Caption := 'Colors';
+  TokenList := TListBox.Create(Self);
+  TokenList.Parent := ColorsPage;
+  TokenList.SetBounds(16, 12, 170, 196);
+  for I := Low(TokenCaptions) to High(TokenCaptions) do TokenList.Items.Add(TokenCaptions[I]);
+  TokenList.OnClick := ShowToken;
+  with TLabel.Create(Self) do begin
+    Parent := ColorsPage;
+    SetBounds(202, 17, 90, 22);
+    Caption := 'Foreground';
+  end;
+  Fore := TColorBox.Create(Self);
+  Fore.Parent := ColorsPage;
+  Fore.Style := [cbStandardColors, cbExtendedColors, cbIncludeNone, cbCustomColor, cbPrettyNames];
+  Fore.SetBounds(300, 12, 205, 26);
+  Fore.NoneColorColor := clWhite; // a white swatch with a cross: "None" is the scheme's background
+  Fore.OnChange := TokenChange;
+  with TLabel.Create(Self) do begin
+    Parent := ColorsPage;
+    SetBounds(202, 53, 90, 22);
+    Caption := 'Background';
+  end;
+  Back := TColorBox.Create(Self);
+  Back.Parent := ColorsPage;
+  Back.Style := Fore.Style;
+  Back.NoneColorColor := clWhite;
+  Back.SetBounds(300, 48, 205, 26);
+  Back.OnChange := TokenChange;
+  BoldBox := TCheckBox.Create(Self);
+  BoldBox.Parent := ColorsPage;
+  BoldBox.SetBounds(202, 88, 290, 24);
+  BoldBox.Caption := 'Bold';
+  BoldBox.OnClick := TokenChange;
+  ItalicBox := TCheckBox.Create(Self);
+  ItalicBox.Parent := ColorsPage;
+  ItalicBox.SetBounds(202, 114, 290, 24);
+  ItalicBox.Caption := 'Italic';
+  ItalicBox.OnClick := TokenChange;
+  UnderlineBox := TCheckBox.Create(Self);
+  UnderlineBox.Parent := ColorsPage;
+  UnderlineBox.SetBounds(202, 140, 290, 24);
+  UnderlineBox.Caption := 'Underline';
+  UnderlineBox.OnClick := TokenChange;
+  with TButton.Create(Self) do begin
+    Parent := ColorsPage;
+    Caption := 'Use the scheme''s style';
+    SetBounds(202, 176, 190, 30);
+    OnClick := ResetToken;
+  end;
+  PreviewCpp := TSynCppSyn.Create(Self);
+  Preview := TSynEdit.Create(Self);
+  Preview.Parent := ColorsPage;
+  Preview.SetBounds(16, 218, 489, 146);
+  Preview.Highlighter := PreviewCpp;
+  Preview.ReadOnly := True;
+  Preview.Gutter.Visible := False;
+  Preview.RightEdge := -1;
+  Preview.ScrollBars := ssNone;
+  Preview.Font.Name := 'Consolas';
+  Preview.Font.Size := 10;
+  Preview.Lines.Text := PreviewText;
+  TokenList.ItemIndex := 0;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Defaults';
@@ -367,11 +461,70 @@ begin
   Limit.Text := Optional(Value.Limit);
   Braced.Checked := Value.BracedLists;
   OnSave.Checked := Value.FormatOnSave;
+  FTokens := Value.Tokens;
+  Preview.Font.Name := Value.EditorFont;
+  ShowToken(nil);
 end;
 
 procedure TOptionsDialog.ChangeStyle(Sender: TObject);
 begin
-  if Appearance.ItemIndex > 0 then Scheme.ItemIndex := 13 + Appearance.ItemIndex;
+  if Appearance.ItemIndex > 0 then begin
+    Scheme.ItemIndex := 13 + Appearance.ItemIndex;
+    SchemeChange(Scheme);
+  end;
+end;
+
+// Choosing a scheme sets every token, as in Delphi: the token changes start over.
+procedure TOptionsDialog.SchemeChange(Sender: TObject);
+begin
+  FTokens := Default(TTokenStyles);
+  ShowToken(nil);
+end;
+
+procedure TOptionsDialog.UpdatePreview;
+begin
+  if Scheme.ItemIndex >= 0 then ApplyPalette(Preview, PreviewCpp, Scheme.ItemIndex, FTokens);
+end;
+
+procedure TOptionsDialog.ShowToken(Sender: TObject);
+var T: TTokenStyle;
+begin
+  UpdatePreview;
+  if (TokenList.ItemIndex < 0) or (Scheme.ItemIndex < 0) then Exit;
+  T := TokenStyle(Scheme.ItemIndex, TokenList.ItemIndex, FTokens);
+  FShowing := True;
+  try
+    Fore.Selected := T.Foreground;
+    Back.Selected := T.Background;
+    BoldBox.Checked := fsBold in T.Style;
+    ItalicBox.Checked := fsItalic in T.Style;
+    UnderlineBox.Checked := fsUnderline in T.Style;
+  finally FShowing := False end;
+end;
+
+procedure TOptionsDialog.TokenChange(Sender: TObject);
+var T: TTokenStyle; None: TTokenStyles; I: Integer;
+begin
+  I := TokenList.ItemIndex;
+  if FShowing or (I < 0) or (Scheme.ItemIndex < 0) then Exit;
+  T.Foreground := Fore.Selected;
+  T.Background := Back.Selected;
+  T.Style := [];
+  if BoldBox.Checked then Include(T.Style, fsBold);
+  if ItalicBox.Checked then Include(T.Style, fsItalic);
+  if UnderlineBox.Checked then Include(T.Style, fsUnderline);
+  // The scheme's own style is no change.
+  None := Default(TTokenStyles);
+  if FormatTokenStyle(T) = FormatTokenStyle(TokenStyle(Scheme.ItemIndex, I, None)) then FTokens[I] := ''
+  else FTokens[I] := FormatTokenStyle(T);
+  UpdatePreview;
+end;
+
+procedure TOptionsDialog.ResetToken(Sender: TObject);
+begin
+  if TokenList.ItemIndex < 0 then Exit;
+  FTokens[TokenList.ItemIndex] := '';
+  ShowToken(nil);
 end;
 
 procedure TOptionsDialog.DefaultsClick(Sender: TObject);
@@ -443,6 +596,7 @@ begin
   FOptions.Limit := Number(Limit, 1000);
   FOptions.BracedLists := Braced.Checked;
   FOptions.FormatOnSave := OnSave.Checked;
+  FOptions.Tokens := FTokens;
   ModalResult := mrOK;
 end;
 

@@ -310,6 +310,9 @@ var
   Commands, Log: TStringList;
   P: TDevProject;
   Refused: Boolean;
+  Outputs: TArray<String>;
+  S: String;
+  Found: Integer;
   function Make(const Name, Body: String): TDevProject;
   begin
     TFile.WriteAllText(Dir + '\' + Name, Body);
@@ -424,7 +427,28 @@ begin
       Compiler.CompOpt := '';
       P.Free;
     end;
-    P := Make('Static.dev', '[Project]'#13#10'Name=Static'#13#10'Type=2'#13#10'IsCpp=1'#13#10 + Units(['shapes.cpp']));
+    // Execute > Syntax Check Current File and Clean for a project unit.
+    TFile.WriteAllText(Dir + '\checked.cpp', '#include "setvalue.h"'#10'int main() { return SET_VALUE; }'#10);
+    TFile.WriteAllText(Dir + '\broken.cpp', 'int main() { return missing_name; }'#10);
+    P := Make('Checked.dev', '[Project]'#13#10'Name=Checked'#13#10'Type=1'#13#10'IsCpp=1'#13#10 +
+      'Includes="set incs"'#13#10 + Units(['checked.cpp', 'broken.cpp']));
+    try
+      S := P.SyntaxCommand(Compiler, Dir + '\checked.cpp');
+      Check((Pos('-fsyntax-only', S) > 0) and (Pos('set incs', S) > 0) and RunCommandInDir(Dir, S, Output),
+        Bin + ' syntax check of a unit with the project include folder ' + Output);
+      Check(not RunCommandInDir(Dir, P.SyntaxCommand(Compiler, Dir + '\broken.cpp'), Output),
+        Bin + ' syntax check fails on an error');
+      Check(not FileExists(ChangeFileExt(Dir + '\checked.cpp', '.o')), 'syntax check writes no object');
+      TFile.WriteAllText(Dir + '\broken.cpp', 'int helper() { return 1; }'#10);
+      Check(Build(P), Bin + ' Checked project builds');
+      Outputs := P.BuildOutputs(Compiler);
+      Found := 0;
+      for S in Outputs do if FileExists(S) then Inc(Found);
+      Check((Found = 3) and FileExists(P.Target), Bin + ' Clean lists the two objects and the target that exist: ' + IntToStr(Found));
+      for S in Outputs do
+        Check(StartsText(Dir + '\', S) and not SameText(ExtractFileExt(S), '.cpp') and not SameText(ExtractFileExt(S), '.dev'),
+          'Clean never lists a source or the project: ' + S);
+    finally P.Free end;    P := Make('Static.dev', '[Project]'#13#10'Name=Static'#13#10'Type=2'#13#10'IsCpp=1'#13#10 + Units(['shapes.cpp']));
     try
       Check(Build(P) and FileExists(Dir + '\Static.a') and not FileExists(Dir + '\Static_private.rc'),
         Bin + ' static library without private resource');

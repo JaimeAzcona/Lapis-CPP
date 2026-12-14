@@ -125,6 +125,15 @@ foreach ($pass in 1,2) {
             if (!(Test-Path $program)) { throw 'The compiler set include folder did not reach the compiler' }
             Start-Sleep -Milliseconds 2000 # the build finishes after linking; Exit waits for an idle build
             Write-Host '[PASS] compiler set: missing compiler refused, include folder saved and used'
+            # Editor Options > Colors: the first token (Assembler) made bold, saved in Delphi's form.
+            $dlg = Open-Options
+            Invoke-Button (Get-Field $dlg '\|Button\|Bold$')
+            Invoke-Button (Get-Field $dlg '\|Button\|OK$')
+            Start-Sleep -Milliseconds 500
+            $style = @(Get-Content -LiteralPath $ini | Where-Object { $_ -like 'Assembler=*' })
+            if ($style.Count -ne 1 -or $style[0] -notmatch '^Assembler=\$[0-9A-F]{8}, clNone, 1, 0, 0$' -or
+                (Get-Content -LiteralPath $ini) -notcontains '[Editor.TokenStyles]') { throw "Token style not saved. $style" }
+            Write-Host "[PASS] token style saved: $($style[0])"
         } else {
             $recovery = Get-Field $dlg '\|Edit\|30$'
             Invoke-Button (Get-Field $dlg '\|Button\|Cancel$')
@@ -146,13 +155,22 @@ foreach ($pass in 1,2) {
             Invoke-Button (Get-Field $dlg '\|Button\|Cancel$')
             if ((Get-FileHash $ini).Hash -ne $before) { throw 'Cancel changed settings' }
             Invoke-IdeMenu $main '^File > Save$'
-            Start-Sleep -Milliseconds 600
-            if ([IO.File]::ReadAllText($src) -notmatch 'int main\(\) \{ return 0; \}') { throw 'Format on save was lost' }
+            # The save (format, then an atomic replace) can still hold the file: retry reads until a deadline.
+            $deadline = (Get-Date).AddSeconds(15); $saved = ''
+            do {
+                Start-Sleep -Milliseconds 300
+                try { $saved = [IO.File]::ReadAllText($src) } catch [IO.IOException] { $saved = '' }
+            } until ($saved -match 'int main\(\) \{ return 0; \}' -or (Get-Date) -gt $deadline)
+            if ($saved -notmatch 'int main\(\) \{ return 0; \}') { throw "Format on save was lost: $saved" }
             $dlg = Open-Options
+            if ([LapisIde]::SendMessage((Get-Field $dlg '\|Button\|Bold$'), 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -ne 1) {
+                throw 'The token style was not restored after restart'
+            }
             Invoke-Button (Get-Field $dlg '\|Button\|Defaults$')
             Invoke-Button (Get-Field $dlg '\|Button\|OK$')
             Start-Sleep -Milliseconds 1200
             $settings = Get-Content -LiteralPath $ini
+            if (Get-Content -LiteralPath $ini | Where-Object { $_ -like 'Assembler=*' }) { throw 'Defaults kept a token style' }
             foreach ($entry in 'keep=1','RecoveryInterval=15','UseClangd=1','UseCMake=1','FormatOnSave=0','AddToCompiler=','AddToLinker=','InsertMatchingBracket=1') {
                 if ($settings -notcontains $entry) { throw "Defaults missing $entry. $settings" }
             }

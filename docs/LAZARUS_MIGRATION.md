@@ -67,7 +67,10 @@ verification. Progress:
 6. Done: CPU window copy shortcuts as Delphi (Ctrl+C, Ctrl+Shift+C Copy All, Ctrl+A;
    Ctrl+C on the register and backtrace tables copies the selected rows) and Enter on a
    backtrace frame opens it like a click (widget test `CpuWindow`).
-7. In progress: Delphi parity (code templates, token font styles, menus), usability audit.
+7. Done: Delphi's everyday menu commands (see [Menu commands](#menu-commands)).
+8. Done: code templates (Edit > Insert) and per-token editor styles (Editor Options >
+   Colors); see [Menu commands](#menu-commands).
+9. In progress: remaining parity (popup menus) and the usability audit.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work.
@@ -838,6 +841,49 @@ one line, the breakpoint is removed and the Debug pane and status bar say which 
 It is never put on another statement. State saved before this has no line text and
 loads by line number as before. Tests: widget `ExternalBreakpoints`; `test-debug.ps1`
 now also checks Up/Down recall in the GDB field and compares only `[Debugger]`.
+
+## Menu commands
+
+Ported from Delphi's main form, with Delphi's shortcuts (tests: widget `FileCommands`,
+`EditCommands`, `WindowCommands`; core syntax check and clean on both toolchains).
+
+* File: Reopen (Delphi's `[History]` in devcpp.ini, `0=path`...; a file joins the list
+  when closed and leaves it when opened; projects first; `[Options] MRUMax`, default 15;
+  Clear History), Save All (Ctrl+Shift+S; Save As has no key, as in Delphi), Close All
+  (Ctrl+Shift+W), Close All Except This, Open Containing Folder (Ctrl+B, Explorer).
+* Edit: Comment (Ctrl+.), Uncomment (Ctrl+,), Toggle Comment (Ctrl+/), Toggle Inline
+  Comment (Ctrl+;), Indent and Unindent (Tab and Shift+Tab stay the editor's keys and
+  are shown only), Delete Line (Ctrl+D), Duplicate Line (Ctrl+E), Move Selection Up/Down
+  (Ctrl+Shift+Up/Down; SynEdit's own command refuses the line before the last, so
+  `TEditor.MoveLines` does it), Toggle and Goto Bookmark 1-9 (SynEdit's Ctrl+Shift+n and
+  Ctrl+n). Each comment or move is one undo step.
+* Search: Search Again Backwards (Shift+F3).
+* Execute: Syntax Check Current File (Ctrl+F9; `-fsyntax-only` with the project's
+  include folders and options, or the compiler set's for single files; not for CMake
+  projects) and Clean (deletes exactly the objects, resource and target a .dev build
+  writes, the single file's .exe, or `cmake --build --target clean`).
+* Window: Next (Ctrl+Tab), Previous (Ctrl+Shift+Tab), Swap Header/Source (Ctrl+Q; same
+  name in the folder, then project units elsewhere).
+* Help: About (version, the Dev-C++ origin, licence, compiler sets).
+* Edit > Insert: Date/Time, Comment Header and the code templates of Delphi's
+  `codeinsertion.ini` (same file and format: one section per template with spaces as `_`,
+  `Desc`, `Line` with lines joined by `$_` and `*|*` for the caret, `Sep` for the menu
+  separators). A missing file gets Delphi's fifteen default templates. Insert replaces the
+  selection as one undo step. Insert > Code Templates edits the list (menu text, section,
+  description, code; menu texts must be unique and free of `_`, `[` and `]`, as the file
+  keys them).
+* Editor Options > Colors: Delphi's per-token list (assembler, comment, identifier,
+  illegal character, number, preprocessor, reserved word, space, string, symbol) with
+  foreground, background, bold, italic and underline, over the scheme of the Editor page,
+  with a preview. Changes are saved in `[Editor.TokenStyles]` with Delphi's
+  `[Editor.Syntax]` key names and value form (`$00BBGGRR, clNone, 1, 0, 0`); only the
+  tokens that differ from the scheme are written. A separate section, because Delphi's
+  `[Editor.Syntax]` holds a whole scheme and would otherwise override the Lazarus scheme of
+  configurations that both IDEs used. Choosing a scheme (or View > Light/Dark) starts over
+  without changes, as choosing a scheme did in Delphi. A damaged entry is ignored.
+* Not ported (beyond the scheme and per-token colors: gutter, selection and breakpoint line colors stay the scheme's): Print and Printer Setup (Delphi used SynEdit's TSynEditPrint, which Lazarus
+  SynEdit does not have; Printer4Lazarus is bundled, so a page renderer could be added), export to HTML/RTF/TeX, Goto Function, the To-Do list, class browser
+  actions, Full Screen, Configure Tools and Shortcuts, Attach to Process, profiling.
 
 ## Known limitationsThings a daily user will notice, in rough order of impact:
 
