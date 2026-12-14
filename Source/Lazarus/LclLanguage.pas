@@ -32,6 +32,7 @@ type
     FStamp: Int64;
     FCaret: TPoint;
     FBusy: Boolean;
+    FHintRequest: Integer;
     FLabels: TArray<String>; // overloads of the signature tip; FLabel is shown
     FLabel: Integer;
     procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
@@ -252,8 +253,8 @@ begin
   FCaret := E.Text.LogicalCaretXY;
   case Action of
     0, 1: FBusy := FServer.FindDefinition(FRequested, L, C, Action = 1, Definition);
-    2: FBusy := FServer.Complete(FRequested, L, C, Completions);
-    3: FBusy := FServer.SignatureHelp(FRequested, L, C, Signatures);
+    2: FBusy := FServer.Complete(FRequested, L, C, Completions, @FHintRequest);
+    3: FBusy := FServer.SignatureHelp(FRequested, L, C, Signatures, @FHintRequest);
     4: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
       FBusy := FServer.References(FRequested, L, C, References);
@@ -301,7 +302,11 @@ begin
   FCommand := ecNone;
   FPopup.Hide;
   FTip.Hide;
-  if FBusy and (FAction in [2, 3]) then FRequested := '';
+  if FBusy and (FAction in [2, 3]) then begin
+    FRequested := '';
+    FServer.Cancel(FHintRequest);
+    FBusy := False;
+  end;
 end;
 
 procedure TLanguageActions.Trigger(Sender: TObject);

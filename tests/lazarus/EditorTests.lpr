@@ -596,6 +596,15 @@ begin
       Ed.Text.OnKeyDown(Ed.Text, Key, []);
       Check((Key = 0) and not Language.CompletionList.Visible and
         (Ed.Text.Lines[5] = '    total += shapes.front().'), 'Escape cancels without editing');
+      // Do not pump between these requests. Dismissing a pending popup
+      // must immediately allow a new request, even at the same position.
+      MenuPath('Search|Code Completion').Click;
+      Language.Dismiss(nil);
+      MenuPath('Search|Code Completion').Click;
+      Deadline := GetTickCount64 + 6000;
+      while not Language.CompletionList.Visible and (GetTickCount64 < Deadline) do Pump;
+      Check(Language.CompletionList.Visible, 'request immediately after dismissing a pending completion');
+      Language.Dismiss(nil);
     end;
   end;
 end;

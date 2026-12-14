@@ -6,19 +6,16 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.2 shared capability parsing and gating of existing editor requests. M1.1 full regression still running against the built executable.
-
-**In progress** M1.1 shared JSON-RPC request cancellation, late replies and ownership on transport exit or restart.
+**In progress** M1.2 shared capability parsing and gating of existing editor requests.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
 and [Architecture notes](#architecture-notes) are below. Work only in the attached
 `lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
 in principle. No new dependencies without approval.
 
-Next is M1 shared LSP infrastructure. Start with transport request cancellation
-and lifecycle tests. Keep existing real clangd coverage unchanged. Then address
-document versions, capabilities, encoding, workspace routing and asynchronous
-restart before any Python work. Commit an in-progress line before each item.
+[M1.1](#m11-request-lifetime-and-cancellation-2026-12-14) verified. Preserve
+the real clangd tests. M1 still needs document synchronization and versions,
+negotiated encoding, workspace routing, async lifecycle and recovery before M2.
 
 ## Historical migration handoff
 
@@ -220,6 +217,32 @@ Settings live in config-lazarus next to the executable or a folder supplied with
 SDK, binaries and test scratch data stay in ignored third_party. After fetching toolchains, rerun build-lazarus.ps1 to build ConsolePauser.exe
 with bundled GCC. The IDE can run without the helper, with no pause after exit.
 Use separate copies of C++ dependencies per checkout as described in BUILDING.md.
+
+## M1 shared language server work
+
+### M1.1 request lifetime and cancellation (2026-12-14)
+
+* `TLspClient.Request` returns a transport-local ID (0 offline). Cancel
+  removes the pending callback immediately, releases its receiver and sends
+  `$/cancelRequest` once. Late replies cannot affect a replacement request.
+  EOF drops pending callbacks and owners before OnExit. A callback already
+  being delivered keeps its owner until it returns, even across nested events.
+* Dismissing a pending completion or signature tip frees the editor to
+  request another one immediately. Before the fix both compiler profiles
+  failed the immediate completion retry and the core test retained the
+  pending receiver after server exit. Both tests now pass.
+* CoreTests acts as its own local stdio peer for missing executable, child
+  exit, explicit restart on the same client, offline requests and a reply
+  after cancellation. This tests the transport, not automatic IDE restart.
+  Ten extra runs of CoreTests without toolchains passed (137 checks each).
+* Development `test-migration.ps1 -IncludeVcpkg` **19/19**, 241 core checks
+  and 319 widget PASS lines. Logs in
+  `third_party/out/regression-b5b557d585984459a414ea198a7fa061`. The real
+  clangd trace includes both cancellations. One earlier standalone widget
+  run failed the compound "project state in .layout, .dev unchanged" check.
+  The subsequent restore passed and both final files were byte-identical
+  to those of the successful run. Cause unknown. Keep this assertion intact
+  and capture the intermediate contents and close status if it recurs.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

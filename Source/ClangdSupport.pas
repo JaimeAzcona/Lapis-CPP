@@ -116,6 +116,7 @@ type
     ProjectDir: String;
     IgnoreCMake: Boolean;
     ServerPath, DriverPaths: String;
+    procedure Cancel(RequestId: Integer);
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
     constructor Create;
@@ -136,10 +137,12 @@ type
     // Asks clangd for completions at Line/Char (1-based buffer coordinates, the caret) of an open
     // file. False if clangd cannot answer for this file now; otherwise OnResult is called later, on
     // the UI thread, with the items in clangd's order of relevance (possibly none).
-    function Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
+    function Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
     // Signature help at Line/Char (just after the opening parenthesis of a call). False if clangd
     // cannot answer for this file now; otherwise OnResult is called later (no labels: none known).
-    function SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc): boolean;
+    function SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
     // Every use of the symbol at Line/Char, its declaration included. clangd knows the files that
     // are open and the headers they include (there is no background index).
     function References(const FileName: String; Line, Char: integer; const OnResult: TClangdLocationsProc): boolean;
@@ -385,6 +388,11 @@ begin
   {$IFDEF FPC}
   fClient.Request('initialize', Params, InitializeReply);
   Changed('');
+end;
+
+procedure TClangd.Cancel(RequestId: Integer);
+begin
+  if Assigned(fClient) then fClient.Cancel(RequestId);
 end;
 
 procedure TClangd.InitializeReply(Value: TJSONValue; const Error: String);
@@ -856,9 +864,10 @@ begin
 end;
 {$ENDIF}
 
-function TClangd.Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc): boolean;
+function TClangd.Complete(const FileName: String; Line, Char: integer; const OnResult: TClangdCompletionProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
 var
-  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
+  {$IFDEF FPC}Reply: TClangdReply; Id: Integer;{$ENDIF}
   K: String;
   Params, Doc, P: TJSONObject;
 begin
@@ -883,7 +892,8 @@ begin
   {$IFDEF FPC}
   Reply := TClangdReply.Create;
   Reply.Completion := OnResult;
-  fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
+  Id := fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
   {$ELSE}
   fClient.Request('textDocument/completion', Params,
     procedure(Res: TJSONValue; const Error: String)
@@ -960,9 +970,10 @@ begin
 end;
 {$ENDIF}
 
-function TClangd.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc): boolean;
+function TClangd.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TClangdSignaturesProc
+      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
 var
-  {$IFDEF FPC}Reply: TClangdReply;{$ENDIF}
+  {$IFDEF FPC}Reply: TClangdReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
 begin
   Params := PositionParams(FileName, Line, Char);
@@ -972,7 +983,8 @@ begin
   {$IFDEF FPC}
   Reply := TClangdReply.Create;
   Reply.Signatures := OnResult;
-  fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
+  Id := fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
   {$ELSE}
   fClient.Request('textDocument/signatureHelp', Params,
     procedure(Res: TJSONValue; const Error: String)

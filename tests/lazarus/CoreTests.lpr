@@ -248,6 +248,135 @@ begin
   Check(Flag, Name);
 end;
 
+// Local stdio peer for transport lifecycle tests. It deliberately replies to
+// cancelled requests so that ignoring the late response is the client's job.
+procedure RpcPeer;
+var
+  PipeIn, PipeOut: THandleStream;
+  Header, Body, Method: String;
+  Ch: AnsiChar;
+  Msg: TJSONObject;
+  Held, Cancelled: Integer;
+
+  procedure Reply(Id: Integer; const Value: String);
+  var Frame: String;
+  begin
+    Frame := '{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"result":"' + Value + '"}';
+    Frame := 'Content-Length: ' + IntToStr(Length(Frame)) + #13#10#13#10 + Frame;
+    PipeOut.WriteBuffer(Frame[1], Length(Frame));
+  end;
+
+begin
+  PipeIn := THandleStream.Create(GetStdHandle(STD_INPUT_HANDLE));
+  PipeOut := THandleStream.Create(GetStdHandle(STD_OUTPUT_HANDLE));
+  Held := 0;
+  Cancelled := 0;
+  try
+    repeat
+      Header := '';
+      repeat
+        if PipeIn.Read(Ch, 1) <> 1 then Exit;
+        Header := Header + Ch;
+      until EndsStr(#13#10#13#10, Header);
+      SetLength(Body, StrToInt(Trim(Copy(Header, Length('Content-Length: ') + 1, MaxInt))));
+      PipeIn.ReadBuffer(Body[1], Length(Body));
+      Msg := GetJSON(Body) as TJSONObject;
+      try
+        Method := Msg.Get('method', '');
+        if Method = 'exit' then Exit
+        else if Method = 'crash' then Halt(17)
+        else if Method = 'hold' then Held := Msg.Get('id', 0)
+        else if Method = '$/cancelRequest' then begin
+          if (Held = 0) or (Msg.GetPath('params.id').AsInteger <> Held) then Halt(18);
+          Inc(Cancelled);
+          Reply(Held, 'late');
+        end else
+          Reply(Msg.Get('id', 0), 'cancellations=' + IntToStr(Cancelled));
+      finally Msg.Free end;
+    until False;
+  finally
+    PipeOut.Free;
+    PipeIn.Free;
+  end;
+end;
+
+type
+  TResponseOwner = class
+    destructor Destroy; override;
+  end;
+
+  TTransportProbe = class
+    Exited, Received: Boolean;
+    Replies: Integer;
+    Last: String;
+    procedure Closed(Sender: TObject);
+    procedure Response(Value: TJSONValue; const Error: String);
+  end;
+
+var Released: Integer;
+
+destructor TResponseOwner.Destroy;
+begin
+  Inc(Released);
+  inherited;
+end;
+
+procedure TTransportProbe.Closed(Sender: TObject);
+begin
+  Exited := True;
+end;
+
+procedure TTransportProbe.Response(Value: TJSONValue; const Error: String);
+begin
+  Inc(Replies);
+  Received := True;
+  Last := Value.AsString;
+end;
+
+procedure Transport;
+var
+  Client: TLspClient;
+  Probe: TTransportProbe;
+  Dir, Err: String;
+  Id: Integer;
+begin
+  Released := 0;
+  Dir := ExtractFileDir(ParamStr(0));
+  Client := TLspClient.Create;
+  Probe := TTransportProbe.Create;
+  try
+    Client.OnExit := Probe.Closed;
+    Check(not Client.Start(Dir + '\missing-lsp-' + IntToHex(GetTickCount64, 16) + '.exe', '', Dir, Err)
+      and (Err <> '') and not Client.Running, 'missing server reports launch error');
+    Check(Client.Start(ParamStr(0), '--rpc-peer', Dir, Err), 'start after missing server');
+    Client.Request('crash', nil, Probe.Response, TResponseOwner.Create);
+    Await(Probe.Exited, 'detect transport EOF');
+    Check(not Client.Running and (Probe.Replies = 0) and (Released = 1),
+      'server exit must release pending response owners before restart');
+    Check(Client.Request('offline', nil, Probe.Response, TResponseOwner.Create) = 0,
+      'no request ID when stopped');
+    Check(Released = 2, 'stopped transport must not retain new requests');
+    Check(Client.Start(ParamStr(0), '--rpc-peer', Dir, Err), 'restart after EOF');
+    Client.Request('probe', nil, Probe.Response, TResponseOwner.Create);
+    Await(Probe.Received, 'receive after restart');
+    Check((Probe.Replies = 1) and (Probe.Last = 'cancellations=0') and (Released = 3),
+      'only the restarted session replies');
+    Probe.Received := False;
+    Id := Client.Request('hold', nil, Probe.Response, TResponseOwner.Create);
+    Client.Cancel(Id);
+    Client.Cancel(Id);
+    Check((Id > 0) and (Released = 4), 'cancel frees the owner exactly once');
+    Client.Request('probe', nil, Probe.Response, TResponseOwner.Create);
+    Await(Probe.Received, 'response following cancellation');
+    Check((Probe.Replies = 2) and (Probe.Last = 'cancellations=1') and (Released = 5),
+      'one cancellation on the wire, late response ignored');
+    Client.Stop;
+  finally
+    Client.Free;
+    Probe.Free;
+  end;
+end;
+
 procedure LanguageServer;
 var
   Client: TLspClient;
@@ -855,6 +984,8 @@ begin
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
+  if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
+  Transport;
   Workers;
   Check(SizeOf(Pointer) = 8, 'expected 64-bit');
   Positions;

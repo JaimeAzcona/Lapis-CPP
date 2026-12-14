@@ -69,8 +69,11 @@ type
     // still running after TimeoutMs. Safe to call more than once.
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
-    procedure Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF});
+    // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
+    function Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
+      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
+    // Removes the callback immediately, even if the server ignores cancellation.
+    procedure Cancel(RequestId: Integer);
     property Running: boolean read fRunning;
     property OnNotification: TLspNotificationEvent read fOnNotification write fOnNotification;
     property OnExit: TNotifyEvent read fOnExit write fOnExit;
@@ -545,24 +548,41 @@ begin
   Send(Msg);
 end;
 
-procedure TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF});
+function TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
+      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
 var
   Msg: TJSONObject;
 begin
+  if not fRunning then begin
+    Params.Free;
+    {$IFDEF FPC}Owner.Free;{$ENDIF}
+    Exit(0);
+  end;
+  Result := fNextId;
   Msg := TJSONObject.Create;
   Msg.AddPair('jsonrpc', '2.0');
   Msg.AddPair('id', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(fNextId));
   Msg.AddPair('method', Method);
   if Assigned(Params) then
     Msg.AddPair('params', Params);
-  {$IFDEF FPC}
-  if Assigned(Owner) then fReplyOwners.Add(fNextId, Owner);
-  {$ENDIF}
-  if Assigned(OnResponse) then
-    fPending.Add(fNextId, OnResponse);
   Inc(fNextId);
+  if Assigned(OnResponse) then begin
+    fPending.Add(Result, OnResponse);
+    {$IFDEF FPC}if Assigned(Owner) then fReplyOwners.Add(Result, Owner);{$ENDIF}
+  end else begin
+    {$IFDEF FPC}Owner.Free;{$ENDIF}
+  end;
   Send(Msg);
+end;
+
+procedure TLspClient.Cancel(RequestId: Integer);
+begin
+  if not fPending.ContainsKey(RequestId) then Exit;
+  fPending.Remove(RequestId);
+  {$IFDEF FPC}fReplyOwners.Remove(RequestId);{$ENDIF}
+  if fRunning then
+    Notify('$/cancelRequest', TJSONObject.Create.AddPair('id',
+      {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(RequestId)));
 end;
 
 procedure TLspClient.DispatchMessage(Msg: TJSONValue);
@@ -572,6 +592,7 @@ var
   Method, ErrText: String;
   Id: integer;
   Handler: TLspResponseProc;
+  {$IFDEF FPC}Owner: TObject;{$ENDIF}
   Reply: TJSONObject;
 begin
   if not (Msg is TJSONObject) then
@@ -601,7 +622,11 @@ begin
     {$IFDEF FPC}Id := IdValue.AsInteger;{$ELSE}Id := TJSONNumber(IdValue).AsInt;{$ENDIF}
     if fPending.TryGetValue(Id, Handler) then begin
       fPending.Remove(Id);
-      {$IFDEF FPC}try{$ENDIF}
+      {$IFDEF FPC}
+      // A callback can pump messages. EOF must not free its receiver mid-call.
+      Owner := fReplyOwners.ExtractPair(Id).Value;
+      try
+      {$ENDIF}
       Res := Obj.GetValue('result');
       Err := Obj.GetValue('error');
       ErrText := '';
@@ -611,7 +636,7 @@ begin
         Handler(nil, ErrText);
       end else
         Handler(Res, '');
-      {$IFDEF FPC}finally fReplyOwners.Remove(Id) end;{$ENDIF}
+      {$IFDEF FPC}finally Owner.Free end;{$ENDIF}
     end;
   end;
 end;
@@ -620,6 +645,8 @@ procedure TLspClient.ReaderDone;
 begin
   if not fRunning then Exit;
   fRunning := False;
+  fPending.Clear;
+  {$IFDEF FPC}fReplyOwners.Clear;{$ENDIF}
   if Assigned(fOnExit) then
     fOnExit(Self);
 end;
