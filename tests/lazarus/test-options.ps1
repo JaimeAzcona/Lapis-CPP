@@ -10,7 +10,17 @@ $dir = Join-Path $root ('third_party\out\options-' + [guid]::NewGuid().ToString(
 [void][IO.Directory]::CreateDirectory($dir)
 $ini = Join-Path $dir 'devcpp.ini'
 $src = Join-Path $dir 'main.cpp'
-[IO.File]::WriteAllText($src, 'int main(){return 0;}')
+# The header is only in the compiler set's C++ include folder (Tools > Compiler Options).
+$incs = Join-Path $dir 'set includes'
+[void][IO.Directory]::CreateDirectory($incs)
+[IO.File]::WriteAllText((Join-Path $incs 'fromset.h'), "#define FROM_SET 1`n")
+[IO.File]::WriteAllText($src, "#include `"fromset.h`"`nint main(){return 0;}")
+Add-Type -Name EditStyle -Namespace Lapis -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern int GetWindowLong(System.IntPtr h, int i);'
+function Get-Memos([IntPtr]$owner) {
+    @([LapisIde]::Children($owner) | Where-Object { $_ -match '\|Edit\|' } |
+        ForEach-Object { [IntPtr][long]($_ -split '\|')[0] } |
+        Where-Object { [Lapis.EditStyle]::GetWindowLong($_, -16) -band 4 } | Sort-Object { [LclLayout]::Top($_) })
+}
 $vcpkg = Join-Path $root 'third_party\vcpkg'
 $usePackages = Test-Path "$vcpkg\vcpkg.exe"
 [IO.File]::WriteAllLines($ini, @('[Other]', 'keep=1','[Options]','RecoveryInterval=15'))
@@ -22,7 +32,7 @@ function Wait-Window([string]$pattern) {
         $w = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match $pattern } | Select-Object -First 1
         if ($w) { return [IntPtr][long]($w -split '\|')[0] }
     } until ($p.HasExited -or (Get-Date) -gt $deadline)
-    throw "Expected $pattern. $([LapisIde]::TopWindows($p.Id))"
+    throw "Expected $pattern. Exited: $($p.HasExited) $(if ($p.HasExited) { $p.ExitCode }). $([LapisIde]::TopWindows($p.Id))"
 }
 function Get-Field([IntPtr]$owner, [string]$pattern) {
     $w = [LapisIde]::Children($owner) | Where-Object { $_ -match $pattern } | Select-Object -First 1
@@ -88,7 +98,45 @@ foreach ($pass in 1,2) {
             }
             if ($usePackages -and $settings -notcontains ('VcpkgPath="' + $vcpkg + '"')) { throw 'vcpkg folder was lost' }
             Write-Host '[PASS] preference changes saved to the selected folder, including compiler commands'
+            Invoke-IdeMenu $main '^Tools > Compiler Options' | Out-Host
+            $sets = Wait-Window '\|Compiler Options$'
+            $before = (Get-FileHash $ini).Hash
+            $gcc = Get-Field $sets '\|Edit\|(gcc|clang)\.exe$'
+            $compiler = [LapisIde]::Text($gcc)
+            [LapisIde]::SetText($gcc, 'missing-compiler.exe')
+            Invoke-Button (Get-Field $sets '\|Button\|OK$')
+            $errorBox = Wait-Window '\|Error$'
+            Invoke-Button (Get-Field $errorBox '\|Button\|')
+            if ((Get-FileHash $ini).Hash -ne $before) { throw 'A missing compiler was saved' }
+            [LapisIde]::SetText($gcc, $compiler)
+            $memos = Get-Memos $sets
+            if ($memos.Count -ne 4) { throw "Expected four folder lists. $([LapisIde]::Children($sets))" }
+            [LapisIde]::SetText($memos[3], $incs)
+            Invoke-Button (Get-Field $sets '\|Button\|OK$')
+            Start-Sleep -Milliseconds 500
+            $settings = Get-Content -LiteralPath $ini
+            if (!($settings -match '^\[CompilerSet (winlibs-gcc|llvm-mingw)\]$') -or $settings -notcontains "Cpp=$incs") {
+                throw "Compiler set folders not saved. $settings"
+            }
+            $program = [IO.Path]::ChangeExtension($src, '.exe')
+            Invoke-IdeMenu $main '^Execute > Compile$' | Out-Host
+            $deadline = (Get-Date).AddSeconds(60)
+            while (!(Test-Path $program) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+            if (!(Test-Path $program)) { throw 'The compiler set include folder did not reach the compiler' }
+            Start-Sleep -Milliseconds 2000 # the build finishes after linking; Exit waits for an idle build
+            Write-Host '[PASS] compiler set: missing compiler refused, include folder saved and used'
         } else {
+            $recovery = Get-Field $dlg '\|Edit\|30$'
+            Invoke-Button (Get-Field $dlg '\|Button\|Cancel$')
+            Invoke-IdeMenu $main '^Tools > Compiler Options' | Out-Host
+            $sets = Wait-Window '\|Compiler Options$'
+            if ([LapisIde]::Text((Get-Memos $sets)[3]) -ne $incs) { throw 'Compiler set folders lost after restart' }
+            Invoke-Button (Get-Field $sets '\|Button\|Defaults$')
+            if ([LapisIde]::Text((Get-Memos $sets)[3]) -ne '') { throw 'Compiler set defaults kept the folder' }
+            Invoke-Button (Get-Field $sets '\|Button\|Cancel$')
+            if ((Get-FileHash $ini).Hash -ne $before) { throw 'Cancel changed compiler sets' }
+            Write-Host '[PASS] compiler set folders restored after restart; defaults and cancel'
+            $dlg = Open-Options
             $recovery = Get-Field $dlg '\|Edit\|30$'
             if (Get-CimInstance Win32_Process -Filter "Name='clangd.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id }) {
                 throw 'Disabled clangd launched after restart'

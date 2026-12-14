@@ -406,6 +406,24 @@ begin
       Compiler.AddLinker := '';
       P.Free;
     end;
+    // Tools > Compiler Options of this set: include and library folders, extra commands.
+    ForceDirectories(Dir + '\set incs');
+    TFile.WriteAllText(Dir + '\set incs\setvalue.h', '#define SET_VALUE 7'#10);
+    TFile.WriteAllText(Dir + '\usesinc.cpp', '#include <stdio.h>'#10'#include "setvalue.h"'#10 +
+      'int main() { printf("%d %d\n", SET_VALUE, SET_OPT); return 0; }'#10);
+    P := Make('SetDirs.dev', '[Project]'#13#10'Name=SetDirs'#13#10'Type=1'#13#10'IsCpp=1'#13#10 + Units(['usesinc.cpp']));
+    Compiler.CppDir.Add(Dir + '\set incs');
+    Compiler.LibDir.Add(Dir + '\set libs');
+    Compiler.CompOpt := '-DSET_OPT=8';
+    try
+      Check(Build(P) and RunCommandInDir(Dir, '"' + P.Target + '"', Output) and (Trim(Output) = '7 8') and
+        (Pos('-L"' + Dir + '\set libs"', Log.Text + Commands.Text) > 0), Bin + ' compiler set folders and commands ' + Output);
+    finally
+      Compiler.CppDir.Clear;
+      Compiler.LibDir.Clear;
+      Compiler.CompOpt := '';
+      P.Free;
+    end;
     P := Make('Static.dev', '[Project]'#13#10'Name=Static'#13#10'Type=2'#13#10'IsCpp=1'#13#10 + Units(['shapes.cpp']));
     try
       Check(Build(P) and FileExists(Dir + '\Static.a') and not FileExists(Dir + '\Static_private.rc'),
@@ -423,6 +441,7 @@ begin
   end;
 end;
 procedure ProfileOptions(Profile: TdevCompilerSet); forward;
+procedure ProfileSettings(Profile: TdevCompilerSet); forward;
 
 procedure BuildFixture(Clang: Boolean);
 var
@@ -435,6 +454,7 @@ begin
   Compiler := TdevCompilerSet.Create(Root + Bin + '\bin', Clang);
   try
     ProfileOptions(Compiler);
+    ProfileSettings(Compiler);
     Check(VcpkgTriplet(Compiler) = 'x64-mingw-static', 'target architecture');
     Check(Pos(Compiler.Version, VcpkgCompilerKey(Compiler)) > 0, 'compiler key');
     Source := ExpandFileName('tests\cmake\project\src\main.cpp');
@@ -456,6 +476,54 @@ begin
     Check(RunCommand(Target, [], Output, [poNoConsole]) and
       (Trim(Output) = '3x4 area=12 checksum=102740997'), 'fixture output ' + Output);
   finally Compiler.Free end;
+end;
+
+// Delphi's [CompilerSets_N] keys, %path%\ folders, and programs found in later binary folders.
+procedure ProfileSettings(Profile: TdevCompilerSet);
+var Ini: TMemIniFile; Dir, Own, Name: String; Refused: Boolean;
+begin
+  Own := Profile.BinDir[0];
+  Check(Profile.Key <> '', 'compiler set key ' + Profile.Key);
+  Check(SameFileName(Profile.Make, Own + '\mingw32-make.exe') or (Profile.FindTool('mingw32-make.exe') = ''),
+    'make found in the toolchain');
+  Dir := ExtractFilePath(ParamStr(0)) + 'set-' + IntToStr(GetTickCount64);
+  ForceDirectories(Dir + '\tools');
+  TFile.WriteAllText(Dir + '\tools\lapis-tool.exe', '');
+  Name := Dir + '\sets.ini';
+  Ini := TMemIniFile.Create(Name);
+  try
+    // As Delphi wrote it: folders inside the IDE folder as %path%\, CompAdd off keeps the text unused.
+    Ini.WriteString('S', 'Bins', '%path%\' + ExtractFileName(Dir) + '\tools;' + Own);
+    Ini.WriteString('S', 'C', 'C:\c one;C:\c two');
+    Ini.WriteString('S', 'Cpp', 'C:\cpp');
+    Ini.WriteString('S', 'Lib', 'C:\lib');
+    Ini.WriteString('S', 'make', 'lapis-tool.exe');
+    Ini.WriteString('S', 'CompOpt', '-DUNUSED');
+    Ini.WriteBool('S', 'CompAdd', False);
+    Ini.WriteString('S', 'LinkOpt', '-static');
+    Ini.WriteBool('S', 'LinkAdd', True);
+    Profile.ReadSettings(Ini, 'S', ExtractFilePath(ParamStr(0)));
+    Check((Profile.BinDir.Count = 2) and SameFileName(Profile.BinDir[0], Own) and
+      SameFileName(Profile.BinDir[1], Dir + '\tools'), 'own folder first, %path% resolved ' + Profile.BinDir.CommaText);
+    Check(SameFileName(Profile.Make, Dir + '\tools\lapis-tool.exe'), 'program found in a later binary folder');
+    Check((Profile.CompOpt = '') and (Profile.LinkOpt = '-static'), 'CompAdd and LinkAdd');
+    Check((Pos('-I"C:\c one" -I"C:\c two"', Profile.CompileExtras(True)) > 0) and
+      (Pos('-I"C:\cpp"', Profile.CompileExtras(False)) > 0) and (Pos('-I"C:\c one"', Profile.CompileExtras(False)) = 0) and
+      (Profile.LinkExtras = ' -static -L"C:\lib"'), 'include and library flags ' + Profile.CompileExtras(True));
+    Profile.WriteSettings(Ini, 'T', ExtractFilePath(ParamStr(0)));
+    Check(Ini.ReadString('T', 'Bins', '') = Own + ';%path%\' + ExtractFileName(Dir) + '\tools',
+      'folders inside the IDE folder written as %path%');
+    Refused := False;
+    Profile.GppName := 'missing++.exe';
+    try Profile.UpdatePrograms except Refused := True end;
+    Check(Refused, 'missing compiler refused');
+    Profile.DefaultSettings;
+    Profile.CompOpt := '';
+    Profile.LinkOpt := '';
+    Profile.UpdatePrograms;
+    Check((Profile.BinDir.Count = 1) and (Profile.MakeName = 'mingw32-make.exe') and
+      (Profile.CompileExtras(False) = '') and (Profile.LinkExtras = ''), 'defaults restored');
+  finally Ini.Free end;
 end;
 
 procedure ProfileOptions(Profile: TdevCompilerSet);

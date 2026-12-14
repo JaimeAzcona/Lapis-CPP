@@ -6,10 +6,12 @@ unit LclEditor;
 
 interface
 
-uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, SynHighlighterCpp;
+uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold;
 
 type
   TDiskStatus = (dsSame, dsChanged, dsMissing);
+  // Edit > Code Folding (Delphi's Collapse All and Uncollapse All, plus the block at the caret).
+  TFoldCommand = (fcCollapseAll, fcExpandAll, fcCollapseCurrent, fcExpandCurrent);
 
   TEditor = class(TTabSheet)
   private
@@ -20,12 +22,14 @@ type
     FMissingSeen: Boolean;   // the user has been told the file is gone
     FBom, FAnsi: Boolean;
     FText: TSynEdit;
-    FCpp: TSynCppSyn;
+    FCpp: TSynLapisCppSyn;
     procedure Stamp;
     procedure Changed(Sender: TObject);
     procedure MatchBrackets(Sender: TObject; AfterProcessing: Boolean; var Handled: Boolean;
       var Command: TSynEditorCommand; var AChar: TUtf8Char; Data, HandlerData: Pointer);
     procedure SetHighlightLine(Value: Boolean);
+    function GetFoldState: String;
+    procedure SetFoldState(const Value: String);
   public
     // Editor Options > 'Insert matching brackets and quotes' (TEditor.EditorKeyPress in Delphi).
     CloseBrackets: Boolean;
@@ -45,6 +49,10 @@ type
     procedure SetScheme(Index: Integer);
     function LspCaret(out Line, Offset: Integer): Boolean;
     function SetLspCaret(Line, Offset: Integer): Boolean;
+    procedure Fold(Command: TFoldCommand);
+    // SynEdit's folded blocks as text. Setting it folds only blocks that still exist with the
+    // same lines; anything that no longer matches the text is left unfolded.
+    property FoldState: String read GetFoldState write SetFoldState;
     property FileName: String read FName;
     property Text: TSynEdit read FText;
     // Assign after SetScheme: the scheme sets the highlight color.
@@ -55,6 +63,16 @@ implementation
 
 uses Windows, FpcFiles, EditorPositions, LConvEncoding, MD5, LclPalette;
 
+type TSynEditAccess = class(TSynEdit); // TextBuffer is protected
+
+// SynEdit scans fold ranges only once the control has its first size (later in an idle
+// handler otherwise), so folds could not be set on a tab that was never shown.
+procedure ScanFolds(Ed: TSynEdit; Cpp: TSynLapisCppSyn);
+begin
+  Cpp.CurrentLines := TSynEditAccess(Ed).TextBuffer;
+  Cpp.ScanRanges;
+end;
+
 constructor TEditor.Create(AOwner: TComponent);
 begin
   inherited;
@@ -64,7 +82,7 @@ begin
   FText.Align := alClient;
   FText.Font.Name := 'Consolas';
   FText.Font.Size := 11;
-  FCpp := TSynCppSyn.Create(Self);
+  FCpp := TSynLapisCppSyn.Create(Self);
   FText.Highlighter := FCpp;
   // Start with one editable, empty line, the same as opening a zero-byte file.
   FText.Text := FEol;
@@ -171,14 +189,40 @@ begin
 end;
 
 procedure TEditor.Reload;
-var P: TPoint; Top: Integer;
+var P: TPoint; Top: Integer; Folds: String;
 begin
   P := FText.LogicalCaretXY;
   Top := FText.TopLine;
+  Folds := FoldState;
   OpenFile(FName);
+  FoldState := Folds;
   if P.Y > FText.Lines.Count then P.Y := FText.Lines.Count;
   FText.LogicalCaretXY := P;
   FText.TopLine := Top;
+end;
+
+function TEditor.GetFoldState: String;
+begin
+  Result := FText.FoldState;
+end;
+
+procedure TEditor.SetFoldState(const Value: String);
+begin
+  if Value = '' then Exit;
+  ScanFolds(FText, FCpp);
+  try
+    FText.FoldState := Value;
+  except
+    // A damaged or outdated description: keep the text unfolded.
+  end;
+end;
+
+procedure TEditor.Fold(Command: TFoldCommand);
+const Commands: array[TFoldCommand] of TSynEditorCommand =
+  (EcFoldLevel1, EcFoldLevel0, EcFoldCurrent, EcUnFoldCurrent);
+begin
+  ScanFolds(FText, FCpp);
+  FText.CommandProcessor(Commands[Command], #0, nil);
 end;
 
 procedure TEditor.KeepBuffer;
@@ -307,7 +351,7 @@ end;
 
 procedure TEditor.SetScheme(Index: Integer);
 begin
-  ApplyPalette(FText, FCpp, Index);
+  ApplyPalette(FText, FCpp.Cpp, Index);
 end;
 
 function TEditor.LspCaret(out Line, Offset: Integer): Boolean;

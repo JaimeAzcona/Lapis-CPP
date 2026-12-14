@@ -93,6 +93,21 @@ foreach ($index in 0,1) {
         [void][LapisIde]::SendMessage($inputBox, 0x102, [IntPtr]13, [IntPtr]1)
         [void][LapisIde]::SendMessage($inputBox, 0x101, [IntPtr]13, [IntPtr]1)
         [void](Wait-Debug '\$\d+ = 20' 6)
+        [LapisIde]::SetText($inputBox, 'print x + 1')
+        [void][LapisIde]::SendMessage($inputBox, 0x100, [IntPtr]13, [IntPtr]1)
+        [void][LapisIde]::SendMessage($inputBox, 0x102, [IntPtr]13, [IntPtr]1)
+        [void][LapisIde]::SendMessage($inputBox, 0x101, [IntPtr]13, [IntPtr]1)
+        [void](Wait-Debug '\$\d+ = 21' 6)
+        # Up and Down walk the command history (newest first); past the newest the field is empty.
+        $recalled = foreach ($key in 0x26, 0x26, 0x26, 0x28, 0x28) {
+            [void][LapisIde]::SendMessage($inputBox, 0x100, [IntPtr]$key, [IntPtr]1)
+            [void][LapisIde]::SendMessage($inputBox, 0x101, [IntPtr]$key, [IntPtr]1)
+            [LapisIde]::Text($inputBox)
+        }
+        if (($recalled -join '|') -ne 'print x + 1|print x|print x|print x + 1|') {
+            throw "GDB history recall: $($recalled -join '|')"
+        }
+        Write-Host '[PASS] Up and Down recall GDB commands'
         Invoke-DebugInput '^Debug > Evaluate' 'Evaluate' 'x * 3'
         [void](Wait-Debug 'x \* 3 = 60')
         Invoke-DebugInput '^Debug > Add Watch' 'Add Watch' 'p'
@@ -194,8 +209,13 @@ foreach ($index in 0,1) {
         # Exit saves this file's breakpoints, watches and GDB history in the config folder.
         $state = @(Get-ChildItem (Join-Path $dir 'debug') -Filter *.ini -ErrorAction SilentlyContinue)
         if ($state.Count -ne 1) { throw "Expected one saved debugger state, found $($state.Count)" }
-        $saved = Get-Content $state[0].FullName
-        $expected = '[Debugger]', "Breakpoint0=7,$file", "Breakpoint1=9,$file", 'Watch0=p', 'Command0=print x'
+        # Only the [Debugger] section: the same file keeps the editor's caret and folds in [Editor].
+        $saved = @(); $inside = $false
+        foreach ($line in Get-Content $state[0].FullName) {
+            if ($line -match '^\[') { $inside = $line -eq '[Debugger]' }
+            if ($inside -and $line) { $saved += $line }
+        }
+        $expected = '[Debugger]', "Breakpoint0=7,$file", 'BreakpointLine0=int y = twice(x) + p.b;', "Breakpoint1=9,$file", 'BreakpointLine1=return 0;', 'Watch0=p', 'Command0=print x', 'Command1=print x + 1'
         if (($saved -join '|') -ne ($expected -join '|')) { throw "Saved debugger state: $($saved -join ' ; ')" }
         Write-Host "[PASS] breakpoints (as moved by the edit and undo), watch and GDB history saved for profile $index"
         # The next profile starts from a fresh session.

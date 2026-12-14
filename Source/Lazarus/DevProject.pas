@@ -849,7 +849,7 @@ begin
   Settings := Profile.Flags(FOptions.CompilerOptions, Debug);
   if FOptions.UseCustomMakefile then begin
     if not FileExists(Resolve(FOptions.CustomMakefile)) then raise Exception.Create('Missing custom makefile.');
-    Commands.Add(Quote(Profile.BinDir[0] + '\mingw32-make.exe') + Settings.Make + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
+    Commands.Add(Quote(Profile.Make) + Settings.Make + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
     Exit;
   end;
 
@@ -928,8 +928,7 @@ begin
   // Private resource (Compiler.WriteMakeObjFilesRules): windres -i <project>_private.rc -O coff.
   Rc := WritePrivateResource;
   if (Rc <> '') and not Settings.Assembly then begin
-    Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'windres.exe';
-    if not FileExists(Tool) then raise Exception.Create('windres.exe is missing from ' + Profile.BinDir[0]);
+    Tool := Profile.Windres;
     if Settings.SyntaxOnly then Res := 'nul'
     else Res := IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res');
     S := Quote(Tool) + ' -i ' + Quote(Rc);
@@ -951,8 +950,7 @@ begin
   if not Settings.SyntaxOnly and not Settings.Assembly then
     if FOptions.typ = dptStat then begin
       // CreateStaticMakeFile: ar r $(BIN) $(LINKOBJ). Start from an empty archive so removed units do not linger.
-      Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'ar.exe';
-      if not FileExists(Tool) then raise Exception.Create('ar.exe is missing from ' + Profile.BinDir[0]);
+      Tool := Profile.Tool('ar.exe');
       if FileExists(FTarget) and not SysUtils.DeleteFile(FTarget) then RaiseLastOSError;
       Commands.Add(Quote(Tool) + ' r ' + Quote(FTarget) + Objects);
       Rule(FTarget, '$(OBJ)', Commands[Commands.Count - 1]);
@@ -986,7 +984,7 @@ begin
     Make.Add('');
     Make.Add('CPP      = ' + Quote(Profile.CXX));
     Make.Add('CC       = ' + Quote(Profile.CC));
-    Make.Add('WINDRES  = ' + Quote(IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'windres.exe'));
+    Make.Add('WINDRES  = ' + Quote(Profile.Windres));
     Make.Add('OBJ      =' + MakeObjects);
     Make.Add('LINKOBJ  =' + Objects);
     Make.Add('LIBS     = ' + LibsAll);
@@ -1008,8 +1006,7 @@ begin
     Make.AddStrings(Rules);
     // Make expects the default goal first; the included files may add all-before/all-after rules.
     Make.SaveToFile(Resolve('Makefile.win'));
-    Tool := IncludeTrailingPathDelimiter(Profile.BinDir[0]) + 'mingw32-make.exe';
-    if not FileExists(Tool) then raise Exception.Create('mingw32-make.exe is missing from ' + Profile.BinDir[0]);
+    Tool := Profile.Make;
     Commands.Clear;
     Commands.Add(Quote(Tool) + Settings.Make + ' -B -f ' + Quote(Resolve('Makefile.win')) + ' all');
     Log.Add('Makefile: ' + Resolve('Makefile.win'));

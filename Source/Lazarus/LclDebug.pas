@@ -22,6 +22,9 @@ type
   TBreakpoint = class
     Id, Line: Integer;   // Line is the current one-based editor line
     Path, Number: String; // Number is GDB's, empty until inserted
+    // The line's text (trimmed) when last seen: saved as BreakpointLineN, so a breakpoint
+    // in a file changed elsewhere can be found again or reported, never put on another statement.
+    Text: String;
   end;
 
   // Current editor line of every line GDB knows (the lines when debugging started).
@@ -68,8 +71,14 @@ type
     procedure Toggle(E: TEditor; Line: Integer);
     procedure UpdateEditors;
     procedure Launch(const Gdb, Dir, Bin: String);
+    function EditorLine(const Path: String; Line: Integer; out Text: String): Boolean;
+    procedure Note(const S: String);
   public
     UseATTSyntax: Boolean;
+    // Messages about breakpoints that were moved or dropped (the main form's status bar).
+    OnNote: procedure(const S: String) of object;
+    // Reload E from disk and put its breakpoints back on their lines, wherever those are now.
+    procedure ReloadEditor(E: TEditor);
     constructor Create(Left, Bottom: TPageControl);
     destructor Destroy; override;
     procedure Bind(E: TEditor);
@@ -96,7 +105,7 @@ type
 
 implementation
 
-uses JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain;
+uses JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain, FpcFiles, LazUTF8, LConvEncoding;
 
 type TSynEditAccess = class(TSynEdit);
 
@@ -365,6 +374,7 @@ begin
     B.Id := FNextId;
     B.Path := ExpandFileName(Path);
     B.Line := Line;
+    EditorLine(B.Path, Line, B.Text);
     FBreakpoints.Add(B);
     if Active then Send('-break-insert ' + MIQuote(GdbLocation(B.Path, Line)), 'B' + IntToStr(B.Id));
   end else begin
@@ -458,12 +468,13 @@ begin
   FMaps.Clear;
   FPane.PageControl.ActivePage := FPane;
   FOutput.Clear;
-  Bin := Profile.BinDir[0];
-  Gdb := Bin + '\gdb.exe';
-  if not FileExists(Gdb) then begin
-    Gdb := ExpandFileName(Bin + '\..\..\winlibs-gcc\bin\gdb.exe');
+  Bin := Profile.SearchPath;
+  // Compiler Options > Programs > gdb, searched in the set's binary folders.
+  Gdb := Profile.FindTool(Profile.GdbName);
+  if Gdb = '' then begin
+    Gdb := ExpandFileName(Profile.BinDir[0] + '\..\..\winlibs-gcc\bin\gdb.exe');
     if not FileExists(Gdb) then raise Exception.Create('The WinLibs debugger is missing.');
-    WriteLine(Profile.Name + ' has no gdb.exe; using ' + Gdb);
+    WriteLine(Profile.Name + ' has no ' + Profile.GdbName + '; using ' + Gdb);
   end;
   if not FileExists(Target) then raise Exception.Create('The executable was not found.');
   FRoot := IncludeTrailingPathDelimiter(Dir);
@@ -652,7 +663,7 @@ begin
 end;
 
 procedure TDebugController.ExportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
-var B: TBreakpoint; N, I: Integer; Path: String;
+var B: TBreakpoint; N, I: Integer; Path, Text: String;
 begin
   N := 0;
   for B in FBreakpoints do
@@ -661,6 +672,8 @@ begin
       if (Root <> '') and StartsText(IncludeTrailingPathDelimiter(Root), Path) then
         Path := ExtractRelativePath(IncludeTrailingPathDelimiter(Root), Path);
       Values.Add('Breakpoint' + IntToStr(N) + '=' + IntToStr(B.Line) + ',' + Path);
+      if EditorLine(B.Path, B.Line, Text) then B.Text := Text;
+      if B.Text <> '' then Values.Add('BreakpointLine' + IntToStr(N) + '=' + B.Text);
       Inc(N);
     end;
   if not WithSession then Exit;
@@ -668,12 +681,70 @@ begin
   for I := 0 to FHistory.Count - 1 do Values.Add('Command' + IntToStr(I) + '=' + FHistory[I]);
 end;
 
+// The file's lines as the editor shows them: the open buffer, else the file on disk decoded
+// as the editor would (UTF-8, or Windows-1252 when it is not valid UTF-8).
+procedure FileLines(const Path: String; Lines: TStrings);
+var E: TEditor; S: String;
+begin
+  Lines.Clear;
+  if Assigned(MainForm) then begin
+    E := MainForm.FindEditor(Path);
+    if Assigned(E) then begin
+      Lines.Assign(E.Text.Lines);
+      Exit;
+    end;
+  end;
+  try
+    S := TFile.ReadAllText(Path);
+  except
+    Exit;
+  end;
+  if Copy(S, 1, 3) = #$EF#$BB#$BF then System.Delete(S, 1, 3)
+  else if FindInvalidUTF8Codepoint(PChar(S), Length(S)) >= 0 then S := CP1252ToUTF8(S);
+  Lines.Text := S;
+end;
+
+function TDebugController.EditorLine(const Path: String; Line: Integer; out Text: String): Boolean;
+var E: TEditor;
+begin
+  Result := False;
+  Text := '';
+  if not Assigned(MainForm) then Exit;
+  E := MainForm.FindEditor(Path);
+  if not Assigned(E) or (Line < 1) or (Line > E.Text.Lines.Count) then Exit;
+  Text := Trim(E.Text.Lines[Line - 1]);
+  Result := True;
+end;
+
+procedure TDebugController.Note(const S: String);
+begin
+  WriteLine(S);
+  if Assigned(OnNote) then OnNote(S);
+end;
+
+procedure TDebugController.ReloadEditor(E: TEditor);
+var Values, Files: TStringList;
+begin
+  Values := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    Files.Add(E.FileName);
+    ExportState(Values, '', Files, False);
+    E.Reload;
+    if Values.Count > 0 then ImportState(Values, '', Files, False);
+  finally
+    Files.Free;
+    Values.Free;
+  end;
+end;
+
 procedure TDebugController.ImportState(Values: TStrings; const Root: String; Files: TStrings; WithSession: Boolean);
 var
-  I, J, Line, Comma, Count: Integer;
-  Key, Value, Path: String;
+  I, J, K, Line, Comma, Count, Found: Integer;
+  Key, Value, Path, Text: String;
   B: TBreakpoint;
-  E: TEditor;
+  Texts, Lines: TStringList;
+  HasText: Boolean;
 begin
   for I := FBreakpoints.Count - 1 downto 0 do
     if InFiles(Files, FBreakpoints[I].Path) then begin
@@ -685,34 +756,65 @@ begin
     FWatchList.Items.Clear;
     FHistory.Clear;
   end;
-  for I := 0 to Values.Count - 1 do begin
-    Key := Values.Names[I];
-    Value := Values.ValueFromIndex[I];
-    if StartsText('Breakpoint', Key) then begin
-      Comma := Pos(',', Value);
-      Line := StrToIntDef(Copy(Value, 1, Comma - 1), 0);
-      Path := Trim(Copy(Value, Comma + 1, MaxInt));
-      if (Comma < 2) or (Line < 1) or (Path = '') then Continue;
-      if (Root <> '') and not ((Length(Path) > 1) and ((Path[2] = ':') or StartsStr('\\', Path))) then
-        Path := IncludeTrailingPathDelimiter(Root) + Path;
-      Path := ExpandFileName(Path);
-      if not InFiles(Files, Path) or not FileExists(Path) or Assigned(Find(Path, Line)) then Continue;
-      // A line past the end of an open buffer is stale.
-      Count := MaxInt;
-      if Assigned(MainForm) then begin
-        E := MainForm.FindEditor(Path);
-        if Assigned(E) then Count := E.Text.Lines.Count;
-      end;
-      if Line > Count then Continue;
-      B := TBreakpoint.Create;
-      Inc(FNextId);
-      B.Id := FNextId;
-      B.Path := Path;
-      B.Line := Line;
-      FBreakpoints.Add(B);
-      if Active then Send('-break-insert ' + MIQuote(GdbLocation(Path, Line)), 'B' + IntToStr(B.Id));
-    end else if WithSession and StartsText('Watch', Key) then AddWatch(Value)
-    else if WithSession and StartsText('Command', Key) then RememberCommand(Value);
+  Texts := TStringList.Create; // BreakpointLineN by N
+  Lines := TStringList.Create;
+  try
+    for I := 0 to Values.Count - 1 do
+      if StartsText('BreakpointLine', Values.Names[I]) then
+        Texts.Values[Copy(Values.Names[I], 15, MaxInt)] := Trim(Values.ValueFromIndex[I]);
+    for I := 0 to Values.Count - 1 do begin
+      Key := Values.Names[I];
+      Value := Values.ValueFromIndex[I];
+      if StartsText('BreakpointLine', Key) then Continue;
+      if StartsText('Breakpoint', Key) then begin
+        Comma := Pos(',', Value);
+        Line := StrToIntDef(Copy(Value, 1, Comma - 1), 0);
+        Path := Trim(Copy(Value, Comma + 1, MaxInt));
+        if (Comma < 2) or (Line < 1) or (Path = '') then Continue;
+        if (Root <> '') and not ((Length(Path) > 1) and ((Path[2] = ':') or StartsStr('\\', Path))) then
+          Path := IncludeTrailingPathDelimiter(Root) + Path;
+        Path := ExpandFileName(Path);
+        if not InFiles(Files, Path) or not FileExists(Path) then Continue;
+        FileLines(Path, Lines);
+        Count := Lines.Count;
+        HasText := Texts.IndexOfName(Copy(Key, 11, MaxInt)) >= 0;
+        Text := Texts.Values[Copy(Key, 11, MaxInt)];
+        if HasText and ((Line > Count) or (Trim(Lines[Line - 1]) <> Text)) then begin
+          // The file changed since the breakpoint was saved. Follow the line only when its
+          // text is on exactly one line now; otherwise say so and leave the breakpoint out.
+          Found := 0;
+          if Text <> '' then
+            for K := 0 to Count - 1 do
+              if Trim(Lines[K]) = Text then begin
+                if Found = 0 then Found := K + 1 else Found := -1;
+              end;
+          if Found > 0 then begin
+            Note(Format('Breakpoint moved from line %d to line %d of %s: the file changed outside the IDE.',
+              [Line, Found, ExtractFileName(Path)]));
+            Line := Found;
+          end else begin
+            Note(Format('Breakpoint at line %d of %s was removed: the file changed outside the IDE and ' +
+              'the line "%s" is %s.', [Line, ExtractFileName(Path), Text,
+              IfThen(Found < 0, 'on more than one line', 'no longer there')]));
+            Continue;
+          end;
+        end;
+        // Without saved text (older state files): a line past the end is stale.
+        if (Line > Count) or Assigned(Find(Path, Line)) then Continue;
+        B := TBreakpoint.Create;
+        Inc(FNextId);
+        B.Id := FNextId;
+        B.Path := Path;
+        B.Line := Line;
+        B.Text := Trim(Lines[Line - 1]);
+        FBreakpoints.Add(B);
+        if Active then Send('-break-insert ' + MIQuote(GdbLocation(Path, Line)), 'B' + IntToStr(B.Id));
+      end else if WithSession and StartsText('Watch', Key) then AddWatch(Value)
+      else if WithSession and StartsText('Command', Key) then RememberCommand(Value);
+    end;
+  finally
+    Lines.Free;
+    Texts.Free;
   end;
   J := FHistory.Count;
   FHistoryPos := J;

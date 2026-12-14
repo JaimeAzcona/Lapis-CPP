@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery;
+uses Interfaces, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit;
 
 var
   Host: TForm;
@@ -673,6 +673,74 @@ begin
   Check(Lines = '5 9', 'breakpoints of a closed file keep their lines');
 end;
 
+// Files changed outside the IDE: a breakpoint follows its statement when that text is on
+// exactly one line, and is removed with a message otherwise (never put on another statement).
+procedure ExternalBreakpoints(const D: String);
+var Src, Body: String; Values, Files: TStringList;
+  function Lines: String;
+  begin
+    Result := LinesText(MainForm.Debugger.BreakpointLines(Src));
+  end;
+  function Reloaded: Boolean;
+  var Deadline: QWord;
+  begin
+    // The disk check compares size and write time; wait for a new time stamp.
+    Deadline := GetTickCount64 + 3000;
+    repeat
+      MainForm.CheckDiskChanges;
+      Result := Pos('Reloaded', MainForm.Statusbar.SimpleText) > 0;
+      if not Result then Sleep(50);
+    until Result or (GetTickCount64 > Deadline);
+  end;
+begin
+  Src := D + 'external-bp.cpp';
+  Body := 'int main() {'#13#10'  int a = 1;'#13#10'  int b = 2;'#13#10'  a += b;'#13#10'  return a + b;'#13#10'}'#13#10;
+  TFile.WriteAllText(Src, Body);
+  MainForm.OpenFile(Src);
+  MainForm.Debugger.ToggleBreakpoint(Src, 3);
+  MainForm.Debugger.ToggleBreakpoint(Src, 5);
+  Check(Lines = '3 5', 'breakpoints before the external change ' + Lines);
+  // Two lines added above: both statements moved down.
+  MainForm.Statusbar.SimpleText := '';
+  TFile.WriteAllText(Src, '// header'#13#10'#include <cstdio>'#13#10 + Body);
+  Check(Reloaded and (Lines = '5 7'), 'breakpoints follow their statements after a reload ' + Lines);
+  // 'int b = 2;' twice and the return statement gone: both removed, with a message.
+  MainForm.Statusbar.SimpleText := '';
+  TFile.WriteAllText(Src, 'int main() {'#13#10'  int b = 2;'#13#10'  int a = 1;'#13#10'  int b = 2;'#13#10 +
+    '  return a;'#13#10'}'#13#10);
+  Check(Reloaded and (Lines = '') and (Pos('is on more than one line', MainForm.Statusbar.SimpleText) > 0) and
+    (Pos('is no longer there', MainForm.Statusbar.SimpleText) > 0),
+    'ambiguous and removed statements lose their breakpoints, with a message ' + Lines);
+  // Saved state of a closed file: the statement moved while the IDE was not looking.
+  TFile.WriteAllText(Src, Body);
+  Check(Reloaded, 'reloaded the original text');
+  MainForm.Debugger.ToggleBreakpoint(Src, 4);
+  Values := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    Files.Add(Src);
+    MainForm.Debugger.ExportState(Values, '', Files, False);
+    Check(Values.Values['BreakpointLine0'] = 'a += b;', 'line text saved with the breakpoint ' + Values.CommaText);
+    MainForm.Editor.Text.Modified := False;
+    MenuPath('File|Close').Click;
+    TFile.WriteAllText(Src, 'int main() {'#13#10'  int a = 1;'#13#10'  int b = 2;'#13#10'  b++;'#13#10 +
+      '  a += b;'#13#10'  return a + b;'#13#10'}'#13#10);
+    MainForm.Debugger.ImportState(Values, '', Files, False);
+    Check(Lines = '5', 'saved breakpoint follows its statement in a closed file ' + Lines);
+    Check(Pos('moved from line 4 to line 5', MainForm.Statusbar.SimpleText) > 0, 'move reported ' +
+      MainForm.Statusbar.SimpleText);
+    // Older state without the line text: the saved line is used as before.
+    Values.Clear;
+    Values.Add('Breakpoint0=2,' + Src);
+    MainForm.Debugger.ImportState(Values, '', Files, False);
+    Check(Lines = '2', 'state without line text keeps its line');
+    MainForm.Debugger.ToggleBreakpoint(Src, 2);
+  finally
+    Files.Free;
+    Values.Free;
+  end;
+end;
+
 function JoinList(L: TStrings): String;
 var S: String;
 begin
@@ -738,13 +806,15 @@ begin
   // Project: the .layout sidecar keeps its sections; the .dev is not touched.
   Dev := D + 'LegacyProject.dev';
   Layout := D + 'LegacyProject.layout';
-  TFile.WriteAllText(Layout, '[Editors]'#13#10'Focused=0'#13#10);
+  TFile.WriteAllText(Layout, '[Editors]'#13#10'Focused=0'#13#10#13#10'[Custom]'#13#10'Keep=1'#13#10);
   DevBefore := TFile.ReadAllText(Dev);
   MainForm.OpenFile(Dev);
   MainForm.Debugger.ToggleBreakpoint(D + 'main.cpp', 2);
   MainForm.Debugger.AddWatch('project_watch');
   MenuPath('File|Close Project').Click;
-  Check((TFile.ReadAllText(Dev) = DevBefore) and (Pos('[Editors]'#13#10'Focused=0', TFile.ReadAllText(Layout)) = 1) and
+  // [Editors] is the IDE's own (open units and focus); sections it does not know are kept.
+  Check((TFile.ReadAllText(Dev) = DevBefore) and (Pos('[Editors]'#13#10'Order=', TFile.ReadAllText(Layout)) = 1) and
+    (Pos('[Custom]'#13#10'Keep=1', TFile.ReadAllText(Layout)) > 0) and
     (Pos('Breakpoint0=2,main.cpp', TFile.ReadAllText(Layout)) > 0) and
     (Pos('Watch0=project_watch', TFile.ReadAllText(Layout)) > 0), 'project state in .layout, .dev unchanged');
   Restart;
@@ -814,6 +884,9 @@ begin
   finally SavePrompt := Old end;
 end;
 
+procedure Folding(const D: String); forward;
+procedure EditorLayout(const D: String); forward;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -865,8 +938,11 @@ begin
     Check(SameFileName(MainForm.Editor.FileName, D + 'geometry.h'), 'double-click on a folder opens nothing');
     ExternalChanges(D);
     BreakpointEdits(D);
+    ExternalBreakpoints(D);
     DebugPersistence(D);
     RemoveUnits(D);
+    Folding(D);
+    EditorLayout(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 
@@ -927,6 +1003,162 @@ begin
     TypeText(E, '(');
     Check(E.Text.Lines[0] = '(word', 'no closer inserted before a word');
   finally E.Free end;
+end;
+
+type TSynFoldAccess = class(TSynEdit); // TextBuffer and FindNextUnfoldedLine are protected
+
+// The next line shown at or after Line (1-based) when folds hide lines.
+function Shown(E: TEditor; Line: Integer): Integer;
+begin
+  Result := TSynFoldAccess(E.Text).FindNextUnfoldedLine(Line, True);
+end;
+
+// Every fold opened on each line as 'line:end' (0-based), from the highlighter's fold ranges.
+function FoldList(E: TEditor): String;
+var H: TSynCustomFoldHighlighter; I, J: Integer;
+begin
+  Result := '';
+  H := E.Text.Highlighter as TSynCustomFoldHighlighter;
+  H.CurrentLines := TSynFoldAccess(E.Text).TextBuffer;
+  H.ScanRanges;
+  for I := 0 to E.Text.Lines.Count - 1 do
+    for J := 0 to H.FoldBlockOpeningCount(I) - 1 do
+      Result := Result + Format(' %d:%d', [I, H.FoldEndLine(I, J)]);
+  Result := Trim(Result);
+end;
+
+procedure Folding(const D: String);
+const
+  Source = 'namespace n {'#10'class C {'#10'  void f() {'#10'    if (x) { y(); }'#10'  }'#10'};'#10'}'#10 +
+    '/* a'#10'   b */'#10'// { not a fold'#10'const char *s = "{"; char c = ''{'';'#10'#if A'#10'int a;'#10 +
+    '#else'#10'int b;'#10'#endif'#10'#pragma region Tools'#10'int t;'#10'#pragma endregion'#10'int z;'#10;
+  Expected = '0:6 1:5 2:4 7:8 11:13 13:15 16:18';
+var E, F: TEditor; State, FileName: String;
+begin
+  Check(DirectiveName('  #  ifdef X') = 'ifdef', 'directive name with spaces');
+  Check(DirectiveName('#pragma   region x') = 'pragma region', 'pragma region directive');
+  E := TEditor.Create(Host);
+  F := TEditor.Create(Host);
+  try
+    E.PageControl := Tabs;
+    F.PageControl := Tabs;
+    Check(E.Text.Gutter.Parts.ByClass[TSynGutterCodeFolding, 0].Visible, 'fold controls in the gutter');
+    E.Text.Text := Source;
+    Check(FoldList(E) = Expected, 'C++ fold ranges: ' + FoldList(E));
+    // Typing a block adds a fold; undo removes it again.
+    E.Text.LogicalCaretXY := Point(1, 20);
+    E.Text.SelText := 'void g() {'#13#10'  z++;'#13#10'}'#13#10;
+    Check(FoldList(E) = Expected + ' 19:21', 'fold added by an edit: ' + FoldList(E));
+    E.Text.Undo;
+    Check(FoldList(E) = Expected, 'fold removed by undo: ' + FoldList(E));
+    E.Text.Redo;
+    Check(FoldList(E) = Expected + ' 19:21', 'fold restored by redo');
+    E.Text.Undo;
+    // Deleting a closing brace makes the block run to the end; nothing folds the wrong lines.
+    E.Text.Text := Source;
+    E.Fold(fcCollapseAll);
+    State := E.FoldState;
+    Check((State <> '') and (Shown(E, 1) = 8),
+      'Collapse All hides the namespace body: ' + IntToStr(Length(State)) + ' ' + IntToStr(Shown(E, 1)));
+    E.Fold(fcExpandAll);
+    Check((E.FoldState = '') and (Shown(E, 1) = 2), 'Uncollapse All: ' + E.FoldState + ' ' + IntToStr(Shown(E, 1)));
+    E.Text.LogicalCaretXY := Point(5, 4);
+    E.Fold(fcCollapseCurrent);
+    Check((Shown(E, 3) = 6) and (Shown(E, 1) = 2),
+      'Collapse Current Block folds the function only: ' + IntToStr(Shown(E, 3)) + ' ' + IntToStr(Shown(E, 1)));
+    E.Fold(fcExpandCurrent);
+    Check(E.FoldState = '', 'Uncollapse Current Block');
+    // Saved fold state applies to the same text, and is ignored where the blocks are gone.
+    F.Text.Text := Source;
+    F.FoldState := State;
+    Check((State <> '') and (F.FoldState = State), 'fold state restored on the same text');
+    F.Text.Text := StringReplace(Source, '{', '(', [rfReplaceAll]);
+    F.FoldState := State;
+    Check((Pos(' 0:', ' ' + FoldList(F)) = 0) and (Shown(F, 1) = 2) and (Shown(F, 2) = 3),
+      'saved folds not applied to lines whose blocks are gone');
+    F.FoldState := 'damaged';
+    Check(F.Text.Lines.Count > 0, 'damaged fold state ignored');
+    // Reload from disk keeps the folds when the blocks are unchanged.
+    FileName := D + 'fold.cpp';
+    TFile.WriteAllText(FileName, Source);
+    F.OpenFile(FileName);
+    F.Fold(fcCollapseAll);
+    State := F.FoldState;
+    TFile.WriteAllText(FileName, Source + '// more'#10);
+    F.Reload;
+    Check((State <> '') and (F.FoldState = State) and (F.Text.Lines[20] = '// more'), 'reload keeps the folds: ' + IntToStr(Length(State)));
+    Check(MenuPath('Edit|Collapse All').ShortCut <> 0, 'Collapse All shortcut');
+    Check(MenuPath('Edit|Collapse Current Block').ShortCut <> 0, 'Collapse Current Block shortcut');
+    Check(MenuPath('Edit|Uncollapse Current Block').ShortCut <> 0, 'Uncollapse Current Block shortcut');
+  finally
+    F.Free;
+    E.Free;
+  end;
+end;
+
+// Delphi's .layout editor sections: open units, focus, caret and top line, plus folds.
+procedure EditorLayout(const D: String);
+const Body = 'int main() {'#13#10'  return 0;'#13#10'}'#13#10'void f() {'#13#10'  int x = 1;'#13#10'}'#13#10;
+var Dir, Dev, DevText, Layout, Single, State: String; Ed: TEditor; Values: TStringList; I: Integer;
+begin
+  Dir := D + 'layout\';
+  ForceDirectories(Dir);
+  TFile.WriteAllText(Dir + 'a.cpp', Body);
+  TFile.WriteAllText(Dir + 'b.cpp', Body + '// é b'#13#10);
+  Dev := Dir + 'Layout.dev';
+  DevText := '[Project]'#13#10'Name=Layout'#13#10'Type=1'#13#10'UnitCount=2'#13#10#13#10'[Unit1]'#13#10 +
+    'FileName=a.cpp'#13#10#13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10;
+  TFile.WriteAllText(Dev, DevText);
+  Layout := Dir + 'Layout.layout';
+  // A Delphi layout: b.cpp then a.cpp open, b.cpp focused, its caret on line 7 after the é (UTF-16 column 5).
+  TFile.WriteAllText(Layout, '[Editors]'#13#10'Order=1,0'#13#10'Focused=1'#13#10#13#10'[Editor_1]'#13#10 +
+    'CursorCol=5'#13#10'CursorRow=7'#13#10'TopLine=1'#13#10'LeftChar=1'#13#10);
+  while Assigned(MainForm.Editor) do begin
+    MainForm.Editor.Text.Modified := False;
+    MenuPath('File|Close').Click;
+  end;
+  MainForm.OpenFile(Dev);
+  Ed := MainForm.Editor;
+  Check(Assigned(MainForm.FindEditor(Dir + 'a.cpp')) and Assigned(Ed) and SameFileName(Ed.FileName, Dir + 'b.cpp') and
+    (Ed.Text.CaretY = 7) and (Ed.Text.LogicalCaretXY.X = 6), 'Delphi layout reopens units, focus and UTF-16 caret');
+  Ed.Fold(fcCollapseAll);
+  State := Ed.FoldState;
+  // After the é and the space: byte 7, UTF-16 column 6 (folding moves the caret, so set it after).
+  Ed.Text.LogicalCaretXY := Point(7, 7);
+  MenuPath('File|Close Project').Click;
+  Check(not Assigned(MainForm.Project) and (TFile.ReadAllText(Dev) = DevText), 'project closed, .dev unchanged');
+  Values := TStringList.Create;
+  try
+    ReadStateSection(Layout, 'Editors', Values);
+    Check(Values.Values['Focused'] = '1', 'focused unit saved ' + Values.CommaText);
+    Check((Values.Values['Order'] = '1,0') or (Values.Values['Order'] = '0,1'), 'open units saved');
+    ReadStateSection(Layout, 'Editor_1', Values);
+    Check((Values.Values['CursorRow'] = '7') and (Values.Values['CursorCol'] = '6') and
+      (Values.Values['FoldState'] = State) and (State <> ''), 'caret and folds saved ' + Values.CommaText);
+  finally Values.Free end;
+  MainForm.OpenFile(Dev);
+  Ed := MainForm.FindEditor(Dir + 'b.cpp');
+  Check(Assigned(Ed) and (MainForm.Editor = Ed) and (Ed.FoldState = State), 'folds restored with the project');
+  MenuPath('File|Close Project').Click;
+  // A file without a project: its layout goes to the config folder, nothing next to the file.
+  Single := Dir + 'single.cpp';
+  TFile.WriteAllText(Single, Body);
+  MainForm.OpenFile(Single);
+  MainForm.Editor.Fold(fcCollapseAll);
+  State := MainForm.Editor.FoldState;
+  MenuPath('File|Close').Click;
+  MainForm.OpenFile(Single);
+  Check((MainForm.Editor.FoldState = State) and (State <> ''), 'single file folds restored');
+  for I := 0 to High(TDirectory.GetFiles(Dir)) do
+    Check((Pos('single', ExtractFileName(TDirectory.GetFiles(Dir)[I])) = 0) or
+      SameFileName(TDirectory.GetFiles(Dir)[I], Single), 'no state file next to the single file');
+  // A file that changed elsewhere: the caret stays inside the shorter text.
+  MainForm.Editor.Text.CaretXY := Point(1, 6);
+  MenuPath('File|Close').Click;
+  TFile.WriteAllText(Single, 'int x;'#13#10);
+  MainForm.OpenFile(Single);
+  Check(MainForm.Editor.Text.CaretY <= MainForm.Editor.Text.Lines.Count, 'caret kept inside a shorter file');
+  MenuPath('File|Close').Click;
 end;
 
 procedure TestPreferences;

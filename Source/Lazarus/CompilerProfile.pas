@@ -5,7 +5,7 @@ unit CompilerProfile;
 
 interface
 
-uses Classes, SysUtils;
+uses Classes, SysUtils, IniFiles;
 
 type
   TCompilerOption = record
@@ -29,16 +29,52 @@ type
       Value: Integer; const Setting: String; Choices: TStringList);
   public
     Name, Version, DumpMachine, CC, CXX: String;
-    BinDir: TStringList;
+    // Compiler Options > Directories: binaries (searched in order for every program and put on
+    // PATH), libraries (-L), C includes and C++ includes (-I). The first binary folder is
+    // the compiler's own.
+    BinDir, LibDir, CDir, CppDir: TStringList;
+    // Compiler Options > Programs: file names searched in the binary folders.
+    GccName, GppName, MakeName, GdbName, WindresName, GprofName: String;
     IsClang: Boolean;
-    // Compiler Options > 'Add the following commands when calling the compiler/linker'.
+    // A set the user added from a folder, not a bundled toolchain.
+    Custom: Boolean;
+    // The toolchain folder name ('winlibs-gcc'): names the set's settings section.
+    Key: String;
+    // Environment Options > Compiler: added to every set's commands.
     AddCompiler, AddLinker: String;
+    // Tools > Compiler Options > General: this set's own 'Add the following commands when
+    // calling the compiler/linker' (Delphi's CompOpt and LinkOpt).
+    CompOpt, LinkOpt: String;
+    // Everything added to a compile or link command: the extra commands of the IDE and of
+    // this set, then the include (-I) or library (-L) folders.
+    function CompileExtras(IsC: Boolean): String;
+    function LinkExtras: String;
     function OptionCount: Integer;
     function OptionAt(Index: Integer): TCompilerOption;
     function Flags(const Values: TArray<Integer>; Debug: Boolean): TCompilerFlags;
+    // Full path of Exe in the first binary folder that has it; '' when none does.
+    function FindTool(const Exe: String): String;
+    // FindTool, raising an error that names the folders searched.
+    function Tool(const Exe: String): String;
+    function Make: String;
+    function Windres: String;
+    // The binary folders as a PATH prefix.
+    function SearchPath: String;
+    // The default program names and directories for this toolchain.
+    procedure DefaultSettings;
+    // CC and CXX from the program names; raises when the compilers are missing.
+    procedure UpdatePrograms;
+    // [CompilerSets_N] as in Delphi's devcpp.ini: program names, Bins/Lib/C/Cpp, CompOpt/LinkOpt.
+    procedure ReadSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
+    procedure WriteSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
+    // 'CompilerSet <Key>' in the Lazarus IDE's devcpp.ini.
+    function SettingsSection: String;
     constructor Create(const Bin: String; Clang: Boolean);
     destructor Destroy; override;
   end;
+
+// Is Dir a compiler folder? Clang when it has clang.exe, GCC when it has gcc.exe.
+function DetectCompilerFolder(const Dir: String; out Clang: Boolean): Boolean;
 
 implementation
 
@@ -99,11 +135,192 @@ begin
     if Option.IsLinker then Result.Link := Result.Link + ' ' + Arg;
     if Option.Setting = '-j' then Result.Make := ' ' + Arg;
   end;
-  if Trim(AddCompiler) <> '' then begin
-    Result.C := Result.C + ' ' + Trim(AddCompiler);
-    Result.Cpp := Result.Cpp + ' ' + Trim(AddCompiler);
+  Result.C := Result.C + CompileExtras(True);
+  Result.Cpp := Result.Cpp + CompileExtras(False);
+  Result.Link := Result.Link + LinkExtras;
+end;
+
+function Joined(const A, B: String): String;
+begin
+  Result := '';
+  if Trim(A) <> '' then Result := ' ' + Trim(A);
+  if Trim(B) <> '' then Result := Result + ' ' + Trim(B);
+end;
+
+function TdevCompilerSet.CompileExtras(IsC: Boolean): String;
+var I: Integer; Dirs: TStringList;
+begin
+  Result := Joined(AddCompiler, CompOpt);
+  // Directories > C or C++ includes (Compiler.pas fIncludesParams / fCppIncludesParams).
+  if IsC then Dirs := CDir else Dirs := CppDir;
+  for I := 0 to Dirs.Count - 1 do
+    if Trim(Dirs[I]) <> '' then Result := Result + ' -I"' + Trim(Dirs[I]) + '"';
+end;
+
+function TdevCompilerSet.LinkExtras: String;
+var I: Integer;
+begin
+  Result := Joined(AddLinker, LinkOpt);
+  for I := 0 to LibDir.Count - 1 do
+    if Trim(LibDir[I]) <> '' then Result := Result + ' -L"' + Trim(LibDir[I]) + '"';
+end;
+
+function TdevCompilerSet.SettingsSection: String;
+begin
+  Result := 'CompilerSet ' + Key;
+end;
+
+function DetectCompilerFolder(const Dir: String; out Clang: Boolean): Boolean;
+var D: String;
+begin
+  D := IncludeTrailingPathDelimiter(Dir);
+  Clang := FileExists(D + 'clang.exe') and FileExists(D + 'clang++.exe');
+  Result := Clang or (FileExists(D + 'gcc.exe') and FileExists(D + 'g++.exe'));
+end;
+
+function TdevCompilerSet.FindTool(const Exe: String): String;
+var I: Integer;
+begin
+  Result := '';
+  if Trim(Exe) = '' then Exit;
+  if (ExtractFilePath(Exe) <> '') and FileExists(Exe) then Exit(ExpandFileName(Exe));
+  for I := 0 to BinDir.Count - 1 do
+    if (Trim(BinDir[I]) <> '') and FileExists(IncludeTrailingPathDelimiter(Trim(BinDir[I])) + Exe) then
+      Exit(IncludeTrailingPathDelimiter(Trim(BinDir[I])) + Exe);
+end;
+
+function TdevCompilerSet.Tool(const Exe: String): String;
+begin
+  Result := FindTool(Exe);
+  if Result = '' then
+    raise Exception.CreateFmt('%s was not found in the binary folders of %s: %s',
+      [Exe, Name, StringReplace(Trim(BinDir.Text), LineEnding, '; ', [rfReplaceAll])]);
+end;
+
+function TdevCompilerSet.Make: String;
+begin
+  Result := Tool(MakeName);
+end;
+
+function TdevCompilerSet.Windres: String;
+begin
+  Result := Tool(WindresName);
+end;
+
+function TdevCompilerSet.SearchPath: String;
+var I: Integer;
+begin
+  Result := '';
+  for I := 0 to BinDir.Count - 1 do
+    if Trim(BinDir[I]) <> '' then begin
+      if Result <> '' then Result := Result + ';';
+      Result := Result + Trim(BinDir[I]);
+    end;
+end;
+
+procedure TdevCompilerSet.DefaultSettings;
+var Bin: String;
+begin
+  Bin := BinDir[0];
+  BinDir.Clear;
+  BinDir.Add(Bin);
+  LibDir.Clear;
+  CDir.Clear;
+  CppDir.Clear;
+  if IsClang then begin
+    GccName := 'clang.exe';
+    GppName := 'clang++.exe';
+  end else begin
+    GccName := 'gcc.exe';
+    GppName := 'g++.exe';
   end;
-  if Trim(AddLinker) <> '' then Result.Link := Result.Link + ' ' + Trim(AddLinker);
+  MakeName := 'mingw32-make.exe';
+  GdbName := 'gdb.exe';
+  WindresName := 'windres.exe';
+  GprofName := 'gprof.exe';
+end;
+
+procedure TdevCompilerSet.UpdatePrograms;
+begin
+  CC := Tool(GccName);
+  CXX := Tool(GppName);
+end;
+
+procedure ReadList(Ini: TCustomIniFile; const Section, Key, ExeDir: String; List: TStrings);
+var Parts: TStringList; I: Integer; S: String;
+begin
+  List.Clear;
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := ';';
+    Parts.StrictDelimiter := True;
+    Parts.DelimitedText := Ini.ReadString(Section, Key, '');
+    for I := 0 to Parts.Count - 1 do begin
+      S := Trim(Parts[I]);
+      // Delphi writes folders inside the IDE's own folder as %path%\.
+      if SameText(Copy(S, 1, 7), '%path%\') then S := ExeDir + Copy(S, 8, MaxInt);
+      if S <> '' then List.Add(S);
+    end;
+  finally Parts.Free end;
+end;
+
+procedure WriteList(Ini: TCustomIniFile; const Section, Key, ExeDir: String; List: TStrings);
+var I: Integer; S, Value: String;
+begin
+  Value := '';
+  for I := 0 to List.Count - 1 do begin
+    S := Trim(List[I]);
+    if S = '' then Continue;
+    if (ExeDir <> '') and SameText(Copy(S, 1, Length(ExeDir)), ExeDir) then
+      S := '%path%\' + Copy(S, Length(ExeDir) + 1, MaxInt);
+    if Value <> '' then Value := Value + ';';
+    Value := Value + S;
+  end;
+  Ini.WriteString(Section, Key, Value);
+end;
+
+procedure TdevCompilerSet.ReadSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
+var Own: String;
+begin
+  Own := BinDir[0];
+  GccName := Ini.ReadString(Section, 'gcc', GccName);
+  GppName := Ini.ReadString(Section, 'gpp', GppName);
+  MakeName := Ini.ReadString(Section, 'make', MakeName);
+  GdbName := Ini.ReadString(Section, 'gdb', GdbName);
+  WindresName := Ini.ReadString(Section, 'windres', WindresName);
+  GprofName := Ini.ReadString(Section, 'gprof', GprofName);
+  if Ini.ValueExists(Section, 'Bins') then ReadList(Ini, Section, 'Bins', ExeDir, BinDir);
+  // A bundled toolchain keeps its own folder first, wherever the IDE now lives.
+  if not Custom then begin
+    if BinDir.IndexOf(Own) >= 0 then BinDir.Delete(BinDir.IndexOf(Own));
+    BinDir.Insert(0, Own);
+  end else if BinDir.Count = 0 then BinDir.Add(Own);
+  ReadList(Ini, Section, 'Lib', ExeDir, LibDir);
+  ReadList(Ini, Section, 'C', ExeDir, CDir);
+  ReadList(Ini, Section, 'Cpp', ExeDir, CppDir);
+  // Delphi keeps the text when the box is unticked (CompAdd=0): it is then not used.
+  CompOpt := Ini.ReadString(Section, 'CompOpt', '');
+  if not Ini.ReadBool(Section, 'CompAdd', CompOpt <> '') then CompOpt := '';
+  LinkOpt := Ini.ReadString(Section, 'LinkOpt', '');
+  if not Ini.ReadBool(Section, 'LinkAdd', LinkOpt <> '') then LinkOpt := '';
+end;
+
+procedure TdevCompilerSet.WriteSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
+begin
+  Ini.WriteString(Section, 'gcc', GccName);
+  Ini.WriteString(Section, 'gpp', GppName);
+  Ini.WriteString(Section, 'make', MakeName);
+  Ini.WriteString(Section, 'gdb', GdbName);
+  Ini.WriteString(Section, 'windres', WindresName);
+  Ini.WriteString(Section, 'gprof', GprofName);
+  WriteList(Ini, Section, 'Bins', ExeDir, BinDir);
+  WriteList(Ini, Section, 'Lib', ExeDir, LibDir);
+  WriteList(Ini, Section, 'C', ExeDir, CDir);
+  WriteList(Ini, Section, 'Cpp', ExeDir, CppDir);
+  Ini.WriteString(Section, 'CompOpt', CompOpt);
+  Ini.WriteString(Section, 'LinkOpt', LinkOpt);
+  Ini.WriteBool(Section, 'CompAdd', CompOpt <> '');
+  Ini.WriteBool(Section, 'LinkAdd', LinkOpt <> '');
 end;
 
 constructor TdevCompilerSet.Create(const Bin: String; Clang: Boolean);
@@ -113,19 +330,16 @@ begin
   inherited Create;
   SetOptions;
   BinDir := TStringList.Create;
-  BinDir.Add(ExpandFileName(Bin));
+  LibDir := TStringList.Create;
+  CDir := TStringList.Create;
+  CppDir := TStringList.Create;
+  BinDir.Add(ExcludeTrailingPathDelimiter(ExpandFileName(Bin)));
   IsClang := Clang;
-  if Clang then begin
-    Name := 'Clang';
-    CC := 'clang.exe';
-    CXX := 'clang++.exe';
-  end else begin
-    Name := 'MinGW GCC';
-    CC := 'gcc.exe';
-    CXX := 'g++.exe';
-  end;
-  CC := IncludeTrailingPathDelimiter(BinDir[0]) + CC;
-  CXX := IncludeTrailingPathDelimiter(BinDir[0]) + CXX;
+  if Clang then Name := 'Clang' else Name := 'MinGW GCC';
+  Key := ExtractFileName(ExtractFileDir(BinDir[0])); // <toolchain>\bin
+  DefaultSettings;
+  CC := IncludeTrailingPathDelimiter(BinDir[0]) + GccName;
+  CXX := IncludeTrailingPathDelimiter(BinDir[0]) + GppName;
   if not FileExists(CXX) or not RunCommand(CC, ['-dumpmachine'], Output, [poNoConsole]) then
     raise Exception.Create('Cannot identify compiler in ' + Bin);
   DumpMachine := Trim(Output);
@@ -140,6 +354,9 @@ var Option: TCompilerOption;
 begin
   for Option in FOptions do Option.Choices.Free;
   BinDir.Free;
+  LibDir.Free;
+  CDir.Free;
+  CppDir.Free;
   inherited;
 end;
 end.

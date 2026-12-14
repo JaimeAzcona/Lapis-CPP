@@ -97,7 +97,7 @@ end;
 procedure TBuild.StartTool(Stage: TBuildStage; const Command: String);
 begin
   FLog(Command);
-  FWorker := TProcessRun.Create(Command, FWork, FProfile.BinDir[0] + ';' +
+  FWorker := TProcessRun.Create(Command, FWork, FProfile.SearchPath + ';' +
     FTools + 'ninja;' + FTools + 'cmake\bin', ['VCPKG_DISABLE_METRICS=1'], FLog, Finished);
   FWorker.NewConsole := (Stage = bsRun) and not CaptureOutput;
   FStage := Stage;
@@ -183,9 +183,9 @@ begin
     if ExtractFileExt(FFile) = '.c' then Command := Q(FProfile.CC)
     else Command := Q(FProfile.CXX);
     if FAction = baDebug then Command := Command + ' -g3 -O0 -D__DEBUG__';
-    if Trim(FProfile.AddCompiler) <> '' then Command := Command + ' ' + Trim(FProfile.AddCompiler);
+    Command := Command + FProfile.CompileExtras(ExtractFileExt(FFile) = '.c');
     Command := Command + ' ' + Q(FFile) + ' -o ' + Q(FExe);
-    if Trim(FProfile.AddLinker) <> '' then Command := Command + ' ' + Trim(FProfile.AddLinker);
+    Command := Command + FProfile.LinkExtras;
   end;
   StartTool(bsCompile, Command);
 end;

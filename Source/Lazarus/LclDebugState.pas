@@ -21,6 +21,10 @@ procedure ReadDebugSection(const FileName: String; Values: TStrings);
 // other keys of the section and the other lines of the file. Writes nothing when there was no
 // file and there is nothing to store. Atomic.
 procedure WriteDebugSection(const FileName: String; const Prefixes: array of String; Values: TStrings);
+// The same for any section, such as the .layout's [Editors] and [Editor_N] (Delphi's editor
+// layout: open units, caret, top line) and a single file's [Editor].
+procedure ReadStateSection(const FileName, Section: String; Values: TStrings);
+procedure WriteStateSection(const FileName, SectionName: String; const Prefixes: array of String; Values: TStrings);
 // <config>\debug\<md5 of the lower-case full path>.ini
 function StandaloneStateFile(const Config, Source: String): String;
 
@@ -42,6 +46,16 @@ begin
 end;
 
 procedure ReadDebugSection(const FileName: String; Values: TStrings);
+begin
+  ReadStateSection(FileName, DebugSection, Values);
+end;
+
+procedure WriteDebugSection(const FileName: String; const Prefixes: array of String; Values: TStrings);
+begin
+  WriteStateSection(FileName, DebugSection, Prefixes, Values);
+end;
+
+procedure ReadStateSection(const FileName, Section: String; Values: TStrings);
 var L: TStringList; I: Integer; Inside: Boolean; Name: String;
 begin
   Values.Clear;
@@ -55,7 +69,7 @@ begin
     end;
     Inside := False;
     for I := 0 to L.Count - 1 do
-      if IsHeader(L[I], Name) then Inside := SameText(Name, DebugSection)
+      if IsHeader(L[I], Name) then Inside := SameText(Name, Section)
       else if Inside and (Pos('=', L[I]) > 1) then Values.Add(L[I]);
   finally L.Free end;
 end;
@@ -68,7 +82,7 @@ begin
   Result := False;
 end;
 
-procedure WriteDebugSection(const FileName: String; const Prefixes: array of String; Values: TStrings);
+procedure WriteStateSection(const FileName, SectionName: String; const Prefixes: array of String; Values: TStrings);
 var
   L, Section: TStringList;
   I, Start, Stop: Integer;
@@ -90,7 +104,7 @@ begin
     for I := 0 to L.Count - 1 do
       if IsHeader(L[I], Name) then begin
         if Start >= 0 then begin Stop := I; Break end;
-        if SameText(Name, DebugSection) then Start := I;
+        if SameText(Name, SectionName) then Start := I;
       end;
     if Start >= 0 then begin
       for I := Start + 1 to Stop - 1 do
@@ -99,7 +113,7 @@ begin
     end else Start := L.Count;
     Section.AddStrings(Values);
     if Section.Count > 0 then begin
-      Section.Insert(0, '[' + DebugSection + ']');
+      Section.Insert(0, '[' + SectionName + ']');
       if (Start > 0) and (Trim(L[Start - 1]) <> '') then Section.Insert(0, '');
       if Start < L.Count then Section.Add('');
       for I := Section.Count - 1 downto 0 do L.Insert(Start, Section[I]);

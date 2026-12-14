@@ -55,7 +55,13 @@ follow-ups, Delphi parity, C/C++ code folding, a usability audit and a final
 verification. Progress:
 
 1. Done: dark menus, tabs, combo boxes and dialogs (see [Dark style](#dark-style)).
-2. In progress: code folding, per-compiler-set settings.
+2. Done: C/C++ code folding with gutter controls, Edit menu commands and saved fold
+   state; Delphi's .layout editor sections (see [Code folding and editor layout](#code-folding-and-editor-layout)).
+3. Done: per-compiler-set directories, program names and extra commands
+   (see [Compiler sets](#compiler-sets)).
+4. Done: GDB history recall test; breakpoints in files changed outside the IDE
+   (see [Breakpoints in changed files](#breakpoints-in-changed-files)).
+5. In progress: personal state and Git, Delphi parity, usability audit.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work. Suggested order: dark menus and tabs only if owner drawing is
@@ -760,29 +766,84 @@ function is missing; light styles remove every subclass and owner-draw handler.
   the dark message form, in all three styles and after a restart; the light styles
   must stay light. `LAPIS_THEME_SHOTS=<folder>` saves a picture of the message form.
 
+## Code folding and editor layout
+
+* `LclCppFold.TSynLapisCppSyn` is a SynEdit fold highlighter around SynEdit's own C++
+  tokenizer (TSynCppSyn has no folding): tokens and colours are unchanged. Folds:
+  braces (functions, classes, namespaces, nested blocks), `/* */` comments over more
+  than one line, `#if`/`#ifdef`/`#ifndef` with each `#elif`/`#else` branch folding on
+  its own up to `#endif`, and `#pragma region`/`#pragma endregion`. Braces in strings,
+  characters and comments do not count. Ranges are recomputed by SynEdit after every
+  edit, undo and redo.
+* The gutter shows SynEdit's fold markers. Edit > Collapse All (Alt+Shift+1, SynEdit's
+  own key), Uncollapse All (Alt+Shift+0), Collapse/Uncollapse Current Block
+  (Ctrl+Shift+- and Ctrl+Shift+=; SynEdit's Alt+Shift+-/+ map to other keys).
+* Saved state: projects use Delphi's `.layout` sections, `[Editors]` `Order` (open
+  units, tab order) and `Focused`, and `[Editor_N]` `CursorCol` (UTF-16, as Delphi),
+  `CursorRow`, `TopLine`, `LeftChar` for unit N, plus `FoldState` (SynEdit's text
+  form; Delphi ignores it). Opening a project reopens its units; a Delphi-written
+  layout opens the same way. Other files keep `[Editor]` in their config-folder state
+  file (created only once there is a caret position or fold to keep). Saved folds
+  apply only where the same blocks still exist; a reload from disk keeps them.
+  Fold ranges are scanned before folding, because SynEdit scans a never-shown tab
+  only from an idle handler.
+* Tests: widget `Folding` (ranges for every construct, edit/undo/redo, commands,
+  fold state on the same and on changed text, damaged state, reload) and
+  `EditorLayout` (a Delphi layout reopens units, focus and a UTF-16 caret; layout and
+  folds saved on project close and restored; single-file folds; shorter files).
+
+## Compiler sets
+
+Tools > Compiler Options edits each detected toolchain like Delphi's compiler sets:
+General (extra compiler and linker commands for this set only, after the IDE-wide ones
+in Environment Options > Compiler), Directories (binaries, libraries, C includes, C++
+includes; one per line) and Programs (gcc, g++, make, gdb, windres, gprof file names).
+
+* Stored in the Lazarus `devcpp.ini` as `[CompilerSet <toolchain folder>]` with
+  Delphi's `[CompilerSets_N]` keys (`gcc`, `gpp`, `make`, `gdb`, `windres`, `gprof`,
+  `Bins`, `Lib`, `C`, `Cpp`, `CompOpt`, `LinkOpt`, `CompAdd`, `LinkAdd`); folders
+  inside the IDE folder are written as `%path%\`. The folder name keys the section, so
+  a missing toolchain never shifts another's settings.
+* Programs are searched in the binary folders in order and the folders go first on
+  PATH for builds and GDB. The toolchain's own folder always stays first. C and C++
+  include folders become `-I`, library folders `-L`, for single files and .dev projects
+  (CMake projects use their CMakeLists.txt).
+* OK refuses missing compilers (nothing is changed or saved) and warns about other
+  missing programs of the sets that were changed. Stored settings whose compilers are
+  missing fall back to the defaults with a message in the compile log.
+* Tests: core `ProfileSettings` (Delphi keys, `%path%`, order, CompAdd, flags, refusal,
+  defaults) and a .dev build with a set include folder, library folder and command on
+  both toolchains; `test-options.ps1` refuses a missing compiler, saves an include
+  folder, compiles a file that needs it, and checks restart, Defaults and Cancel.
+
+## Breakpoints in changed files
+
+Each breakpoint keeps the text of its line (`BreakpointLineN` next to `BreakpointN` in
+`[Debugger]`; older builds ignore it). When the file was changed outside the IDE, on
+reload or when saved breakpoints load, a breakpoint stays only where that text is: on
+its own line, or on the one line that has it now. If the text is gone or on more than
+one line, the breakpoint is removed and the Debug pane and status bar say which and why.
+It is never put on another statement. State saved before this has no line text and
+loads by line number as before. Tests: widget `ExternalBreakpoints`; `test-debug.ps1`
+now also checks Up/Down recall in the GDB field and compares only `[Debugger]`.
+
 ## Known limitationsThings a daily user will notice, in rough order of impact:
 
 * **Look and feel.** Dark style: the open/save dialogs, the font chooser and other
   system common dialogs stay light (they are Windows' own windows); the CPU window's
   tables and the status bar panels use LCL colours. Code completion is a popup menu.
-* **Editor.** No code templates or snippets, no code folding UI, no per-token
-  font styles. Breakpoints in files edited
-  outside the IDE keep their saved line numbers; saved lines past the end of the file
-  are dropped. Up/Down recall in the GDB field has no automated test.
+* **Editor.** No code templates or snippets, no per-token font styles.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and
   drop. Project icons, 32-bit targets
   and debugging a DLL through its host application are built but not tested.
   In Makefile mode (custom unit commands or make includes) syntax-only and
   assembly output are refused, and the generated Makefile.win is always rebuilt
   with `-B`.
-* **Compiler settings.** One set of extra compiler and linker commands applies
-  to every profile. Delphi's per-compiler-set directories, program names and
-  option presets are not available. Profiles are detected from the bundled
-  `Toolchains` folder only.
-* **Search.** Find option defaults are not saved in devcpp.ini, and Find in Files
-  has no replace mode. The replace confirmation prompt is not driven by a UI test.
-* **Git.** Pull, push, merge execution, conflict resolution and abort are wired up
-  but not exercised by tests (only local disposable repositories are used).
+* **Compiler settings.** Sets are detected from the bundled `Toolchains` folder only;
+  Delphi's option presets per set and adding a set from another folder are missing.
+* **Search.** Find in Files has no replace mode. The replace confirmation prompt is
+  not driven by a UI test.
+* **Git.** Tests use local disposable repositories only (no network remotes).
 * **External changes.** A file renamed outside the IDE is treated as removed;
   the editor does not follow the new name.
 * **Not ported.** Translations (English only), the Delphi help, the update
@@ -812,9 +873,8 @@ State on 2026-12-13, not further investigated by decision:
 
 ## Remaining work
 
-* Remaining preferences: Delphi's per-compiler-set directories and program
-  names, code templates, editor font styles per token. Remaining dialogs and
-  translations.
+* Remaining preferences: code templates, editor font styles per token. Remaining
+  dialogs and translations.
 * Verify CPU entry, navigation and clipboard actions. Keep destructive scenarios
   confined to disposable fixtures and avoid network writes in tests.
 * Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no

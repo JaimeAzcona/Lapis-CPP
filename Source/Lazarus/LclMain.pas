@@ -52,12 +52,21 @@ type
     FDiskTimer: TTimer;
     FDebugOwner: String; // .dev or source file whose watches and GDB history are loaded
     FCheckingDisk: Boolean;
+    FDebugNotes: String;          // breakpoint messages of the current reload
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
     procedure DiskTimer(Sender: TObject);
     function DebugStore(const Owner: String): String;
     procedure SetDebugOwner(const Owner: String);
     procedure LoadFileDebugState(const Path: String);
+    // Editor layout as in Delphi's .layout: [Editors] Order (open units, tab order) and Focused,
+    // [Editor_N] CursorCol, CursorRow, TopLine, LeftChar (N = unit index), plus FoldState.
+    // Files outside the project keep [Editor] in their config-folder state file.
+    function LayoutStore(E: TEditor; out Section: String): String;
+    procedure SaveEditorLayout(E: TEditor);
+    procedure RestoreEditorLayout(E: TEditor);
+    procedure SaveProjectLayout;
+    procedure RestoreProjectLayout;
     procedure FolderAction(Sender: TObject);
     function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
@@ -71,6 +80,9 @@ type
     procedure ParametersAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
+    function Profiles: TArray<TdevCompilerSet>;
+    procedure CompilerSetsAction(Sender: TObject);
+    procedure DebugNote(const S: String);
     procedure ApplyTheme;
     procedure StyleEditor(E: TEditor);
     procedure FormVisible(Sender: TObject; Form: TCustomForm);
@@ -92,6 +104,8 @@ type
     // Write breakpoints, watches and GDB history: the project's to its .layout sidecar,
     // single files' to the config folder (LclDebugState).
     procedure SaveDebugState;
+    // Every open editor's layout and the project's open units (SaveEditorLayout, SaveProjectLayout).
+    procedure SaveLayouts;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     property Debugger: TDebugController read FDebug;
@@ -113,7 +127,7 @@ implementation
 
 {$R *.lfm}
 
-uses SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses Math, LclCompilerSets, SynEdit, SynEditTypes, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt;
 
 procedure TMainForm.CreateMenus;
@@ -163,6 +177,12 @@ begin
   Item('&Copy', 'Ctrl+C', 3, EditAction);
   Item('&Paste', 'Ctrl+V', 4, EditAction);
   Item('Select &All', 'Ctrl+A', 5, EditAction);
+  Item('-', '', 0, nil);
+  // SynEdit's own fold keys (Alt+Shift+1 folds every level, Alt+Shift+0 unfolds).
+  Item('C&ollapse All', 'Alt+Shift+1', 6, EditAction);
+  Item('U&ncollapse All', 'Alt+Shift+0', 7, EditAction);
+  Item('Collapse Current &Block', 'Ctrl+Shift+-', 8, EditAction);
+  Item('Uncollapse Current Bloc&k', 'Ctrl+Shift+=', 9, EditAction);
   Category('&Search');
   Item('&Find...', 'Ctrl+F', 0, SearchAction);
   Item('&Replace...', 'Ctrl+R', 1, SearchAction);
@@ -194,6 +214,7 @@ begin
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
   Item('Editor Options...', '', 2, OptionsAction);
+  Item('Compiler Options...', '', 0, CompilerSetsAction);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
   Item('&Run', 'F10', 2, ExecuteActionClick);
@@ -311,6 +332,7 @@ begin
   FReplaceHistory := TStringList.Create;
   FDebug := TDebugController.Create(LeftPageControl, MessageControl);
   FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
+  FDebug.OnNote := DebugNote;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
   Statusbar.Top := ClientHeight;
@@ -325,8 +347,46 @@ begin
   if Editor = nil then OpenFile('');
 end;
 
-procedure TMainForm.ApplySettings;
+procedure TMainForm.DebugNote(const S: String);
+begin
+  if FDebugNotes <> '' then FDebugNotes := FDebugNotes + ' ';
+  FDebugNotes := FDebugNotes + S;
+  Statusbar.SimpleText := S;
+end;
+
+function TMainForm.Profiles: TArray<TdevCompilerSet>;
 var I: Integer;
+begin
+  SetLength(Result, cmbCompilers.Items.Count);
+  for I := 0 to High(Result) do Result[I] := TdevCompilerSet(cmbCompilers.Items.Objects[I]);
+end;
+
+procedure TMainForm.CompilerSetsAction(Sender: TObject);
+var D: TCompilerSetsDialog;
+begin
+  if Length(Profiles) = 0 then begin
+    MessageDlg('No compiler sets were found in the Toolchains folder.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  if FBuild.Stage <> bsIdle then begin
+    Statusbar.SimpleText := 'Wait for the current task to finish.';
+    Exit;
+  end;
+  D := TCompilerSetsDialog.Create(Self);
+  try
+    try
+      if D.Edit(Profiles, cmbCompilers.ItemIndex, FSettings) then begin
+        FLanguage.Server.SettingsChanged;
+        Statusbar.SimpleText := 'Compiler options saved.';
+      end;
+    except
+      on E: Exception do MessageDlg('Could not save the compiler options. ' + E.Message, mtError, [mbOK], 0);
+    end;
+  finally D.Free end;
+end;
+
+procedure TMainForm.ApplySettings;
+var I: Integer; Problems: TStringList;
 begin
   FBuild.CaptureOutput := FPrefs.CaptureOutput;
   FBuild.ConsolePause := FPrefs.ConsolePause;
@@ -338,6 +398,12 @@ begin
     TdevCompilerSet(cmbCompilers.Items.Objects[I]).AddCompiler := FPrefs.AddCompiler;
     TdevCompilerSet(cmbCompilers.Items.Objects[I]).AddLinker := FPrefs.AddLinker;
   end;
+  // Tools > Compiler Options: each set's directories, programs and extra commands.
+  Problems := TStringList.Create;
+  try
+    LoadCompilerSets(FSettings, Profiles, Problems);
+    for I := 0 to Problems.Count - 1 do LogLine(Problems[I]);
+  finally Problems.Free end;
   DefaultFormatStyle := FPrefs.Command;
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
   ApplyTheme;
@@ -627,6 +693,7 @@ begin
     try
       OpenFile(Project.Source);
     except Project.Free; raise end;
+    if Assigned(FProject) then SaveProjectLayout;
     FProject.Free;
     FProject := Project;
     FLanguage.Server.ProjectDir := Project.Root;
@@ -634,6 +701,7 @@ begin
     LeftProjectSheet.Caption := ExtractFileName(Path);
     RefreshTree;
     SetDebugOwner(Project.FileName);
+    RestoreProjectLayout;
     Exit;
   end;
   E := FindEditor(Path);
@@ -651,6 +719,7 @@ begin
     FDebug.Bind(E);
     FLanguage.Attach(E);
     LoadFileDebugState(E.FileName);
+    RestoreEditorLayout(E);
     RefreshTree;
   except
     E.Free;
@@ -812,10 +881,12 @@ begin
         Status := E.DiskStatus;
         try
           if (Status = dsChanged) and not E.Text.Modified then begin
-            E.Reload;
+            FDebugNotes := '';
+            FDebug.ReloadEditor(E);
             if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
             if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
             Statusbar.SimpleText := 'Reloaded ' + Path;
+            if FDebugNotes <> '' then Statusbar.SimpleText := Statusbar.SimpleText + '. ' + FDebugNotes;
           end else if Status <> dsSame then begin
             Answer := DiskPrompt(Path, Status = dsMissing, E.Text.Modified);
             if Status = dsMissing then begin
@@ -828,7 +899,7 @@ begin
                 else E.KeepBuffer;
               end else E.KeepBuffer;
             end else if Answer = mrYes then begin
-              E.Reload;
+              FDebug.ReloadEditor(E);
               if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
               if FPrefs.UseClangd then FLanguage.Server.DocumentSaved(Path);
             end else E.KeepBuffer;
@@ -912,6 +983,156 @@ begin
   end;
 end;
 
+const LayoutKeys: array[0..4] of String = ('CursorCol=', 'CursorRow=', 'TopLine=', 'LeftChar=', 'FoldState=');
+
+function TMainForm.LayoutStore(E: TEditor; out Section: String): String;
+var Files: TArray<String>; I: Integer;
+begin
+  Result := '';
+  Section := '';
+  if (E = nil) or (E.FileName = '') then Exit;
+  if Assigned(FProject) and FProject.HasFile(E.FileName) then begin
+    Files := FProject.UnitFiles;
+    for I := 0 to High(Files) do
+      if SameFileName(Files[I], E.FileName) then begin
+        Section := 'Editor_' + IntToStr(I);
+        Exit(ChangeFileExt(FProject.FileName, '.layout'));
+      end;
+    Exit;
+  end;
+  Section := 'Editor';
+  Result := StandaloneStateFile(RecoveryConfig, E.FileName);
+end;
+
+procedure TMainForm.SaveEditorLayout(E: TEditor);
+var Store, Section: String; Values: TStringList; Line, Offset: Integer;
+begin
+  Store := LayoutStore(E, Section);
+  if Store = '' then Exit;
+  Values := TStringList.Create;
+  try
+    // Delphi's CursorCol counts UTF-16 characters, as the LSP offset does.
+    if not E.LspCaret(Line, Offset) then begin
+      Line := E.Text.CaretY - 1;
+      Offset := E.Text.CaretX - 1;
+    end;
+    // A file outside a project gets a state file only when there is something to remember.
+    if (Section = 'Editor') and not FileExists(Store) and (Line = 0) and (Offset = 0) and
+      (E.FoldState = '') then Exit;
+    Values.Add('CursorCol=' + IntToStr(Offset + 1));
+    Values.Add('CursorRow=' + IntToStr(Line + 1));
+    Values.Add('TopLine=' + IntToStr(E.Text.TopLine));
+    Values.Add('LeftChar=' + IntToStr(E.Text.LeftChar));
+    if E.FoldState <> '' then Values.Add('FoldState=' + E.FoldState);
+    try
+      WriteStateSection(Store, Section, LayoutKeys, Values);
+    except
+      on Err: Exception do Statusbar.SimpleText := 'Could not save the editor layout to ' + Store + '. ' + Err.Message;
+    end;
+  finally Values.Free end;
+end;
+
+procedure TMainForm.RestoreEditorLayout(E: TEditor);
+var Store, Section: String; Values: TStringList; Row, Col: Integer;
+begin
+  Store := LayoutStore(E, Section);
+  if (Store = '') or not FileExists(Store) then Exit;
+  Values := TStringList.Create;
+  try
+    ReadStateSection(Store, Section, Values);
+    if Values.Count = 0 then Exit;
+    // Folds first: they decide which lines can show the caret.
+    E.FoldState := Values.Values['FoldState'];
+    Row := StrToIntDef(Values.Values['CursorRow'], 1);
+    Col := StrToIntDef(Values.Values['CursorCol'], 1);
+    // A file changed elsewhere may be shorter now: keep the caret inside the text.
+    Row := Max(1, Min(Row, E.Text.Lines.Count));
+    if not E.SetLspCaret(Row - 1, Max(0, Col - 1)) then E.SetLspCaret(Row - 1, 0);
+    E.Text.TopLine := Max(1, StrToIntDef(Values.Values['TopLine'], E.Text.TopLine));
+    E.Text.LeftChar := Max(1, StrToIntDef(Values.Values['LeftChar'], 1));
+  finally Values.Free end;
+end;
+
+procedure TMainForm.SaveProjectLayout;
+var Values: TStringList; Files: TArray<String>; I, J: Integer; E: TEditor; Store: String;
+begin
+  if not Assigned(FProject) then Exit;
+  Store := ChangeFileExt(FProject.FileName, '.layout');
+  Files := FProject.UnitFiles;
+  Values := TStringList.Create;
+  try
+    Values.Delimiter := ',';
+    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      for J := 0 to High(Files) do
+        if (E.FileName <> '') and SameFileName(Files[J], E.FileName) then begin
+          Values.Add(IntToStr(J));
+          SaveEditorLayout(E);
+        end;
+    end;
+    I := -1;
+    if Assigned(Editor) then
+      for J := 0 to High(Files) do
+        if (Editor.FileName <> '') and SameFileName(Files[J], Editor.FileName) then I := J;
+    Store := ChangeFileExt(FProject.FileName, '.layout');
+    J := Values.Count;
+    Values.Text := 'Order=' + Values.DelimitedText;
+    if I >= 0 then Values.Add('Focused=' + IntToStr(I));
+    // Nothing open and no layout yet: do not create a .layout just to say so.
+    if (J = 0) and not FileExists(Store) then Exit;
+    try
+      WriteStateSection(Store, 'Editors', ['Order=', 'Focused='], Values);
+    except
+      on Err: Exception do Statusbar.SimpleText := 'Could not save the editor layout to ' + Store + '. ' + Err.Message;
+    end;
+  finally Values.Free end;
+end;
+
+// Reopen the units listed in [Editors] Order and focus [Editors] Focused (TProject.LoadLayout).
+procedure TMainForm.RestoreProjectLayout;
+var Values, Order: TStringList; Files: TArray<String>; I, N: Integer; E: TEditor;
+begin
+  if not Assigned(FProject) then Exit;
+  Files := FProject.UnitFiles;
+  Values := TStringList.Create;
+  Order := TStringList.Create;
+  try
+    ReadStateSection(ChangeFileExt(FProject.FileName, '.layout'), 'Editors', Values);
+    Order.CommaText := Values.Values['Order'];
+    for I := 0 to Order.Count - 1 do begin
+      N := StrToIntDef(Order[I], -1);
+      if (N < 0) or (N > High(Files)) or not FileExists(Files[N]) then Continue;
+      E := FindEditor(Files[N]);
+      try
+        if Assigned(E) then RestoreEditorLayout(E) else OpenFile(Files[N]);
+      except
+        on Err: Exception do Statusbar.SimpleText := 'Could not reopen ' + Files[N] + '. ' + Err.Message;
+      end;
+    end;
+    N := StrToIntDef(Values.Values['Focused'], -1);
+    if (N >= 0) and (N <= High(Files)) then begin
+      E := FindEditor(Files[N]);
+      if Assigned(E) then begin
+        EditorPageControlLeft.ActivePage := E;
+        EditorPageChanged(Self);
+      end;
+    end;
+  finally
+    Order.Free;
+    Values.Free;
+  end;
+end;
+
+procedure TMainForm.SaveLayouts;
+var I: Integer; E: TEditor;
+begin
+  SaveProjectLayout;
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if not (Assigned(FProject) and FProject.HasFile(E.FileName)) then SaveEditorLayout(E);
+  end;
+end;
+
 // Breakpoints of a single file opened outside the project (its watches load with ownership).
 procedure TMainForm.LoadFileDebugState(const Path: String);
 var Values, Files: TStringList;
@@ -961,6 +1182,7 @@ begin
     end;
   if Assigned(EditorRecovery) then EditorRecovery.Finish;
   SaveDebugState;
+  SaveLayouts;
 end;
 
 procedure TMainForm.FileAction(Sender: TObject);
@@ -1056,6 +1278,7 @@ end;
 procedure TMainForm.CloseEditor(E: TEditor);
 begin
   SaveDebugState;
+  SaveEditorLayout(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   FLanguage.Server.DocumentClosed(E.FileName);
   E.Free;
@@ -1075,6 +1298,7 @@ begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
     if FProject.HasFile(E.FileName) and not ConfirmClose(E) then Exit;
   end;
+  SaveProjectLayout;
   for I := EditorPageControlLeft.PageCount - 1 downto 0 do begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
     if FProject.HasFile(E.FileName) then CloseEditor(E);
@@ -1156,6 +1380,10 @@ begin
     3: Editor.Text.CopyToClipboard;
     4: Editor.Text.PasteFromClipboard;
     5: Editor.Text.SelectAll;
+    6: Editor.Fold(fcCollapseAll);
+    7: Editor.Fold(fcExpandAll);
+    8: Editor.Fold(fcCollapseCurrent);
+    9: Editor.Fold(fcExpandCurrent);
   end;
 end;
 
