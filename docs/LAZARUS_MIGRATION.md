@@ -50,7 +50,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
    * `test-migration.ps1 -Portable -IncludeVcpkg`: all 17 selected groups passed.
    * Packaged `devcpp.exe` = tested build, SHA-256 847DB982...EB4B08BF.
 
-**Completion pass (started 2026-12-13).** Brief: finish the dark theme, debugger
+**Completion pass (2026-12-13), complete.** Brief: finish the dark theme, debugger
 follow-ups, Delphi parity, C/C++ code folding, a usability audit and a final
 verification. Progress:
 
@@ -72,10 +72,29 @@ verification. Progress:
    Colors); see [Menu commands](#menu-commands).
 9. Done: editor and Messages context menus.
 10. Done (audit): the main window and panel sizes are remembered (they were not).
-11. In progress: usability audit, final verification.
+11. Done (audit): files dropped on the window open (Delphi's OpenFileList); Project >
+    New Unit, and New Source File offers to add the file to an open project.
+12. Final verification at f2153d9 (later commits change only this document):
+    * `test-migration.ps1 -IncludeVcpkg`: all 19 groups passed (new: `window`).
+    * `scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` from scratch into
+      `dist\Lapis++-Lazarus` (1.69 GB). The previous package (no settings in it) was
+      renamed to `dist\Lapis++-Lazarus.before-completion`; `.before-stabilization` and
+      `.previous` are untouched. All three can be deleted by the owner.
+    * `test-migration.ps1 -Portable -IncludeVcpkg`: all 18 selected groups passed.
+    * Packaged `devcpp.exe` = tested build, SHA-256
+      88EEC5EC65A8D82286FAFAC163BC5456094DA8FFA382970FCBC69513948835DD.
+    * Redistribution: no new third-party code in this pass (the colour box is LCL; the
+      default code templates are Dev-C++'s own GPL source). The generated
+      THIRD_PARTY_NOTICES.md and licences folder cover the SDK, toolchains, CMake,
+      Ninja, clang-format and vcpkg. A licence review is still needed before sharing.
 
-**Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
-Remaining work.
+**Next steps for Codex/Astra.** Start with `git status` and `git log`, rebuild and run
+the full suite (below), then pick from Remaining work. Out of scope for the Claude
+passes and left to you: advanced Git integration, CPU/memory profiling, the spiderweb
+view, extensions/plugins, DoItAll, a visual redesign and the Mecha Industries/Lapis++
+branding. New hooks for tests: `NewUnitPrompt`, `NewUnitFile` (LclMain) and `CopyText`
+(LclCPU, also used by the Messages list); `MainForm.Messages`, `SearchSettings`,
+`SettingsFile` and `DropFiles` are public for EditorTests.
 
 **Decision: personal state stays in `.layout`.** Delphi Dev-C++ already keeps the
 personal side of a project (open tabs, carets) in `<project>.layout` next to the shared
@@ -906,12 +925,20 @@ Ported from Delphi's main form, with Delphi's shortcuts (tests: widget `FileComm
   SynEdit does not have; Printer4Lazarus is bundled, so a page renderer could be added), export to HTML/RTF/TeX, Goto Function, the To-Do list, class browser
   actions, Full Screen, Configure Tools and Shortcuts, Attach to Process, profiling.
 
-## Known limitationsThings a daily user will notice, in rough order of impact:
+## Known limitations
+
+Things a daily user will notice, in rough order of impact:
 
 * **Look and feel.** Dark style: the open/save dialogs, the font chooser and other
   system common dialogs stay light (they are Windows' own windows); the CPU window's
   tables and the status bar panels use LCL colours. Code completion is a popup menu.
-* **Editor.** No code templates or snippets, no per-token font styles.
+* **Editor.** Editor Options > Colors covers the ten highlighter tokens; the gutter,
+  selection, breakpoint and error line colours stay the scheme's. No printing (Delphi
+  used TSynEditPrint, which Lazarus SynEdit lacks). Code templates have no per-template
+  keyboard shortcut (Delphi had none either).
+* **Menus.** Not ported: Goto Function, the To-Do list, Full Screen, Configure Tools,
+  Configure Shortcuts, File Properties, export to HTML/RTF/TeX, Attach to Process and
+  Check for Updates.
 * **Projects.** Moving units between virtual folders uses a chooser, not drag and
   drop. Project icons, 32-bit targets
   and debugging a DLL through its host application are built but not tested.
@@ -952,10 +979,12 @@ State on 2026-12-13, not further investigated by decision:
 
 ## Remaining work
 
-* Remaining preferences: code templates, editor font styles per token. Remaining
-  dialogs and translations.
-* Verify CPU entry, navigation and clipboard actions. Keep destructive scenarios
-  confined to disposable fixtures and avoid network writes in tests.
+* Remaining dialogs (see Known limitations > Menus) and translations: the LCL IDE is
+  English only; Delphi's `Lang\*.lng` files are shipped but not read by it.
+* Printing: a page renderer over Printer4Lazarus (bundled) would replace Delphi's
+  TSynEditPrint.
+* Keep destructive scenarios confined to disposable fixtures and avoid network writes
+  in tests.
 * Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no
   longer a release gate). Review redistribution licenses before release. This is
   a development checkpoint with incomplete feature parity.
