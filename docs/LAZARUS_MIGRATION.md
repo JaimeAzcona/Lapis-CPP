@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.5 workspace initialization and server requests. M1.4 native UI regression continues on the built executable.
+
 **In progress** M1.4 negotiate textDocumentSync and UTF-8, UTF-16 or UTF-32 positions while preserving layout and debugger defaults.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
