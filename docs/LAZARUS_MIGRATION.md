@@ -6,8 +6,6 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here after the daily-use checkpoint
 
-**In progress** M0.3 focused architecture audit while the M0.2 development suite runs.
-
 **In progress** M0.2 independent build and full development regression on the clean lazarus-migration baseline 93e04a8 (local and origin verified).
 
 **Stabilization pass (2026-12-13), complete.** All seven tasks are done, tested and pushed.
@@ -212,6 +210,42 @@ Settings live in config-lazarus next to the executable or a folder supplied with
 SDK, binaries and test scratch data stay in ignored third_party. After fetching toolchains, rerun build-lazarus.ps1 to build ConsolePauser.exe
 with bundled GCC. The IDE can run without the helper, with no pause after exit.
 Use separate copies of C++ dependencies per checkout as described in BUILDING.md.
+
+## Architecture notes
+
+Focused M0 audit of 93e04a8 (Lazarus path).
+
+* `LclMain.OpenFile` opens the .dev source **before** assigning the project and
+  updating `Server.ProjectDir`. Project changes, compiler selection and builds
+  trigger `SettingsChanged` (close and reopen for new compile commands). Resolve
+  the intended root before dispatch in M1. Preserve CMake database and
+  standalone fallback paths in `ClangdSupport.SendOpen`. Formatting uses
+  clang-format separately in `FormatSupport`, including format on save.
+* `LclLanguage.TLanguageActions` owns one TClangd and one busy flag. Attach binds
+  SynEdit hooks, ReadBuffer gets unsaved text, Current checks path, change stamp
+  and caret. `LclEditor.LspCaret` uses UTF-16 offsets and SynEdit byte columns.
+  Saved .layout positions also use UTF-16. Convert negotiated wire positions at
+  the LSP boundary to keep layout and debugger navigation stable.
+* `ClangdSupport` starts on a C-family open. It tracks paths, sent versions and
+  dirty buffers (400 ms timer, full text, flush before save). Version resets to
+  1 on reopen. Diagnostics check the path but ignore version. Initialization
+  uses a null root and discards capabilities. A crash clears versions and
+  diagnostics and retries on a subsequent open (three retries). Keep clangd
+  discovery, driver allowlist and compile commands separate from shared state.
+* `LspClient` handles Content-Length framing, numeric request IDs and owned
+  callbacks. Its reader parses off-thread and queues delivery from a locked
+  inbox. The writer drains `LspOutbox` (unbounded FIFO, nil sentinel, clear
+  only after join). Server requests currently receive null. M1 needs real
+  configuration responses, cancellation and stale reply handling. Stop waits
+  on the process and joins both workers on the caller, including when changing
+  tools. Keep shutdown waits off the interactive path and guard old callbacks.
+* `ProcessRun` handles finite commands with a Windows job and synchronized
+  completion. `LclDebug` owns a separate GDB job. `DebugReader` delivers MI2
+  records with a session number and synchronized EOF. Preserve session checks
+  and record ownership when adding DAP later.
+
+These are inspection findings. No runtime changes in this audit. M1 should
+exercise version skew, restart and reconfiguration with deterministic tests.
 
 ## Audit and decisions
 
