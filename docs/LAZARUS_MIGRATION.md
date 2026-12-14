@@ -4,11 +4,19 @@ Branch `lazarus-migration`, based on verified `modernization` commit `624f6e526f
 The Delphi project is the behavioral reference. This is an incremental port. The original
 `devcpp.exe` and the portable package described in BUILDING.md still refer to Delphi.
 
-## Resume here after the daily-use checkpoint
+## Resume here
 
-**In progress** M0.4 collect reproducible startup, memory, typing and clangd timings on disposable fixtures.
+**M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
+and [Architecture notes](#architecture-notes) are below. Work only in the attached
+`lazarus-migration` checkout. Lazarus is primary. Keep Delphi source compatible
+in principle. No new dependencies without approval.
 
-**In progress** M0.2 independent build and full development regression on the clean lazarus-migration baseline 93e04a8 (local and origin verified).
+Next is M1 shared LSP infrastructure. Start with transport request cancellation
+and lifecycle tests. Keep existing real clangd coverage unchanged. Then address
+document versions, capabilities, encoding, workspace routing and asynchronous
+restart before any Python work. Commit an in-progress line before each item.
+
+## Historical migration handoff
 
 **Stabilization pass (2026-12-13), complete.** All seven tasks are done, tested and pushed.
 (Before it, the full regression passed 18/18 at 3da9942.) Task status:
@@ -92,11 +100,7 @@ verification. Progress:
       THIRD_PARTY_NOTICES.md and licences folder cover the SDK, toolchains, CMake,
       Ninja, clang-format and vcpkg. A licence review is still needed before sharing.
 
-**Next steps for Codex/Astra.** Start with `git status` and `git log`, rebuild and run
-the full suite (below), then pick from Remaining work. Out of scope for the Claude
-passes and left to you: advanced Git integration, CPU/memory profiling, the spiderweb
-view, extensions/plugins, DoItAll, a visual redesign and the Mecha Industries/Lapis++
-branding. New hooks for tests: `NewUnitPrompt`, `NewUnitFile` (LclMain) and `CopyText`
+**Completion pass test hooks.** `NewUnitPrompt`, `NewUnitFile` (LclMain) and `CopyText`
 (LclCPU, also used by the Messages list); `MainForm.Messages`, `SearchSettings`,
 `SettingsFile` and `DropFiles` are public for EditorTests.
 
@@ -212,6 +216,53 @@ Settings live in config-lazarus next to the executable or a folder supplied with
 SDK, binaries and test scratch data stay in ignored third_party. After fetching toolchains, rerun build-lazarus.ps1 to build ConsolePauser.exe
 with bundled GCC. The IDE can run without the helper, with no pause after exit.
 Use separate copies of C++ dependencies per checkout as described in BUILDING.md.
+
+## M0 baseline (2026-12-13 to 2026-12-14)
+
+Clean `lazarus-migration` at 93e04a8ec6a3601f0c794a7753935f0e586c24ef
+matched origin. Rebuilt with `scripts\build-lazarus.ps1`. Independent
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg` passed **19/19** including
+229 core checks, 317 widget PASS lines, both GDB groups, Git and both vcpkg
+groups. Logs in `third_party/out/regression-97e9e1f80a78444ea8eb0b3c0bce96e7`.
+Development IDE SHA-256
+`88EEC5EC65A8D82286FAFAC163BC5456094DA8FFA382970FCBC69513948835DD`
+matches the completion checkpoint. No new portable build or portable run in M0.
+
+Run `powershell.exe -NoProfile -File tests\lazarus\measure-performance.ps1`
+on an idle desktop after rebuilding. Optional `-Exe` selects another build.
+Windows x64 10.0.26300, Ryzen 7 8845HS, 15.3 GiB usable RAM, Windows PowerShell
+5.1.26100.10248, local Lazarus 4.6 / FPC 3.2.2, bundled clangd. Fresh -c folders
+and fresh copies of tests/toolchain/devproject/LegacyProject.dev (four units,
+main.cpp open, includes iostream). One warm-up pair discarded, five measured
+empty/project pairs. OS file caches left warm. CSV and traces stay under
+`third_party/out/perf-414a354203ef49c2bab17491b286f3de` for this run.
+
+| Measurement | Median | Min to max |
+| --- | ---: | ---: |
+| Empty startup (ms) | 553 | 531–563 |
+| Project startup (ms) | 597 | 579–632 |
+| Empty IDE working set (MiB) | 20.46 | 20.46–20.48 |
+| Empty IDE private bytes (MiB) | 4.70 | 4.70–4.71 |
+| Project IDE working set (MiB) | 21.26 | 21.25–21.28 |
+| Project IDE private bytes (MiB) | 5.33 | 5.32–5.35 |
+| clangd working set (MiB) | 58.26 | 56.52–59.26 |
+| clangd start to initialized (ms) | 220 | 208–233 |
+| didOpen to first clean diagnostics (ms) | 672 | 665–701 |
+| clangd start to first clean diagnostics (ms) | 899 | 876–930 |
+| Edit p50 (ms) | 5.23 | 4.92–5.72 |
+| Edit p95 (ms) | 9.32 | 9.13–10.42 |
+
+Startup includes Start-Process through input idle and the main window with
+both compiler profiles ready (and main.cpp title for project). Memory sampled
+two seconds after readiness or first project diagnostics. Zero clangd children
+empty, one with project, gone on exit. LSP timestamps come from LAPIS_LSP_LOG.
+Background indexing is disabled. Initial parsing is measured for the open
+translation unit only. The harness saves the disposable file to focus SynEdit,
+times 100 synchronous keydown/char/keyup round trips for x at the beginning
+of line 1 and verifies the entire inserted prefix on save. These are command
+latencies including Windows message overhead, excluding display presentation.
+Repeat after major milestones. Compare ranges on the same machine and rerun
+outliers before drawing conclusions.
 
 ## Architecture notes
 
