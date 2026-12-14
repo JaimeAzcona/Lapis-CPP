@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.2 shared capability parsing and gating of existing editor requests. M1.1 full regression still running against the built executable.
+
 **In progress** M1.1 shared JSON-RPC request cancellation, late replies and ownership on transport exit or restart.
 
 **M0 complete.** [Independent verification and performance](#m0-baseline-2026-12-13-to-2026-12-14)
