@@ -6,7 +6,7 @@ unit LclMessages;
 
 interface
 
-uses Classes, SysUtils, ComCtrls, Controls, RegExpr;
+uses Classes, SysUtils, ComCtrls, Controls, RegExpr, Menus;
 
 type
   TBuildMessages = class
@@ -18,6 +18,8 @@ type
     procedure Follow(Sender: TObject);
     procedure KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure Add(const Line, Col, Path, Kind, Text: String);
+    procedure PopupClick(Sender: TObject);
+    procedure PopupShow(Sender: TObject);
   public
     constructor Create(Pages: TPageControl);
     destructor Destroy; override;
@@ -25,14 +27,21 @@ type
     procedure Parse(const Line, Root: String; Installing: Boolean);
     procedure Finish(Code: Cardinal; Cancelled: Boolean);
     // One line per message, columns separated by tabs (TProject.SaveToLog's formatted log).
-    function AsText: String;
+    // Selected: only the selected rows (Copy), else every row (Copy All, Save All).
+    function AsText(Selected: Boolean = False): String;
+    procedure SaveTo(const FileName: String);
+    property Rows: TListView read FRows;
   end;
 
 implementation
 
-uses StrUtils, FpcFiles, LclMain, LCLType;
+uses StrUtils, FpcFiles, LclMain, LCLType, LclCPU, Dialogs;
+
+const
+  PopupCaptions: array[0..3] of String = ('&Copy'#9'Ctrl+C', 'Copy &All'#9'Ctrl+Shift+C', '&Save All...', 'C&lear');
 
 constructor TBuildMessages.Create(Pages: TPageControl);
+var I: Integer; Item: TMenuItem;
   procedure Column(const Name: String; Size: Integer);
   begin
     with FRows.Columns.Add do begin
@@ -54,8 +63,21 @@ begin
   Column('Col', 52);
   Column('File', 302);
   Column('Message', 770);
+  FRows.MultiSelect := True;
   FRows.OnDblClick := Follow;
   FRows.OnKeyDown := KeyDown;
+  // Delphi's MessagePopup: Copy, Copy All, Save All, Clear.
+  // Owned by the form, so the dark style reaches it with the form's other menus.
+  if Assigned(Pages.Owner) then FRows.PopupMenu := TPopupMenu.Create(Pages.Owner)
+  else FRows.PopupMenu := TPopupMenu.Create(FRows);
+  FRows.PopupMenu.OnPopup := PopupShow;
+  for I := 0 to High(PopupCaptions) do begin
+    Item := TMenuItem.Create(FRows.PopupMenu);
+    Item.Caption := PopupCaptions[I];
+    Item.Tag := I;
+    Item.OnClick := PopupClick;
+    FRows.PopupMenu.Items.Add(Item);
+  end;
   Clear;
   FCMake := TRegExpr.Create('^CMake (Error|Warning)( \(dev\))? at (.+):([0-9]+) \((.*)\):?\s*$');
   FDiagnostics := TRegExpr.Create('^((.+?):([0-9]+)(:([0-9]+))?:\s+)?(fatal error|error|warning|info|note):\s+(.+)$');
@@ -138,11 +160,12 @@ begin
           (Pos('ld.lld: error:', S) <> 0) then Add('', '', '', 'error', S);
 end;
 
-function TBuildMessages.AsText: String;
+function TBuildMessages.AsText(Selected: Boolean): String;
 var I, J: Integer; S: String;
 begin
   Result := '';
   for I := 0 to FRows.Items.Count - 1 do begin
+    if Selected and not FRows.Items[I].Selected then Continue;
     S := FRows.Items[I].Caption;
     for J := 0 to FRows.Items[I].SubItems.Count - 1 do S := S + #9 + FRows.Items[I].SubItems[J];
     Result := Result + S + LineEnding;
@@ -174,7 +197,48 @@ end;
 
 procedure TBuildMessages.KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Key = VK_RETURN then begin Key := 0; Follow(Sender) end;
+  if Key = VK_RETURN then begin Key := 0; Follow(Sender) end
+  else if (Key = VK_C) and (Shift = [ssCtrl]) then begin Key := 0; if FRows.SelCount > 0 then CopyText(AsText(True)) end
+  else if (Key = VK_C) and (Shift = [ssCtrl, ssShift]) then begin Key := 0; if FRows.Items.Count > 0 then CopyText(AsText) end
+  else if (Key = VK_A) and (Shift = [ssCtrl]) then begin Key := 0; FRows.SelectAll end;
+end;
+
+procedure TBuildMessages.SaveTo(const FileName: String);
+begin
+  with TStringList.Create do try
+    Text := AsText;
+    WriteBOM := False;
+    SaveToFile(FileName);
+  finally Free end;
+end;
+
+procedure TBuildMessages.PopupShow(Sender: TObject);
+begin
+  with FRows.PopupMenu do begin
+    Items[0].Enabled := FRows.SelCount > 0;
+    Items[1].Enabled := FRows.Items.Count > 0;
+    Items[2].Enabled := FRows.Items.Count > 0;
+    Items[3].Enabled := FRows.Items.Count > 0;
+  end;
+end;
+
+procedure TBuildMessages.PopupClick(Sender: TObject);
+begin
+  case TComponent(Sender).Tag of
+    0: if FRows.SelCount > 0 then CopyText(AsText(True));
+    1: if FRows.Items.Count > 0 then CopyText(AsText);
+    2: with TSaveDialog.Create(nil) do try
+         Title := 'Save Messages';
+         Filter := 'Text files (*.txt)|*.txt|All files (*.*)|*.*';
+         DefaultExt := 'txt';
+         FileName := 'messages.txt';
+         Options := Options + [ofOverwritePrompt];
+         if Execute then
+           try SaveTo(FileName)
+           except on E: Exception do MessageDlg('Could not save the messages. ' + E.Message, mtError, [mbOK], 0) end;
+       finally Free end;
+    3: Clear;
+  end;
 end;
 
 end.

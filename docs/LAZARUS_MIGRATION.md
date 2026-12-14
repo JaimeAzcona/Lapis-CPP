@@ -70,7 +70,8 @@ verification. Progress:
 7. Done: Delphi's everyday menu commands (see [Menu commands](#menu-commands)).
 8. Done: code templates (Edit > Insert) and per-token editor styles (Editor Options >
    Colors); see [Menu commands](#menu-commands).
-9. In progress: remaining parity (popup menus) and the usability audit.
+9. Done: editor and Messages context menus.
+10. In progress: usability audit, final verification.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work.
@@ -865,6 +866,13 @@ Ported from Delphi's main form, with Delphi's shortcuts (tests: widget `FileComm
 * Window: Next (Ctrl+Tab), Previous (Ctrl+Shift+Tab), Swap Header/Source (Ctrl+Q; same
   name in the folder, then project units elsewhere).
 * Help: About (version, the Dev-C++ origin, licence, compiler sets).
+* Context menus: the editor's (Undo, Redo, clipboard, Select All, Insert, Toggle Comment,
+  Goto Declaration/Implementation, Find References, Rename Symbol, Toggle Breakpoint, Add
+  Watch, Swap Header/Source, Open Containing Folder) copies the main menu's items when it
+  opens, so both share handlers, state and templates; keys are shown in its captions
+  only. The Messages list has Delphi's Copy (Ctrl+C, the selected rows), Copy All
+  (Ctrl+Shift+C), Save All and Clear; rows are tab-separated as in the saved build log.
+  Both follow the dark style.
 * Edit > Insert: Date/Time, Comment Header and the code templates of Delphi's
   `codeinsertion.ini` (same file and format: one section per template with spaces as `_`,
   `Desc`, `Line` with lines joined by `$_` and `*|*` for the caret, `Sep` for the menu

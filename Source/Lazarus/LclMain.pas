@@ -49,6 +49,7 @@ type
     FReopen: TMenuItem;           // File > Reopen
     FRecent: TRecentFiles;
     FInsert: TMenuItem;
+    FEditorPopup: TPopupMenu;
     FTemplates: TCodeTemplates;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
@@ -61,6 +62,7 @@ type
     FFolderNodes: TStringList;    // folder path -> tree node
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
+    procedure EditorPopupShow(Sender: TObject);
     procedure RebuildInsert;
     procedure AboutAction(Sender: TObject);
     procedure RebuildReopen;
@@ -124,6 +126,7 @@ type
     property SearchSettings: TSearchSettings read FSearch write FSearch;
     // devcpp.ini of this session; the other configuration files sit next to it.
     property SettingsFile: String read FSettings;
+    property Messages: TBuildMessages read FMessages;
     property Debugger: TDebugController read FDebug;
     // Remove units from the project and close their editors. Modified editors ask first;
     // Cancel (or a failed save) leaves every editor and the project unchanged.
@@ -145,7 +148,7 @@ implementation
 
 uses Math, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint;
 
 procedure TMainForm.CreateMenus;
 var
@@ -338,6 +341,8 @@ begin
   Item('Push...', '', 20, FGit.Execute);
   Category('&Help');
   Item('&About...', '', 0, AboutAction);
+  FEditorPopup := TPopupMenu.Create(Self);
+  FEditorPopup.OnPopup := EditorPopupShow;
   Button('Open', 6, 1, FileAction);
   Button('Save', 100, 2, FileAction);
   Button('Compile', 194, 1, ExecuteActionClick);
@@ -815,6 +820,7 @@ begin
   try
     if Path <> '' then E.OpenFile(Path);
     StyleEditor(E);
+    E.Text.PopupMenu := FEditorPopup;
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
     FDebug.Bind(E);
@@ -1393,6 +1399,75 @@ begin
   else
     if Id - 1000 < FTemplates.Count then Editor.InsertTemplate(FTemplates[Id - 1000].Code);
   end;
+end;
+
+// The editor's context menu, as Delphi's EditorPopup: the main menu's own commands, copied
+// when it opens so they share their handlers, state and current Insert templates. Keys are
+// shown in the captions only, so they still run once, from the main menu.
+procedure TMainForm.EditorPopupShow(Sender: TObject);
+const
+  Paths: array[0..20] of String = ('Edit|Undo', 'Edit|Redo', '-', 'Edit|Cut', 'Edit|Copy', 'Edit|Paste',
+    'Edit|Select All', '-', 'Edit|Insert', 'Edit|Toggle Comment', '-', 'Search|Goto Declaration',
+    'Search|Goto Implementation', 'Search|Find References', 'Search|Rename Symbol', '-',
+    'Debug|Toggle Breakpoint', 'Debug|Add Watch', '-', 'Window|Swap Header/Source',
+    'File|Open Containing Folder');
+  function Plain(const S: String): String;
+  begin
+    Result := StringReplace(S, '&', '', [rfReplaceAll]);
+    if Pos(#9, Result) > 0 then Result := Copy(Result, 1, Pos(#9, Result) - 1);
+    if EndsStr('...', Result) then SetLength(Result, Length(Result) - 3);
+  end;
+  function Find(const Path: String): TMenuItem;
+  var Parts: TArray<String>; Level: TMenuItem; Part: String; I: Integer;
+  begin
+    Result := nil;
+    Level := MainMenu.Items;
+    Parts := Path.Split(['|']);
+    for Part in Parts do begin
+      Result := nil;
+      for I := 0 to Level.Count - 1 do
+        if SameText(Plain(Level.Items[I].Caption), Part) then begin
+          Result := Level.Items[I];
+          Break;
+        end;
+      if Result = nil then Exit;
+      Level := Result;
+    end;
+  end;
+  procedure CopyItem(Source, Parent: TMenuItem);
+  var M: TMenuItem; I: Integer;
+  begin
+    M := TMenuItem.Create(FEditorPopup);
+    M.Caption := Source.Caption;
+    if (Source.ShortCut <> 0) and (Pos(#9, M.Caption) = 0) then
+      M.Caption := M.Caption + #9 + ShortCutToText(Source.ShortCut);
+    M.Tag := Source.Tag;
+    M.Hint := Source.Hint;
+    M.Enabled := Source.Enabled;
+    M.Checked := Source.Checked;
+    M.OnClick := Source.OnClick;
+    Parent.Add(M);
+    for I := 0 to Source.Count - 1 do CopyItem(Source.Items[I], M);
+  end;
+var Path: String; Source: TMenuItem; M: TMenuItem;
+begin
+  FEditorPopup.Items.Clear;
+  for Path in Paths do
+    if Path = '-' then begin
+      // No separator first, last or twice.
+      if (FEditorPopup.Items.Count > 0) and not FEditorPopup.Items[FEditorPopup.Items.Count - 1].IsLine then begin
+        M := TMenuItem.Create(FEditorPopup);
+        M.Caption := '-';
+        FEditorPopup.Items.Add(M);
+      end;
+    end else begin
+      Source := Find(Path);
+      if Assigned(Source) and Source.Visible then CopyItem(Source, FEditorPopup.Items);
+    end;
+  if (FEditorPopup.Items.Count > 0) and FEditorPopup.Items[FEditorPopup.Items.Count - 1].IsLine then
+    FEditorPopup.Items[FEditorPopup.Items.Count - 1].Free;
+  // New submenus (Insert) get the style's background too.
+  DarkMenu(FEditorPopup, FPrefs.InterfaceStyle = 10);
 end;
 
 procedure TMainForm.AboutAction(Sender: TObject);

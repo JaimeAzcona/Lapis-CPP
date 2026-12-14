@@ -1022,6 +1022,86 @@ begin
   Copied := S;
 end;
 
+// The editor's and the Messages list's context menus (Delphi's EditorPopup and MessagePopup).
+procedure ContextMenus(const D: String);
+var Src, Saved: String; Popup: TPopupMenu; I: Integer; Names: String; Rows: TListView;
+  Previous: procedure(const S: String); Key: Word;
+  function Find(const Caption: String): TMenuItem;
+  var J: Integer;
+  begin
+    Result := nil;
+    for J := 0 to Popup.Items.Count - 1 do
+      if StartsStr(Caption, StringReplace(Popup.Items[J].Caption, '&', '', [rfReplaceAll])) then Exit(Popup.Items[J]);
+  end;
+begin
+  Src := D + 'popup.cpp';
+  TFile.WriteAllText(Src, 'int a;'#13#10'int b;'#13#10);
+  MainForm.OpenFile(Src);
+  Popup := MainForm.Editor.Text.PopupMenu;
+  Check(Assigned(Popup), 'editors have a context menu');
+  Popup.OnPopup(Popup);
+  Names := '';
+  for I := 0 to Popup.Items.Count - 1 do
+    Names := Names + '|' + StringReplace(Popup.Items[I].Caption, '&', '', [rfReplaceAll]);
+  Check((Pos('Undo'#9'Ctrl+Z', Names) > 0) and (Pos('Cut', Names) > 0) and (Pos('Toggle Comment'#9, Names) > 0) and
+    (Pos('Goto Declaration', Names) > 0) and (Pos('Toggle Breakpoint'#9'F4', Names) > 0) and
+    (Pos('Swap Header/Source', Names) > 0) and not StartsStr('|-', Names) and not EndsStr('|-', Names) and
+    (Pos('|-|-', Names) = 0), 'editor menu: Delphi''s commands with their keys ' + Names);
+  Check(Assigned(Find('Insert')) and (Find('Insert').Count = MenuPath('Edit|Insert').Count), 'with the Insert templates');
+  for I := 0 to Popup.Items.Count - 1 do
+    Check(Popup.Items[I].ShortCut = 0, 'keys only in the caption, so they run once: ' + Popup.Items[I].Caption);
+  MainForm.Editor.Text.LogicalCaretXY := Classes.Point(1, 2);
+  Find('Toggle Comment').Click;
+  Check(MainForm.Editor.Text.Lines[1] = '//int b;', 'a context menu command acts on the editor: ' + MainForm.Editor.Text.Lines[1]);
+  // Rebuilt each time: no items pile up.
+  I := Popup.Items.Count;
+  Popup.OnPopup(Popup);
+  Check(Popup.Items.Count = I, 'the menu is rebuilt, not appended');
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  // Messages: Copy (selected rows), Copy All, Save All, Clear.
+  Rows := MainForm.Messages.Rows;
+  MainForm.Messages.Clear;
+  MainForm.Messages.Parse(D + 'a.cpp:3:5: error: first problem', D, False);
+  MainForm.Messages.Parse(D + 'b.cpp:7:1: warning: second problem', D, False);
+  Check(Rows.Items.Count = 2, 'two messages ' + IntToStr(Rows.Items.Count));
+  Previous := CopyText;
+  CopyText := CaptureCopy;
+  try
+    Popup := Rows.PopupMenu;
+    Check(Assigned(Popup) and (Popup.Items.Count = 4), 'Messages has Delphi''s context menu');
+    Rows.Items[1].Selected := True;
+    Copied := '';
+    Popup.OnPopup(Popup);
+    Popup.Items[0].Click;
+    Check((Pos('second problem', Copied) > 0) and (Pos('first problem', Copied) = 0) and
+      (Copied = '7'#9'1'#9 + D + 'b.cpp'#9'[Warning] second problem' + LineEnding), 'Copy: the selected row ' + Copied);
+    Popup.Items[1].Click;
+    Check((Pos('first problem', Copied) > 0) and (Pos('second problem', Copied) > 0), 'Copy All: every row');
+    Saved := D + 'messages.txt';
+    MainForm.Messages.SaveTo(Saved);
+    Check(TFile.ReadAllText(Saved) = Copied, 'Save All writes what Copy All copies');
+    Copied := '';
+    Key := VK_C;
+    Rows.OnKeyDown(Rows, Key, [ssCtrl]);
+    Check((Key = 0) and (Pos('second problem', Copied) > 0), 'Ctrl+C copies the selection');
+    Popup.Items[3].Click;
+    Popup.OnPopup(Popup);
+    Check((Rows.Items.Count = 0) and not Popup.Items[0].Enabled and not Popup.Items[1].Enabled, 'Clear empties the list');
+  finally CopyText := Previous end;
+  // Both menus follow the style: the dark menu painter in Lapis++ Dark, native menus in Light.
+  MainForm.OpenFile(Src);
+  Popup := MainForm.Editor.Text.PopupMenu;
+  MenuPath('View|Lapis++ Dark').Click;
+  Popup.OnPopup(Popup);
+  Check(Assigned(Rows.PopupMenu.OnDrawItem) and Assigned(Popup.OnDrawItem), 'both context menus drawn dark in Lapis++ Dark');
+  MenuPath('View|Lapis++ Light').Click;
+  Popup.OnPopup(Popup);
+  Check(not Assigned(Rows.PopupMenu.OnDrawItem) and not Assigned(Popup.OnDrawItem), 'and native again in Lapis++ Light');
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+end;
+
 // CPU window: current instruction selected, Delphi's copy shortcuts, row copy, and a
 // backtrace frame followed with Enter as with a click.
 procedure CpuWindow(const D: String);
@@ -1406,6 +1486,7 @@ begin
     EditCommands(D);
     WindowCommands(D);
     InsertCommands(D);
+    ContextMenus(D);
   finally MainForm.Free; MainForm := nil end;
 end;
 
