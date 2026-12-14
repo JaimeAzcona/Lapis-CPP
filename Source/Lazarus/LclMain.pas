@@ -50,6 +50,8 @@ type
     FRecent: TRecentFiles;
     FInsert: TMenuItem;
     FEditorPopup: TPopupMenu;
+    FPlacement: TRect; // the saved normal rectangle (workspace coordinates), empty when unusable
+    FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
@@ -63,6 +65,9 @@ type
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
     procedure EditorPopupShow(Sender: TObject);
+    procedure RestoreWindowState;
+    procedure FirstShow(Sender: TObject);
+    procedure SaveWindowState;
     procedure RebuildInsert;
     procedure AboutAction(Sender: TObject);
     procedure RebuildReopen;
@@ -148,7 +153,7 @@ implementation
 
 uses Math, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, Windows;
 
 procedure TMainForm.CreateMenus;
 var
@@ -435,9 +440,10 @@ begin
     end;
   end;
   RebuildInsert;
+  RestoreWindowState;
   Statusbar.Top := ClientHeight;
   ApplySettings;
-  if Assigned(EditorRecovery) then OnShow := RestoreSession;
+  OnShow := FirstShow;
   I := 1;
   while I <= ParamCount do begin
     if ParamStr(I) = '-c' then Inc(I)
@@ -721,6 +727,29 @@ begin
     FPrefs := Value;
     ApplySettings;
   finally D.Free end;
+end;
+
+// Before Windows shows the form: the saved normal rectangle, as Delphi set it with
+// SetWindowPlacement; then the recovery offer.
+procedure TMainForm.FirstShow(Sender: TObject);
+var Place: TWindowPlacement;
+begin
+  OnShow := nil;
+  if not IsRectEmpty(FPlacement) then begin
+    Place.length := SizeOf(Place);
+    if GetWindowPlacement(Handle, @Place) then begin
+      Place.rcNormalPosition := FPlacement;
+      Place.flags := 0;
+      if not IsWindowVisible(Handle) then Place.showCmd := SW_HIDE
+      else if WindowState = wsMaximized then Place.showCmd := SW_SHOWMAXIMIZED
+      else Place.showCmd := SW_SHOWNORMAL;
+      SetWindowPlacement(Handle, @Place);
+    end;
+  end;
+  // In the window's own pixels, as they were saved; at most half the window.
+  if FPanelSizes.X >= 100 then LeftPageControl.Width := Min(FPanelSizes.X, Max(100, Width div 2));
+  if FPanelSizes.Y >= 60 then MessageControl.Height := Min(FPanelSizes.Y, Max(60, Height div 2));
+  if Assigned(EditorRecovery) then RestoreSession(Sender);
 end;
 
 procedure TMainForm.RestoreSession(Sender: TObject);
@@ -1299,6 +1328,48 @@ begin
         FRecent.Add(FileName);
   if Assigned(FProject) then FRecent.Add(FProject.FileName);
   RememberFile('', True);
+  SaveWindowState;
+end;
+
+// Delphi's [Options.WindowState] and panel sizes: the last size and place, if it is still
+// on a monitor; panels no larger than half the window.
+procedure TMainForm.RestoreWindowState;
+var State: TWindowState; Usable: Boolean;
+begin
+  FPlacement := Default(TRect);
+  try
+    Usable := State.Load(FSettings);
+  except
+    on E: Exception do begin
+      LogLine('Could not read the window position. ' + E.Message);
+      Exit;
+    end;
+  end;
+  if Usable then begin
+    // The exact rectangle is set in FirstShow: LCL scales bounds set while it creates the form.
+    Position := poDesigned;
+    FPlacement := State.Normal;
+    if State.Maximized then WindowState := wsMaximized;
+  end;
+  FPanelSizes := Classes.Point(State.ProjectWidth, State.OutputHeight);
+end;
+
+procedure TMainForm.SaveWindowState;
+var State: TWindowState; Place: TWindowPlacement;
+begin
+  if not HandleAllocated then Exit;
+  Place.length := SizeOf(Place);
+  if not GetWindowPlacement(Handle, @Place) then Exit;
+  State.Normal := Place.rcNormalPosition;
+  State.Maximized := (Place.showCmd = SW_SHOWMAXIMIZED) or
+    ((Place.showCmd = SW_SHOWMINIMIZED) and (Place.flags and WPF_RESTORETOMAXIMIZED <> 0));
+  State.ProjectWidth := LeftPageControl.Width;
+  State.OutputHeight := MessageControl.Height;
+  try
+    State.Save(FSettings);
+  except
+    on E: Exception do LogLine('Could not save the window position. ' + E.Message);
+  end;
 end;
 
 // Window > Next / Previous (actNext, actPrev) and Swap Header/Source (actSwapHeaderSource):

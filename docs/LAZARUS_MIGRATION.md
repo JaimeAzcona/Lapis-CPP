@@ -71,7 +71,8 @@ verification. Progress:
 8. Done: code templates (Edit > Insert) and per-token editor styles (Editor Options >
    Colors); see [Menu commands](#menu-commands).
 9. Done: editor and Messages context menus.
-10. In progress: usability audit, final verification.
+10. Done (audit): the main window and panel sizes are remembered (they were not).
+11. In progress: usability audit, final verification.
 
 **Next steps for Codex/Astra.** Start with `git status` and `git log`, then pick from
 Remaining work.
@@ -866,6 +867,12 @@ Ported from Delphi's main form, with Delphi's shortcuts (tests: widget `FileComm
 * Window: Next (Ctrl+Tab), Previous (Ctrl+Shift+Tab), Swap Header/Source (Ctrl+Q; same
   name in the folder, then project units elsewhere).
 * Help: About (version, the Dev-C++ origin, licence, compiler sets).
+* Window position: the main window's size, place and maximized state, and the widths of
+  the project panel and messages panel, are saved on exit and restored, in Delphi's keys
+  (`[Options.WindowState]` Left/Top/Right/Bottom/ShowCmd/Flags from GetWindowPlacement,
+  `[Options]` ProjectWidth/OutputHeight). A placement off every monitor is ignored;
+  panels are at most half the window. Applied when the form first shows, in the window's
+  own pixels, so LCL's DPI scaling does not grow them at each start (`test-window.ps1`).
 * Context menus: the editor's (Undo, Redo, clipboard, Select All, Insert, Toggle Comment,
   Goto Declaration/Implementation, Find References, Rename Symbol, Toggle Breakpoint, Add
   Watch, Swap Header/Source, Open Containing Folder) copies the main menu's items when it
