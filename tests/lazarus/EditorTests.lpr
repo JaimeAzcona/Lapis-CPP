@@ -1089,6 +1089,30 @@ begin
     Popup.OnPopup(Popup);
     Check((Rows.Items.Count = 0) and not Popup.Items[0].Enabled and not Popup.Items[1].Enabled, 'Clear empties the list');
   finally CopyText := Previous end;
+  // Files dropped on the window: every file, or only the first project when one is among them.
+  TFile.WriteAllText(D + 'dropped one.cpp', 'int one;'#13#10);
+  TFile.WriteAllText(D + 'dropped two.h', 'int two;'#13#10);
+  I := MainForm.EditorPageControlLeft.PageCount;
+  MainForm.DropFiles(MainForm, [D + 'dropped one.cpp', D, D + 'dropped two.h']);
+  Check((MainForm.EditorPageControlLeft.PageCount = I + 2) and SameFileName(MainForm.Editor.FileName, D + 'dropped two.h') and
+    (Pos('1 dropped folder', MainForm.Statusbar.SimpleText) > 0), 'dropped files open, a dropped folder is skipped');
+  while Assigned(MainForm.Editor) do begin
+    MainForm.Editor.Text.Modified := False;
+    MenuPath('File|Close').Click;
+  end;
+  if Assigned(MainForm.Project) then MenuPath('File|Close Project').Click;
+  TFile.WriteAllText(D + 'dropped.dev', '[Project]'#13#10'FileName=dropped.dev'#13#10'Name=Dropped'#13#10'UnitCount=1'#13#10 +
+    'Type=1'#13#10'IsCpp=1'#13#10'[Unit1]'#13#10'FileName=dropped three.cpp'#13#10);
+  TFile.WriteAllText(D + 'dropped three.cpp', 'int main() { return 0; }'#13#10);
+  MainForm.DropFiles(MainForm, [D + 'dropped one.cpp', D + 'dropped.dev']);
+  Check(Assigned(MainForm.Project) and SameFileName(MainForm.Project.FileName, D + 'dropped.dev') and
+    ((MainForm.Editor = nil) or not SameFileName(MainForm.Editor.FileName, D + 'dropped one.cpp')),
+    'a dropped project opens alone, as Delphi''s OpenFileList');
+  MenuPath('File|Close Project').Click;
+  while Assigned(MainForm.Editor) do begin
+    MainForm.Editor.Text.Modified := False;
+    MenuPath('File|Close').Click;
+  end;
   // Both menus follow the style: the dark menu painter in Lapis++ Dark, native menus in Light.
   MainForm.OpenFile(Src);
   Popup := MainForm.Editor.Text.PopupMenu;

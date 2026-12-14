@@ -67,6 +67,11 @@ type
     procedure EditorPopupShow(Sender: TObject);
     procedure RestoreWindowState;
     procedure FirstShow(Sender: TObject);
+  public
+    // Files dropped on the window, as Delphi's OpenFileList: the first .dev project only,
+    // else every file. Folders are skipped.
+    procedure DropFiles(Sender: TObject; const FileNames: array of String);
+  private
     procedure SaveWindowState;
     procedure RebuildInsert;
     procedure AboutAction(Sender: TObject);
@@ -441,6 +446,8 @@ begin
   end;
   RebuildInsert;
   RestoreWindowState;
+  AllowDropFiles := True;
+  OnDropFiles := DropFiles;
   Statusbar.Top := ClientHeight;
   ApplySettings;
   OnShow := FirstShow;
@@ -727,6 +734,22 @@ begin
     FPrefs := Value;
     ApplySettings;
   finally D.Free end;
+end;
+
+procedure TMainForm.DropFiles(Sender: TObject; const FileNames: array of String);
+var Name: String; Skipped: Integer;
+begin
+  for Name in FileNames do
+    if SameText(ExtractFileExt(Name), '.dev') and FileExists(Name) then begin
+      OpenFile(Name);
+      Application.BringToFront;
+      Exit;
+    end;
+  Skipped := 0;
+  for Name in FileNames do
+    if FileExists(Name) then OpenFile(Name) else Inc(Skipped);
+  if Skipped > 0 then Statusbar.SimpleText := Format('%d dropped folder(s) or missing file(s) skipped.', [Skipped]);
+  Application.BringToFront;
 end;
 
 // Before Windows shows the form: the saved normal rectangle, as Delphi set it with
