@@ -6,10 +6,19 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3,
+**M3 complete.** Done: M3.P, M3.4, M3.1, M3.3,
 M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
-usability), M3.5 (edit-only code actions). **Open:** the full suite run
-that closes M3. M3.7 final verification was run only for the completed
+usability), M3.5 (edit-only code actions). **M3 is complete.** M3.7
+final verification at 5f00de8: `tests\lazarus\test-migration.ps1
+-IncludeVcpkg -IncludePython` exited 0 with **21/21 scenarios**. That is
+262 core checks, 475 widget PASS lines with real clangd (0 FAIL), 133
+Python live PASS lines with real Pyright (0 FAIL), and the console, CMake,
+vcpkg, debug and project scenarios. Logs are in
+`third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
+committed).
+Still deferred and not part of M3 acceptance: M3.P P4 (several Python
+folders) and P5 (packaging checks). The next milestone is M4; it is not
+started. M3.7 final verification was run only for the completed
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
 

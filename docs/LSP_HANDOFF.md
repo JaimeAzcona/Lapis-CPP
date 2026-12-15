@@ -1,4 +1,4 @@
-# Lapis++ LSP handoff · M3 in progress · 2026-12-15
+# Lapis++ LSP handoff · M3 complete · 2026-12-15
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
 M3.P (carryover), M3.4 (rename preview and safety), M3.1 (definitions
@@ -8,8 +8,9 @@ itself, skips the per-file command push then, and writes
 `<root>\.cache\clangd\index`), M3.6 (Escape cancels every pending
 request, silent no-ops now explain) and M3.5 (code actions: edit-only,
 through PrepareEdits; server commands are counted and refused, never run)
-are done. M3 is closed only by the full `test-migration.ps1 -IncludeVcpkg
--IncludePython` run recorded in the migration notes. Search menu tags in
+are done. **M3 is complete**: the full `test-migration.ps1 -IncludeVcpkg
+-IncludePython` run at 5f00de8 passed 21/21 (262 core, 475 widgets, 133
+Python live, 0 FAIL). P4 and P5 stay deferred. Next is M4, not started. Search menu tags in
 TLanguageActions.Request: 0–7 LSP, 8/9 Back and Forward, 10/11 file and
 workspace symbols, 12 code actions. All result jumps go through GoTo1.
 FPC initialize capabilities live in `LspWorkspace.InitializeParams` (the
