@@ -2325,3 +2325,7 @@ Tools > External Tools configures, orders and removes personal entries in extern
 File > File Properties shows path, extension, disk size, timestamps, read-only status, encoding, line endings and buffer state. Untitled and removed files are handled. EditorTests passed checks for untitled, Unicode, BOM, LF, read-only, unsaved and missing files. The dialog is read-only.
 
 ### M4.7 TODO navigation — In progress
+
+### M4.7 TODO navigation — Verified
+
+Search > TODO and FIXME scans the existing workspace snapshots and open buffers with SynEdit's C++ and Python tokenizers. It runs in a cancellable worker, skips unreadable or over-2-MiB disk files and limits results to 2,000. EditorTests passed comment/string, multiline, limit, missing-file, unsaved navigation and cancellation checks.

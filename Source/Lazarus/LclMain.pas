@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -140,6 +140,7 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure TodoAction(Sender: TObject);
     procedure FilePropertiesAction(Sender: TObject);
     procedure ExternalConfigAction(Sender: TObject);
     procedure ExternalRunAction(Sender: TObject);
@@ -343,6 +344,7 @@ begin
   Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
   Item('Stop Search', '', 1, FFind.Execute);
   Item('Go to Line...', 'Ctrl+G', 0, GoLine);
+  Item('TODO and FIXME...', '', 0, TodoAction);
   Item('Goto Implementation', 'Shift+F12', 0, FLanguage.Execute);
   Item('Goto Declaration', 'Ctrl+Shift+F12', 1, FLanguage.Execute);
   Item('Code Completion', 'Ctrl+Space', 2, FLanguage.Execute);
@@ -934,6 +936,57 @@ begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
+end;
+
+procedure TMainForm.TodoAction(Sender: TObject);
+var Files, OpenFiles: TStringList; Sources: TArray<TTodoSource>; Editors: TArray<TEditor>;
+  N, I: Integer; Path: String; Python: Boolean; E: TEditor; D: TTodoDialog; Hit: TTodoHit;
+  procedure Add(const Name: String; IsPython: Boolean; Ed: TEditor);
+  begin
+    Sources[N].Path := Name;
+    Sources[N].DisplayName := Name;
+    Sources[N].Python := IsPython;
+    Editors[N] := Ed;
+    if Ed <> nil then begin
+      Sources[N].HasText := True;
+      Sources[N].Text := Ed.Text.Text;
+      if Name = '' then Sources[N].DisplayName := Ed.Caption;
+    end;
+    Inc(N);
+  end;
+begin
+  Files := TStringList.Create;
+  OpenFiles := TStringList.Create;
+  try
+    WorkspaceFiles(Files, OpenFiles);
+    SetLength(Sources, Files.Count + EditorPageControlLeft.PageCount);
+    SetLength(Editors, Length(Sources));
+    N := 0;
+    for Path in Files do
+      if TodoSourceType(Path, Python) then Add(Path, Python, FindEditor(Path));
+    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if E.FileName = '' then Add('', E.IsPython, E);
+    end;
+    SetLength(Sources, N);
+    SetLength(Editors, N);
+    D := TTodoDialog.CreateFor(Sources);
+    try
+      if (D.ShowModal <> mrOk) or not D.Selected(Hit) then Exit;
+      I := Hit.SourceIndex;
+      if (I < 0) or (I >= N) then Exit;
+      E := Editors[I];
+      if E <> nil then begin
+        EditorPageControlLeft.ActivePage := E;
+        EditorPageChanged(Self);
+      end else if FileExists(Sources[I].Path) then OpenFile(Sources[I].Path)
+      else begin
+        Statusbar.SimpleText := 'The file no longer exists: ' + Sources[I].Path;
+        Exit;
+      end;
+      if Assigned(Editor) then Editor.SetLspCaret(Hit.Line - 1, 0);
+    finally D.Free end;
+  finally OpenFiles.Free; Files.Free end;
 end;
 
 procedure TMainForm.FilePropertiesAction(Sender: TObject);

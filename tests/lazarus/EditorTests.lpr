@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2520,6 +2520,109 @@ begin
   finally Runner.Free; Test.Free end;
 end;
 
+type
+  TTodoTestDriver = class
+    Timer: TTimer;
+    Cancel, Seen: Boolean;
+    Deadline: QWord;
+    procedure Tick(Sender: TObject);
+  end;
+
+procedure TTodoTestDriver.Tick(Sender: TObject);
+var D: TCustomForm; I: Integer; List: TListBox; B: TButton;
+begin
+  D := Screen.ActiveCustomForm;
+  if not (D is TTodoDialog) then Exit;
+  if Cancel or (GetTickCount64 > Deadline) then begin
+    Timer.Enabled := False;
+    Seen := Cancel;
+    D.ModalResult := mrCancel;
+    Exit;
+  end;
+  List := nil; B := nil;
+  for I := 0 to D.ComponentCount - 1 do begin
+    if D.Components[I] is TListBox then List := TListBox(D.Components[I]);
+    if (D.Components[I] is TButton) and (TButton(D.Components[I]).Caption = 'Go to') then
+      B := TButton(D.Components[I]);
+  end;
+  if (List = nil) or (B = nil) or not B.Enabled then Exit;
+  for I := 0 to List.Items.Count - 1 do
+    if Pos('unsaved marker', List.Items[I]) > 0 then begin
+      List.ItemIndex := I;
+      Seen := True;
+      Timer.Enabled := False;
+      B.Click;
+      Exit;
+    end;
+end;
+
+procedure TestTodoDialog(const Dir: String);
+var Driver: TTodoTestDriver; Name: String; Ed: TEditor;
+begin
+  Name := Dir + 'todo-ui.py';
+  TFile.WriteAllText(Name, '# TODO disk'#10);
+  MainForm.OpenFile(Name);
+  Ed := MainForm.Editor;
+  Ed.Text.Lines.Text := 'x = 1'#10'# FIXME unsaved marker'#10;
+  Ed.Text.Modified := True;
+  Driver := TTodoTestDriver.Create;
+  Driver.Timer := TTimer.Create(nil);
+  try
+    Driver.Timer.Interval := 50;
+    Driver.Timer.OnTimer := Driver.Tick;
+    Driver.Deadline := GetTickCount64 + 10000;
+    Driver.Timer.Enabled := True;
+    MenuPath('Search|TODO and FIXME').Click;
+    Check(Driver.Seen and (MainForm.Editor = Ed) and (Ed.Text.CaretY = 2), 'TODO navigation opens the unsaved line');
+    Check(TFile.ReadAllText(Name) = '# TODO disk'#10, 'TODO navigation leaves disk unchanged');
+    Driver.Cancel := True;
+    Driver.Seen := False;
+    Driver.Timer.Enabled := True;
+    MenuPath('Search|TODO and FIXME').Click;
+    Check(Driver.Seen and (MainForm.Editor = Ed), 'TODO dialog cancellation preserves the editor');
+  finally
+    Driver.Timer.Free;
+    Driver.Free;
+    Ed.Text.Modified := False;
+    MenuPath('File|Close').Click;
+  end;
+end;
+
+procedure TestTodoNavigation(const Dir: String);
+var Hits: TTodoHits; Sources: TArray<TTodoSource>; Worker: TTodoWorker; Python: Boolean;
+begin
+  Check(TodoSourceType('sample.cpp', Python) and not Python, 'TODO recognizes C++');
+  Check(TodoSourceType('sample.pyi', Python) and Python, 'TODO recognizes Python stubs');
+  Check(not TodoSourceType('sample.txt', Python), 'TODO ignores unsupported files');
+  Hits := ScanTodoText('const char* s = "// TODO fake";'#10 +
+    '// TODO real'#10'/* FIXME block'#10'   TODO continuation */'#10'// TODOLIST ignored', False, 20);
+  Check((Length(Hits) = 3) and (Hits[0].Line = 2) and (Hits[1].Line = 3) and
+    (Hits[2].Line = 4), 'C++ TODO scanning follows comment tokens across lines');
+  Hits := ScanTodoText('s = "# TODO fake"'#10'"""# FIXME in a string"""'#10 +
+    '# FIXME real'#10'# TODO next', True, 20);
+  Check((Length(Hits) = 2) and (Hits[0].Line = 3) and (Hits[1].Line = 4),
+    'Python TODO scanning ignores strings');
+  Hits := ScanTodoText('// TODO one'#10'// FIXME two', False, 1);
+  Check(Length(Hits) = 1, 'TODO result limit');
+  TFile.WriteAllText(Dir + 'todo.cpp', '// TODO disk'#10);
+  SetLength(Sources, 3);
+  Sources[0].Path := Dir + 'todo.cpp';
+  Sources[1].Path := Dir + 'missing.py';
+  Sources[1].Python := True;
+  Sources[2].HasText := True;
+  Sources[2].Python := True;
+  Sources[2].Text := '# FIXME unsaved'#10;
+  Worker := TTodoWorker.Create(Sources);
+  try
+    Worker.Start;
+    Worker.WaitFor;
+    Check((Length(Worker.Hits) = 2) and (Worker.Hits[0].SourceIndex = 0) and
+      (Worker.Hits[1].SourceIndex = 2) and (Pos('skipped', Worker.Note) > 0),
+      'TODO worker includes unsaved buffers and skips missing files');
+  finally Worker.Free end;
+  Check(Assigned(MenuPath('Search|TODO and FIXME')), 'TODO navigation menu');
+end;
+
 procedure TestFileProperties(const Dir: String);
 var Ed: TEditor; Name, S: String; Attr: DWORD;
 begin
@@ -2625,6 +2728,8 @@ begin
     TestShortcutSettings(D);
     TestExternalTools(D);
     TestFileProperties(D);
+    TestTodoNavigation(D);
+    TestTodoDialog(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
