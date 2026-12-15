@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -140,6 +140,7 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure FilePropertiesAction(Sender: TObject);
     procedure ExternalConfigAction(Sender: TObject);
     procedure ExternalRunAction(Sender: TObject);
     procedure ExternalStopAction(Sender: TObject);
@@ -299,6 +300,7 @@ begin
   Item('Close Folder', '', 2, PythonProjectAction);
   Item('-', '', 0, nil);
   Item('Open Containing Folder', 'Ctrl+B', 11, FileAction);
+  Item('File Properties...', '', 0, FilePropertiesAction);
   Item('-', '', 0, nil);
   Item('E&xit', 'Alt+F4', 5, FileAction);
   Category('&Edit');
@@ -932,6 +934,15 @@ begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
+end;
+
+procedure TMainForm.FilePropertiesAction(Sender: TObject);
+begin
+  if Editor = nil then begin
+    Statusbar.SimpleText := 'Open a file to view its properties.';
+    Exit;
+  end;
+  ShowFileProperties(Editor);
 end;
 
 procedure TMainForm.RebuildExternalMenu;

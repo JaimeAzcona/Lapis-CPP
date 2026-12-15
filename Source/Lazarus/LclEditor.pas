@@ -42,6 +42,8 @@ type
     procedure SetPython(Value: Boolean);
     property IsPython: Boolean read GetPython;
     function BufferText: String;
+    function EncodingName: String;
+    function LineEndingName: String;
     function ChangedOnDisk: Boolean;
     // External change detection: dsChanged and dsMissing are reported once per new disk state.
     function DiskStatus: TDiskStatus;
@@ -161,6 +163,7 @@ begin
   FMissingSeen := False;
   FBom := Bom;
   FAnsi := Ansi;
+  FEol := #13#10;
   if Pos(#13#10, S) > 0 then FEol := #13#10
   else if Pos(#10, S) > 0 then FEol := #10
   else if Pos(#13, S) > 0 then FEol := #13;
@@ -431,6 +434,21 @@ begin
   end else FMissingSeen := True;
   FText.Modified := True;
   Changed(Self);
+end;
+
+function TEditor.EncodingName: String;
+begin
+  if FAnsi then Result := 'Windows-1252'
+  else if FBom then Result := 'UTF-8 with BOM'
+  else Result := 'UTF-8';
+end;
+
+function TEditor.LineEndingName: String;
+begin
+  if FEol = #13#10 then Result := 'CRLF'
+  else if FEol = #10 then Result := 'LF'
+  else if FEol = #13 then Result := 'CR'
+  else Result := 'Unknown';
 end;
 
 function TEditor.BufferText: String;

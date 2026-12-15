@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2520,6 +2520,32 @@ begin
   finally Runner.Free; Test.Free end;
 end;
 
+procedure TestFileProperties(const Dir: String);
+var Ed: TEditor; Name, S: String; Attr: DWORD;
+begin
+  Ed := TEditor.Create(Tabs);
+  try
+    S := FilePropertyText(Ed);
+    Check((Pos('Untitled', S) > 0) and (Pos('Not saved', S) > 0), 'untitled file properties');
+    Name := Dir + 'properties ü.py';
+    TFile.WriteAllText(Name, #$EF#$BB#$BF'print(1)'#10);
+    Attr := GetFileAttributesW(PWideChar(UTF8Decode(Name)));
+    SetFileAttributesW(PWideChar(UTF8Decode(Name)), Attr or FILE_ATTRIBUTE_READONLY);
+    try
+      Ed.OpenFile(Name);
+      Ed.Text.Modified := True;
+      S := FilePropertyText(Ed);
+      Check((Pos(Name, S) > 0) and (Pos('Size: 12 bytes', S) > 0) and
+        (Pos('Created: ', S) > 0) and (Pos('Modified on disk: ', S) > 0), 'file properties include disk metadata');
+      Check((Pos('Read-only', S) > 0) and (Pos('UTF-8 with BOM', S) > 0) and
+        (Pos('Line endings: LF', S) > 0) and (Pos('Unsaved changes', S) > 0),
+        'file properties show read-only, encoding, line endings and buffer state');
+    finally SetFileAttributesW(PWideChar(UTF8Decode(Name)), Attr) end;
+    DeleteFile(Name);
+    Check(Pos('Disk status: Unavailable', FilePropertyText(Ed)) > 0, 'missing file properties');
+  finally Ed.Free end;
+end;
+
 procedure TestFilePicker;
 var Files, OpenFiles, Hits: TStringList;
 begin
@@ -2598,6 +2624,7 @@ begin
   try
     TestShortcutSettings(D);
     TestExternalTools(D);
+    TestFileProperties(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
