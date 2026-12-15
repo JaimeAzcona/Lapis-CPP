@@ -10,7 +10,11 @@ request, silent no-ops now explain) and M3.5 (code actions: edit-only,
 through PrepareEdits; server commands are counted and refused, never run)
 are done. **M3 is complete**: the full `test-migration.ps1 -IncludeVcpkg
 -IncludePython` run at 5f00de8 passed 21/21 (262 core, 475 widgets, 133
-Python live, 0 FAIL). P4 and P5 stay deferred. Next is M4, not started. Search menu tags in
+Python live, 0 FAIL). After M3 the opt-in index also covers Lapis CMake
+builds (`--compile-commands-dir` at `build\lapis-<profile>`, rebound on a
+profile change). P4 is assessed as fitting without redesign but not done;
+P5 stays deferred. Next is M4 (productivity features and legacy functionality, formerly
+M5), not started; the roadmap order is in the migration notes. Search menu tags in
 TLanguageActions.Request: 0–7 LSP, 8/9 Back and Forward, 10/11 file and
 workspace symbols, 12 code actions. All result jumps go through GoTo1.
 FPC initialize capabilities live in `LspWorkspace.InitializeParams` (the
@@ -120,7 +124,7 @@ Known limits carried into M3:
   so a moved folder needs reselection.
 * Since M3.P, version checks run on a worker thread (3 s limit).
 * Python debugging, an integrated terminal and pip/package UI are absent
-  (planned M8, M6, M7). Execute > Debug on Python says so.
+  (planned M7, M5, M6 since the 2026-12-15 reordering). Execute > Debug on Python says so.
 * Pyright runs with openFilesOnly. No workspace-wide diagnostics.
 * A machine with no Python at all was simulated (sentinel path, missing
   interpreter checks) but not tested on a clean VM.
@@ -353,5 +357,5 @@ powershell.exe -NoProfile -File tests\lazarus\measure-performance.ps1
 Use disposable fixture copies and separate -c settings. No real remotes or
 network writes in tests. Keep logs, toolchains, local configuration and
 .layout out of Git. LAPIS_LSP_LOG can contain full buffers, so use it only
-with disposable sources. Reserve final packaging for M8 or an explicit
+with disposable sources. Reserve final packaging for the final milestone (M8) or an explicit
 earlier request.

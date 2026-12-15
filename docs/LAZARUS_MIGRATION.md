@@ -17,12 +17,18 @@ vcpkg, debug and project scenarios. Logs are in
 `third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
 committed).
 Still deferred and not part of M3 acceptance: M3.P P4 (several Python
-folders) and P5 (packaging checks). The next milestone is M4; it is not
-started.
+folders) and P5 (packaging checks). The next milestone is M4 (productivity
+features and legacy functionality); it is not started. The roadmap was
+reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
 
 **After M3 (2026-12-15):** the opt-in index now covers Lapis CMake builds
-(`build\lapis-<profile>`), see the M3.2 section. Several Python folders
-(P4): see M3.P.
+(`build\lapis-<profile>`), see the M3.2 section. Full
+`test-migration.ps1 -IncludeVcpkg -IncludePython` at 9aca714: exit 0,
+**21/21**, 262 core, 482 widget PASS lines (0 FAIL), 133 Python live PASS
+lines (0 FAIL), Python console passed. Logs in
+`third_party\out\regression-80e11d202f934890986c4f87cc7e9457` (not
+committed). Several Python folders (P4): assessed, not implemented, see
+M3.P. P5 stays deferred to packaging.
 
 The [M3 interim verification](#m3-interim-verification) section
 below is history, superseded by the full run above.
@@ -366,6 +372,19 @@ Python modes 119 PASS, exit 0; the IDE target builds.
   covers two roots at once, crash recovery of one, and closing one while
   the other keeps running. The `--python-projects` test covers two roots
   with separate run settings.
+  Reassessed after M3 (2026-12-15): this needs no redesign. The language
+  layer is already per root (`TLspManager` binds by `PythonRoot`, one
+  Pyright per root, and `Setup` loads that root's `TPythonSettings`), and
+  `RunPython` already loads the settings of `PythonRoot(Script)`. The
+  remaining work is confined to `TMainForm` in `LclMain.pas`: about 29
+  uses of `FPython`/`FPythonFiles`/`FPythonNodes` become a list of folders,
+  each with its own file list. The tree gets one "Python: <name>" node
+  per folder. `InPythonFolder` returns the owning folder, Run with no
+  editor and Close Folder or Set Entry Point act on the active editor's
+  folder, else on the selected tree node's, and the activation rescan
+  covers every folder. Then extend `--python-projects` with two open folders,
+  Run from each and Close of one. It was not implemented in this session
+  because the usage allowance was nearly exhausted (89% weekly used).
 * **P5 deferred to packaging (not M3):** rebuild the portable package with
   and without the optional Python kit; test on a clean VM without Python;
   check interpreter reselection after moving a project folder (personal
@@ -583,7 +602,7 @@ TPythonSettings.Executable, the same resolution Pyright uses. The branch in
 ExecuteActionClick comes before the compiler check, so Python runs with no
 compiler installed. Compile, Rebuild, Syntax Check and Clean on a Python file
 explain that Python needs no compilation; Start Debugging says Python debugging
-is not available yet (M8). C++ single files, .dev, CMake, profiles and GDB keep
+is not available yet (M7). C++ single files, .dev, CMake, profiles and GDB keep
 their paths. Execute > Parameters on a Python file opens Python Run Parameters:
 arguments (a command line, as for C++), working directory (empty: the root;
 relative: under the root) and NAME=value variables for the child only. They are
@@ -626,7 +645,7 @@ console buffer, pauses, stops, returns exit 23 with and without ConsolePauser
 and dies with a killed IDE. `test-python.ps1` runs all live Python modes;
 `test-migration.ps1 -IncludePython` adds both. The C++ console test still passes.
 
-Limits: no terminal emulation (M6) and no traceback links in Messages. Arguments
+Limits: no terminal emulation (M5) and no traceback links in Messages. Arguments
 are one command-line string. The project entry point comes with M2.6.
 
 ## M2.R independent review
@@ -831,15 +850,19 @@ changing pins. Keep previous known-good versions available for rollback.
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
 | M1 | Complete. [M1.1 through M1.8](#m1-shared-language-server-work) and [exit checks](#m1-exit-verification-2026-12-14) verified. |
-| M2 | In progress. Python editor, environments, running, projects and mixed workspaces. Optional Pyright and Node.js kit approved. |
-| M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
-| M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
-| M5 | Outstanding. Configurable shortcuts, quick open, snippets and selected legacy commands. |
-| M6 | Outstanding. Native interactive Windows ConPTY terminal. |
-| M7 | Outstanding. Package management through the selected Python interpreter and offline tests. |
-| M8 | Outstanding. Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
+| M2 | Complete. Python editor, environments, running, projects and mixed workspaces. Optional Pyright and Node.js kit approved. |
+| M3 | Complete. Language-aware navigation, symbols, code actions and safe refactoring previews. |
+| M4 | Outstanding (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
+| M5 | Outstanding (formerly M6). Native interactive Windows ConPTY terminal. |
+| M6 | Outstanding (formerly M7). Package management through the selected Python interpreter and offline tests. |
+| M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
+| M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
 
-After M8 or on explicit request, repeat full development and portable
+Reordered on 2026-12-15; scopes, requirements and deferred items are
+unchanged. Completed M0–M3 records are not renumbered; their forward
+references to later milestones were updated to the new numbers.
+
+After the final milestone (M8) or on explicit request, repeat full development and portable
 regression, rebuild the package from scratch, check SHA-256 and portability,
 repeat measurements and review notices. The optional M2 kit is separate.
 
