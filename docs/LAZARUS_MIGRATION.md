@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M2.5** Native Python execution and console
+
 **M2.0 through M2.4 verified.** Next is native Python execution. Keep interpreter resolution shared.
 
 **M1 complete, 2026-12-14.** Read the
