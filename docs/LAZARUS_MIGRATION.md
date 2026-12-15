@@ -2285,3 +2285,5 @@ interpreter cancellation and selection, and independent settings.
 8. M4.8 Review integrated workflows and M4.9 run the full migration regression.
 
 Each subsection will record its progress, focused tests and limitations. M5 remains out of scope.
+
+### M4.1 Configurable shortcuts — In progress
