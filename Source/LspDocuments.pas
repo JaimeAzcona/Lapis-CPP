@@ -40,6 +40,7 @@ type
     class function Key(const Path: String): String; static;
     procedure Connect(Client: TLspClient{$IFDEF FPC}; const Sync: TLspSync{$ENDIF});
     procedure Disconnect;
+    function HasDocuments: Boolean;
     procedure Reopen;
     procedure Open(const Path, Language: String);
     procedure Edit(const Path: String);
@@ -81,6 +82,11 @@ begin
   {$IFDEF FPC}FSync := Sync;{$ENDIF}
   FClient := Client;
   for D in FItems.Values do SendOpen(D);
+end;
+
+function TLspDocuments.HasDocuments: Boolean;
+begin
+  Result := FItems.Count > 0;
 end;
 
 procedure TLspDocuments.Disconnect;

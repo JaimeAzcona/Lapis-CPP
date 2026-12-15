@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LspTestPeer, LspManager, LspSession, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -513,7 +513,22 @@ begin
 end;
 
 procedure TDocumentTests.RunDocuments;
-var Deadline: QWord;
+var Deadline: QWord; I, Stops: Integer;
+  procedure WaitForState(State: TLspState; Timeout: Integer = 5000);
+  var UntilTick: QWord;
+  begin
+    UntilTick := GetTickCount64 + Timeout;
+    while (Server.State <> State) and (GetTickCount64 < UntilTick) do Pump;
+  end;
+  procedure StartPeer(const Mode: String);
+  begin
+    FreeAndNil(Server);
+    Server := TClangd.Create;
+    Server.ServerPath := ParamStr(0);
+    Server.DriverPaths := Mode;
+    Server.ReadBuffer := Read;
+    Server.DocumentOpened(Name);
+  end;
 begin
   Name := ExtractFilePath(ParamStr(0)) + 'unsaved.cpp';
   Buffer := 'first';
@@ -568,6 +583,59 @@ begin
     Expect(UTF8String('range 1:2-1:6 😁'));
     Server.DocumentSaved(Name);
     Expect('save v2 ' + Buffer);
+    Buffer := 'before crash';
+    StartPeer('lapis-slow');
+    Expect('open 1/0 v1 before crash');
+    Buffer := 'crash-on-change';
+    Server.DocumentChanged(Name);
+    Server.DocumentSaved(Name);
+    WaitForState(csStopped);
+    Check(Server.State = csStopped, 'peer crash detected');
+    Buffer := 'unsaved during recovery';
+    Server.DocumentChanged(Name);
+    WaitForState(csReady);
+    Check(Server.State = csReady, 'automatic restart without opening another editor');
+    if Server.State = csReady then Expect('open 1/0 v1 unsaved during recovery');
+    Deadline := GetTickCount64;
+    FreeAndNil(Server);
+    Check(GetTickCount64 - Deadline < 750, 'slow shutdown stays off the UI thread');
+
+    Buffer := 'shutdown';
+    StartPeer('lapis-slow');
+    Expect('open 1/0 v1 shutdown');
+    Deadline := GetTickCount64;
+    Server.Shutdown;
+    Check(GetTickCount64 - Deadline < 750, 'explicit shutdown returns before slow peer exits');
+    Server.ServerPath := Name + '.missing.exe';
+    Server.DocumentOpened(Name);
+    WaitForState(csNotFound);
+    Check(Server.State = csNotFound, 'missing language server leaves the editor usable');
+    StartPeer('lapis-error');
+    WaitForState(csStopped);
+    Check(Pos('initialization refused', Server.StatusText(Name)) > 0, 'expose initialization error');
+    StartPeer('lapis-crash');
+    Stops := 0;
+    for I := 1 to 4 do begin
+      WaitForState(csStopped);
+      if Server.State <> csStopped then Break;
+      Inc(Stops);
+      if I < 4 then begin
+        WaitForState(csStarting, 2000);
+        if Server.State <> csStarting then Break;
+      end;
+    end;
+    Deadline := GetTickCount64 + 1300;
+    while (Server.State = csStopped) and (GetTickCount64 < Deadline) do Pump;
+    Check((Stops = 4) and (Server.State = csStopped), 'stop after three bounded retries');
+    StartPeer('lapis-hang');
+    WaitForState(csStopped, 12000);
+    Check((Server.State = csStopped) and (Pos('timed out', Server.StatusText(Name)) > 0),
+      'hung initialization expires');
+    for I := 1 to 4 do StartPeer('lapis-slow');
+    FreeAndNil(Server);
+    Deadline := GetTickCount64 + 4500;
+    while (PendingLspShutdowns <> 0) and (GetTickCount64 < Deadline) do Pump;
+    Check(PendingLspShutdowns = 0, 'reap retired, hung and abandoned launches');
   finally Server.Free end;
 end;
 

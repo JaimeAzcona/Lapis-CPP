@@ -6,27 +6,18 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.7 asynchronous language-server launch, shutdown, initialization errors and bounded crash recovery with unsaved buffer replay.
-
-**Checkpoint 2026-12-14. M1 is incomplete. Resume at M1.7.** Read the
-[session handoff](LSP_HANDOFF.md) before coding. The verified source commit
-is 4734577. All 19 development groups passed with -IncludeVcpkg. The earlier
-intermittent .layout assertion passed this session and remains unexplained.
-Investigate if it recurs. The old portable package predates M1.
-
-M1.7 was planned only. Commit a fresh In progress line here before the next
-change. Start with failing tests for automatic restart with unsaved edits and
-nonblocking shutdown. Finish lifecycle, stale response checks and the M1
-verification and performance pass before M2. Keep the attached
-`lazarus-migration` branch isolated. Lazarus is primary. No new dependencies
-without approval.
+**Checkpoint 2026-12-14. M1.7 lifecycle verified.** Next, test stale
+replies after edits, close/reopen, root changes and restart. Run the full
+development suite and repeat M0 measurements before closing M1. The
+intermittent .layout assertion passed again. Keep it under observation.
+Use the linked lazarus-migration worktree. No new dependencies or M2 work.
 
 ## Product roadmap
 
 | Milestone | Status and scope |
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
-| M1 | Partial. [M1.1 through M1.6](#m1-shared-language-server-work) verified. M1.7 lifecycle and M1 exit checks pending. |
+| M1 | Partial. [M1.1 through M1.7](#m1-shared-language-server-work) verified. Stale responses and M1 exit checks pending. |
 | M2 | Outstanding. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
 | M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
@@ -360,14 +351,30 @@ document sync and diagnostics. TClangd retains C/C++ configuration.
 TLspManager binds a file to one adapter and normalized root on demand.
 LclLanguage routes commands and buffer updates by binding. The native
 project path assigns the incoming root before opening its first source.
-Closing the last bound file releases the session. Process waits are still
-synchronous. See the [handoff](LSP_HANDOFF.md) for remaining work.
+Closing the last bound file releases the session. M1.7 addresses process waits.
 
 Full development `test-migration.ps1 -IncludeVcpkg` passed 19/19, including
 262 core checks and 340 widget PASS lines, both GDB and both package groups.
 The concurrency test used three local peer processes across two adapter
 types and two roots. Only clangd is enabled in the IDE. No live Python
 server or new package was tested.
+
+### M1.7 asynchronous lifecycle (2026-12-14)
+
+TLspLaunch creates the process and pipes off the UI thread. TLspSession
+attaches I/O and starts initialization on the UI thread. A ten-second
+deadline covers startup. Missing paths, failed initialization and timeouts
+reach StatusText. Unexpected EOF detaches callbacks, clears capabilities
+and diagnostics, and schedules up to three retries (250, 500, 1000 ms)
+while documents remain. Each fresh client replays live buffers. Closing
+detaches immediately and polls for shutdown, exit and worker completion,
+forcing termination after two seconds. Application finalization drains
+remaining ownership. The synchronous core transport entry points remain.
+
+Five failing peer checks reproduced the previous behavior. With the fix,
+Core -Toolchains passed 262 checks and EditorTests -Toolchains passed
+352 assertions, including unsaved replay, retirement during launch and
+eventual cleanup of a hung process. The .layout assertion passed.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

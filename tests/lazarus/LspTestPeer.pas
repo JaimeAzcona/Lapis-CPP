@@ -48,6 +48,13 @@ var
   procedure Initialize;
   var Caps, Sync: TJSONObject;
   begin
+    if ParamStr(ParamCount) = '--query-driver=lapis-crash' then Halt(17);
+    if ParamStr(ParamCount) = '--query-driver=lapis-hang' then Sleep(30000);
+    if ParamStr(ParamCount) = '--query-driver=lapis-error' then begin
+        Send(TJSONObject.Create(['jsonrpc','2.0','id',Msg.Get('id', 0),
+          'error',TJSONObject.Create(['code',-32603,'message','test initialization refused'])]));
+        Exit;
+    end;
     Sync := TJSONObject.Create(['openClose',True]);
     Caps := TJSONObject.Create(['definitionProvider',True,'textDocumentSync',Sync]);
     if Incremental then begin
@@ -79,6 +86,7 @@ var
       Version := Doc.Get('version', 0);
       Change := Msg.GetPath('params.contentChanges[0]') as TJSONObject;
       Text := Change.Get('text', '');
+      if Text = 'crash-on-change' then Halt(17);
       if Incremental and Assigned(Change.Find('range')) then
         Publish(Version, Format('range %d:%d-%d:%d %s', [Change.GetPath('range.start.line').AsInteger,
           Change.GetPath('range.start.character').AsInteger, Change.GetPath('range.end.line').AsInteger,
@@ -140,7 +148,10 @@ begin
             Reply(Asking, Answers);
             Asking := 0;
           end;
-        end else if Method = 'exit' then Exit
+        end else if Method = 'exit' then begin
+          if ParamStr(ParamCount) = '--query-driver=lapis-slow' then Sleep(1500);
+          Exit;
+        end
         else if Method = 'crash' then Halt(17)
         else if Method = 'initialize' then Initialize
         else if StartsStr('textDocument/', Method) then DocumentMessage

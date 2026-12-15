@@ -130,7 +130,7 @@ end;
 
 function TClangd.FindServer: String;
 begin
-  Result := LocateClangd(ServerPath);
+  {$IFDEF FPC}Result := ServerPath;{$ELSE}Result := LocateClangd(ServerPath);{$ENDIF}
 end;
 
 function TClangd.QueryDriverArg: String;

@@ -20,7 +20,8 @@ interface
 
 uses
   SysUtils, Classes, LspClient, LspDocuments,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace,
+    ExtCtrls, LspLifecycle;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -83,6 +84,10 @@ type
     fExe: String;
     fRestarts: integer;
     {$IFDEF FPC}
+    fLaunch: TLspLaunch;
+    fTimer: TTimer;
+    fDeadline: QWord;
+    fLastError, fStartPath: String;
     fFeatures: TLspFeatures;
     fSync: TLspSync;
     fWorkspace: TLspWorkspace;
@@ -92,7 +97,12 @@ type
     fOnChange: TNotifyEvent;
     class function Key(const FileName: String): String; static;
 
-    {$IFDEF FPC}function GetEncoding: TLspEncoding;{$ENDIF}
+    {$IFDEF FPC}
+    function GetEncoding: TLspEncoding;
+    procedure Tick(Sender: TObject);
+    procedure Detach;
+    procedure Failed(const Reason: String; Retry: Boolean = False);
+    {$ENDIF}
     procedure EnsureStarted(const FileName: String);
     procedure Initialized;
     function Snapshot(const FileName: String; out Text: String): Boolean;
@@ -184,6 +194,11 @@ type
 constructor TLspSession.Create;
 begin
   inherited Create;
+  {$IFDEF FPC}
+  fTimer := TTimer.Create(nil);
+  fTimer.Enabled := False;
+  fTimer.OnTimer := Tick;
+  {$ENDIF}
   fDocuments := TLspDocuments.Create(Snapshot, PrepareOpen);
   fDiags := TDictionary<String, TLspDiagnostics>.Create;
   fState := csIdle;
@@ -192,6 +207,7 @@ end;
 destructor TLspSession.Destroy;
 begin
   Shutdown;
+  {$IFDEF FPC}fTimer.Free;{$ENDIF}
   FreeAndNil(fDiags);
   FreeAndNil(fDocuments);
   inherited;
@@ -202,11 +218,112 @@ begin
   Result := TLspDocuments.Key(FileName);
 end;
 
+{$IFDEF FPC}
+function TLspSession.GetEncoding: TLspEncoding;
+begin
+  Result := fSync.Encoding;
+end;
+
+procedure TLspSession.Cancel(RequestId: Integer);
+begin
+  if Assigned(fClient) then fClient.Cancel(RequestId);
+end;
+
+procedure TLspSession.EnsureStarted(const FileName: String);
+var Root: String;
+begin
+  if (fState in [csStarting, csReady]) or fTimer.Enabled then Exit;
+  if (fState = csStopped) and (fRestarts >= 3) then Exit;
+  fStartPath := FileName;
+  fExe := FindServer;
+  fLastError := '';
+  Root := WorkspaceRoot;
+  if Root = '' then Root := ExtractFileDir(FileName);
+  fWorkspace := TLspWorkspace.Create(Root);
+  fWorkspace.OnSetting := OnSetting;
+  fLaunch := TLspLaunch.Create(fExe, Arguments);
+  fState := csStarting;
+  fDeadline := GetTickCount64 + 10000;
+  fTimer.Interval := 20;
+  fTimer.Enabled := True;
+  Changed('');
+end;
+
+procedure TLspSession.Tick(Sender: TObject);
+begin
+  if fState = csStopped then begin
+    fTimer.Enabled := False;
+    if fDocuments.HasDocuments then begin
+      Inc(fRestarts);
+      // The last scheduled attempt is still allowed to run.
+      fState := csIdle;
+      EnsureStarted(fStartPath);
+    end;
+    Exit;
+  end;
+  if GetTickCount64 >= fDeadline then begin
+    Failed('initialization timed out');
+    Exit;
+  end;
+  if Assigned(fClient) or not fLaunch.Finished then Exit;
+  if fLaunch.Missing then begin
+    Detach;
+    fState := csNotFound;
+    Changed('');
+    Exit;
+  end;
+  fClient := fLaunch.Attach;
+  if fClient = nil then begin
+    Failed('cannot start ' + fExe + ' (' + fLaunch.Error + ')');
+    Exit;
+  end;
+  fClient.OnNotification := HandleNotification;
+  fClient.OnExit := HandleExit;
+  fClient.OnRequest := fWorkspace.Request;
+  fClient.Request('initialize', fWorkspace.InitializeParams, InitializeReply);
+end;
+
+procedure TLspSession.InitializeReply(Value: TJSONValue; const Error: String);
+begin
+  if Error <> '' then Failed(Error)
+  else if not ReadSync(Value, fSync) then Failed('invalid initialization capabilities')
+  else begin
+    fTimer.Enabled := False;
+    fFeatures := ReadLspFeatures(Value);
+    Initialized;
+  end;
+end;
+
+procedure TLspSession.Detach;
+begin
+  if Assigned(fTimer) then fTimer.Enabled := False;
+  if Assigned(fDocuments) then fDocuments.Disconnect;
+  if Assigned(fDiags) then fDiags.Clear;
+  fFeatures := [];
+  fClient := nil;
+  if Assigned(fLaunch) then fLaunch.Retire;
+  fLaunch := nil;
+  FreeAndNil(fWorkspace);
+end;
+
+procedure TLspSession.Failed(const Reason: String; Retry: Boolean);
+begin
+  Detach;
+  fLastError := Reason;
+  fState := csStopped;
+  if Retry and fDocuments.HasDocuments and (fRestarts < 3) then begin
+    fTimer.Interval := 250 shl fRestarts;
+    fTimer.Enabled := True;
+    fLastError := Reason + ', restarting';
+  end;
+  Changed('');
+end;
+{$ELSE}
 procedure TLspSession.EnsureStarted(const FileName: String);
 var
   Err: String;
   Params: TJSONObject;
-  {$IFDEF FPC}Root: String;{$ELSE}Caps, TextDoc: TJSONObject;{$ENDIF}
+  Caps, TextDoc: TJSONObject;
 begin
   if fState in [csStarting, csReady] then
     Exit;
@@ -234,15 +351,7 @@ begin
   end;
   fState := csStarting;
 
-  {$IFDEF FPC}
-  Root := WorkspaceRoot;
-  if Root = '' then Root := ExtractFileDir(FileName);
-  FreeAndNil(fWorkspace);
-  fWorkspace := TLspWorkspace.Create(Root);
-  fWorkspace.OnSetting := OnSetting;
-  fClient.OnRequest := fWorkspace.Request;
-  Params := fWorkspace.InitializeParams;
-  {$ELSE}
+
   TextDoc := TJSONObject.Create;
   TextDoc.AddPair('synchronization', TJSONObject.Create.AddPair('didSave', TJSONBool.Create(True)));
   TextDoc.AddPair('publishDiagnostics', TJSONObject.Create.AddPair('versionSupport', TJSONBool.Create(True)));
@@ -259,38 +368,22 @@ begin
   Params.AddPair('clientInfo', TJSONObject.Create.AddPair('name', 'Lapis++'));
   Params.AddPair('rootUri', TJSONNull.Create);
   Params.AddPair('capabilities', Caps);
-  {$ENDIF}
-  {$IFDEF FPC}
-  fClient.Request('initialize', Params, InitializeReply);
-  Changed('');
-end;
 
-function TLspSession.GetEncoding: TLspEncoding;
-begin
-  Result := fSync.Encoding;
-end;
 
-procedure TLspSession.Cancel(RequestId: Integer);
-begin
-  if Assigned(fClient) then fClient.Cancel(RequestId);
-end;
-
-procedure TLspSession.InitializeReply(Value: TJSONValue; const Error: String);
-  {$ELSE}
   fClient.Request('initialize', Params,
     procedure(Result: TJSONValue; const Error: String)
-  {$ENDIF}
+
     begin
-      if (Error <> '') {$IFDEF FPC}or not ReadSync(Value, fSync){$ENDIF} then begin
+      if (Error <> '') then begin
         fState := csStopped;
         Changed('');
       end else begin
-        {$IFDEF FPC}fFeatures := ReadLspFeatures(Value);{$ENDIF}
-        Initialized;
+          Initialized;
       end;
-    {$IFNDEF FPC}end);{$ENDIF}
+    end);
   Changed('');
 end;
+{$ENDIF}
 
 procedure TLspSession.Initialized;
 begin
@@ -400,12 +493,14 @@ end;
 
 procedure TLspSession.HandleExit(Sender: TObject);
 begin
-  // The server ended (crash, or killed): forget its state; the next opened file restarts it
+  {$IFDEF FPC}
+  Failed('server exited', True);
+  {$ELSE}
   fState := csStopped;
-  {$IFDEF FPC}fFeatures := [];{$ENDIF}
   fDocuments.Disconnect;
   fDiags.Clear;
   Changed('');
+  {$ENDIF}
 end;
 
 procedure TLspSession.Changed(const FileName: String);
@@ -429,20 +524,20 @@ end;
 
 procedure TLspSession.Shutdown;
 begin
+  {$IFDEF FPC}
+  Detach;
+  fRestarts := 0;
+  {$ELSE}
   if Assigned(fDocuments) then fDocuments.Disconnect;
   if Assigned(fDiags) then fDiags.Clear;
   if Assigned(fClient) then begin
     fClient.OnExit := nil;
     fClient.OnNotification := nil;
-    {$IFDEF FPC}fClient.OnRequest := nil;{$ENDIF}
     fClient.Stop(2000);
     FreeAndNil(fClient);
   end;
-  fState := csIdle;
-  {$IFDEF FPC}
-  FreeAndNil(fWorkspace);
-  fFeatures := [];
   {$ENDIF}
+  fState := csIdle;
 end;
 
 function TLspSession.Diagnostics(const FileName: String): TLspDiagnostics;
@@ -889,6 +984,10 @@ begin
   Result := '';
   if LanguageId(FileName) = '' then
     Exit;
+  {$IFDEF FPC}
+  if fState = csStopped then Exit(ServerName + ': ' + fLastError);
+  if (fState = csNotFound) and (fExe <> '') then Exit(ServerName + ': not found ' + fExe);
+  {$ENDIF}
   case fState of
     csNotFound: Exit(ServerName + ': not found');
     csStarting: Exit(ServerName + ': starting');

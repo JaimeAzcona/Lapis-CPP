@@ -17,7 +17,7 @@
 
   Threads: a reader thread parses incoming messages; a writer thread sends queued messages, so the
   UI never blocks on a pipe. Incoming messages are handed to the UI thread with TThread.Queue and
-  dispatched there; all public methods must be called from the UI thread.
+  dispatched there; public methods run on the UI thread except isolated Launch.
 
   Set the environment variable LAPIS_LSP_LOG to a file name to log every message (for tests). }
 
@@ -57,9 +57,15 @@ type
     fPending: TDictionary<integer, TLspResponseProc>;
     {$IFDEF FPC}fReplyOwners: TObjectDictionary<Integer, TObject>;{$ENDIF}
     fRunning: boolean;
+    {$IFDEF FPC}
+    fClosing: Boolean;
+    {$ENDIF}
     {$IFDEF FPC}fOnRequest: TLspRequestHandler;{$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
+    {$IFDEF FPC}
+    procedure ShutdownReply(Value: TJSONValue; const Error: String);
+    {$ENDIF}
     procedure Send(Msg: TJSONObject); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
     procedure ReaderDone; // UI thread
@@ -69,6 +75,13 @@ type
     destructor Destroy; override;
     // Starts Exe with CommandLineArgs (already quoted as needed). Returns false with Error on failure.
     function Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
+    {$IFDEF FPC}
+    // A launch worker owns a new client exclusively until BeginIO on the UI thread.
+    function Launch(const Exe, CommandLineArgs, WorkDir: String; out Error: String): Boolean;
+    procedure BeginIO;
+    procedure BeginClose;
+    function ReadyToFree(Force: Boolean): Boolean;
+    {$ENDIF}
     // Polite shutdown (shutdown request + exit notification), then terminates the process if it is
     // still running after TimeoutMs. Safe to call more than once.
     procedure Stop(TimeoutMs: Cardinal = 2000);
@@ -391,6 +404,16 @@ begin
 end;
 
 function TLspClient.Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
+{$IFDEF FPC}
+begin
+  if fRunning then Exit(True);
+  if Assigned(fReader) then Stop(0);
+  Result := Launch(Exe, CommandLineArgs, WorkDir, Error);
+  if Result then BeginIO;
+end;
+
+function TLspClient.Launch(const Exe, CommandLineArgs, WorkDir: String; out Error: String): Boolean;
+{$ENDIF}
 var
   SA: TSecurityAttributes;
   StdinRead, StdoutWrite, NulHandle: THandle;
@@ -402,7 +425,7 @@ begin
   if fRunning then
     Exit(True);
 
-  if Assigned(fReader) then Stop(0);
+  {$IFNDEF FPC}if Assigned(fReader) then Stop(0);{$ENDIF}
   SA.nLength := SizeOf(SA);
   SA.bInheritHandle := True;
   SA.lpSecurityDescriptor := nil;
@@ -453,6 +476,14 @@ begin
   CloseHandle(StdoutWrite);
   CloseHandle(NulHandle);
 
+  {$IFDEF FPC}
+  Result := True;
+end;
+
+procedure TLspClient.BeginIO;
+begin
+  fClosing := False;
+  {$ENDIF}
   fReader := TReaderThread.Create(True);
   {$IFDEF FPC}TReaderThread(fReader).fInbox := TThreadList.Create;{$ENDIF}
   TReaderThread(fReader).fClient := Self;
@@ -463,8 +494,49 @@ begin
   fReader.Start;
   fWriter.Start;
   fRunning := True;
-  Result := True;
+  {$IFNDEF FPC}Result := True;{$ENDIF}
 end;
+
+{$IFDEF FPC}
+procedure TLspClient.BeginClose;
+begin
+  fOnRequest := nil;
+  fOnNotification := nil;
+  fOnExit := nil;
+  fPending.Clear;
+  fReplyOwners.Clear;
+  if fRunning then Request('shutdown', nil, ShutdownReply);
+end;
+
+procedure TLspClient.ShutdownReply(Value: TJSONValue; const Error: String);
+begin
+  Notify('exit', nil);
+  fRunning := False;
+end;
+
+function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
+
+function TLspClient.ReadyToFree(Force: Boolean): Boolean;
+begin
+  if fProcess.hProcess = 0 then Exit(True);
+  if WaitForSingleObject(fProcess.hProcess, 0) <> WAIT_OBJECT_0 then begin
+    // A launch abandoned before BeginIO has no protocol connection.
+    if Force or not Assigned(fReader) then TerminateProcess(fProcess.hProcess, 1);
+    Exit(False);
+  end;
+  if Assigned(fWriter) and not fClosing then begin
+    fClosing := True;
+    fOutQueue.PushItem(nil);
+  end;
+  // Another process may still hold an inherited pipe handle.
+  if Force then begin
+    if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
+    if Assigned(fWriter) and not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+  end;
+  Result := (not Assigned(fReader) or fReader.Finished) and
+            (not Assigned(fWriter) or fWriter.Finished);
+end;
+{$ENDIF}
 
 procedure TLspClient.CloseHandles;
 begin
@@ -496,6 +568,10 @@ begin
     if WaitForSingleObject(fProcess.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then
       TerminateProcess(fProcess.hProcess, 1);
     WaitForSingleObject(fProcess.hProcess, 5000);
+    {$IFDEF FPC}
+    if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+    if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
+    {$ENDIF}
     fWriter.WaitFor;
     FreeAndNil(fWriter);
     {$IFDEF FPC}fOutQueue.Clear;{$ENDIF}
@@ -507,6 +583,10 @@ begin
     FreeAndNil(fReader);
   end;
   if fProcess.hProcess <> 0 then begin
+    {$IFDEF FPC}
+    if WaitForSingleObject(fProcess.hProcess, 0) = WAIT_TIMEOUT then
+      TerminateProcess(fProcess.hProcess, 1);
+    {$ENDIF}
     CloseHandle(fProcess.hProcess);
     CloseHandle(fProcess.hThread);
     FillChar(fProcess, SizeOf(fProcess), 0);
