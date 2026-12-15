@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1 exit verification, M0 performance comparison and handoff.
+
 **Checkpoint 2026-12-14. M1.8 stale replies verified.** Run the full
 development suite and repeat M0 measurements before closing M1. The
 intermittent .layout assertion passed again. Investigate if it returns.
