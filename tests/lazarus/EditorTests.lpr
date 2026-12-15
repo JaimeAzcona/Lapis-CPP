@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -480,14 +480,31 @@ end;
 
 // Run the same adapter as the IDE against the deterministic local stdio peer.
 type
+  TRecoveryPeer = class(TClangd)
+    Clock: QWord;
+    function RecoveryClock: QWord; override;
+  end;
+
   TDocumentTests = class(TClangdTests)
+    LastOutcome: TLspOutcome;
     Server: TClangd;
     LastLine, LastCol: Integer;
+    procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
     procedure SeePosition(const FileName: String; Line, Col: Integer);
     function Note: String;
     procedure Expect(const Expected: String);
     procedure RunDocuments;
   end;
+
+function TRecoveryPeer.RecoveryClock: QWord;
+begin
+  Result := Clock;
+end;
+
+procedure TDocumentTests.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
+begin
+  LastOutcome := Outcome;
+end;
 
 procedure TDocumentTests.SeePosition(const FileName: String; Line, Col: Integer);
 begin
@@ -523,7 +540,8 @@ var Deadline: QWord; I, Stops: Integer;
   procedure StartPeer(const Mode: String);
   begin
     FreeAndNil(Server);
-    Server := TClangd.Create;
+    Server := TRecoveryPeer.Create;
+    Server.OnFinished := Finished;
     Server.ServerPath := ParamStr(0);
     Server.DriverPaths := Mode;
     Server.ReadBuffer := Read;
@@ -587,6 +605,7 @@ begin
     StartPeer('lapis-slow');
     Expect('open 1/0 v1 before crash');
     Answers := 0;
+    LastOutcome := loSuccess;
     Check(Server.FindDefinition(Name, 1, 1, False, SeePosition), 'pending request at crash');
     Buffer := 'crash-on-change';
     Server.DocumentChanged(Name);
@@ -598,6 +617,7 @@ begin
     WaitForState(csReady);
     Check(Server.State = csReady, 'automatic restart without opening another editor');
     if Server.State = csReady then Expect('open 1/0 v1 unsaved during recovery');
+    Check(LastOutcome = loDisconnected, 'transport failure releases UI request');
     Check(Answers = 0, 'crash drops unanswered request before new connection');
     Deadline := GetTickCount64;
     FreeAndNil(Server);
@@ -630,6 +650,38 @@ begin
     Deadline := GetTickCount64 + 1300;
     while (Server.State = csStopped) and (GetTickCount64 < Deadline) do Pump;
     Check((Stops = 4) and (Server.State = csStopped), 'stop after three bounded retries');
+    Buffer := 'healthy';
+    StartPeer('');
+    for I := 1 to 7 do begin
+      WaitForState(csReady);
+      Check(Server.State = csReady, 'restart after initialization ' + IntToStr(I));
+      if Server.State <> csReady then Break;
+      // After three short-lived connections, one minute ready earns three more.
+      if I = 4 then TRecoveryPeer(Server).Clock := 60000;
+      Buffer := 'crash-on-change';
+      Server.DocumentChanged(Name);
+      Server.DocumentSaved(Name);
+      WaitForState(csStopped);
+      Buffer := 'healthy';
+      Check((Pos('restarting', Server.StatusText(Name)) > 0) = (I < 7),
+        'recovery allowance after ready crash ' + IntToStr(I));
+    end;
+    Check(Pos('exhausted', Server.StatusText(Name)) > 0, 'initialize/crash loop remains bounded');
+    StartPeer('lapis-crash');
+    WaitForState(csStopped);
+    Server.DocumentClosed(Name);
+    Deadline := GetTickCount64 + 450;
+    while GetTickCount64 < Deadline do Pump;
+    Check(Server.State = csIdle, 'last close cancels retry');
+    StartPeer('lapis-crash');
+    WaitForState(csStopped);
+    Server.Shutdown;
+    Server.DriverPaths := '';
+    Server.DocumentOpened(Name);
+    WaitForState(csReady);
+    Deadline := GetTickCount64 + 450;
+    while GetTickCount64 < Deadline do Pump;
+    Check((Server.State = csReady) and (Note = 'open 1/0 v1 healthy'), 'reconfigure cancels old retry');
     StartPeer('lapis-hang');
     WaitForState(csStopped, 12000);
     Check((Server.State = csStopped) and (Pos('timed out', Server.StatusText(Name)) > 0),
@@ -655,6 +707,10 @@ type
 
   TRouteTests = class
     Late, Barriers, ChangesSeen, RenameErrors: Integer;
+    Counts: array[TLspOutcome] of Integer;
+    PendingId: Integer;
+    PendingSession: TLspSession;
+    procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
     procedure Stale(const Path: String; Line, Col: Integer);
     procedure Barrier(const Path: String; Line, Col: Integer);
     procedure Edits(const Changes: TLspWorkspaceEdit; const Error: String);
@@ -689,8 +745,15 @@ begin
   Result := True;
 end;
 
+procedure TRouteTests.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
+begin
+  Inc(Counts[Outcome]);
+  if (PendingSession = Sender) and (PendingId = Id) then PendingId := 0;
+end;
+
 procedure TRouteTests.Setup(Session: TLspSession);
 begin
+  Session.OnFinished := Finished;
   Session.ServerPath := ParamStr(0);
   Session.ReadBuffer := Snapshot;
 end;
@@ -764,12 +827,38 @@ begin
     QueueOldRequest(A);
     Manager.Find(A).DocumentChanged(A);
     CheckBarrier('drop response after edit and flush');
+    Check((Counts[loStale] = 1) and (Counts[loSuccess] = 1), 'terminal states for stale and valid replies');
+    PendingSession := Manager.Find(A);
+    Check(PendingSession.FindDefinition(A, 1, 1, False, Stale, @PendingId), 'queue cancelled request');
+    PendingSession.Cancel(PendingId);
+    Check((PendingId = 0) and (Counts[loCancelled] = 1), 'cancel synchronously releases slot');
+    Check(PendingSession.FindDefinition(A, 1, 1, False, Stale, @PendingId), 'queue invalidated request');
+    PendingSession.DocumentChanged(A);
+    Deadline := GetTickCount64 + 4000;
+    while (PendingId <> 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((PendingId = 0) and (Counts[loStale] = 2), 'stale reply releases slot without result');
+    CheckBarrier('request succeeds after stale rejection');
+    QueueOldRequest(A);
+    PendingSession.DocumentChanged(A);
+    Check(PendingSession.FindDefinition(A, 1, 1, False, Barrier, @PendingId), 'queue newer request');
+    Barriers := 0;
+    Deadline := GetTickCount64 + 4000;
+    while (PendingId <> 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((PendingId = 0) and (Barriers = 1) and (Counts[loStale] = 3), 'older stale cleanup preserves newer request');
+    Check(PendingSession.FindDefinition(A, 99, 1, False, Barrier, @PendingId), 'queue rejected request');
+    Deadline := GetTickCount64 + 4000;
+    while (PendingId <> 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((PendingId = 0) and (Counts[loError] = 1), 'server error releases slot');
+    CheckBarrier('request succeeds after error');
+    Manager.SettingsChanged(TSecondPeer, Root);
+    Check(Received(B) and (Manager.Find(A).State = csReady), 'other adapter refresh leaves C sessions ready');
     QueueOldRequest(A);
     Manager.Close(A);
     Manager.Bind(A, Root, TClangd);
     CheckBarrier('drop response after close and reopen at the same path');
     QueueOldRequest(A);
-    Manager.SettingsChanged;
+    Manager.SettingsChanged(TClangd, Root + '.');
+    Check(Received(B) and Received(C), 'scoped reopen preserves different root and adapter');
     CheckBarrier('drop response after settings reopen');
     QueueOldRequest(A);
     Manager.Bind(A, ExtractFileDir(B), TClangd);
@@ -789,6 +878,7 @@ begin
     QueueOldRequest(B);
     Manager.Bind(B, Root, TClangd);
     CheckBarrier('no delivery from retired session');
+    Check(Counts[loRetired] = 1, 'retirement releases pending request');
     Check((Manager.Count = 2) and (Manager.Find(B) = Manager.Find(A)),
       'changing roots releases the old session and reuses the target');
     Manager.Close(A);
@@ -796,7 +886,7 @@ begin
     Manager.Close(B);
     Check((Manager.Count = 1) and (Manager.Find(A) = nil) and Received(C),
       'closing C-family files leaves the other session alive');
-    Manager.Close(C);
+    Manager.Retire(TSecondPeer, Root);
     Check(Manager.Count = 0, 'last close releases its server');
   finally Manager.Free end;
 end;
@@ -2157,6 +2247,7 @@ procedure RunSuite;
 begin
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--measure-sync' then begin MeasureSync; Exit end;
   if ParamStr(1) = '--prepare-recovery' then PrepareRecovery;
   with TDocumentTests.Create do try RunDocuments finally Free end;
   with TRouteTests.Create do try Run finally Free end;

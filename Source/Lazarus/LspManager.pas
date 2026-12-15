@@ -26,7 +26,9 @@ type
     function Find(const Path: String): TLspSession;
     procedure Close(const Path: String);
     procedure Clear;
-    procedure SettingsChanged;
+    procedure SettingsChanged(Kind: TLspSessionClass; const Root: String = '');
+    procedure Retire(Kind: TLspSessionClass; const Root: String = '');
+    class function Matches(Session: TLspSession; Kind: TLspSessionClass; const Root: String): Boolean; static;
     property Count: Integer read GetCount;
   end;
 
@@ -104,10 +106,24 @@ begin
   Result.DocumentOpened(Path);
 end;
 
-procedure TLspManager.SettingsChanged;
+class function TLspManager.Matches(Session: TLspSession; Kind: TLspSessionClass; const Root: String): Boolean;
+begin
+  Result := Assigned(Session) and (Session.ClassType = Kind) and
+    ((Root = '') or SameFileName(IncludeTrailingPathDelimiter(ExpandFileName(Root)),
+      IncludeTrailingPathDelimiter(Session.WorkspaceRoot)));
+end;
+
+procedure TLspManager.Retire(Kind: TLspSessionClass; const Root: String);
+var Path: String;
+begin
+  for Path in FBindings.Keys.ToArray do
+    if Matches(FBindings[Path], Kind, Root) then Close(Path);
+end;
+
+procedure TLspManager.SettingsChanged(Kind: TLspSessionClass; const Root: String);
 var Session: TLspSession;
 begin
-  for Session in FSessions do begin
+  for Session in FSessions do if Matches(Session, Kind, Root) then begin
     FSetup(Session);
     Session.SettingsChanged;
   end;

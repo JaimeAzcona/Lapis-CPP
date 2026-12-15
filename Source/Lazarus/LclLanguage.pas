@@ -37,8 +37,10 @@ type
     FCaret: TPoint;
     FBusy: Boolean;
     FRequestId: Integer;
+    FRequestSession: TLspSession;
     FLabels: TArray<String>; // overloads of the signature tip; FLabel is shown
     FLabel: Integer;
+    procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
     procedure CancelPending;
     procedure Setup(Session: TLspSession);
     function Bind(const Path: String): TLspSession;
@@ -76,7 +78,7 @@ type
     property SignatureTip: TStaticText read FTip;
     procedure Refresh;
     procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
-    procedure SettingsChanged;
+    procedure SettingsChanged(const Root: String = '');
     procedure DocumentSaved(const Path: String);
     procedure DocumentClosed(const Path: String);
   end;
@@ -117,6 +119,7 @@ procedure TLanguageActions.Setup(Session: TLspSession);
 var Cpp: TClangd;
 begin
   Session.ReadBuffer := ReadBuffer;
+  Session.OnFinished := Finished;
   Session.OnChange := OnChange;
   if Session is TClangd then begin
     Cpp := TClangd(Session);
@@ -156,22 +159,26 @@ begin
   NewPath := Path;
   if NewPath = '' then NewPath := FDefaultServer;
   if (FDisabled = not Enabled) and (FServerPath = NewPath) and (FUseCMake = UseCMake) then Exit;
-  CancelPending;
-  Dismiss(nil);
+  if FManager.Find(FRequested) is TClangd then begin
+    CancelPending;
+    Dismiss(nil);
+  end;
   FDisabled := not Enabled;
   FServerPath := NewPath;
   FUseCMake := UseCMake;
-  FManager.Clear;
+  FManager.Retire(TClangd);
   BindEditors;
   Refresh;
 end;
 
-procedure TLanguageActions.SettingsChanged;
+procedure TLanguageActions.SettingsChanged(const Root: String);
 begin
-  CancelPending;
-  Dismiss(nil);
+  if TLspManager.Matches(FManager.Find(FRequested), TClangd, Root) then begin
+    CancelPending;
+    Dismiss(nil);
+  end;
   BindEditors;
-  FManager.SettingsChanged;
+  FManager.SettingsChanged(TClangd, Root);
   Refresh;
 end;
 
@@ -227,7 +234,8 @@ begin
   FCommand := ecNone;
   Session := FManager.Find(TEditor(Sender).FileName);
   if Session = nil then Exit;
-  if FBusy and (SameFileName(FRequested, TEditor(Sender).FileName) or (FAction = 5)) then CancelPending;
+  if FBusy and (SameFileName(FRequested, TEditor(Sender).FileName) or
+    ((FAction = 5) and (FRequestSession = Session))) then CancelPending;
   Session.DocumentChanged(TEditor(Sender).FileName);
   if Sender = MainForm.Editor then begin
     if Command = ecNone then Dismiss(nil)
@@ -249,8 +257,6 @@ end;
 
 procedure TLanguageActions.OnChange(Sender: TObject);
 begin
-  if FBusy and (Sender = FManager.Find(FRequested)) and (TLspSession(Sender).State = csStopped) then
-    FBusy := False;
   Refresh;
 end;
 
@@ -370,25 +376,29 @@ begin
       Exit;
     end;
   end;
-  if not FBusy then MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
+  if FBusy then FRequestSession := Server
+  else MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
 end;
 
 procedure TLanguageActions.Definition(const Path: String; Line, Col: Integer);
 begin
-  FBusy := False;
   if not Current then Exit;
   if Path = '' then begin MainForm.Statusbar.SimpleText := 'No definition found.'; Exit end;
   MainForm.OpenFile(Path);
   MainForm.Editor.SetLspCaret(Line - 1, Col - 1, FRequestEncoding);
 end;
 
-procedure TLanguageActions.CancelPending;
-var Session: TLspSession;
+procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
 begin
-  if not FBusy then Exit;
-  Session := FManager.Find(FRequested);
+  if (Sender <> FRequestSession) or (Id <> FRequestId) then Exit;
   FBusy := False;
-  if Assigned(Session) then Session.Cancel(FRequestId);
+  FRequestSession := nil;
+  FRequestId := 0;
+end;
+
+procedure TLanguageActions.CancelPending;
+begin
+  if FBusy then FRequestSession.Cancel(FRequestId);
 end;
 
 procedure TLanguageActions.Dismiss(Sender: TObject);
@@ -523,7 +533,6 @@ end;
 
 procedure TLanguageActions.Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
 begin
-  FBusy := False;
   if not Current then Exit;
   FItems := Items;
   FIncomplete := Incomplete;
@@ -548,7 +557,6 @@ end;
 
 procedure TLanguageActions.Signatures(const Labels: TArray<String>);
 begin
-  FBusy := False;
   if not Current then Exit;
   FLabels := Labels;
   FLabel := 0;
@@ -569,7 +577,6 @@ end;
 procedure TLanguageActions.References(const Locations: TLspLocations; const Error: String);
 var Loc: TLspLocation;
 begin
-  FBusy := False;
   if not Current then Exit;
   CancelFolderSearch;
   FLocationsEncoding := FRequestEncoding;
@@ -609,7 +616,6 @@ var
   I, J: Integer;
   S: String;
 begin
-  FBusy := False;
   if not Current then Exit;
   if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
   Original := MainForm.Editor;

@@ -19,6 +19,17 @@ edits. Before resuming an item, commit a one-line In progress entry under
 Resume here. After verification, refresh both documents, commit the relevant
 files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
+## M2.0 amendments
+
+Use the M2.0 section of the migration notes over the historical M1
+limitations below. TLspReply.Finish bookkeeping is exposed through
+TLspSession.OnFinished and must stay synchronous. Success and stale/error
+release the UI slot before the result handler. Cancellation, retirement
+and disconnect release it at owner destruction. New request methods must
+assign the nonzero ID to their reply and use Current(Error). Bindings are
+retired or refreshed by adapter and optional root. Recovery replenishes
+only after a minute ready. The checked benchmark uses --measure-sync.
+
 ## M1 checkpoints
 
 * M1.1 introduced transport request IDs, owner lifetime and immediate

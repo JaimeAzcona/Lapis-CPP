@@ -6,9 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.0** Shared LSP readiness and representative measurements
-
-**M2.1 proposal recorded.** Dependency approval pending. Next is M2.0 readiness.
+**M2.0 verified. M2.1 optional kit approved.** Finish the distribution record, then M2.2.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -22,6 +20,59 @@ Use the linked `lazarus-migration` worktree. Commit an In progress entry
 before each subsection. Obtain approval
 before adding any new dependency, including Pyright or Node.js. Keep
 Lazarus primary and preserve the existing .dev path.
+
+## M2.0 shared LSP readiness
+
+Source review confirmed that M1 counted crashes for the full session lifetime.
+At unexpected EOF we now refill after 60,000 ms continuously ready, measured
+on a monotonic clock. The existing 250/500/1000 ms delays and three retries
+remain. A handshake alone earns nothing. Exhaustion gives recovery advice.
+Closing the final document during backoff cancels it. A deterministic test
+clock covers repeated ready crashes, replenishment and exhaustion, alongside
+pre-initialize crashes, shutdown, reconfiguration and replay.
+
+M1 cancelled most requests proactively, but a discarded response bypassed
+the result handler that cleared the UI flag. TLspReply now signals exactly
+one outcome through OnFinished before delivery or on receiver disposal.
+Only the originating session and ID release the slot. This bookkeeping
+callback must not pump messages. Tests cover errors, stale source and target,
+overlap, immediate reuse, success, cancel, EOF and retirement. No second
+pending map. TLspManager.SettingsChanged and Retire now filter by adapter
+and optional normalized workspace. Global compiler preferences affect all
+clangd roots. Project operations and successful builds refresh their own
+root. Running a program no longer reopens buffers. Two test adapters
+exercise three live sessions, including close, rebind and refresh.
+
+Windows development verification passed 262 core and 412 widget checks
+with toolchains, IDE build and native cmake, project, options and diagnostics.
+Logs under third_party/out/m20-*.log and m2.log. Real clangd exercised.
+Full vcpkg suite and real concurrent Pyright remain M2 exit gates.
+
+### Representative synchronization baseline
+
+Keep the M1 2 MiB comment case and M0 harness below. Also run the checked
+EditorTests.exe --measure-sync. Four SynEdit buffers share two incremental
+stdio peers. Each large file defines 10,000 functions calling scale from a
+separate included header or imported module. One warm-up and 12 measured
+pairs insert a space at the call on line 8001, verify size and await both
+debounced changes. QueryPerformanceCounter measures the edit plus dirty
+mark, explicit BufferText and UTF-16 IncrementalChange separately. Each
+pump sample is the longest Application.ProcessMessages pass during that
+pair, including the real 400 ms timer flush but excluding sleeps.
+
+| Median ms | Bytes | Edit | Snapshot | Delta |
+| --- | ---: | ---: | ---: | ---: |
+| C++ | 627809 | 2.32 | 1.12 | 3.90 |
+| Python | 717814 | 2.26 | 2.18 | 3.33 |
+
+Two timer snapshots together took 3.28 ms median. Longest pump per pair
+had median 5.86 ms and maximum 10.84 ms. Initial open peak was 22.76 ms.
+Widget host working set/private at four seconds was 30.12/17.87 MiB.
+Raw local output in third_party/out/sync.txt. This isolates editor work
+before Python highlighting. Peers acknowledge changes without parsing or
+indexing. This is neither full IDE memory nor a server performance result.
+No evidence here warrants changing the threading model. Repeat with native
+highlighting and measure actual language processes separately in M2.8.
 
 ## M2.1 dependency proposal
 
@@ -59,7 +110,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
 | M1 | Complete. [M1.1 through M1.8](#m1-shared-language-server-work) and [exit checks](#m1-exit-verification-2026-12-14) verified. |
-| M2 | Outstanding. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
+| M2 | In progress. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
 | M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
 | M5 | Outstanding. Configurable shortcuts, quick open, snippets and selected legacy commands. |

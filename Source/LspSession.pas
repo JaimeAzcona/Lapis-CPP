@@ -75,6 +75,8 @@ type
   {$IFDEF FPC}
   // The LCL document adapter supplies snapshots on the main thread.
   TBufferReader = TLspBufferReader;
+  TLspOutcome = (loDisconnected, loRetired, loCancelled, loStale, loError, loSuccess);
+  TLspFinished = procedure(Sender: TObject; Id: Integer; Outcome: TLspOutcome) of object;
   {$ENDIF}
 
   TLspSession = class
@@ -86,7 +88,8 @@ type
     {$IFDEF FPC}
     fLaunch: TLspLaunch;
     fTimer: TTimer;
-    fDeadline: QWord;
+    fDeadline, fReadySince: QWord;
+    fDropReason: TLspOutcome;
     fLastError, fStartPath: String;
     fFeatures: TLspFeatures;
     fSync: TLspSync;
@@ -112,6 +115,7 @@ type
     procedure Changed(const FileName: String);
     function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
   protected
+    {$IFDEF FPC}function RecoveryClock: QWord; virtual;{$ENDIF}
     function FindServer: String; virtual; abstract;
     function Arguments: String; virtual; abstract;
     procedure PrepareOpen(const FileName: String); virtual;
@@ -119,6 +123,8 @@ type
   public
     {$IFDEF FPC}
     ReadBuffer: TBufferReader;
+    // Synchronous bookkeeping only, before result delivery or on disposal.
+    OnFinished: TLspFinished;
     ServerPath, WorkspaceRoot: String;
     OnSetting: TLspSettingReader;
     property Features: TLspFeatures read fFeatures;
@@ -139,7 +145,7 @@ type
     procedure Shutdown;
     function Diagnostics(const FileName: String): TLspDiagnostics;
     // FPC drops callbacks after cancellation, disconnect or invalidation of
-    // the source buffer. Callers clear their pending UI state on these events.
+    // the source buffer. OnFinished also covers these discarded requests.
     // Asks the server where the symbol at Line/Char (1-based buffer coordinates) of an open file is
     // defined (or, with Declaration, declared). False if the server cannot answer for this file now;
     // otherwise OnResult is called later, on the UI thread.
@@ -186,14 +192,18 @@ type
     FDocuments: TLspDocuments;
     FPath: String;
     FRevision, FWorkspaceRevision: Int64;
-    function Current: Boolean;
+    FSession: TLspSession;
+    procedure Finish(Outcome: TLspOutcome);
+    function Current(const Error: String): Boolean;
   public
+    Id: Integer;
     Location: TLspLocationProc;
     Completion: TLspCompletionProc;
     Signatures: TLspSignaturesProc;
     Locations: TLspLocationsProc;
     Rename: TLspRenameProc;
-    constructor Create(Documents: TLspDocuments; const Path: String);
+    destructor Destroy; override;
+    constructor Create(Session: TLspSession; const Path: String);
     procedure DefinitionResult(Res: TJSONValue; const Error: String);
     procedure CompletionResult(Res: TJSONValue; const Error: String);
     procedure SignatureResult(Res: TJSONValue; const Error: String);
@@ -201,18 +211,36 @@ type
     procedure RenameResult(Res: TJSONValue; const Error: String);
   end;
 
-constructor TLspReply.Create(Documents: TLspDocuments; const Path: String);
+constructor TLspReply.Create(Session: TLspSession; const Path: String);
 begin
   inherited Create;
-  FDocuments := Documents;
+  FSession := Session;
+  FDocuments := Session.fDocuments;
   FPath := Path;
-  FRevision := Documents.RevisionOf(Path);
-  FWorkspaceRevision := Documents.Revision;
+  FRevision := FDocuments.RevisionOf(Path);
+  FWorkspaceRevision := FDocuments.Revision;
 end;
 
-function TLspReply.Current: Boolean;
+procedure TLspReply.Finish(Outcome: TLspOutcome);
+var Session: TLspSession;
+begin
+  Session := FSession;
+  FSession := nil; // result handlers may retire this session or submit another request
+  if (Id <> 0) and Assigned(Session.OnFinished) then Session.OnFinished(Session, Id, Outcome);
+end;
+
+destructor TLspReply.Destroy;
+begin
+  if Assigned(FSession) then Finish(FSession.fDropReason);
+  inherited;
+end;
+
+function TLspReply.Current(const Error: String): Boolean;
 begin
   Result := (FRevision <> 0) and (FDocuments.RevisionOf(FPath) = FRevision);
+  if not Result or (Assigned(Rename) and (FWorkspaceRevision <> FDocuments.Revision)) then Finish(loStale)
+  else if Error <> '' then Finish(loError)
+  else Finish(loSuccess);
 end;
 {$ENDIF}
 
@@ -251,7 +279,9 @@ end;
 
 procedure TLspSession.Cancel(RequestId: Integer);
 begin
-  if Assigned(fClient) then fClient.Cancel(RequestId);
+  if not Assigned(fClient) then Exit;
+  fDropReason := loCancelled;
+  try fClient.Cancel(RequestId) finally fDropReason := loDisconnected end;
 end;
 
 procedure TLspSession.EnsureStarted(const FileName: String);
@@ -326,7 +356,10 @@ begin
   if Assigned(fDiags) then fDiags.Clear;
   fFeatures := [];
   fClient := nil;
-  if Assigned(fLaunch) then fLaunch.Retire;
+  fDropReason := loRetired;
+  try
+    if Assigned(fLaunch) then fLaunch.Retire;
+  finally fDropReason := loDisconnected end;
   fLaunch := nil;
   FreeAndNil(fWorkspace);
 end;
@@ -340,7 +373,8 @@ begin
     fTimer.Interval := 250 shl fRestarts;
     fTimer.Enabled := True;
     fLastError := Reason + ', restarting';
-  end;
+  end else if Retry and (fRestarts >= 3) then
+    fLastError := Reason + ', retries exhausted. Reopen files or reconfigure the server.';
   Changed('');
 end;
 {$ELSE}
@@ -414,6 +448,7 @@ procedure TLspSession.Initialized;
 begin
   fClient.Notify('initialized', TJSONObject.Create);
   fState := csReady;
+  {$IFDEF FPC}fReadySince := RecoveryClock;{$ENDIF}
   fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
   Changed('');
 end;
@@ -463,6 +498,9 @@ end;
 procedure TLspSession.DocumentClosed(const FileName: String);
 begin
   fDocuments.Close(FileName);
+  {$IFDEF FPC}
+  if (fState = csStopped) and not fDocuments.HasDocuments then Shutdown;
+  {$ENDIF}
   fDiags.Remove(Key(FileName));
 end;
 
@@ -516,9 +554,18 @@ begin
   Changed(FileName);
 end;
 
+{$IFDEF FPC}
+function TLspSession.RecoveryClock: QWord;
+begin
+  Result := GetTickCount64;
+end;
+{$ENDIF}
+
 procedure TLspSession.HandleExit(Sender: TObject);
 begin
   {$IFDEF FPC}
+  // Evaluate uptime at EOF. A handshake alone never refills the budget.
+  if (fState = csReady) and (RecoveryClock - fReadySince >= 60000) then fRestarts := 0;
   Failed('server exited', True);
   {$ELSE}
   fState := csStopped;
@@ -602,7 +649,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.DefinitionResult(Res: TJSONValue; const Error: String);
 begin
-  if Current then ReadDefinitionReply(Res, Error, Location);
+  if Current(Error) then ReadDefinitionReply(Res, Error, Location);
 end;
 {$ENDIF}
 
@@ -615,6 +662,7 @@ var
   Params: TJSONObject;
 begin
   {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
   if (Declaration and not (lfDeclaration in fFeatures)) or
      (not Declaration and not (lfDefinition in fFeatures)) then Exit(False);
   {$ENDIF}
@@ -626,10 +674,12 @@ begin
     Method := 'textDocument/definition';
 
   {$IFDEF FPC}
-  Reply := TLspReply.Create(fDocuments, FileName);
+  Reply := TLspReply.Create(Self, FileName);
   Reply.Location := OnResult;
   Id := fClient.Request(Method, Params, Reply.DefinitionResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False); // offline, receiver already disposed
+  Reply.Id := Id;
   {$ELSE}
   fClient.Request(Method, Params,
     procedure(Res: TJSONValue; const Error: String)
@@ -714,7 +764,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.CompletionResult(Res: TJSONValue; const Error: String);
 begin
-  if Current then ReadCompletionReply(Res, Error, Completion);
+  if Current(Error) then ReadCompletionReply(Res, Error, Completion);
 end;
 {$ENDIF}
 
@@ -732,10 +782,12 @@ begin
   if not Assigned(Params) then Exit(False);
 
   {$IFDEF FPC}
-  Reply := TLspReply.Create(fDocuments, FileName);
+  Reply := TLspReply.Create(Self, FileName);
   Reply.Completion := OnResult;
   Id := fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False); // offline, receiver already disposed
+  Reply.Id := Id;
   {$ELSE}
   fClient.Request('textDocument/completion', Params,
     procedure(Res: TJSONValue; const Error: String)
@@ -800,7 +852,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.SignatureResult(Res: TJSONValue; const Error: String);
 begin
-  if Current then ReadSignatureReply(Res, Error, Signatures);
+  if Current(Error) then ReadSignatureReply(Res, Error, Signatures);
 end;
 {$ENDIF}
 
@@ -819,10 +871,12 @@ begin
   if not Result then
     Exit;
   {$IFDEF FPC}
-  Reply := TLspReply.Create(fDocuments, FileName);
+  Reply := TLspReply.Create(Self, FileName);
   Reply.Signatures := OnResult;
   Id := fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False); // offline, receiver already disposed
+  Reply.Id := Id;
   {$ELSE}
   fClient.Request('textDocument/signatureHelp', Params,
     procedure(Res: TJSONValue; const Error: String)
@@ -870,7 +924,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
 begin
-  if Current then ReadReferencesReply(Res, Error, Locations);
+  if Current(Error) then ReadReferencesReply(Res, Error, Locations);
 end;
 {$ENDIF}
 
@@ -881,6 +935,7 @@ var
   Params: TJSONObject;
 begin
   {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
   if not (lfReferences in fFeatures) then Exit(False);
   {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
@@ -889,10 +944,12 @@ begin
     Exit;
   Params.AddPair('context', TJSONObject.Create.AddPair('includeDeclaration', TJSONBool.Create(True)));
   {$IFDEF FPC}
-  Reply := TLspReply.Create(fDocuments, FileName);
+  Reply := TLspReply.Create(Self, FileName);
   Reply.Locations := OnResult;
   Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False); // offline, receiver already disposed
+  Reply.Id := Id;
   {$ELSE}
   fClient.Request('textDocument/references', Params,
     procedure(Res: TJSONValue; const Error: String)
@@ -960,7 +1017,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.RenameResult(Res: TJSONValue; const Error: String);
 begin
-  if not Current then Exit;
+  if not Current(Error) then Exit;
   // The server can target other open files. Reject the entire edit when
   // the session changed, and release the caller's pending rename state.
   if FWorkspaceRevision <> FDocuments.Revision then
@@ -978,6 +1035,7 @@ var
   Params: TJSONObject;
 begin
   {$IFDEF FPC}
+  if Assigned(RequestId) then RequestId^ := 0;
   if not (lfRename in fFeatures) then Exit(False);
   {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
@@ -986,10 +1044,12 @@ begin
     Exit;
   Params.AddPair('newName', NewName);
   {$IFDEF FPC}
-  Reply := TLspReply.Create(fDocuments, FileName);
+  Reply := TLspReply.Create(Self, FileName);
   Reply.Rename := OnResult;
   Id := fClient.Request('textDocument/rename', Params, Reply.RenameResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False); // offline, receiver already disposed
+  Reply.Id := Id;
   {$ELSE}
   fClient.Request('textDocument/rename', Params,
     procedure(Res: TJSONValue; const Error: String)

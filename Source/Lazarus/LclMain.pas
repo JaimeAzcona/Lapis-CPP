@@ -559,7 +559,7 @@ begin
   if I < 0 then raise Exception.Create('No compiler profile available.');
   if TComponent(Sender).Tag = 1 then begin
     if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]), FBuild.VcpkgRoot) then
-      FLanguage.SettingsChanged;
+      FLanguage.SettingsChanged(FProject.Root);
     Exit;
   end;
   D := TProjectDialog.CreateFor(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]));
@@ -596,7 +596,7 @@ begin
     with TFileStream.Create(Path, fmCreate) do Free;
   end;
   FProject.AddUnits([Path], SelectedFolder);
-  FLanguage.SettingsChanged;
+  FLanguage.SettingsChanged(FProject.Root);
   RefreshTree;
   OpenFile(Path);
   Statusbar.SimpleText := 'Added ' + ExtractFileName(Path) + ' to the project.';
@@ -653,7 +653,7 @@ begin
     for I := 0 to High(Chosen) do Files := Files + [FProject.UnitFiles[Chosen[I]]];
     if not RemoveProjectUnits(Files) then Exit;
   end;
-  FLanguage.SettingsChanged;
+  FLanguage.SettingsChanged(FProject.Root);
   RefreshTree;
 end;
 
@@ -685,7 +685,7 @@ begin
   end;
   Statusbar.SimpleText := Format('Removed %d file(s) from the project.', [Length(Files)]);
   Result := True;
-  FLanguage.SettingsChanged;
+  FLanguage.SettingsChanged(FProject.Root);
   RefreshTree;
   EditorPageChanged(Self);
 end;
@@ -930,7 +930,7 @@ begin
     FProject.Free;
     FProject := Project;
     RememberFile(Project.FileName, False);
-    FLanguage.SettingsChanged;
+    FLanguage.SettingsChanged(Project.Root);
     LeftProjectSheet.Caption := ExtractFileName(Path);
     RefreshTree;
     SetDebugOwner(Project.FileName);
@@ -1839,7 +1839,7 @@ end;
 
 // Like actCloseProjectExecute: ask about every modified project file first, then close them all.
 function TMainForm.CloseProject: Boolean;
-var I: Integer; E: TEditor;
+var I: Integer; E: TEditor; OldRoot: String;
 begin
   Result := not Assigned(FProject);
   if Result then Exit;
@@ -1859,9 +1859,10 @@ begin
   SaveDebugState;
   FDebugOwner := '';
   RememberFile(FProject.FileName, True);
+  OldRoot := FProject.Root;
   FreeAndNil(FProject);
   FLanguage.ProjectDir := '';
-  FLanguage.SettingsChanged;
+  FLanguage.SettingsChanged(OldRoot);
   LeftProjectSheet.Caption := 'Project';
   RefreshTree;
   EditorPageChanged(Self);
@@ -2080,7 +2081,10 @@ begin
       FBuild.Project.SaveBuildLog(LogOutput.Lines.Text, FMessages.AsText);
     except on E: Exception do LogOutput.Lines.Add('Could not save the compiler log: ' + E.Message) end;
   if (Code = 0) and not Cancelled then begin
-    FLanguage.SettingsChanged;
+    if FBuild.Action <> baRun then begin
+      if Assigned(FBuild.Project) then FLanguage.SettingsChanged(FBuild.Project.Root)
+      else FLanguage.SettingsChanged(FBuild.WorkDir);
+    end;
     if FBuild.Action = baDebug then begin
       Args := '';
       Exe := FBuild.Target;

@@ -78,7 +78,8 @@ var
       Inc(Opens);
       Version := Doc.Get('version', 0);
       Text := Doc.Get('text', '');
-      Publish(Version, Format('open %d/%d v%d %s', [Opens, Closes, Version, Text]));
+      if Length(Text) > 100000 then Publish(Version, 'large document received')
+      else Publish(Version, Format('open %d/%d v%d %s', [Opens, Closes, Version, Text]));
     end else if Method = 'textDocument/didClose' then begin
       Inc(Closes);
       Publish(Version, 'closed');
@@ -104,6 +105,11 @@ var
           TJSONArray.Create([Change])])])]));
     end else if Method = 'textDocument/definition' then begin
       if Text = 'before crash' then Exit;
+      if Msg.GetPath('params.position.line').AsInteger = 98 then begin
+        Send(TJSONObject.Create(['jsonrpc','2.0','id',Msg.Get('id', 0),
+          'error',TJSONObject.Create(['code',-32602,'message','invalid position'])]));
+        Exit;
+      end;
       Publish(Version - 1, 'obsolete');
       Publish(Version + 1, 'future');
       // Responses and notifications share the same FIFO. This reply is a barrier.
@@ -164,6 +170,9 @@ begin
         else if Method = 'initialize' then Initialize
         else if StartsStr('textDocument/', Method) then DocumentMessage
         else if Method = 'hold' then Held := Msg.Get('id', 0)
+        else if (Method = '$/cancelRequest') and (Opens > 0) then begin
+          // Document peer has already replied. The transport-only peer below holds its reply.
+        end
         else if Method = '$/cancelRequest' then begin
           if (Held = 0) or (Msg.GetPath('params.id').AsInteger <> Held) then Halt(18);
           Inc(Cancelled);
