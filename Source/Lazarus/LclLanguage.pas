@@ -18,7 +18,7 @@ type
   private
     FManager: TLspManager;
     FServerPath, FDriverPaths: String;
-    FUseCMake: Boolean;
+    FUseCMake, FIndex: Boolean;
     FRequestEncoding: TLspEncoding;
     FDefaultServer: String;
     FDisabled, FPythonDisabled: Boolean;
@@ -111,7 +111,7 @@ type
     procedure ConfigurePython(Enabled: Boolean; const Node, Script: String);
     procedure PythonChanged(const Root: String);
     function SessionFor(const Path: String): TLspSession;
-    procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
+    procedure Configure(Enabled, UseCMake, Index: Boolean; const Path: String);
     procedure SettingsChanged(const Root: String = '');
     procedure DocumentSaved(const Path: String);
     procedure DocumentClosed(const Path: String);
@@ -167,6 +167,7 @@ begin
     Cpp.ServerPath := FServerPath;
     Cpp.DriverPaths := FDriverPaths;
     Cpp.IgnoreCMake := not FUseCMake;
+    Cpp.BackgroundIndex := FIndex;
     Cpp.Profile := Profile;
     if SameFileName(ExcludeTrailingPathDelimiter(ProjectDir), Cpp.WorkspaceRoot) then
       Cpp.ProjectDir := ProjectDir
@@ -226,12 +227,12 @@ begin
   Refresh;
 end;
 
-procedure TLanguageActions.Configure(Enabled, UseCMake: Boolean; const Path: String);
+procedure TLanguageActions.Configure(Enabled, UseCMake, Index: Boolean; const Path: String);
 var NewPath: String;
 begin
   NewPath := Path;
   if NewPath = '' then NewPath := FDefaultServer;
-  if (FDisabled = not Enabled) and (FServerPath = NewPath) and (FUseCMake = UseCMake) then Exit;
+  if (FDisabled = not Enabled) and (FServerPath = NewPath) and (FUseCMake = UseCMake) and (FIndex = Index) then Exit;
   if FManager.Find(FRequested) is TClangd then begin
     CancelPending;
     Dismiss(nil);
@@ -239,6 +240,7 @@ begin
   FDisabled := not Enabled;
   FServerPath := NewPath;
   FUseCMake := UseCMake;
+  FIndex := Index;
   FManager.Retire(TClangd);
   BindEditors;
   Refresh;

@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
+uses Interfaces, CMakeSupport, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -651,6 +651,7 @@ type
     Asked: Boolean;
     procedure EnterName(Data: PtrInt);
     procedure Run(const D: String);
+    procedure Indexing(const D: String);
   end;
 
 procedure TLanguageUI.EnterName(Data: PtrInt);
@@ -1090,6 +1091,72 @@ procedure TypeText(Ed: TEditor; const S: String);
 var Ch: Char;
 begin
   for Ch in S do Ed.Text.CommandProcessor(ecChar, Ch, nil);
+end;
+
+// M3.2 opt-in clangd background index on a disposable root with build\compile_commands.json,
+// where clangd finds a database by itself. far_away lives only in
+// b.cpp, which is never opened, so only the background index can find it.
+procedure TLanguageUI.Indexing(const D: String);
+var Build, Cmds, Cxx, Where: String; A: TEditor; Deadline, Wait: QWord; Symbols: TSymbolDriver; Found: Boolean; SR: TSearchRec; IndexedB: Boolean;
+  function Entry(const Name: String): String;
+  begin
+    Result := Format('{"directory":"%s","file":"%s","arguments":["%s","-c","%s"]}',
+      [StringReplace(ExcludeTrailingPathDelimiter(D), '\', '/', [rfReplaceAll]),
+       StringReplace(D + Name, '\', '/', [rfReplaceAll]), StringReplace(Cxx, '\', '/', [rfReplaceAll]),
+       StringReplace(D + Name, '\', '/', [rfReplaceAll])]);
+  end;
+  function Query(const Name: String): Boolean;
+  begin
+    Symbols := TSymbolDriver.Create(Name, '!');
+    try
+      MainForm.Statusbar.SimpleText := '';
+      MenuPath('Search|Go to Symbol in Workspace').Click;
+      Wait := GetTickCount64 + 6000;
+      while (Symbols.Shown = 0) and not ContainsText(MainForm.Statusbar.SimpleText, 'symbol') and (GetTickCount64 < Wait) do Pump;
+      Pump;
+      Result := (Symbols.Shown = 1) and ContainsText(Symbols.Seen, Name);
+    finally Symbols.Free end;
+  end;
+begin
+  ForceDirectories(D);
+  Cxx := MainForm.Language.Profile.CXX;
+  Build := D + 'build\';
+  ForceDirectories(Build);
+  TFile.WriteAllText(D + 'CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)'#10'project(indexed CXX)'#10'add_executable(indexed a.cpp b.cpp)'#10);
+  TFile.WriteAllText(D + 'a.cpp', 'int main() { return 0; }'#10); // far_away must not be in an open file
+  TFile.WriteAllText(D + 'b.cpp', 'int far_away() { return 4; }'#10);
+  Cmds := '[' + Entry('a.cpp') + ',' + Entry('b.cpp') + ']';
+  TFile.WriteAllText(Build + 'compile_commands.json', Cmds);
+  with MainForm do begin
+    OpenFile(D + 'a.cpp');
+    A := Editor;
+    Deadline := GetTickCount64 + 20000;
+    while (LanguageStatus.Caption <> 'clangd: no problems') and (GetTickCount64 < Deadline) do Pump;
+    Found := Query('far_away');
+    Check(not Found and (Statusbar.SimpleText = 'No symbols found for far_away.'),
+      'default: no background index, so the unopened file''s symbol is not found ' + BoolToStr(Found, True) + ' ' + Statusbar.SimpleText);
+    Check(not DirectoryExists(D + '.cache') and not DirectoryExists(Build + '.cache'), 'default: no index cache written');
+    Language.Configure(True, True, True, '');
+    Deadline := GetTickCount64 + 90000;
+    Found := False;
+    while not Found and (GetTickCount64 < Deadline) do begin
+      if Editor <> A then OpenFile(A.FileName);
+      Found := Query('far_away');
+      if not Found then Sleep(500); // indexing runs at low priority
+    end;
+    IndexedB := FindFirst(D + '.cache\clangd\index\b.cpp.*.idx', faAnyFile, SR) = 0;
+    if IndexedB then FindClose(SR);
+    Where := '';
+    if DirectoryExists(Build + '.cache\clangd\index') then Where := Where + ' build\.cache\clangd\index';
+    if DirectoryExists(D + '.cache\clangd\index') then Where := Where + ' <root>\.cache\clangd\index';
+    Check(Found,
+      'opt-in background index finds far_away in the unopened b.cpp (picker cancelled)');
+    Check(FileExists(D + '.cache\clangd\index\.gitignore') and IndexedB,
+      'the index of the unopened b.cpp is kept under <root>\.cache\clangd\index:' + Where);
+    Language.Configure(True, True, False, '');
+    A.Text.Modified := False;
+    if Editor = A then MenuPath('File|Close').Click;
+  end;
 end;
 
 procedure TLanguageUI.Run(const D: String);
@@ -2233,6 +2300,8 @@ begin
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
+    if ParamStr(1) = '--toolchains' then
+      with TLanguageUI.Create do try Indexing(D + 'indexed\') finally Free end;
     // Discard only the fixture buffers before the isolated project-tree check.
     while Assigned(MainForm.Editor) do begin
       MainForm.Editor.Text.Modified := False;
@@ -2850,9 +2919,9 @@ begin
     Deadline := GetTickCount64 + 7000;
     while (Py.StatusText(Entry) <> 'Pyright: no problems') and (GetTickCount64 < Deadline) do Pump;
     Check((Py.StatusText(Entry) = 'Pyright: no problems') and (TFile.ReadAllText(Entry) = Source), 'Pyright unsaved diagnostics clear');
-    MainForm.Language.Configure(False,True,'');
+    MainForm.Language.Configure(False,True,False,'');
     Check((MainForm.Language.SessionFor(Entry) = Py) and (Py.State = csReady), 'disable clangd keeps Pyright');
-    MainForm.Language.Configure(True,True,'');
+    MainForm.Language.Configure(True,True,False,'');
     Clang := MainForm.Language.SessionFor(Cpp);
     Settings.Interpreter := '';
     Settings.Save;

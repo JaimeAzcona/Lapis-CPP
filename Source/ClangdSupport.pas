@@ -53,6 +53,9 @@ type
     Profile: TdevCompilerSet;
     ProjectDir, DriverPaths: String;
     IgnoreCMake: Boolean;
+    // Opt-in (Options > Tools): clangd indexes compile_commands.json in the background
+    // and persists it under .cache/clangd. Off by default to keep sessions light.
+    BackgroundIndex: Boolean;
     {$ENDIF}
     class function ServerName: String; override;
     class function LanguageId(const FileName: String): String; override;
@@ -118,7 +121,14 @@ end;
 
 function TClangd.Arguments: String;
 begin
-  Result := '--background-index=false --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
+  Result := '--background-index=false';
+  {$IFDEF FPC}
+  // The index covers a database clangd finds itself (compile_commands.json in a parent folder
+  // or its build\ child) and is kept in .cache\clangd beside it. Verified on clangd 23: a
+  // --compile-commands-dir outside the sources indexes only the open files, so none is passed.
+  if BackgroundIndex then Result := '--background-index --background-index-priority=low';
+  {$ENDIF}
+  Result := Result + ' --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
     QueryDriverArg;
 end;
 
@@ -216,6 +226,11 @@ var
   {$IFNDEF FPC}Proj: TProject; E: TEditor;{$ENDIF}
 begin
   {$IFDEF FPC}
+  // With the background index on, a database clangd finds itself must stay in charge:
+  // a pushed command answers for the file, so clangd would never load (and index) it.
+  if BackgroundIndex and (WorkspaceRoot <> '') and
+     (FileExists(IncludeTrailingPathDelimiter(WorkspaceRoot) + 'compile_commands.json') or
+      FileExists(IncludeTrailingPathDelimiter(WorkspaceRoot) + 'build\compile_commands.json')) then Exit;
   if IgnoreCMake then Root := '' else Root := FindCMakeRoot(FileName);
   Args := nil;
   if ProjectDir <> '' then CMakeCompileCommandFor(ProjectDir, FileName, Dir, Args);

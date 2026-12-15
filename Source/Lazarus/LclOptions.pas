@@ -14,7 +14,7 @@ const
 
 type
   TPreferences = record
-    UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
+    UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, ClangdIndex, FormatOnSave, Dark, BracedLists: Boolean;
     EditorFont, NodePath, PyrightPath: String;
     UsePyright: Boolean;
     EditorSize, EditorTab, PythonTab, Scheme, Ruler: Integer;
@@ -53,7 +53,7 @@ type
     FTokens: TTokenStyles;
     FShowing: Boolean;
     CompilerAdd, LinkerAdd: TEdit;
-    Capture, Pause, Clangd, CMake, OnSave, Braced: TCheckBox;
+    Capture, Pause, Clangd, ClangdIndexBox, CMake, OnSave, Braced: TCheckBox;
     ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
     Style, Bracket: TComboBox;
     FOptions: TPreferences;
@@ -122,6 +122,7 @@ begin
     CaptureOutput := ReadBool('Options', 'CaptureOutput', False);
     UseClangd := ReadBool('Options', 'UseClangd', True);
     UseCMake := ReadBool('Options', 'UseCMake', True);
+    ClangdIndex := ReadBool('Options', 'ClangdBackgroundIndex', False);
     DefCpp := ReadBool('Options', 'DefCpp', True);
     Appearance := ReadInteger('Options', 'Style', 9 + Ord(ReadBool('Options', 'Dark', False)));
     Dark := Appearance = 10;
@@ -186,6 +187,7 @@ begin
       WriteInteger('Options', 'CaptureOutput', Ord(CaptureOutput));
       WriteInteger('Options', 'UseClangd', Ord(UseClangd));
       WriteInteger('Options', 'UseCMake', Ord(UseCMake));
+      WriteInteger('Options', 'ClangdBackgroundIndex', Ord(ClangdIndex));
       WriteInteger('Options', 'DefCpp', Ord(DefCpp));
       WriteInteger('Options', 'Dark', Ord(Dark));
       WriteInteger('Options', 'Style', InterfaceStyle);
@@ -299,6 +301,12 @@ begin
   FormatPage.PageControl := Pages;
   FormatPage.Caption := 'Formatting';
   Clangd := Toggle(Tools, 'Use clangd', 12);
+  Clangd.Width := 110;
+  ClangdIndexBox := Toggle(Tools, 'Index the whole project in the background', 12);
+  ClangdIndexBox.SetBounds(140, 12, 360, 24);
+  ClangdIndexBox.ShowHint := True;
+  ClangdIndexBox.Hint := 'Off by default. clangd then indexes every file in compile_commands.json' + LineEnding +
+    'and keeps the index in .cache\clangd inside the project folder. Uses more CPU, memory and disk.';
   ClangdExe := Field(Tools, 'clangd executable', 42);
   CMake := Toggle(Tools, 'Build the files of a CMake project with CMake', 83);
   CMakeExe := Field(Tools, 'CMake executable', 114);
@@ -481,6 +489,7 @@ begin
   Capture.Checked := Value.CaptureOutput;
   Clangd.Checked := Value.UseClangd;
   CMake.Checked := Value.UseCMake;
+  ClangdIndexBox.Checked := Value.ClangdIndex;
   ClangdExe.Text := Value.ClangdPath;
   CMakeExe.Text := Value.CMakePath;
   VcpkgDir.Text := Value.VcpkgPath;
@@ -622,6 +631,7 @@ begin
   FOptions.CaptureOutput := Capture.Checked;
   FOptions.UseClangd := Clangd.Checked;
   FOptions.UseCMake := CMake.Checked;
+  FOptions.ClangdIndex := ClangdIndexBox.Checked;
   FOptions.ClangdPath := Tool(ClangdExe);
   FOptions.CMakePath := Tool(CMakeExe);
   FOptions.VcpkgPath := Trim(VcpkgDir.Text);

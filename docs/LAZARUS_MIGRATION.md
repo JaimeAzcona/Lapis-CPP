@@ -14,7 +14,7 @@ budget allows, then the full suite. M3.7 final verification was run only for the
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
 
-## M3.2 Symbol navigation (symbols done; indexing option open)
+## M3.2 Symbol navigation and opt-in indexing
 
 * Capabilities `documentSymbolProvider` and `workspaceSymbolProvider`.
   `TLspSession.DocumentSymbols` and `WorkspaceSymbols` (FPC) share one
@@ -43,14 +43,36 @@ struct as kind class). An unknown name is explained. `--pyright` (39
 PASS): a workspace symbol opens helper.scale, and file symbols Cancel
 without moving.
 
-**Still open in M3.2: opt-in clangd background indexing.**
-`--background-index=false` stays the default (`ClangdSupport.Arguments`).
-Without it, clangd workspace symbols and references cover what its
-dynamic index holds: open files and their includes. A setting must first
-be checked on the pinned clangd: where `.cache/clangd/index` is written
-for CMake, .dev and folder roots, and whether fallback flags without
-compile_commands.json index at all. Only then can it be offered, with a
-CPU, memory and disk warning, restarting only clangd sessions.
+**Opt-in clangd background index (done).** Options > Tools has "Index
+the whole project in the background", off by default (ini
+`ClangdBackgroundIndex`, with a CPU, memory and disk hint).
+`--background-index=false` stays the default. When the option is on,
+clangd gets `--background-index --background-index-priority=low`.
+Changing it goes through `TLanguageActions.Configure`, which retires and
+rebinds only clangd sessions; Pyright stays `openFilesOnly`.
+
+Verified on the pinned clangd 23.1.7, with a disposable fixture and no
+assumptions:
+* Indexing covers a database clangd finds itself: `compile_commands.json`
+  in the session's root or its `build\` child. The index is written to
+  `<root>\.cache\clangd\index` (with its own `.gitignore`), so the cache
+  sits in the project folder. Lapis offers no other location.
+* With the option on and such a database present, the session does not
+  push per-file `compilationDatabaseChanges`. A pushed command answers for
+  the file, so clangd would never load the database and would index only
+  the open files. This was observed directly.
+* `--compile-commands-dir` pointing at `build\lapis-<set>` (Lapis's own
+  CMake configure) was tried and rejected. clangd took that folder as the
+  project root and indexed only the open file. So Lapis's own CMake build
+  folder, .dev projects and loose files are not background-indexed; they
+  keep the open-file index. Copy or link `compile_commands.json` to the
+  root or `build\` to index them.
+
+Tests (`-Toolchains`, 469 PASS, exit 0):
+* Default: a symbol defined only in an unopened file is not found, and no
+  `.cache` is written.
+* Opt-in: Workspace Symbols finds it, and the `b.cpp` shard exists under
+  `<root>\.cache\clangd\index`.
 
 ## M3.3 Navigation history
 

@@ -576,7 +576,7 @@ begin
   finally Problems.Free end;
   DefaultFormatStyle := FPrefs.Command;
   FLanguage.ConfigurePython(FPrefs.UsePyright, FPrefs.NodePath, FPrefs.PyrightPath);
-  FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
+  FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdIndex, FPrefs.ClangdPath);
   ApplyTheme;
   if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
   else if FPrefs.Recovery > 0 then EditorRecovery := TRecovery.Create(FPrefs.Recovery);
