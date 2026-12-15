@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2439,6 +2439,87 @@ end;
 procedure Folding(const D: String); forward;
 procedure EditorLayout(const D: String); forward;
 
+type
+  TToolTest = class
+    Done, Cancelled: Boolean;
+    Code: DWORD;
+    Output: String;
+    procedure Lines(L: TStrings);
+    procedure Finished(C: DWORD; WasCancelled: Boolean);
+    procedure WaitForTool(R: TExternalRunner);
+  end;
+
+procedure TToolTest.Lines(L: TStrings);
+begin
+  Output := Output + L.Text;
+end;
+
+procedure TToolTest.Finished(C: DWORD; WasCancelled: Boolean);
+begin
+  Code := C;
+  Cancelled := WasCancelled;
+  Done := True;
+end;
+
+procedure TToolTest.WaitForTool(R: TExternalRunner);
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 15000;
+  while R.Running and (GetTickCount64 < Deadline) do begin
+    CheckSynchronize(10);
+    Application.ProcessMessages;
+    Sleep(10);
+  end;
+  if R.Running then begin
+    R.Cancel;
+    raise Exception.Create('External tool test timed out.');
+  end;
+end;
+
+procedure TestExternalTools(const Dir: String);
+var T, Loaded: TExternalTools; Context: TToolContext; Command, Work, Root: String;
+  Test: TToolTest; Runner: TExternalRunner; Rejected: Boolean;
+begin
+  Root := Dir + 'tools ü 中';
+  ForceDirectories(Root);
+  SetLength(T, 1);
+  T[0].Name := 'Fixture';
+  T[0].Executable := ParamStr(0);
+  T[0].Directory := '$(ProjectDir)';
+  T[0].Arguments := '--external-child'#13#10'$(ProjectDir)\result.txt'#13#10'$(File)'#13#10'a & b'#13#10'a"b'#13#10'end\';
+  Context := Default(TToolContext);
+  Context.ProjectDir := Root;
+  Context.FileName := Root + '\file ü.py';
+  SaveExternalTools(Root + '\tools.json', T);
+  LoadExternalTools(Root + '\tools.json', Loaded);
+  Check((Length(Loaded) = 1) and (Loaded[0].Arguments = T[0].Arguments), 'external tools settings round trip');
+  PrepareExternalTool(Loaded[0], Context, Command, Work);
+  Check((Work = Root) and (Pos(QuoteWindowsArgument(ParamStr(0)), Command) = 1), 'external tool paths and substitutions');
+  T[0].Directory := Root + '\missing';
+  Rejected := False;
+  try PrepareExternalTool(T[0], Context, Command, Work) except on E: Exception do Rejected := True end;
+  Check(Rejected, 'invalid external tool directory rejected');
+  T[0].Directory := '$(Unknown)';
+  Rejected := False;
+  try PrepareExternalTool(T[0], Context, Command, Work) except on E: Exception do Rejected := True end;
+  Check(Rejected, 'unknown external tool substitution rejected');
+  Test := TToolTest.Create;
+  Runner := TExternalRunner.Create(Test.Lines, Test.Finished);
+  try
+    Runner.Start(Loaded[0], Context);
+    Test.WaitForTool(Runner);
+    Check(Test.Done and not Test.Cancelled and (Test.Code = 0), 'external tool completes');
+    Check(TFile.ReadAllText(Root + '\result.txt') = Context.FileName + #13#10'a & b'#13#10'a"b'#13#10'end\',
+      'external arguments preserve Unicode, quotes and shell characters');
+    Loaded[0].Arguments := '--external-sleep';
+    Test.Done := False;
+    Runner.Start(Loaded[0], Context);
+    Runner.Cancel;
+    Test.WaitForTool(Runner);
+    Check(Test.Done and Test.Cancelled and not Runner.Running, 'external tool cancellation releases worker');
+  finally Runner.Free; Test.Free end;
+end;
+
 procedure TestFilePicker;
 var Files, OpenFiles, Hits: TStringList;
 begin
@@ -2516,6 +2597,7 @@ begin
   Application.CreateForm(TMainForm, MainForm);
   try
     TestShortcutSettings(D);
+    TestExternalTools(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
@@ -4224,7 +4306,19 @@ begin
 end;
 
 procedure RunSuite;
+var ArgCount: Integer; Argv: PPWideChar;
 begin
+  if ParamStr(1) = '--external-child' then begin
+    Argv := CommandLineToArgvW(GetCommandLineW, @ArgCount);
+    if (Argv = nil) or (ArgCount <> 7) then Halt(2);
+    try
+      TFile.WriteAllText(UTF8Encode(UnicodeString(Argv[2])),
+        UTF8Encode(UnicodeString(Argv[3])) + #13#10 + UTF8Encode(UnicodeString(Argv[4])) + #13#10 +
+        UTF8Encode(UnicodeString(Argv[5])) + #13#10 + UTF8Encode(UnicodeString(Argv[6])));
+    finally LocalFree(HLOCAL(Argv)) end;
+    Exit;
+  end;
+  if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
   if ParamStr(1) = '--pyright' then begin

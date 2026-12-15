@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -76,6 +76,9 @@ type
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
+    FExternalTools: TExternalTools;
+    FExternalRunner: TExternalRunner;
+    FExternalMenu, FExternalStop: TMenuItem;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
@@ -137,6 +140,12 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure ExternalConfigAction(Sender: TObject);
+    procedure ExternalRunAction(Sender: TObject);
+    procedure ExternalStopAction(Sender: TObject);
+    procedure ExternalOutput(Lines: TStrings);
+    procedure ExternalDone(Code: DWORD; Cancelled: Boolean);
+    procedure RebuildExternalMenu;
     procedure FullScreenAction(Sender: TObject);
     procedure QuickOpenAction(Sender: TObject);
     procedure ShortcutsAction(Sender: TObject);
@@ -213,7 +222,7 @@ uses Math, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, 
 
 procedure TMainForm.CreateMenus;
 var
-  Group: TMenuItem;
+  Group, M: TMenuItem;
   procedure Category(const S: String);
   begin
     Group := TMenuItem.Create(MainMenu);
@@ -370,6 +379,21 @@ begin
   Item('Keyboard Shortcuts...', '', 0, ShortcutsAction);
   Item('Python Interpreter...', '', 0, InterpreterAction);
   Item('Compiler Options...', '', 0, CompilerSetsAction);
+  FExternalMenu := TMenuItem.Create(MainMenu);
+  FExternalMenu.Caption := 'External Tools';
+  Group.Add(FExternalMenu);
+  FExternalStop := TMenuItem.Create(FExternalMenu);
+  FExternalStop.Caption := 'Stop External Tool';
+  FExternalStop.OnClick := ExternalStopAction;
+  FExternalStop.Enabled := False;
+  M := TMenuItem.Create(FExternalMenu);
+  M.Caption := 'Configure External Tools...';
+  M.OnClick := ExternalConfigAction;
+  FExternalMenu.Add(M);
+  FExternalMenu.Add(FExternalStop);
+  M := TMenuItem.Create(FExternalMenu);
+  M.Caption := '-';
+  FExternalMenu.Add(M);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
   Track(FCppOnly);
@@ -513,6 +537,15 @@ begin
   FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
   FDebug.OnNote := DebugNote;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
+  FExternalRunner := TExternalRunner.Create(ExternalOutput, ExternalDone);
+  try
+    LoadExternalTools(ExtractFilePath(FSettings) + 'external-tools.json', FExternalTools);
+  except
+    on E: Exception do begin
+      FExternalTools := nil;
+      LogLine('Could not load external tools. ' + E.Message);
+    end;
+  end;
   CreateMenus;
   FShortcuts := TShortcutManager.Create(MainMenu);
   try
@@ -520,6 +553,7 @@ begin
   except
     on E: Exception do LogLine('Could not load keyboard shortcuts. ' + E.Message);
   end;
+  RebuildExternalMenu;
   FRecent := TRecentFiles.Create;
   try
     FRecent.Load(FSettings);
@@ -900,6 +934,86 @@ begin
   end;
 end;
 
+procedure TMainForm.RebuildExternalMenu;
+var I: Integer; M: TMenuItem;
+begin
+  while FExternalMenu.Count > 3 do FExternalMenu.Items[3].Free;
+  for I := 0 to High(FExternalTools) do begin
+    M := TMenuItem.Create(FExternalMenu);
+    M.Caption := StringReplace(FExternalTools[I].Name, '&', '&&', [rfReplaceAll]);
+    M.Tag := I;
+    M.OnClick := ExternalRunAction;
+    FExternalMenu.Add(M);
+  end;
+end;
+
+procedure TMainForm.ExternalConfigAction(Sender: TObject);
+var D: TExternalToolsDialog; Tools: TExternalTools;
+begin
+  D := TExternalToolsDialog.CreateFor(FExternalTools);
+  try
+    if not D.Edit(Tools) then Exit;
+    try
+      SaveExternalTools(ExtractFilePath(FSettings) + 'external-tools.json', Tools);
+      FExternalTools := Tools;
+      RebuildExternalMenu;
+    except
+      on E: Exception do MessageDlg('Could not save external tools. ' + E.Message, mtError, [mbOK], 0);
+    end;
+  finally D.Free end;
+end;
+
+procedure TMainForm.ExternalRunAction(Sender: TObject);
+var I: Integer; Context: TToolContext; P: TPythonFolder;
+begin
+  I := TComponent(Sender).Tag;
+  if (I < 0) or (I >= Length(FExternalTools)) then Exit;
+  Context := Default(TToolContext);
+  if Assigned(Editor) then Context.FileName := Editor.FileName;
+  if Assigned(FProject) and FProject.HasFile(Context.FileName) then Context.ProjectDir := FProject.Root
+  else begin
+    P := ActivePython;
+    if P <> nil then Context.ProjectDir := P.Project.Root
+    else if Assigned(FProject) then Context.ProjectDir := FProject.Root;
+  end;
+  Context.WorkspaceDir := Context.ProjectDir;
+  try
+    FExternalRunner.Start(FExternalTools[I], Context);
+    FExternalStop.Enabled := True;
+    Statusbar.SimpleText := 'Running ' + FExternalTools[I].Name;
+    LogOutput.Lines.Add(Statusbar.SimpleText);
+    MessageControl.ActivePage := LogSheet;
+  except
+    on E: Exception do begin
+      Statusbar.SimpleText := E.Message;
+      MessageDlg(E.Message, mtWarning, [mbOK], 0);
+    end;
+  end;
+end;
+
+procedure TMainForm.ExternalStopAction(Sender: TObject);
+begin
+  FExternalRunner.Cancel;
+  Statusbar.SimpleText := 'Stopping external tool...';
+end;
+
+procedure TMainForm.ExternalOutput(Lines: TStrings);
+begin
+  LogOutput.Lines.BeginUpdate;
+  try
+    if LogOutput.Lines.Count > 20000 then LogOutput.Clear;
+    LogOutput.Lines.AddStrings(Lines);
+  finally LogOutput.Lines.EndUpdate end;
+end;
+
+procedure TMainForm.ExternalDone(Code: DWORD; Cancelled: Boolean);
+begin
+  FExternalStop.Enabled := False;
+  if Cancelled then Statusbar.SimpleText := 'External tool stopped.'
+  else Statusbar.SimpleText := 'External tool exit code ' + IntToStr(Code) + '.';
+  LogOutput.Lines.Add(Statusbar.SimpleText);
+end;
+
 procedure TMainForm.SetFullScreen(Value: Boolean);
 var Bounds: TRect;
 begin
@@ -1078,6 +1192,7 @@ begin
   FreeAndNil(FRecent);
   FreeAndNil(FTemplates);
   FreeAndNil(FShortcuts);
+  FreeAndNil(FExternalRunner);
   FreeAndNil(FReplaceHistory);
   FreeAndNil(FLanguage);
   FMessages.Free;
@@ -1678,6 +1793,12 @@ end;
 procedure TMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 var I: Integer;
 begin
+  if FExternalRunner.Running then begin
+    FExternalRunner.Cancel;
+    Statusbar.SimpleText := 'Stopping the external tool. Close again when it finishes.';
+    CanClose := False;
+    Exit;
+  end;
   if FGit.Running then begin
     Statusbar.SimpleText := 'Wait for Git to finish before closing.';
     CanClose := False;
