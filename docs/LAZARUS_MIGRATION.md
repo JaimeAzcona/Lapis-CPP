@@ -2323,3 +2323,9 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
   large streamed output and real shells. Test parser and key generation in
   CoreTests, then focused panel and environment integration. Finish with the
   full migration regression including vcpkg and Python.
+### M5.1 ConPTY backend — verified
+
+ConPtySession owns a coordinator, pipe workers, bounded 256 KiB input and 1 MiB output queues, and a kill-on-close job. It resolves ConPTY and process attribute APIs at runtime. Shutdown keeps the reader draining while closing the pseudoconsole. Explicit stop discards remaining output. The child starts suspended and joins the job before resuming. A failed job assignment aborts startup. Processes that escape through external services are outside the job. Standard handles are cleared at startup to prevent inheritance from a console host.
+
+Focused CoreTests --terminal passed 33 checks on Windows 10.0.26300.10251 with FPC 3.2.2. The streaming flood drained 52,428,990 bytes. Tests covered simulated missing exports and four initialization failures, Unicode, working directory, resize, interrupt, exit code, contained child termination, rapid stop, and CMD and Windows PowerShell. Windows 7 was not tested.
+

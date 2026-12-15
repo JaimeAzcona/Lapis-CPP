@@ -3,9 +3,9 @@ program CoreTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses SysUtils, Classes, IniFiles, StrUtils, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
+uses SysUtils, Classes, IniFiles, StrUtils, Math, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject;
+  ProjectTemplates, DevProject, ConPtySession;
 
 var
   Checks: Integer;
@@ -1013,10 +1013,208 @@ begin
   Check(MIQuote('a\"b') = '"a\\\"b"', 'quote');
 end;
 
+procedure TerminalPeer;
+var
+  H, Input: THandle;
+  N: DWORD;
+  S, Line, Block: RawByteString;
+  B: Byte;
+  I: Integer;
+  Info: TConsoleScreenBufferInfo;
+  SI: TStartupInfoW;
+  PI: TProcessInformation;
+  Cmd: UnicodeString;
+  procedure Put(const Text: RawByteString);
+  var Written: DWORD;
+  begin
+    if Length(Text) > 0 then
+      if not Windows.WriteFile(H, Text[1], Length(Text), Written, nil) or
+        (Written <> DWORD(Length(Text))) then Halt(91);
+  end;
+begin
+  H := CreateFile('CONOUT$', GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE,
+    nil, OPEN_EXISTING, 0, 0);
+  Input := CreateFile('CONIN$', GENERIC_READ or GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE,
+    nil, OPEN_EXISTING, 0, 0);
+  if (H = INVALID_HANDLE_VALUE) or (Input = INVALID_HANDLE_VALUE) then Halt(92);
+  if ParamStr(2) = 'wait' then begin Sleep(INFINITE); Halt(0) end;
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
+  if ParamStr(2) = 'flood' then begin
+    Block := '';
+    for I := 1 to 64 do Block := Block + StringOfChar('x', 62) + #13#10;
+    for I := 1 to 12800 do Put(Block); // 50 MiB
+    Put('FLOOD-DONE'#13#10);
+    Halt(37);
+  end;
+  Put('PEER-READY'#13#10);
+  Put('DIR=' + UTF8String(GetCurrentDir) + #13#10);
+  Line := '';
+  while Windows.ReadFile(Input, B, 1, N, nil) and (N = 1) do begin
+    if B = 10 then begin
+      S := TrimRight(Line); Line := '';
+      if S = 'size' then begin
+        if GetConsoleScreenBufferInfo(H, Info) then
+          Put('SIZE=' + IntToStr(Info.dwSize.X) + 'x' + IntToStr(Info.dwSize.Y) + #13#10);
+      end else if S = 'wait' then begin
+        Put('WAITING'#13#10);
+        Sleep(INFINITE);
+      end else if S = 'spawn' then begin
+        FillChar(SI, SizeOf(SI), 0);
+        SI.cb := SizeOf(SI);
+        Cmd := UTF8Decode(QuoteTerminalArgument(ParamStr(0)) + ' --terminal-peer wait');
+        UniqueString(Cmd);
+        if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, False, 0, nil, nil, SI, PI) then Halt(93);
+        CloseHandle(PI.hThread); CloseHandle(PI.hProcess);
+        Put('CHILD=' + IntToStr(PI.dwProcessId) + ';'#13#10);
+      end else if S = 'exit' then Halt(37)
+      else Put('ECHO=' + S + #13#10);
+    end else if B <> 13 then Line := Line + AnsiChar(B);
+  end;
+  Halt(0);
+end;
+
+procedure TerminalBackend;
+var
+  Session: TConPtySession;
+  State: TConPtyState;
+  Fault: TConPtyFault;
+  Problem: String;
+  Code: DWORD;
+  Deadline: QWord;
+  Part, Seen: RawByteString;
+  Total: Int64;
+  Child: THandle;
+  Pid, I: Integer;
+  Shell: String;
+  procedure WaitForText(const Wanted: RawByteString);
+  begin
+    Deadline := GetTickCount64 + 15000;
+    repeat
+      Part := Session.ReadOutput(65536);
+      Seen := Seen + Part;
+      if Session.QueuedOutput > TerminalOutputCapacity then raise Exception.Create('terminal output bound');
+      if Pos(Wanted, Seen) <> 0 then Exit;
+      Session.Status(State, Problem, Code);
+      if State = psFailed then raise Exception.Create(Problem);
+      Sleep(5);
+    until GetTickCount64 >= Deadline;
+    raise Exception.Create('Terminal timed out waiting for ' + String(Wanted) + ': ' + String(Seen));
+  end;
+  procedure WaitForEnd;
+  begin
+    Deadline := GetTickCount64 + 120000;
+    repeat
+      Part := Session.ReadOutput(65536);
+      Inc(Total, Length(Part));
+      if Length(Part) > 0 then begin
+        Seen := Copy(Seen + Part, Max(1, Length(Seen + Part) - 255), 256);
+      end;
+      Session.Status(State, Problem, Code);
+      if (State in [psExited, psFailed]) and (Session.QueuedOutput = 0) then Exit;
+      if Length(Part) = 0 then Sleep(2);
+    until GetTickCount64 >= Deadline;
+    raise Exception.Create('Terminal shutdown timed out');
+  end;
+begin
+  for Fault := pfMissingCreate to pfMissingClose do begin
+    Check(not ConPtyAvailable(Fault), 'missing ConPTY export');
+    Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25, Fault);
+    try
+      Total := 0; Seen := ''; WaitForEnd;
+      Check((State = psFailed) and (Pos('1809', Problem) > 0), 'unavailable terminal message');
+    finally Session.Free end;
+  end;
+  if not ConPtyAvailable then begin WriteLn('ConPTY unavailable; live backend tests skipped'); Exit end;
+  for Fault := pfAfterPipes to pfAfterProcess do begin
+    Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25, Fault);
+    try
+      Total := 0; Seen := ''; WaitForEnd;
+      Check(State = psFailed, 'injected startup failure');
+    finally Session.Free end;
+  end;
+  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25);
+  try
+    Seen := ''; Total := 0;
+    WaitForText('PEER-READY');
+    Check(not Session.Send(StringOfChar('x', TerminalInputCapacity + 1)), 'oversized input rejected');
+    WaitForText('DIR=' + UTF8String(GetCurrentDir));
+    Check(Session.Send(UTF8String('hello '#$E4#$B8#$AD#$F0#$9F#$98#$80#13)), 'send Unicode');
+    WaitForText('ECHO=hello '#$E4#$B8#$AD#$F0#$9F#$98#$80);
+    Session.Resize(100, 35);
+    Check(Session.Send('size'#13), 'send size');
+    WaitForText('SIZE=100x35');
+    Check(Session.Send('exit'#13), 'send exit');
+    WaitForEnd;
+    Check((State = psExited) and (Code = 37), 'terminal exit code');
+  finally Session.Free end;
+  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25);
+  try
+    Seen := ''; Total := 0;
+    WaitForText('PEER-READY');
+    Check(Session.Send('wait'#13), 'start interruptible peer');
+    WaitForText('WAITING');
+    Check(Session.Send(#3), 'send terminal interrupt');
+    WaitForEnd;
+    Check((State = psExited) and (Code <> 0), 'interrupt exits peer');
+  finally Session.Free end;
+  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25);
+  try
+    Seen := ''; Total := 0;
+    WaitForText('PEER-READY');
+    Check(Session.Send('spawn'#13), 'spawn contained child');
+    WaitForText('CHILD=');
+    Delete(Seen, 1, Pos('CHILD=', Seen) - 1);
+    WaitForText(';');
+    I := Pos('CHILD=', Seen) + 6;
+    Pid := StrToInt(Copy(Seen, I, Pos(';', Copy(Seen, I, MaxInt)) - 1));
+    Child := OpenProcess(SYNCHRONIZE, False, Pid);
+    Check(Child <> 0, 'open contained child');
+    try
+      Session.Stop;
+      WaitForEnd;
+      Check(WaitForSingleObject(Child, 5000) = WAIT_OBJECT_0, 'contained child stopped');
+    finally CloseHandle(Child) end;
+  finally Session.Free end;
+  for I := 1 to 5 do begin
+    Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25);
+    Session.Stop;
+    Session.Free;
+    Check(True, 'rapid session shutdown');
+  end;
+  for I := 1 to 2 do begin
+    if I = 1 then Shell := SysUtils.GetEnvironmentVariable('SystemRoot') + '\System32\cmd.exe'
+    else Shell := SysUtils.GetEnvironmentVariable('SystemRoot') + '\System32\WindowsPowerShell\v1.0\powershell.exe';
+    if not FileExists(Shell) then Continue;
+    Session := TConPtySession.Create(Shell, GetCurrentDir, '', nil, nil, 80, 25);
+    try
+      Seen := ''; Total := 0;
+      if I = 1 then begin
+        Check(Session.Send('set /a 17*19'#13), 'send cmd smoke');
+        WaitForText('323');
+      end else begin
+        Check(Session.Send('Write-Output (''PS-''+''OK'')'#13), 'send PowerShell smoke');
+        WaitForText('PS-OK');
+      end;
+      Check(Session.Send('exit'#13), 'exit shell smoke');
+      WaitForEnd;
+      Check((State = psExited) and (Code = 0), 'shell smoke exit');
+    finally Session.Free end;
+  end;
+  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer', 'flood'], nil, 80, 25);
+  try
+    Seen := ''; Total := 0; WaitForEnd;
+    Check((State = psExited) and (Code = 37) and (Pos('FLOOD-DONE', Seen) > 0), 'streamed flood completed');
+    WriteLn('ConPTY flood bytes drained: ', Total);
+  finally Session.Free end;
+end;
+
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  if ParamStr(1) = '--terminal-peer' then TerminalPeer;
+  if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
   SyncOptions;

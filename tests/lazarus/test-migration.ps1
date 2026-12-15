@@ -29,6 +29,9 @@ function Invoke-Scenario([string]$name, [string]$file, [string[]]$options) {
 }
 $build = 'scripts\build-lazarus.ps1'
 Invoke-Scenario 'core' $build @('-Target','Core','-Toolchains')
+if (!$failed.Contains('core')) {
+    Invoke-Scenario 'terminal-backend' 'tests\lazarus\test-terminal-backend.ps1' @()
+}
 $oldTrace = $env:LAPIS_LSP_LOG
 try {
     $env:LAPIS_LSP_LOG = Join-Path $logs 'clangd.log'
