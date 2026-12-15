@@ -10,7 +10,7 @@ Python project management follow-up is complete. Windows directory
 notifications now refresh open folders in the background. Relocation offers
 an explicit interpreter selection and optional import of previous run
 settings. See [Python project management follow-up](#python-project-management-follow-up).
-M4.0–M4.7 are verified. M4.8 integration review is in progress. See [M4](#m4--productivity-and-legacy-functionality).
+**M4 is complete.** See [M4](#m4--productivity-and-legacy-functionality) for the verified checkpoints.
 
 
 **M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
@@ -24,7 +24,7 @@ vcpkg, debug and project scenarios. Logs are in
 `third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
 committed).
 M3.P P4 (several Python folders) is now resolved. P5 (packaging checks)
-remains deferred. M4 (productivity features and legacy functionality) is in progress. The roadmap was
+remains deferred. M4 (productivity features and legacy functionality) is complete. The roadmap was
 reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
 
 **After M3 (2026-12-15):** the opt-in index now covers Lapis CMake builds
@@ -2336,3 +2336,11 @@ Search > TODO and FIXME scans the existing workspace snapshots and open buffers 
 The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.
 
 ### M4.9 Final verification — In progress
+
+### M4.9 Final verification — Verified
+
+The full `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` run passed 23/23 scenarios with 262 core checks, 529 widget PASS lines and 190 Python live PASS lines. The run covered core, widgets, build, CMake, project, project options, new project, console, recovery, Git, options, window, theme, diagnostics, debug, external execution, tools, productivity, debug CMake, CMake packages, project packages, Python console and Python. Logs are in the ignored `third_party/out/regression-23f60b7c56cd4fecbd4decf359f16fe0` directory.
+
+M4 is complete. Existing actions, SynEdit, workspace snapshots, process management and configuration were reused. No dependencies were added. Native text-editing bindings remain read-only in shortcut settings. Quick Open limits results to 500 and TODO navigation to 2,000; disk files over 2 MiB are skipped. Advanced snippet placeholders remain future work. Shortcut dispatch was checked through the form handler and restart tests; physical foreground key delivery was unavailable in the automated environment.
+
+M5 remains deferred. The recommended starting point is the existing roadmap for the integrated terminal.

@@ -13,7 +13,7 @@ are done. **M3 is complete**: the full `test-migration.ps1 -IncludeVcpkg
 Python live, 0 FAIL). After M3 the opt-in index also covers Lapis CMake
 builds (`--compile-commands-dir` at `build\lapis-<profile>`, rebound on a
 profile change). M3.P P4 is resolved with multiple Python project folders;
-P5 stays deferred. M4.0–M4.7 are verified and M4.8 is in progress.
+P5 stays deferred. M4.0–M4.9 are verified and M4 is complete.
 The roadmap and current checkpoints are in the migration notes. Search menu tags in
 TLanguageActions.Request: 0–7 LSP, 8/9 Back and Forward, 10/11 file and
 workspace symbols, 12 code actions. All result jumps go through GoTo1.
@@ -409,7 +409,7 @@ earlier request.
 
 ## M4 handoff
 
-M4 is in progress on lazarus-migration. The source audit and implementation sequence are in LAZARUS_MIGRATION.md. Preserve existing menu handlers, SynEdit undo, project snapshots, process cleanup and LSP navigation. Work only in the linked worktree and push HEAD:refs/heads/lazarus-migration after each verified checkpoint.
+M4 is complete on lazarus-migration. The source audit and implementation sequence are in LAZARUS_MIGRATION.md. Preserve existing menu handlers, SynEdit undo, project snapshots, process cleanup and LSP navigation. Work only in the linked worktree and push HEAD:refs/heads/lazarus-migration after each verified checkpoint.
 
 M4.1 Configurable shortcuts is verified. Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.
 
@@ -426,3 +426,5 @@ M4.6 File Properties is verified. File > File Properties shows path, extension, 
 M4.7 TODO navigation is verified. Search > TODO and FIXME scans the existing workspace snapshots and open buffers with SynEdit's C++ and Python tokenizers. It runs in a cancellable worker, skips unreadable or over-2-MiB disk files and limits results to 2,000. EditorTests passed comment/string, multiline, limit, missing-file, unsaved navigation and cancellation checks.
 
 M4.8 Usability and integration is verified. The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.
+
+M4.9 is verified. The full migration regression with vcpkg and Python passed 23/23 scenarios, with 262 core checks, 529 widget PASS lines and 190 Python live PASS lines. M4 is complete. M5 remains deferred.
