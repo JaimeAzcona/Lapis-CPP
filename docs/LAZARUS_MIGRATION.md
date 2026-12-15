@@ -6,19 +6,25 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1 exit verification, M0 performance comparison and handoff.
+**M1 complete, 2026-12-14. M2 has not started.** Read the
+[M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
+b01d629 includes automatic crash recovery and stale-response handling.
+[Development verification](#m1-exit-verification-2026-12-14) passed
+19/19 with toolchains and vcpkg. M0 performance comparison recorded below.
+The historical .layout assertion passed again. Capture the intermediate
+state if it recurs. The old portable package predates M1.
 
-**Checkpoint 2026-12-14. M1.8 stale replies verified.** Run the full
-development suite and repeat M0 measurements before closing M1. The
-intermittent .layout assertion passed again. Investigate if it returns.
-Use the linked lazarus-migration worktree. No new dependencies or M2 work.
+Next session, use the linked `lazarus-migration` worktree, check Git state
+and commit a one-line In progress entry before starting M2. Obtain approval
+before adding any new dependency, including Pyright or Node.js. Keep
+Lazarus primary and preserve the existing .dev path.
 
 ## Product roadmap
 
 | Milestone | Status and scope |
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
-| M1 | Partial. [M1.1 through M1.8](#m1-shared-language-server-work) verified. M1 exit checks pending. |
+| M1 | Complete. [M1.1 through M1.8](#m1-shared-language-server-work) and [exit checks](#m1-exit-verification-2026-12-14) verified. |
 | M2 | Outstanding. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
 | M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
@@ -394,6 +400,76 @@ The current response on the same stream is the ordering check. Verified
 377 widget PASS lines with toolchains, including a live second root, a
 retired session, a crash with a pending request and valid rename delivery.
 
+## M1 exit verification (2026-12-14)
+
+Verified development source `b01d629d32a475e0c7bc06b97c0d234dddbb0985`
+with Windows PowerShell 5.1. The command
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg` exited 0 with **19/19**
+groups, **262 core checks** and **377 widget PASS lines**. Core and widgets
+both used -Toolchains. The development IDE was rebuilt. Its SHA-256 was
+`2BB9BF8F4A26E5C7ADEC64E0E5298E53EB2F504A6804B0E4D9F515AA029759BF`.
+Local logs are in `third_party/out/regression-84d93643fc2940cd82571eae02c54828`.
+
+All groups passed, including core, widgets, build, cmake, project,
+project-options, new-project, console, recovery, git, options, window,
+theme, diagnostics, debug, external, debug-cmake, cmake-packages and
+project-packages. Real clangd tests cover completion, overload cycling,
+diagnostics, navigation, references and multi-file rename with undo.
+Formatting, both GDB groups, .dev, CMake and vcpkg passed. The existing
+.layout assertion passed throughout this session. Its older intermittent
+failure remains unexplained. No unresolved failures in this run.
+
+`tests/lazarus/CoreTests.lpr` covers transport ownership, cancellation,
+capabilities and position handling. `EditorTests.lpr` and `LspTestPeer.pas`
+exercise process failure and replay, initialization refusal and timeout,
+missing executables, delayed shutdown, abandoned launches, bounded retries,
+full and incremental synchronization and stale replies. TRouteTests uses
+three concurrent processes on two roots with two adapter classes. The
+second adapter exists only in tests. No new dependencies or portable run.
+
+### M1 performance compared with M0
+
+Same PC, Windows, local tools, fixture and warm-cache procedure as M0.
+Ran `tests/lazarus/measure-performance.ps1` after the suite. Discarded
+one warm-up pair and kept five pairs. Local data in
+`third_party/out/perf-5bed9051bd2c4b63807e8abeeb03c963`. Each empty IDE had
+zero clangd children. Each project had one and none remained on exit.
+
+| Measurement | M0 median | M1 median | M1 range |
+| --- | ---: | ---: | ---: |
+| Empty startup, ms | 553 | 525 | 506–535 |
+| Project startup, ms | 597 | 579 | 573–584 |
+| Empty IDE working set, MiB | 20.46 | 20.30 | 20.29–20.31 |
+| Empty private bytes, MiB | 4.70 | 4.71 | 4.70–4.71 |
+| Project IDE working set, MiB | 21.26 | 21.19 | 21.18–21.21 |
+| Project private bytes, MiB | 5.33 | 5.39 | 5.38–5.42 |
+| clangd working set, MiB | 58.26 | 57.09 | 56.48–58.22 |
+| clangd start to initialized, ms | 220 | 234 | 232–238 |
+| didOpen to first clean diagnostics, ms | 672 | 669 | 659–683 |
+| clangd start to first clean diagnostics, ms | 899 | 905 | 891–921 |
+| Edit p50, ms | 5.23 | 5.33 | 4.95–7.19 |
+| Edit p95, ms | 9.32 | 9.49 | 9.36–10.25 |
+
+Initialization took 14 ms longer at the median. The five traces from
+each run show that the median delay before sending initialize rose from
+13 to 223 ms. The request-to-reply median fell from 67 to 6 ms and the
+reply-to-initialized median from 138 to 6 ms. This is consistent with
+overlapping process launch with startup and waiting for UI dispatch to
+attach the transport. End-to-end first diagnostics and both typing medians
+remained within the M0 ranges. The highest single p50 was 7.19 ms. No
+sustained typing or startup slowdown was evident. Background indexing
+remains off. This measures initial parsing of the open translation unit.
+
+A separate large-buffer check used a disposable copy of the same harness
+and project. Append CRLF and 32,768 lines of two slashes, 60 ASCII a
+characters and CRLF to the copied main.cpp before launch (2,097,429 bytes).
+After warm-up, three runs gave medians of 668 ms project startup, 31.79 MiB
+IDE working set, 16.15 MiB private bytes, 67.36 MiB clangd working set,
+1075 ms to clean diagnostics and 5.77/9.41 ms edit p50/p95. Local data in
+`third_party/out/perf-5fa5469651c94a36804c1f74bf8a73cf`. No M0 large-file control.
+The input sample measures key round trips, excluding the later debounced
+flush. A comment-heavy file is not representative of a large index.
+
 ## M0 baseline (2026-12-13 to 2026-12-14)
 
 Clean `lazarus-migration` at 93e04a8ec6a3601f0c794a7753935f0e586c24ef
@@ -443,6 +519,28 @@ outliers before drawing conclusions.
 
 ## Architecture notes
 
+### M1 implementation (2026-12-14)
+
+* The LCL document adapter binds a path at open or workspace change.
+  TLspManager owns one TLspSession per adapter class and normalized root.
+  Find reuses the binding for editor events. Closing the last binding
+  retires the session. The incoming .dev project root is set before its
+  source opens. TClangd owns C/C++ extensions, arguments and commands.
+  Formatting remains in FormatSupport.
+* Each session owns capabilities, encoding, workspace, documents and
+  diagnostic state. The workspace answers settings and folder requests.
+  Requests flush dirty text and capture local revisions. SynEdit positions
+  are converted at the boundary. Layout and debugger positions are unchanged.
+* TLspLaunch owns a fresh transport for each attempt. Child creation, pipe
+  reads, framing and writes run on workers. Only UI callbacks touch editors.
+  Timers run during startup, recovery, pending changes or retirement.
+  Detach invalidates receivers before releasing the workspace. Closing
+  a tab or changing tools does not wait for the process. Final application
+  teardown can still join residual workers. See [the handoff](LSP_HANDOFF.md)
+  for ownership, verification and known limitations.
+
+### Historical M0 inspection
+
 Focused M0 audit of 93e04a8 (Lazarus path).
 
 * `LclMain.OpenFile` opens the .dev source **before** assigning the project and
@@ -474,8 +572,8 @@ Focused M0 audit of 93e04a8 (Lazarus path).
   records with a session number and synchronized EOF. Preserve session checks
   and record ownership when adding DAP later.
 
-These are inspection findings. No runtime changes in this audit. M1 should
-exercise version skew, restart and reconfiguration with deterministic tests.
+The M0 audit made no runtime changes. The M1 tests now cover version skew,
+restart and reconfiguration.
 
 ## Audit and decisions
 

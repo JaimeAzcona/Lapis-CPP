@@ -1,13 +1,14 @@
-# Lapis++ session handoff · 2026-12-14
+# Lapis++ handoff for M2 · 2026-12-14
 
 ## Starting point
 
-**M1 is partially complete.** The working checkpoint is M1.6, language
-sessions and workspace routing. **Resume at M1.7**, asynchronous process
-lifecycle and automatic crash recovery. Commit 61e85aa was a start note
-while M1.6 was being tested. Only planning happened for M1.7. There is no
-partially applied lifecycle implementation, patch or stash to recover.
-The proposed experiments are recorded below. The user asked to wind down.
+**M1 complete. M2 has not started.** Verified implementation
+`b01d629d32a475e0c7bc06b97c0d234dddbb0985`. Later documentation commits
+record verification. The previous handoff at ae44189 had M1.6 code and
+M1.7 planning only. The linked worktree was clean. There was no partial
+patch to recover. This session added lifecycle management (8569341) and
+stale reply protection (b01d629). No dependency, toolchain, distribution
+or user configuration changes.
 
 [LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md#resume-here) remains authoritative.
 Use the existing linked worktree for `lazarus-migration`. On this PC that is
@@ -18,7 +19,10 @@ edits. Before resuming an item, commit a one-line In progress entry under
 Resume here. After verification, refresh both documents, commit the relevant
 files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
-## What changed since e0ad554
+## M1 checkpoints
+
+* M1.1 introduced transport request IDs, owner lifetime and immediate
+  cancellation. M1.2 added static provider checks.
 
 | Item | Code checkpoint | Verified work |
 | --- | --- | --- |
@@ -26,11 +30,8 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M1.4 | fe3ead1 | Negotiated full, incremental or disabled synchronization, save text and UTF-8/16/32 positions. |
 | M1.5 | 4888143 | Workspace initialization, settings queries, request IDs and JSON-RPC errors. |
 | M1.6 | 4734577 | Shared session, clangd adapter, lazy per-root bindings, routing through LCL and concurrent peer tests. |
-
-The initial M0 baseline and M1.1 cancellation and M1.2 static feature
-checks are still in place. No new third-party software, runtime or bundled
-dependency was added. Lazarus/FPC is primary. Delphi source compatibility
-is intended but uncompiled. No changes were made to clangd itself.
+| M1.7 | 8569341 | Worker launch, timed initialization, explicit errors, asynchronous retirement and automatic crash recovery. |
+| M1.8 | b01d629 | Independent buffer revisions, guarded callbacks and whole-session rename invalidation. |
 
 ## Architecture and contracts
 
@@ -38,8 +39,8 @@ is intended but uncompiled. No changes were made to clangd itself.
   `ClangdSupport`. Its methods include EnsureStarted, InitializeReply,
   Initialized, HandleExit, Shutdown, PositionParams, HandleNotification and
   the completion, definition/declaration, signature, references and rename
-  methods. Keep these protocol paths shared. The session owns the client,
-  workspace and documents. Its virtual hooks are ServerName, LanguageId,
+  methods. Keep these protocol paths shared. The session owns its launch, workspace and documents.
+  It borrows the launch's client only after attachment. Its virtual hooks are ServerName, LanguageId,
   FindServer, Arguments and PrepareOpen. The compatibility aliases in
   `Source/ClangdSupport.pas` protect existing call sites. TClangd supplies
   C-family extensions, compiler profile, driver allowlist, CMake and .dev
@@ -77,47 +78,123 @@ is intended but uncompiled. No changes were made to clangd itself.
 * `Source/LspClient.pas` owns JSON-RPC framing, IDs, cancellation,
   per-request receiver ownership and queued UI callbacks. The reader owns
   its undelivered JSON inbox. The writer drains Lazarus/LspOutbox. Preserve
-  that ownership during lifecycle changes. FPC removes queued methods by
+  this ownership across disconnect and settings changes. FPC removes queued methods by
   thread ID during destruction. Do not free a receiver during its callback.
+* `Source/Lazarus/LspLifecycle.pas` owns the process lifetime on FPC.
+  TLspLaunch.Execute checks the path and calls TLspClient.Launch in a
+  worker. A critical section serializes the short inheritable pipe setup
+  among launches. No worker touches LCL. TLspSession.Tick attaches a
+  completed launch, starts the reader and writer and queues initialize.
+  The ten-second deadline includes launch. StatusText reports missing
+  executables, launch errors, rejected initialization and timeouts.
+  Successful initialization stops the timer. A crash triggers HandleExit,
+  Detach and a timer retry after 250, 500 or 1000 ms, up to three per
+  session with documents. A new connection gets a fresh transport,
+  capability negotiation, workspace and snapshots. Close/reopen the last
+  binding or reconfigure the tool to start fresh after exhaustion.
+* TLspLaunch.Retire transfers ownership to TClosingServers. BeginClose
+  disconnects handlers and pending receivers before releasing the workspace.
+  A shutdown reply triggers exit. A 25 ms timer polls process and thread
+  completion, forcing termination after two seconds. Abandoned launches
+  never attach. The queue stops polling when empty. Process teardown at
+  application finalization can join remaining workers synchronously.
+  CoreTests still uses the synchronous Start and Stop API directly.
+* TLspClient.Request takes ownership of parameters and its optional receiver.
+  A zero ID means offline. Cancel removes the receiver before sending
+  `$/cancelRequest`. IDs belong to a single connection. TLspReply captures
+  TLspDocuments.RevisionOf after flushing and checks it on delivery. A close,
+  reopen, settings refresh or edit invalidates old requests even if the wire
+  version matches. A rename also compares the session-wide Revision. A
+  different file changing causes an error with no edits. Existing UI guards
+  check the active file, caret and SynEdit change stamp. Explicitly clear
+  any future pending UI state on cancellation, invalidation and disconnect.
 
-## Verification
+## M1 exit verification (2026-12-14)
 
-All commands below run in Windows PowerShell 5.1 from the linked worktree.
-The pinned local toolchains were already present.
+Verified development source `b01d629d32a475e0c7bc06b97c0d234dddbb0985`
+with Windows PowerShell 5.1. The command
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg` exited 0 with **19/19**
+groups, **262 core checks** and **377 widget PASS lines**. Core and widgets
+both used -Toolchains. The development IDE was rebuilt. Its SHA-256 was
+`2BB9BF8F4A26E5C7ADEC64E0E5298E53EB2F504A6804B0E4D9F515AA029759BF`.
+Local logs are in `third_party/out/regression-84d93643fc2940cd82571eae02c54828`.
 
-| Checkpoint | Groups | Core | Widget PASS lines |
-| --- | ---: | ---: | ---: |
-| M1.3 | 10/10 selected | 244 | 330 |
-| M1.4 | 12/12 selected | 259 | 333 |
-| M1.5 | 9/9 selected | 262 | 333 |
-| M1.6 | 19/19 full development | 262 | 340 |
-
-Full development run on the code committed as
-`473457766781121675adef018ee53de970242cc3` using
-`tests\lazarus\test-migration.ps1 -IncludeVcpkg` exited 0.
 All groups passed, including core, widgets, build, cmake, project,
 project-options, new-project, console, recovery, git, options, window,
 theme, diagnostics, debug, external, debug-cmake, cmake-packages and
-project-packages. No unresolved failures in that run. Local logs are in
-`third_party/out/regression-0a1e40cb5418417590ea1c583ea175f9`.
+project-packages. Real clangd tests cover completion, overload cycling,
+diagnostics, navigation, references and multi-file rename with undo.
+Formatting, both GDB groups, .dev, CMake and vcpkg passed. The existing
+.layout assertion passed throughout this session. Its older intermittent
+failure remains unexplained. No unresolved failures in this run.
 
-Development IDE SHA-256 for the M1.6 build
-`A4EA78C17D1DC709FAFD7EF7193649C46B0B77CDE6DCD58983D7D48CA24F0CBF`.
-This is the development executable. The portable build, package hash and
-18/18 portable result in the older handoff predate these changes. No portable
-rebuild, distribution review or repeat performance run this session.
+`tests/lazarus/CoreTests.lpr` covers transport ownership, cancellation,
+capabilities and position handling. `EditorTests.lpr` and `LspTestPeer.pas`
+exercise process failure and replay, initialization refusal and timeout,
+missing executables, delayed shutdown, abandoned launches, bounded retries,
+full and incremental synchronization and stale replies. TRouteTests uses
+three concurrent processes on two roots with two adapter classes. The
+second adapter exists only in tests. No new dependencies or portable run.
 
-Reproduced and fixed during this session: stale cached diagnostics after
-editing, acceptance of out-of-order versions, duplicate opens, missing
-incremental ranges and save text, and null replies to server requests.
-The test peer sends an older and a future diagnostic before a definition
-reply used as an ordering barrier. The routing fixture runs three real
-local child processes using two test adapter types. It checks isolation,
-root reassignment, unsupported files and final binding cleanup. Existing
-real clangd coverage remains enabled.
+### Performance
+
+The [M1 comparison](LAZARUS_MIGRATION.md#m1-performance-compared-with-m0)
+records medians, ranges, log paths, trace analysis and the large-file check.
+On Windows 10.0.26300 with a Ryzen 7 8845HS, 15.3 GiB usable RAM, Lazarus
+4.6 and FPC 3.2.2, one warm-up and five measured pairs gave these medians.
+
+| Measurement | M0 median | M1 median | M1 range |
+| --- | ---: | ---: | ---: |
+| Empty startup, ms | 553 | 525 | 506–535 |
+| Project startup, ms | 597 | 579 | 573–584 |
+| Empty IDE working set, MiB | 20.46 | 20.30 | 20.29–20.31 |
+| Empty private bytes, MiB | 4.70 | 4.71 | 4.70–4.71 |
+| Project IDE working set, MiB | 21.26 | 21.19 | 21.18–21.21 |
+| Project private bytes, MiB | 5.33 | 5.39 | 5.38–5.42 |
+| clangd working set, MiB | 58.26 | 57.09 | 56.48–58.22 |
+| clangd start to initialized, ms | 220 | 234 | 232–238 |
+| didOpen to first clean diagnostics, ms | 672 | 669 | 659–683 |
+| clangd start to first clean diagnostics, ms | 899 | 905 | 891–921 |
+| Edit p50, ms | 5.23 | 5.33 | 4.95–7.19 |
+| Edit p95, ms | 9.32 | 9.49 | 9.36–10.25 |
+
+The trace timing shifted with asynchronous startup. The initialization
+interval grew by 14 ms. First diagnostics and typing
+medians stayed inside M0 ranges. The separate 2 MiB comment-heavy buffer
+gave 31.79 MiB project IDE working set and 5.77/9.41 ms edit p50/p95 over
+three measured runs. There was no large-buffer M0 control. This harness
+does not time the debounced flush or full background indexing.
+
+## Limitations and things to watch
+
+* The IDE currently registers only clangd. Concurrent adapter coverage is
+  deterministic and local. It does not establish compatibility with a
+  second production server. LclLanguage.Bind, Configure and Setup still
+  make C++ decisions. Configure currently clears the entire manager, and
+  SettingsChanged reopens all sessions. Scope these changes by adapter
+  when adding a second one. The UI has one active request slot.
+* Only static providers are advertised. There is one root per session.
+  No dynamic registration or live folder mutation. Completion is plain text.
+  No background clangd index. Navigation and references depend on the
+  server's available index. Formatting remains a separate native command.
+* Versionless diagnostics and an old diagnostic with a reused version
+  (e.g. v1 after reopen) can be indistinguishable from current ones on
+  the same connection. Closed, dirty and mismatched versions are rejected.
+  Request revisions are local and cannot identify unsolicited messages.
+  Rename validation is conservative for open buffers. Disk conflict
+  detection, edit previews and broader refactoring safety belong to M3.
+* Snapshot capture, incremental comparison and compile-command lookup
+  still take place on the UI thread. Incremental sessions keep the last
+  text per buffer. The writer FIFO is unbounded. A blocked Windows launch
+  cannot be interrupted inside CreateProcess. The timeout detaches the UI
+  and a late result is retired. Final teardown can wait for such a worker.
+  The crash budget is per session, with no reset on a successful handshake.
+* Delphi is source-only and was not compiled. The old portable package
+  predates M1. This checkpoint covers development builds. No notices
+  changed because no dependency or bundled tool was added.
 
 The earlier intermittent `project state in .layout, .dev unchanged` failure
-is still unexplained. It did not recur in the verified runs this session.
+is still unexplained. It passed in the targeted toolchain runs and full suite.
 If it returns, capture each predicate, the sidecar immediately after Close
 Project, the .dev comparison, MainForm.Project and status text before the
 next Restart. Inspect TMainForm.CloseProject busy guards, SaveProjectLayout,
@@ -125,50 +202,32 @@ SaveDebugState and LclDebugState.WriteStateSection. Prior final sidecar
 and project hashes matched passing fixtures. Do not weaken the assertion
 or assume a cause without evidence.
 
-## Next implementation steps in order
+## Priorities for the next session
 
-1. **M1.7 regression first.** Extend `tests/lazarus/LspTestPeer.pas` and
-   `TDocumentTests.RunDocuments` in EditorTests.lpr. Have the peer exit
-   only on a particular didChange, then edit again while stopped. Require
-   automatic restart without opening another tab and a fresh didOpen
-   containing the latest unsaved text. Separately delay exit by 1.5 seconds
-   and check that closing the last document or changing tools returns
-   promptly. Pump messages and check cleanup with a deadline. Include
-   closing during launch, a missing executable, repeated crashes, failed
-   initialization, hung initialization and a late reply from a retired session.
-   CoreTests.Transport already covers manual restart of TLspClient.
-2. **Separate process waits from UI delivery.** Currently EnsureStarted calls
-   TLspClient.Start on the UI thread. Stop waits up to 2 seconds for normal
-   exit, may wait another 5 seconds after termination and joins workers.
-   Manager.Close and Clear can therefore block. A proposed approach is to
-   perform process and pipe creation in a worker, then attach the reader
-   and writer after callbacks are installed on the UI thread. Prevent
-   concurrent launches inheriting one another's pipe handles. Detach callbacks
-   and pending owners before retiring a session. Send shutdown and wait
-   asynchronously for its response before exit, with a termination deadline.
-   Collect workers and handles only after they finish. Handle abandoned
-   launches and application exit explicitly. Keep the existing synchronous
-   core API where useful. No lifecycle code has been applied yet.
-3. **Recover and report errors.** HandleExit currently retries only on a
-   later open, up to three times. Add bounded backoff while documents remain,
-   stop when the last one closes, avoid loops on missing tools and surface
-   startup or protocol errors in status. A failed initialize can leave a live
-   client in csStopped. Retire it before retry. Reuse Disconnect/Connect for
-   snapshot replay. Test stale replies across edit, close/reopen, rebind,
-   restart and a changed rename target. The UI currently has one busy request
-   slot and uses cancellation, file, change stamp and caret guards. Versionless
-   diagnostics and old v1 diagnostics after reopen can be ambiguous.
-4. **M1 exit verification.** Run the real C/C++ groups and full development
-   suite. Repeat the M0 performance harness on an idle desktop. Compare
-   ranges, especially startup, typing and memory. Snapshot comparison is
-   linear on the UI thread and incremental sessions retain one full snapshot
-   per buffer. Check large files separately. Do not mark M1 complete until
-   lifecycle, error handling, stale response and routing requirements pass.
-5. **M2 only after M1.** Seek approval before adding Pyright or Node.js.
-   Present versions, distribution, size, licenses, offline operation,
-   discovery, configuration and updates. While waiting, continue independent
-   Python features. No package installation, automatic downloads or new
-   runtimes are authorized by the current checkpoint.
+1. Verify the branch, clean worktree and migration notes. Commit the next
+   In progress entry before starting M2. Preserve the native Lazarus/SynEdit
+   build, offline operation, existing compiler profiles and .dev projects.
+   No AI services, external accounts or DoItAll dependency.
+2. Present the selected Microsoft Pyright and Node.js versions, distribution
+   options, compressed and unpacked cost, licenses and redistribution terms,
+   offline behavior, runtime discovery, configuration and maintenance.
+   Obtain approval **before** adding, installing or bundling either. No
+   first-run downloads. Continue independent M2 editor and environment work
+   while awaiting a decision. No Python integration was done in M1.
+3. Keep adapter-specific discovery, arguments and settings outside the
+   transport. Register a TLspSession subclass by language and root, use
+   TLspWorkspace.OnSetting for scoped settings and share the selected
+   interpreter across execution, intelligence and later debugging. Reuse
+   existing request and position conversions. Add hover on the shared
+   path only with the corresponding capability check. Keep tests for
+   unsupported commands and missing tools.
+4. Cover standalone and multi-file editing, indentation, brackets, folding,
+   interpreter and virtual environment selection and persistence. Use the
+   existing console path for arguments, environment, working directory,
+   interactive input, stop and restart. Test mixed roots, live concurrent
+   servers, config changes, diagnostics, cross-file navigation, references
+   and rename. Repeat C/C++ regressions and M0 measurements. Do not replace
+   .dev projects or change global Python installations.
 
 ### Useful commands
 
