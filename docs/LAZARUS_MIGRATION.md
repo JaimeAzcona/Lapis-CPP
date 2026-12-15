@@ -6,9 +6,21 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M3.P** M2 carryover: handoff cleanup, background
+interpreter version check, Python folder refresh on activation,
+multiple-folder assessment, deferred packaging notes.
+
+**M3 plan (2026-12-15).** Order: M3.P, M3.4 rename preview and safety,
+M3.1 definitions and references, M3.3 navigation history, M3.2 symbols
+(clangd background indexing stays off by default; opt-in only), M3.6
+integration, M3.5 code actions (lowest priority), M3.7 final verification.
+The session started with 82% of the weekly usage allowance already used,
+so subsections that do not fit are deferred explicitly rather than rushed.
+Everything extends TLspSession, TLspManager and TLanguageActions; there is
+no second LSP client, rename or edit-application path.
+
 **Done · M2** M2.R review and M2.5–M2.8 are complete. See [M2.8 exit
-verification](#m28-exit-verification). Hard stop: M3 has not started and
-needs its own brief. Read the [M2 handoff](LSP_HANDOFF.md) first.
+verification](#m28-exit-verification). Read the [M2 handoff](LSP_HANDOFF.md) first.
 
 **Done · M2.8** Full suite 21/21, Python live checks, performance and
 distribution. See [M2.8](#m28-exit-verification).
