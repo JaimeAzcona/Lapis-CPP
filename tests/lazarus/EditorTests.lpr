@@ -2705,7 +2705,38 @@ begin
     Deadline := GetTickCount64 + 7000;
     while not ContainsText(MainForm.Statusbar.SimpleText, 'No references') and (GetTickCount64 < Deadline) do Pump;
     Check(MainForm.Statusbar.SimpleText = 'No references found for else.', 'empty references explained ' + MainForm.Statusbar.SimpleText);
+    // M3.3: jumps so far: main.py:3 -> helper.py:1, then multi.py:8 -> multi.py:6. Caret moves are not recorded.
+    MenuPath('Search|Navigate Back').Click;
+    Check(SameFileName(MainForm.Editor.FileName, Root + '\multi.py') and (MainForm.Editor.Text.CaretY = 8),
+      'Back returns to the jump origin in the same file ' + IntToStr(MainForm.Editor.Text.CaretY));
+    MenuPath('Search|Navigate Back').Click;
+    Check(SameFileName(MainForm.Editor.FileName, Lib) and (MainForm.Editor.Text.CaretY = 1), 'Back crosses files to helper.py');
+    MenuPath('Search|Navigate Back').Click;
+    Check((MainForm.Editor = Ed) and (Ed.Text.CaretY = 3), 'Back reaches main.py');
+    MenuPath('Search|Navigate Back').Click;
+    Check((MainForm.Editor = Ed) and ContainsText(MainForm.Statusbar.SimpleText, 'No earlier location'), 'Back stops at the oldest entry');
+    MenuPath('Search|Navigate Forward').Click;
+    MenuPath('Search|Navigate Forward').Click;
+    MenuPath('Search|Navigate Forward').Click;
+    // The newest entry holds where the user was when pressing Back (moved to 5:1 for the references check).
+    Check(SameFileName(MainForm.Editor.FileName, Root + '\multi.py') and (MainForm.Editor.Text.CaretY = 5) and
+      (MainForm.Editor.Text.LogicalCaretXY.X = 1), 'Forward returns to where Back was pressed ' +
+      Format('%d:%d', [MainForm.Editor.Text.CaretY, MainForm.Editor.Text.LogicalCaretXY.X]));
+    MenuPath('Search|Navigate Forward').Click;
+    Check(ContainsText(MainForm.Statusbar.SimpleText, 'No later location'), 'Forward stops at the newest entry');
+    MenuPath('Search|Navigate Back').Click;
+    MenuPath('Search|Navigate Back').Click;
+    Check(SameFileName(MainForm.Editor.FileName, Lib), 'back at helper.py before deleting multi.py');
+    // Entries in a closed and deleted file are skipped and dropped.
+    MainForm.OpenFile(Root + '\multi.py');
     MenuPath('File|Close').Click;
+    DeleteFile(Root + '\multi.py');
+    MainForm.OpenFile(Lib);
+    MenuPath('Search|Navigate Forward').Click;
+    Check(SameFileName(MainForm.Editor.FileName, Lib) and ContainsText(MainForm.Statusbar.SimpleText, 'No later location'),
+      'Forward skips locations in a deleted file ' + MainForm.Statusbar.SimpleText);
+    MenuPath('Search|Navigate Back').Click;
+    Check((MainForm.Editor = Ed) and (Ed.Text.CaretY = 3), 'history still reaches main.py after dropping entries');
     MainForm.OpenFile(Entry);
     Ed.Text.BlockBegin := Point(9,3);
     Ed.Text.BlockEnd := Point(12,3);

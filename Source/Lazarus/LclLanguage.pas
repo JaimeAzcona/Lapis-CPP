@@ -50,6 +50,11 @@ type
     FPlanEncoding: TLspEncoding;
     FUnopened: TStringList;
     FEditQueued: Boolean;
+    // Source locations visited by navigation commands (editor coordinates), FPlace current.
+    FPlaces: array of record FileName: String; Line, X: Integer end;
+    FPlace: Integer;
+    procedure Remember(E: TEditor);
+    procedure Travel(Delta: Integer);
     function EditSource(const FileName: String): TEditSource;
     procedure PrepareEdits(Session: TLspSession; const Changes: TLspWorkspaceEdit;
       const ExpectedOld, ExpectedNew, Summary: String);
@@ -131,6 +136,7 @@ begin
   FTip.ShowAccelChar := False;
   FManager := TLspManager.Create(Setup);
   FUnopened := TStringList.Create;
+  FPlace := -1;
   Self.Profile := Profile;
   FDefaultServer := Tools + 'llvm-mingw\bin\clangd.exe';
   FServerPath := FDefaultServer;
@@ -388,6 +394,12 @@ var
   D: TLspDiagnostic;
   Server: TLspSession;
 begin
+  // Search > Navigate Back (8) and Forward (9) need no server and work across languages.
+  if Action in [8, 9] then begin
+    Dismiss(nil);
+    if Action = 8 then Travel(-1) else Travel(1);
+    Exit;
+  end;
   E := MainForm.Editor;
   if (E = nil) or FBusy then Exit;
   Server := FManager.Find(E.FileName);
@@ -529,8 +541,62 @@ begin
   MainForm.MessageControl.ActivePage := MainForm.FindSheet;
 end;
 
+// Navigation history: only jumps are recorded (definition, declaration, results list),
+// never ordinary caret movement. A jump drops the forward entries, as in a browser.
+procedure TLanguageActions.Remember(E: TEditor);
+var N: Integer;
+begin
+  if (E = nil) or (E.FileName = '') then Exit;
+  N := FPlace + 1;
+  if (N > 0) and SameFileName(FPlaces[N - 1].FileName, E.FileName) and (FPlaces[N - 1].Line = E.Text.CaretY) then begin
+    FPlaces[N - 1].X := E.Text.LogicalCaretXY.X; // same line: no duplicate entry
+    SetLength(FPlaces, N);
+    Exit;
+  end;
+  SetLength(FPlaces, N + 1);
+  FPlaces[N].FileName := E.FileName;
+  FPlaces[N].Line := E.Text.CaretY;
+  FPlaces[N].X := E.Text.LogicalCaretXY.X;
+  FPlace := N;
+  if Length(FPlaces) > 100 then begin Delete(FPlaces, 0, 1); Dec(FPlace) end;
+end;
+
+procedure TLanguageActions.Travel(Delta: Integer);
+var I: Integer;
+begin
+  // Record where the user is now, so Forward can come back here after Back.
+  // Within the file of the newest entry this updates that entry; in another file it adds one.
+  if (Delta < 0) and (FPlace >= 0) and (FPlace = High(FPlaces)) and Assigned(MainForm.Editor) and
+     (MainForm.Editor.FileName <> '') then
+    if SameFileName(FPlaces[FPlace].FileName, MainForm.Editor.FileName) then begin
+      FPlaces[FPlace].Line := MainForm.Editor.Text.CaretY;
+      FPlaces[FPlace].X := MainForm.Editor.Text.LogicalCaretXY.X;
+    end else Remember(MainForm.Editor);
+  I := FPlace + Delta;
+  while (I >= 0) and (I <= High(FPlaces)) do begin
+    if FileExists(FPlaces[I].FileName) or Assigned(MainForm.FindEditor(FPlaces[I].FileName)) then begin
+      FPlace := I;
+      MainForm.OpenFile(FPlaces[I].FileName);
+      if Assigned(MainForm.Editor) and SameFileName(MainForm.Editor.FileName, FPlaces[I].FileName) then
+        with MainForm.Editor.Text do begin
+          LogicalCaretXY := Point(FPlaces[I].X, Min(FPlaces[I].Line, Lines.Count));
+          EnsureCursorPosVisible;
+        end;
+      Exit;
+    end;
+    // A deleted or moved file: drop the entry and keep going in the same direction.
+    MainForm.Statusbar.SimpleText := 'Skipped a location in a file that no longer exists: ' + FPlaces[I].FileName;
+    Delete(FPlaces, I, 1);
+    // Going back the next candidate is below; going forward it moved into slot I.
+    if I < FPlace then begin Dec(FPlace); Dec(I) end;
+  end;
+  if Delta < 0 then MainForm.Statusbar.SimpleText := 'No earlier location in the navigation history.'
+  else MainForm.Statusbar.SimpleText := 'No later location in the navigation history.';
+end;
+
 procedure TLanguageActions.GoTo1(I: Integer);
 begin
+  Remember(MainForm.Editor);
   with FLocations[I] do begin
     if not FileExists(FileName) and (MainForm.FindEditor(FileName) = nil) then begin
       MainForm.Statusbar.SimpleText := 'The file no longer exists: ' + FileName;
@@ -544,6 +610,7 @@ begin
     if not MainForm.Editor.SetLspCaret(Line - 1, Char - 1, FLocationsEncoding) then
       MainForm.Statusbar.SimpleText := Format('%s changed: line %d, column %d is no longer there.',
         [ExtractFileName(FileName), Line, Char]);
+    Remember(MainForm.Editor);
   end;
 end;
 

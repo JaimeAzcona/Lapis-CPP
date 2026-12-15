@@ -315,6 +315,8 @@ begin
   Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
   Item('Diagnostics', '', 6, FLanguage.Execute);
   Item('Hover Information', 'Ctrl+Shift+H', 7, FLanguage.Execute);
+  Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);
+  Item('Navigate Forward', 'Alt+Right', 9, FLanguage.Execute);
   Category('&View');
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);

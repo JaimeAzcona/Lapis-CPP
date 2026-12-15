@@ -1,13 +1,13 @@
 # Lapis++ LSP handoff · M3 in progress · 2026-12-15
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
-M3.P (carryover), M3.4 (rename preview and safety) and M3.1 (definitions
-and references) are done. M3.3, M3.2, M3.6 and M3.5 are deferred and not
-started, so **M3 is not complete**. Interim suite at da3cd8d: 21/21, 262
-core, 461 widgets, 122 Python live, 4 Python console. Next: M3.3 history
-(hook it into GoTo1, the single path that opens results), then M3.2
-symbols (clangd indexing opt-in only; verify `.cache/clangd` behaviour of
-the pinned clangd before documenting it). For
+M3.P (carryover), M3.4 (rename preview and safety), M3.1 (definitions
+and references) and M3.3 (navigation history) are done. M3.2, M3.6 and
+M3.5 are deferred and not started, so **M3 is not complete**. See the
+interim verification in the migration notes. Next: M3.2 symbols. Open
+results through `GoTo1` so history records them. Keep clangd indexing
+opt-in only, and verify the pinned clangd's `.cache/clangd` behaviour
+before documenting it. For
 current M3 status, see Resume here in the migration notes. Every server
 WorkspaceEdit must go through TLanguageActions.PrepareEdits:
 ParseWorkspaceEdit, then LspEditPlan, then the preview, then

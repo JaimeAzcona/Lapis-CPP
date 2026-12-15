@@ -6,13 +6,37 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1. **Deferred**, not
-started, for lack of usage budget in this session: M3.3 navigation
-history, M3.2 document and workspace symbols (with the opt-in clangd
-indexing setting and verification of its cache), M3.6 integration and
-usability pass, M3.5 code actions. M3.7 final verification was run only
-for the completed parts: see [M3 interim verification](#m3-interim-verification).
-Resume with M3.3, then M3.2, M3.6 and M3.5, then a full M3.7.
+**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3. **Deferred**,
+not started, for lack of usage budget in this session: M3.2 document and
+workspace symbols (with the opt-in clangd indexing setting and
+verification of its cache), M3.6 integration and usability pass, M3.5
+code actions. M3.7 final verification was run only for the completed
+parts: see [M3 interim verification](#m3-interim-verification). Resume
+with M3.2, then M3.6 and M3.5, then a full M3.7.
+
+## M3.3 Navigation history
+
+Search > Navigate Back (Alt+Left) and Navigate Forward (Alt+Right) in
+`TLanguageActions`. They need no language server, so they work across
+files and across clangd and Pyright. Only jumps are recorded. `GoTo1`,
+the single path for opening a definition, declaration, reference or
+diagnostic result, records the origin and the target. Caret movement is
+never recorded. A jump on the same line as the newest entry updates it
+instead of adding a duplicate. A new jump after Back drops the forward
+entries, as in a browser. The history keeps 100 entries. Pressing Back
+first stores where the user is now: within the newest entry's file it
+updates that entry, from another file it adds one, so Forward returns
+there. A location in a file that no longer exists (closed and deleted,
+or moved) is skipped, dropped and reported. A line beyond the end of a
+shortened file is clamped. Positions are editor coordinates, so edits
+that shift lines are not tracked. The history is per IDE session and is
+not saved. Symbol navigation (M3.2) should record through `GoTo1` too.
+
+Tests (`--pyright`, 37 PASS): Back to the origin in the same file, across
+files to helper.py and main.py, a stop at the oldest entry, Forward back
+to where Back was pressed, a stop at the newest entry, skipping and
+dropping entries of a deleted file, and the history still reaching
+main.py afterwards. All six Python modes: 131 PASS, exit 0.
 
 ## M3 interim verification
 
