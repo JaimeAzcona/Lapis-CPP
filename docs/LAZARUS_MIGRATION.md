@@ -2291,3 +2291,5 @@ Each subsection will record its progress, focused tests and limitations. M5 rema
 ### M4.1 Configurable shortcuts — Verified
 
 Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.
+
+### M4.2 Quick Open File — In progress
