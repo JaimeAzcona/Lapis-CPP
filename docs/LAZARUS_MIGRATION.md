@@ -2317,3 +2317,5 @@ View > Full Screen (Shift+F11) hides the compiler, project and output panels whi
 Tools > External Tools configures, orders and removes personal entries in external-tools.json. Arguments are entered one per line, expanded with documented path substitutions and quoted for Windows. Launch is explicit, uses ProcessRun and supports cancellation. No project command is loaded or run. EditorTests passed round-trip, validation, Unicode quoting and cancellation checks. test-tools.ps1 passed three UI and security checks and is included in the migration suite.
 
 ### M4.6 File Properties — In progress
+
+### M4.6 File Properties — In progress
