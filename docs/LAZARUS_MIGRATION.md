@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M2.0** Shared LSP readiness and representative measurements
+
 **M2.1 proposal recorded.** Dependency approval pending. Next is M2.0 readiness.
 
 **M1 complete, 2026-12-14.** Read the
