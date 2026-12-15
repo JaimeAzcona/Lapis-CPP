@@ -8,9 +8,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
-**In progress · M2.5** Native Python execution and console. Paused at
-the documentation marker `59d7998`. No Python execution code has been
-written. The last implementation commit is `599a0a0`. **M2 is incomplete.**
+**In progress · M2.5** Run Python (resumed after M2.R at `25dd5fa`). **M2 is incomplete.**
 Read the current [M2 handoff](LSP_HANDOFF.md) before resuming.
 
 M2.0 readiness, M2.1 distribution planning and the optional kit, M2.2
