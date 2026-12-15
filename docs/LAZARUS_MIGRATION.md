@@ -8,7 +8,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
-**In progress · M2.7** Usability and failure handling.
+**Done · M2.7** Usability and failure handling. See [M2.7](#m27-usability-and-failure-handling).
 
 **Done · M2.6** Python and mixed projects. See [M2.6](#m26-python-and-mixed-projects).
 
@@ -56,6 +56,47 @@ benchmark's trailing blank was trimmed. Interior edits now verify size.
 The historical intermittent .layout assertion remains unexplained.
 No full suite, portable rebuild or performance rerun at wind-down.
 Do not treat prior suite results as M2 exit verification.
+
+## M2.7 Usability and failure handling
+
+Walked open, create project, choose or create an interpreter, edit, run, read
+output and reopen. Changes:
+
+* Commands follow the active editor. With a Python file active, Compile,
+  Rebuild, Syntax Check, Clean, Start Debugging, Toggle Breakpoint and Format
+  Current File are disabled; Run Current Python File and Set Python Entry Point
+  are enabled only then. With no editor, C/C++ defaults stay. Handlers still
+  explain themselves if reached by shortcut.
+* Run refuses a broken virtual environment (python.exe under Scripts without
+  pyvenv.cfg) with a message naming Tools > Python Interpreter, before starting
+  anything. Pyright's status already said "invalid environment".
+* Test runners got hard limits (five minutes per live mode) and read exit codes
+  through a cached process handle, since Windows PowerShell 5.1 otherwise reports
+  none for `Start-Process -NoNewWindow`.
+
+Behaviour verified rather than changed: Save As to another language restyles the
+buffer and moves it between Pyright and clangd; the old document closes. A
+Pyright that exits at start retries three times and then shows "retries
+exhausted. Reopen files or reconfigure the server." while editing and clangd
+continue. Missing Node or script: "Select ... in Editor Options > Python".
+Missing, moved or deleted interpreter: Run says which path is missing; Pyright
+runs with limited imports. No interpreter found at all: Run says "No Python
+interpreter found. Select one in Tools > Python Interpreter." Bad project file,
+unsaved and untitled buffers, run failure and cancel, and shutdown cleanup are
+covered by the M2.5 and M2.6 tests.
+
+`EditorTests --python-usability -c <fresh>` (16 checks, dark style): menu states
+for both languages, clangd and Pyright ready, Save As .py to .cpp and back
+(native dialog filled by a thread timer) with routing, tab width and Run, broken
+environment, Pyright invalid-environment status, a server script that exits at
+start, editing and clangd unaffected, and Tools > Python Interpreter driven end
+to end: Create .venv, confirm, background creation with the dialog processing 140
+timer ticks over about seven seconds, pip present, selection saved and Pyright
+restarted with it. The light-style confirmation is a native task dialog that
+the driver cannot answer; the dark style's themed form is used for this test.
+
+Not covered by automation: a machine with no Python at all (discovery reads the
+registry, install folders and PATH; tested through missing selections instead).
 
 ## M2.6 Python and mixed projects
 

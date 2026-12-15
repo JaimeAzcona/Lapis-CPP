@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Windows, JwaTlHelp32, Process, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -2555,8 +2555,20 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
-// Native file dialogs run their own loop: a thread timer closes the first one shown.
-var DialogSeen: Boolean;
+// Native file dialogs run their own loop: a thread timer answers the first one shown.
+// With DialogFile set it types that name and presses the default button, else it closes it.
+var DialogSeen: Boolean; DialogFile: String;
+
+function FillEdit(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
+var Cls: array[0..63] of AnsiChar;
+begin
+  Result := True;
+  if (GetClassNameA(Wnd, Cls, 64) > 0) and (StrPas(Cls) = 'Edit') and
+     (GetClassNameA(GetParent(Wnd), Cls, 64) > 0) and (StrPas(Cls) = 'ComboBox') then begin
+    SendMessageW(Wnd, WM_SETTEXT, 0, LPARAM(PWideChar(UnicodeString(DialogFile))));
+    Result := False;
+  end;
+end;
 
 function CloseDialog(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
 var Cls: array[0..63] of AnsiChar;
@@ -2564,7 +2576,11 @@ begin
   Result := True;
   if IsWindowVisible(Wnd) and (GetClassNameA(Wnd, Cls, 64) > 0) and (StrPas(Cls) = '#32770') then begin
     DialogSeen := True;
-    PostMessage(Wnd, WM_CLOSE, 0, 0);
+    if DialogFile <> '' then begin
+      EnumChildWindows(Wnd, @FillEdit, 0);
+      PostMessage(GetDlgItem(Wnd, IDOK), BM_CLICK, 0, 0);
+      DialogFile := '';
+    end else PostMessage(Wnd, WM_CLOSE, 0, 0);
     Result := False;
   end;
 end;
@@ -2961,6 +2977,189 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
+type
+  // Drives Tools > Python Interpreter on a timer: choose the base interpreter, Create .venv,
+  // confirm, wait for the background creation while counting timer ticks, Use interpreter.
+  TInterpreterDriver = class
+    Timer: TTimer;
+    Step, BusyTicks: Integer;
+    Base, Seen: String;
+    procedure Tick(Sender: TObject);
+  end;
+
+function FindForm(const Caption: String): TCustomForm;
+var I: Integer;
+begin
+  for I := 0 to Screen.CustomFormCount - 1 do
+    if Screen.CustomForms[I].Visible and (Screen.CustomForms[I].Caption = Caption) then Exit(Screen.CustomForms[I]);
+  Result := nil;
+end;
+
+function FindButton(F: TCustomForm; const Caption: String): TButton;
+var I: Integer;
+begin
+  for I := 0 to F.ComponentCount - 1 do
+    if (F.Components[I] is TButton) and (TButton(F.Components[I]).Caption = Caption) then Exit(TButton(F.Components[I]));
+  raise Exception.Create('No button ' + Caption);
+end;
+
+function InfoText(F: TCustomForm): String;
+var I: Integer;
+begin
+  Result := '';
+  for I := 0 to F.ComponentCount - 1 do
+    if (F.Components[I] is TLabel) and (TLabel(F.Components[I]).Top = 100) then Exit(TLabel(F.Components[I]).Caption);
+end;
+
+procedure TInterpreterDriver.Tick(Sender: TObject);
+var F: TCustomForm; I: Integer;
+begin
+  F := FindForm('Python Interpreter');
+  case Step of
+    0: if Assigned(F) then begin
+      for I := 0 to F.ComponentCount - 1 do
+        if F.Components[I] is TComboBox then TComboBox(F.Components[I]).Text := Base;
+      Step := 1;
+      FindButton(F, 'Create .venv...').Click; // returns after creation
+    end;
+    // The confirmation uses LclPrompt's themed form (UseFormPrompts, as in the dark style).
+    1: if Assigned(Screen.ActiveCustomForm) and (Screen.ActiveCustomForm <> F) and
+          (Screen.ActiveCustomForm <> MainForm) then begin
+      Step := 2;
+      Screen.ActiveCustomForm.ModalResult := mrYes;
+    end;
+    2: if Assigned(F) then begin
+      if InfoText(F) <> Seen then WriteLn('driver: ', InfoText(F));
+      Seen := InfoText(F);
+      if StartsStr('Creating .venv', Seen) then Inc(BusyTicks)
+      else if StartsStr('Python 3.', Seen) then begin
+        Step := 3;
+        FindButton(F, 'Use interpreter').Click;
+      end else if (Seen <> '') and not StartsStr('Select a trusted', Seen) then begin Step := 9; F.ModalResult := mrCancel end;
+    end;
+  end;
+end;
+
+procedure PythonUsability;
+var Root, Py, Cpp, Node, Script, ToolDir, Renamed: String; S: TPythonSettings; E: TEditor;
+  Deadline: QWord; Timer: UINT_PTR; Session, Clang: TLspSession; Driver: TInterpreterDriver;
+  function WaitState(const Path: String; State: TLspState; Ms: Integer): Boolean;
+  begin
+    Deadline := GetTickCount64 + QWord(Ms);
+    while (Deadline > GetTickCount64) and not (Assigned(MainForm.Language.SessionFor(Path)) and
+      (MainForm.Language.SessionFor(Path).State = State)) do Pump;
+    Result := Assigned(MainForm.Language.SessionFor(Path)) and (MainForm.Language.SessionFor(Path).State = State);
+  end;
+  procedure SaveAs(Ed: TEditor; const Target: String);
+  begin
+    MainForm.OpenFile(Ed.FileName);
+    DialogSeen := False;
+    DialogFile := Target;
+    Timer := SetTimer(0, 0, 300, @CancelDialogs);
+    try MenuPath('File|Save As').Click finally KillTimer(0, Timer) end;
+    DialogFile := '';
+  end;
+begin
+  if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then raise Exception.Create('Pass -c and an isolated test config folder');
+  ToolDir := IncludeTrailingPathDelimiter(GetEnvironmentVariable('LAPIS_TEST_PYTHON_TOOLS'));
+  Node := ToolDir + 'node.exe';
+  Script := ToolDir + 'package\langserver.index.js';
+  if not FileExists(Script) or not FileExists(Node) then raise Exception.Create('Set LAPIS_TEST_PYTHON_TOOLS to the staged kit');
+  Root := ExpandFileName(ParamStr(3)) + '\usability root';
+  ForceDirectories(Root);
+  TFile.WriteAllText(Root + '\pyproject.toml', '');
+  Py := Root + '\script one.py';
+  Cpp := Root + '\native one.cpp';
+  TFile.WriteAllText(Py, 'value: int = 1'#10'print(value)'#10);
+  TFile.WriteAllText(Cpp, 'int main() { return 0; }'#10);
+  // Dark style: prompts use LclPrompt's themed form, which the dialog driver can answer.
+  TFile.WriteAllText(ExpandFileName(ParamStr(3)) + '\devcpp.ini', '[Options]'#13#10'CaptureOutput=1'#13#10'Style=10'#13#10);
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    MainForm.Language.ConfigurePython(True, Node, Script);
+    // Commands follow the active language.
+    MainForm.OpenFile(Py);
+    Check(not MenuPath('Execute|Compile').Enabled and MenuPath('Execute|Run').Enabled and
+      not MenuPath('Debug|Start Debugging').Enabled and not MenuPath('Format|Format Current File').Enabled and
+      MenuPath('Execute|Run Current Python File').Enabled, 'Python editor: compiler, GDB and formatter commands disabled');
+    MainForm.OpenFile(Cpp);
+    Check(MenuPath('Execute|Compile').Enabled and MenuPath('Debug|Start Debugging').Enabled and
+      not MenuPath('Execute|Run Current Python File').Enabled and not MenuPath('Execute|Set Python Entry Point').Enabled,
+      'C++ editor: compiler commands enabled, Python commands disabled');
+    Check(WaitState(Cpp, csReady, 15000), 'clangd ready for the C++ file');
+    Clang := MainForm.Language.SessionFor(Cpp);
+    Check(WaitState(Py, csReady, 20000), 'Pyright ready for the Python file');
+    // Save As across languages rebinds the document and restyles the editor.
+    E := MainForm.FindEditor(Py);
+    Renamed := Root + '\script one.cpp';
+    SaveAs(E, Renamed);
+    Check(DialogSeen and SameFileName(E.FileName, Renamed) and not E.IsPython and
+      (MainForm.Language.SessionFor(Renamed) is TClangd) and not MenuPath('Execute|Run Current Python File').Enabled,
+      'Save As .cpp switches a Python buffer to C++ and clangd');
+    Check(MainForm.Language.SessionFor(Py) = nil, 'the old Python document is closed');
+    E.Text.Lines.Text := 'print("back to python")';
+    Py := Root + '\script two.py';
+    SaveAs(E, Py);
+    Check(SameFileName(E.FileName, Py) and E.IsPython and (MainForm.Language.SessionFor(Py) is TPyright) and
+      (E.Text.TabWidth = 4) and MenuPath('Execute|Run Current Python File').Enabled, 'Save As .py switches back to Python and Pyright');
+    MainForm.LogOutput.Clear;
+    MenuPath('Execute|Run').Click;
+    Deadline := GetTickCount64 + 15000;
+    while (Deadline > GetTickCount64) and (MainForm.LogOutput.Lines.IndexOf('back to python') < 0) do Pump;
+    Check(MainForm.LogOutput.Lines.IndexOf('back to python') >= 0, 'the renamed file runs as Python');
+    // A broken environment explains itself before anything starts.
+    ForceDirectories(Root + '\broken env\Scripts');
+    TFile.WriteAllBytes(Root + '\broken env\Scripts\python.exe', TFile.ReadAllBytes(FakePython(Root + '\stand-in')));
+    S.Load(ParamStr(3), Root);
+    S.Interpreter := Root + '\broken env\Scripts\python.exe';
+    S.Save;
+    MainForm.LogOutput.Clear;
+    MenuPath('Execute|Run').Click;
+    Pump;
+    Check(ContainsText(MainForm.Statusbar.SimpleText, 'broken') and ContainsText(MainForm.Statusbar.SimpleText, 'Tools > Python Interpreter') and
+      not FileExists(Root + '\broken env\Scripts\ran.txt'), 'broken environment reported, nothing started');
+    MainForm.Language.PythonChanged(Root);
+    Check(WaitState(Py, csReady, 20000) and ContainsText(MainForm.LanguageStatus.Caption, 'invalid environment'),
+      'Pyright status names the invalid environment ' + MainForm.LanguageStatus.Caption);
+    S.Interpreter := '';
+    S.Save;
+    // A Pyright that dies at start: bounded retries, a clear status, C++ and editing unaffected.
+    TFile.WriteAllText(Root + '\broken server.js', 'process.exit(3)'#10);
+    MainForm.Language.ConfigurePython(True, Node, Root + '\broken server.js');
+    MainForm.OpenFile(Py);
+    Deadline := GetTickCount64 + 30000;
+    while (Deadline > GetTickCount64) and not ContainsText(MainForm.LanguageStatus.Caption, 'retries exhausted') do Pump;
+    Check(MainForm.Language.SessionFor(Py).State = csStopped, 'failing server stops after its retries');
+    Check(ContainsText(MainForm.LanguageStatus.Caption, 'Pyright') and ContainsText(MainForm.LanguageStatus.Caption, 'reconfigure'),
+      'failure status ' + MainForm.LanguageStatus.Caption);
+    TypeText(MainForm.Editor, '# still editable');
+    Check(MainForm.Editor.Text.Modified and (Clang.State = csReady) and (MainForm.Language.SessionFor(Cpp) = Clang),
+      'editing and clangd unaffected by the Pyright failure');
+    MainForm.Editor.Text.Undo;
+    MainForm.Editor.Text.Modified := False;
+    MainForm.Language.ConfigurePython(True, Node, Script);
+    // The interpreter dialog end to end: create .venv in the background, then use it.
+    S.Load(ParamStr(3), Root);
+    Driver := TInterpreterDriver.Create;
+    try
+      Driver.Base := S.Executable;
+      Driver.Timer := TTimer.Create(nil);
+      Driver.Timer.Interval := 50;
+      Driver.Timer.OnTimer := Driver.Tick;
+      MenuPath('Tools|Python Interpreter').Click;
+      Driver.Timer.Free;
+      S.Load(ParamStr(3), Root);
+      Check((Driver.Step = 3) and SameFileName(S.Interpreter, Root + '\.venv\Scripts\python.exe') and
+        FileExists(Root + '\.venv\Scripts\pip.exe'), 'dialog creates .venv with pip and selects it ' + Driver.Seen);
+      Check(Driver.BusyTicks >= 5, Format('dialog stays responsive during creation (%d timer ticks)', [Driver.BusyTicks]));
+    finally Driver.Free end;
+    Session := MainForm.Language.SessionFor(Py);
+    Check((Session is TPyright) and SameFileName(TPyright(Session).Interpreter, Root + '\.venv\Scripts\python.exe'),
+      'Pyright restarted with the new environment');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure TestPythonEnvironment(Live: Boolean);
 var A, B: TPythonSettings; Root, Config, Base, Venv, Version, Output, Fake: String;
   Items: TStringList; Rejected: Boolean; Job: TEnvironmentJob;
@@ -3036,6 +3235,7 @@ begin
   end;
   if ParamStr(1) = '--python-environment' then begin TestPythonEnvironment(True); Exit end;
   if ParamStr(1) = '--python-projects' then begin PythonProjects; Exit end;
+  if ParamStr(1) = '--python-usability' then begin PythonUsability; Exit end;
   if ParamStr(1) = '--python-run' then begin
     with TPythonRun.Create do try Execute finally Free end;
     Exit;

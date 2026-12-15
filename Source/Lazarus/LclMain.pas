@@ -71,6 +71,8 @@ type
     FPython: TPythonProject;      // the open Python folder, Root = '' when none
     FPythonFiles: TStringList;    // its sources, relative, as last scanned
     FPythonNodes: TFPList;        // tree nodes in FPythonFiles order
+    FCppOnly, FPythonOnly: TArray<TMenuItem>; // enabled by the active editor's language
+    procedure UpdateLanguageCommands;
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
     procedure EditorPopupShow(Sender: TObject);
@@ -202,6 +204,10 @@ var
     if Key <> '' then M.ShortCut := TextToShortCutRaw(Key);
     Group.Add(M);
   end;
+  procedure Track(var List: TArray<TMenuItem>);
+  begin
+    List := List + [Group.Items[Group.Count - 1]];
+  end;
   // Keys without a name LCL parses (punctuation): the virtual key.
   procedure KeyItem(const S: String; VK: Word; Shift: TShiftState; Id: Integer; Handler: TNotifyEvent);
   begin
@@ -312,6 +318,7 @@ begin
   Item('Lapis++ Dark', '', 1, ThemeAction);
   Category('F&ormat');
   Item('Format Current File', 'Ctrl+Shift+I', 0, FormatAction);
+  Track(FCppOnly);
   Item('Format on Save', '', 1, FormatAction);
   FFormatOnSave := Group.Items[1];
   Item('Format Options...', '', 1, OptionsAction);
@@ -329,19 +336,27 @@ begin
   Item('Compiler Options...', '', 0, CompilerSetsAction);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
+  Track(FCppOnly);
   Item('&Run', 'F10', 2, ExecuteActionClick);
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
+  Track(FCppOnly);
   Item('&Syntax Check Current File', 'Ctrl+F9', 7, ExecuteActionClick);
+  Track(FCppOnly);
   Item('C&lean', '', 8, ExecuteActionClick);
+  Track(FCppOnly);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
   Item('&Parameters...', '', 0, ParametersAction);
   Item('-', '', 0, nil);
   Item('Run Current Python File', 'Shift+F10', 9, ExecuteActionClick);
+  Track(FPythonOnly);
   Item('Set Python Entry Point', '', 3, PythonProjectAction);
+  Track(FPythonOnly);
   Category('&Debug');
   Item('Start Debugging', 'F5', 6, ExecuteActionClick);
+  Track(FCppOnly);
   Item('Toggle Breakpoint', 'F4', 1, FDebug.Execute);
+  Track(FCppOnly);
   Item('Stop Debugging', 'Shift+F5', 2, FDebug.Execute);
   Item('Continue', 'F6', 3, FDebug.Execute);
   Item('Next Line', 'F7', 4, FDebug.Execute);
@@ -1031,10 +1046,21 @@ begin
     FLanguage.Dismiss(nil);
     FLanguage.Refresh;
   end;
+  UpdateLanguageCommands;
   Caption := LAPIS + ' ' + LAPIS_VERSION;
   if Editor = nil then Exit;
   if Editor.FileName <> '' then Caption := Editor.FileName + ' - ' + Caption;
   if Showing and Editor.Text.CanFocus then Editor.Text.SetFocus;
+end;
+
+// Compiler, GDB and clang-format commands for C/C++; Python commands for Python. With no
+// editor everything keeps its C/C++ default.
+procedure TMainForm.UpdateLanguageCommands;
+var M: TMenuItem; Py: Boolean;
+begin
+  Py := Assigned(Editor) and Editor.IsPython;
+  for M in FCppOnly do M.Enabled := not Py;
+  for M in FPythonOnly do M.Enabled := Py;
 end;
 
 procedure TMainForm.GoLine(Sender: TObject);

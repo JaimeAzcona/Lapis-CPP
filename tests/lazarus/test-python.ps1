@@ -13,14 +13,19 @@ if (!$Tools) {
 $env:LAPIS_TEST_PYTHON_TOOLS = $Tools
 $exe = Join-Path $root 'third_party\out\EditorTests\EditorTests.exe'
 $failed = @()
-foreach ($mode in 'python-editor','python-environment','python-run','pyright','python-projects') {
+foreach ($mode in 'python-editor','python-environment','python-run','pyright','python-projects','python-usability') {
     $cfg = Join-Path $root ('third_party\out\check-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($cfg)
     Write-Host "== $mode ($cfg)"
-    $ErrorActionPreference = 'Continue'
-    & $exe "--$mode" -c $cfg
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($code) { $failed += $mode }
+    # A stuck modal dialog must not hang the suite: five minutes per mode.
+    $out = Join-Path $cfg 'output.txt'
+    $child = Start-Process $exe -ArgumentList @("--$mode", '-c', ('"' + $cfg + '"')) -NoNewWindow -PassThru `
+        -RedirectStandardOutput $out -WorkingDirectory $root
+    $null = $child.Handle # Windows PowerShell 5.1 reports ExitCode only with a cached handle
+    if (!$child.WaitForExit(300000)) {
+        $child.Kill()
+        $failed += "$mode (timed out)"
+    } elseif ($child.ExitCode -ne 0) { $failed += $mode }
+    Get-Content -LiteralPath $out
 }
 if ($failed.Count) { throw "Failed Python modes: $($failed -join ', ')" }

@@ -57,7 +57,7 @@ type
 
 implementation
 
-uses CMakeSupport, VcpkgSupport, StrUtils;
+uses CMakeSupport, VcpkgSupport, StrUtils, PythonEnvironment;
 
 function Q(const S: String): String;
 begin
@@ -140,6 +140,9 @@ begin
       '. Select another in Tools > Python Interpreter.');
   if not SameText(ExtractFileExt(Interpreter), '.exe') then
     raise Exception.Create('Select a Python executable (.exe) in Tools > Python Interpreter.');
+  if not UsableInterpreter(Interpreter) then
+    raise Exception.Create('The selected virtual environment is broken (no pyvenv.cfg): ' + Interpreter +
+      '. Recreate it or select another interpreter in Tools > Python Interpreter.');
   if not FileExists(Script) then raise Exception.Create('Cannot find ' + Script);
   if not DirectoryExists(Dir) then
     raise Exception.Create('The working directory does not exist: ' + Dir + '. Change it in Execute > Parameters.');

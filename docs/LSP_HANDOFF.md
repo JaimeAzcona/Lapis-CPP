@@ -1,6 +1,6 @@
 # Lapis++ M2 checkpoint · 2026-12-14
 
-**M2 remains open. M2.R, M2.5 and M2.6 are done; resume at M2.7.** The last M2.4 implementation commit is
+**M2 remains open. M2.R and M2.5–M2.7 are done; resume at M2.8.** The last M2.4 implementation commit is
 `599a0a0106f07343dacc1013cacfb7a787bf9620`. The M2.5 start marker
 `59d7998` changes documentation only. The user requested wind-down
 before any execution implementation. No pending source patch, M2 exit
@@ -27,6 +27,7 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.R | see Resume here | Review fixes: pip in new venvs, background creation with own-folder cleanup, output draining, Pyright without an interpreter. UI rename and undo, two real roots, real crash recovery. 15 environment and 24 Pyright checks. | None for these items. |
 | M2.5 | see Resume here | Python Run through TBuild.RunPython, StartProcess, ProcessRun and ConsolePauser. Parameters per root. Output batching fix. 20 captured-run checks and 4 real-IDE console checks. | Project entry point (M2.6). |
 | M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Folder watcher, several Python folders. |
+| M2.7 | see Resume here | Language-aware commands, broken-environment refusal, runner timeouts and exit codes. Save As across languages, server start failure, interpreter dialog with background venv. 16 checks. | Machine without any Python. |
 
 ## Wind-down verification
 
@@ -104,7 +105,7 @@ The M1 19/19 result below belongs only to M1.
    multi-file navigation, portable project settings and mixed workspaces.
    Marker-based inference already works for some roots. Keep personal
    choices outside shared project files. Avoid forcing a .dev structure.
-4. M2.7 still needs end-to-end missing/removed interpreter and server,
+4. Done in M2.7 (kept for reference). It needed end-to-end missing/removed interpreter and server,
    invalid environment, moved project, process failure, crash, multiple
    projects, unsaved-buffer and clean shutdown checks. Verify C++-only
    launches start no Python processes and editing works with neither tool.
