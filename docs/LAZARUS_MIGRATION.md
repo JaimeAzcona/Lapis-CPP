@@ -6,7 +6,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**M1 complete, 2026-12-14. M2 has not started.** Read the
+**In progress · M2.1** Python language server distribution plan
+
+**M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
 b01d629 includes automatic crash recovery and stale-response handling.
 [Development verification](#m1-exit-verification-2026-12-14) passed
