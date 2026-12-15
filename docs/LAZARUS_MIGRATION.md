@@ -6,22 +6,52 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.5** Native Python execution and console
+**In progress · M2.5** Native Python execution and console. Paused at
+the documentation marker `59d7998`. No Python execution code has been
+written. The last implementation commit is `599a0a0`. **M2 is incomplete.**
+Read the current [M2 handoff](LSP_HANDOFF.md) before resuming.
 
-**M2.0 through M2.4 verified.** Next is native Python execution. Keep interpreter resolution shared.
+M2.0 readiness, M2.1 distribution planning and the optional kit, M2.2
+native editing, M2.3 interpreter management and M2.4 Pyright integration
+are implemented with the focused verification below. M2.0 measurements
+cover synchronization with peers. Real mixed-server performance remains
+open. Pyright and Node.js were explicitly approved as optional pinned
+tools. Keep the base distribution independent and obtain approval for any
+additional dependency. No M3 work.
 
-**M1 complete, 2026-12-14.** Read the
-[M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
-b01d629 includes automatic crash recovery and stale-response handling.
-[Development verification](#m1-exit-verification-2026-12-14) passed
-19/19 with toolchains and vcpkg. M0 performance comparison recorded below.
-The historical .layout assertion passed again. Capture the intermediate
-state if it recurs. The old portable package predates M1.
+Resume in the existing linked lazarus-migration worktree. Check status
+and recent commits. M2.5 already has its start marker. Begin with the
+Python path in LclMain.ExecuteActionClick and ParametersAction before
+compiler selection. Use TPythonSettings.Executable and the existing
+LclBuild, ProcessRun and ConsolePauser path. Run still follows C++ logic.
+Preserve save and cancel behavior. Verify active file and entry point,
+arguments, working directory, child environment, interactive input,
+Unicode stdout/stderr, exit, stop, restart and error reporting.
 
-Use the linked `lazarus-migration` worktree. Commit an In progress entry
-before each subsection. Obtain approval
-before adding any new dependency, including Pyright or Node.js. Keep
-Lazarus primary and preserve the existing .dev path.
+M2.6 project folders, M2.7 integrated failure scenarios and M2.8 exit
+verification have not started as subsections. Existing file navigation
+and root detection do not yet provide Python project creation or opening.
+Commit a new In progress entry before each later subsection. Record tests
+and limitations, commit and push verified changes only to lazarus-migration.
+The handoff lists outstanding tests, performance comparisons and commands.
+The last complete development run is M1 (19/19, 262 core, 377 widgets).
+
+## Wind-down verification
+
+Windows development IDE and widget target rebuilt from 599a0a0.
+IDE SHA-256
+`1C6765058AC28930B5C7337D13A3A3D08968070083A918C8176F4341FA7C8548`.
+All four focused invocations exited 0. Python editor 11, environment 11,
+live Pyright 18 and documents 94 PASS lines (134 total). Logs in
+`third_party/out/m2-checkpoint-5900fea1e1f749908bc9ff04909602aa`.
+No open failure in these checks. The initial live test failed unsaved
+diagnostic clearing and buffer retention because direct Lines assignment
+did not generate SynEdit user changes. The corrected test types through
+CommandProcessor and verifies Modified and disk content. The initial
+benchmark's trailing blank was trimmed. Interior edits now verify size.
+The historical intermittent .layout assertion remains unexplained.
+No full suite, portable rebuild or performance rerun at wind-down.
+Do not treat prior suite results as M2 exit verification.
 
 ## M2.2 native Python editor
 
@@ -116,7 +146,7 @@ exercise three live sessions, including close, rebind and refresh.
 Windows development verification passed 262 core and 412 widget checks
 with toolchains, IDE build and native cmake, project, options and diagnostics.
 Logs under third_party/out/m20-*.log and m2.log. Real clangd exercised.
-Full vcpkg suite and real concurrent Pyright remain M2 exit gates.
+M2.4 later verified concurrent Pyright. The full vcpkg suite remains open.
 
 ### Representative synchronization baseline
 
@@ -212,7 +242,7 @@ changing pins. Keep previous known-good versions available for rollback.
 
 After M8 or on explicit request, repeat full development and portable
 regression, rebuild the package from scratch, check SHA-256 and portability,
-repeat measurements and review notices. No new runtimes or tools this session.
+repeat measurements and review notices. The optional M2 kit is separate.
 
 ## Historical migration handoff
 
@@ -1496,7 +1526,7 @@ Things a daily user will notice, in rough order of impact:
 * **External changes.** A file renamed outside the IDE is treated as removed;
   the editor does not follow the new name.
 * **Not ported.** Translations (English only), the Delphi help, the update
-  checker, profiling and the class browser. No Python support or Spiderweb.
+  checker, profiling, the class browser and Spiderweb. Python status is above.
 * **Distribution.** The portable package is a development stage: review the
   redistribution licences of the SDK, toolchains and vcpkg before sharing it.
 

@@ -1,53 +1,142 @@
-# Lapis++ handoff for M2 · 2026-12-14
+# Lapis++ M2 checkpoint · 2026-12-14
 
-## Starting point
-
-**M1 complete. See the migration notes for M2 progress and dependency decisions.** Verified implementation
-`b01d629d32a475e0c7bc06b97c0d234dddbb0985`. Later documentation commits
-record verification. The previous handoff at ae44189 had M1.6 code and
-M1.7 planning only. The linked worktree was clean. There was no partial
-patch to recover. This session added lifecycle management (8569341) and
-stale reply protection (b01d629). No dependency, toolchain, distribution
-or user configuration changes.
+**M2 remains open. Resume at M2.5.** The last implementation commit is
+`599a0a0106f07343dacc1013cacfb7a787bf9620`. The M2.5 start marker
+`59d7998` changes documentation only. The user requested wind-down
+before any execution implementation. No pending source patch, M2 exit
+verification, M3 handoff or M3 work.
 
 [LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md#resume-here) remains authoritative.
 Use the existing linked worktree for `lazarus-migration`. On this PC that is
 `C:\Users\jazco\.codex\worktrees\lazarus-migration\Lapis-CPP`. The original
 checkout is on `modernization` and must stay untouched. Verify the current
 directory with `git status -sb` and `git log -5 --oneline`. Stop for unexpected
-edits. Before resuming an item, commit a one-line In progress entry under
-Resume here. After verification, refresh both documents, commit the relevant
+edits. M2.5 already has its In progress entry. Commit a new entry
+under Resume here before each later subsection. After verification, refresh both documents, commit the relevant
 files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
-## M2.2 checkpoint
+## Verified scope and evidence
 
-**M2.0 through M2.2 verified.** Native Python editing uses the SDK lexer without external tools. See the migration log for tests and limitations.
+| Item | Checkpoint | Implemented and checked | Still to verify |
+| --- | --- | --- | --- |
+| M2.0 | d4f6cbc | Recovery, terminal callbacks, scoped refresh and retirement. 262 core, 412 widgets with toolchains, IDE build, cmake, project, options and diagnostics passed. | Representative timing is a four-buffer, two-peer baseline. Repeat with actual servers in M2.8. |
+| M2.1 | 7a74eee, 384c9db | Dependency proposal, user-approved optional kit, integrity, version and archive checks, notice inventory. | No full IDE redistribution or release certification. |
+| M2.2 | ff468fb | SynEdit Python creation, recognition, lexer, colors, indentation, folds, comments, pairing and preferences. 426 toolchain widget checks passed. | Manual edge cases and project workflows. |
+| M2.3 | cceb077 | Interpreter selection, version, discovery, per-root storage, confirmed venv creation and refusal. 11 focused checks passed with installed Python 3.14.3. | Multiple distinct base versions, moved folders and dialog automation. |
+| M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Actual Pyright rename application/undo, two real Python roots and real crash recovery. |
 
-## M2.3 checkpoint
+## Wind-down verification
 
-**M2.0 through M2.3 verified.** Next is M2.4. Use TPythonSettings.Executable for intelligence and execution. See the migration log for tests and limitations.
+Windows development IDE and widget target rebuilt from 599a0a0.
+IDE SHA-256
+`1C6765058AC28930B5C7337D13A3A3D08968070083A918C8176F4341FA7C8548`.
+All four focused invocations exited 0. Python editor 11, environment 11,
+live Pyright 18 and documents 94 PASS lines (134 total). Logs in
+`third_party/out/m2-checkpoint-5900fea1e1f749908bc9ff04909602aa`.
+No open failure in these checks. The initial live test failed unsaved
+diagnostic clearing and buffer retention because direct Lines assignment
+did not generate SynEdit user changes. The corrected test types through
+CommandProcessor and verifies Modified and disk content. The initial
+benchmark's trailing blank was trimmed. Interior edits now verify size.
+The historical intermittent .layout assertion remains unexplained.
+No full suite, portable rebuild or performance rerun at wind-down.
+The M1 19/19 result below belongs only to M1.
 
-## M2.4 checkpoint
+## Current architecture and known limits
 
-**M2.0 through M2.4 verified.** Next is native Python execution. Keep interpreter resolution shared. See the migration log for tests and limitations.
+* Source/LspSession.pas owns the protocol. TLspReply.Finish signals
+  OnFinished before delivery or on disposal. UI bookkeeping must stay
+  synchronous and match both session and ID. New requests must assign the
+  nonzero ID and call Current(Error). At EOF a minute continuously ready
+  replenishes three retries. Initialization alone earns nothing.
+  Source/Lazarus/LspManager.pas scopes SettingsChanged and Retire by
+  adapter and optional normalized root. Keep one session per pair.
+* LclEditor, LclPythonFold, LclMain and LclOptions share the editor, palettes,
+  pairing, comments, undo and folding. .py, .pyw and .pyi select Python.
+  Width and spaces default to four spaces independently of C++. Indentation
+  is line-based. Multiline constructs and strings can need manual correction.
+* PythonEnvironment.TPythonSettings.Load(config directory, PythonRoot(path))
+  and .Executable are the common selection boundary. LclPythonOptions
+  lists local candidates without probing untrusted project executables on
+  open. Explicit checks and creation are synchronous (3/30 second limits).
+  Creation uses --without-pip and may leave a partial folder on failure.
+  Config/python holds personal INIs keyed by absolute root. Moving a root
+  currently requires reselection. No global install or system PATH change.
+* PyrightSupport.TPyright implements discovery, --stdio and workspace
+  settings. LclLanguage routes tabs and requests, including shared hover
+  through LspCapabilities and LspWorkspace. Hover uses a command and displays
+  up to 12 lines. Live tests established interpreter-dependent resolution.
+  The adapter currently requires an available interpreter. Basic editing
+  works independently. Missing tools result in guidance. Keep M1 limitations
+  on static providers, versionless diagnostics and one UI request slot.
+* The user approved Pyright 1.1.414 and Node 24.24.0 as independently
+  discoverable optional tools, with isolated development copies and a
+  separate offline kit. Explicit paths in Editor Options > Python take
+  priority. No downloads from the IDE. scripts/make-python-tools.ps1 is
+  maintainer-only. It checks release SHA-256, npm SHA-512 and the license
+  file hashes in scripts/python-notices.sha256. Keep Node's complete
+  LICENSE, Microsoft MIT, typeshed Apache-2.0/MIT and bundled notices.
+  ZIP 41,911,236 bytes, unpacked files 110,742,316 bytes. No interpreter
+  included. See the migration notes for the audit and benchmark methodology.
 
-## M2.1 decision
+## Resume sequence
 
-The user approved optional Pyright 1.1.414 and Node.js 24.24.0 for isolated
-development and a separate kit. See migration notes for sizes, checksums
-in scripts/make-python-tools.ps1 and notice inventory. The base IDE must
-remain independent. No production adapter at this checkpoint.
+1. Check Git status and read both notes. M2.5 has **no Python Run path**.
+   Execute still dispatches through C++ actions. Use disposable settings.
+   In LclMain.ExecuteActionClick branch on Editor.IsPython before the compiler
+   check, handle ParametersAction separately, and preserve .dev, CMake,
+   profiles, GDB and existing C++ shortcuts. Resolve the same TPythonSettings
+   as Pyright. Handle untitled, unsaved and externally changed files through
+   SaveEditor and respect cancellation. Avoid sending Python to C++ builds.
+2. Reuse LclBuild.TBuild.Run/StartTool, ProcessRun.TProcessRun and
+   Source/Tools/ConsolePauser/main.cpp. StartTool currently assumes a
+   compiler profile. Provide Python's interpreter, quoted script, arguments,
+   working directory and child-only environment without compiler PATH
+   requirements. Run the active file or a configured project entry point.
+   Verify interactive console input, Unicode output, stderr, captured output,
+   exit codes, errors, stop and restart, including paths with spaces.
+   tests/lazarus/test-console.ps1 provides the existing native fixture pattern.
+3. M2.6 has no dedicated Python folder/project workflow. Add create/open,
+   multi-file navigation, portable project settings and mixed workspaces.
+   Marker-based inference already works for some roots. Keep personal
+   choices outside shared project files. Avoid forcing a .dev structure.
+4. M2.7 still needs end-to-end missing/removed interpreter and server,
+   invalid environment, moved project, process failure, crash, multiple
+   projects, unsaved-buffer and clean shutdown checks. Verify C++-only
+   launches start no Python processes and editing works with neither tool.
+5. M2.8 still needs the full development suite with toolchains and vcpkg,
+   explicit real-server and execution tests and M0/M1 warm-cache comparisons.
+   Include Python startup, initialization and first diagnostics, key latency,
+   the 2 MiB comment case, large meaningful include/import projects, repeated
+   edits, snapshot/delta costs, responsiveness during flush and separate
+   IDE, clangd and Node memory in mixed workspaces. Investigate regressions.
+   Only after all gates pass update both notes, prepare the M3 handoff,
+   commit, push, verify a clean tree and stop. Do not implement M3.
 
-## M2.0 amendments
+## Focused reruns
 
-Use the M2.0 section of the migration notes over the historical M1
-limitations below. TLspReply.Finish bookkeeping is exposed through
-TLspSession.OnFinished and must stay synchronous. Success and stale/error
-release the UI slot before the result handler. Cancellation, retirement
-and disconnect release it at owner destruction. New request methods must
-assign the nonzero ID to their reply and use Current(Error). Bindings are
-retired or refreshed by adapter and optional root. Recovery replenishes
-only after a minute ready. The checked benchmark uses --measure-sync.
+Build EditorTests with the existing Lazarus SDK. Point the test-only
+variable at the verified staged directory. Use a fresh -c folder each run.
+No external Git remotes in tests.
+
+```powershell
+$kit = Get-ChildItem third_party/out/python-tools-1.1.414-24.24.0/stage-*/Tools/Python -Directory |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (!$kit) { throw 'Locate or build the approved optional kit first' }
+$env:LAPIS_TEST_PYTHON_TOOLS = $kit.FullName
+foreach ($mode in 'python-editor','python-environment','pyright','documents') {
+  $cfg = Join-Path (Get-Location) ('third_party/out/check-' + [guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($cfg)
+  & .\third_party\out\EditorTests\EditorTests.exe "--$mode" -c $cfg
+  if ($LASTEXITCODE) { throw $mode }
+}
+```
+
+## Historical M1 record
+
+The sections below describe the M1 exit state at 5d960c2. The M2
+checkpoint above supersedes the clangd-only, recovery and UI limitations
+where indicated. Retain the ownership and regression guidance.
 
 ## M1 checkpoints
 
@@ -63,7 +152,7 @@ only after a minute ready. The checked benchmark uses --measure-sync.
 | M1.7 | 8569341 | Worker launch, timed initialization, explicit errors, asynchronous retirement and automatic crash recovery. |
 | M1.8 | b01d629 | Independent buffer revisions, guarded callbacks and whole-session rename invalidation. |
 
-## Architecture and contracts
+## M1 architecture and contracts
 
 * `Source/LspSession.pas` contains `TLspSession`, extracted from
   `ClangdSupport`. Its methods include EnsureStarted, InitializeReply,
@@ -195,7 +284,7 @@ gave 31.79 MiB project IDE working set and 5.77/9.41 ms edit p50/p95 over
 three measured runs. There was no large-buffer M0 control. This harness
 does not time the debounced flush or full background indexing.
 
-## Limitations and things to watch
+## M1 limitations and things to watch
 
 * The IDE currently registers only clangd. Concurrent adapter coverage is
   deterministic and local. It does not establish compatibility with a
@@ -231,33 +320,6 @@ next Restart. Inspect TMainForm.CloseProject busy guards, SaveProjectLayout,
 SaveDebugState and LclDebugState.WriteStateSection. Prior final sidecar
 and project hashes matched passing fixtures. Do not weaken the assertion
 or assume a cause without evidence.
-
-## Priorities for the next session
-
-1. Verify the branch, clean worktree and migration notes. Commit the next
-   In progress entry before starting M2. Preserve the native Lazarus/SynEdit
-   build, offline operation, existing compiler profiles and .dev projects.
-   No AI services, external accounts or DoItAll dependency.
-2. Present the selected Microsoft Pyright and Node.js versions, distribution
-   options, compressed and unpacked cost, licenses and redistribution terms,
-   offline behavior, runtime discovery, configuration and maintenance.
-   Obtain approval **before** adding, installing or bundling either. No
-   first-run downloads. Continue independent M2 editor and environment work
-   while awaiting a decision. No Python integration was done in M1.
-3. Keep adapter-specific discovery, arguments and settings outside the
-   transport. Register a TLspSession subclass by language and root, use
-   TLspWorkspace.OnSetting for scoped settings and share the selected
-   interpreter across execution, intelligence and later debugging. Reuse
-   existing request and position conversions. Add hover on the shared
-   path only with the corresponding capability check. Keep tests for
-   unsupported commands and missing tools.
-4. Cover standalone and multi-file editing, indentation, brackets, folding,
-   interpreter and virtual environment selection and persistence. Use the
-   existing console path for arguments, environment, working directory,
-   interactive input, stop and restart. Test mixed roots, live concurrent
-   servers, config changes, diagnostics, cross-file navigation, references
-   and rename. Repeat C/C++ regressions and M0 measurements. Do not replace
-   .dev projects or change global Python installations.
 
 ### Useful commands
 
