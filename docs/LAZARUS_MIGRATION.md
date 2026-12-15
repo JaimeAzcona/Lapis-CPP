@@ -6,38 +6,12 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-Python project management follow-up is complete. Windows directory
-notifications now refresh open folders in the background. Relocation offers
-an explicit interpreter selection and optional import of previous run
-settings. See [Python project management follow-up](#python-project-management-follow-up).
-**M4 is complete.** See [M4](#m4--productivity-and-legacy-functionality) for the verified checkpoints.
+M0–M4 are complete on `lazarus-migration`. M4.9 passed 23/23 scenarios,
+262 core checks, 529 widget PASS lines and 190 live Python PASS lines.
+See the milestone sections for evidence and limitations. M5 adds the native
+interactive terminal. M6–M8 remain outstanding. Continue with the M5
+architecture and checkpoints below. Packaging checks remain deferred to M8.
 
-
-**M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
-M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
-usability), M3.5 (edit-only code actions). M3.7
-final verification at 5f00de8: `tests\lazarus\test-migration.ps1
--IncludeVcpkg -IncludePython` exited 0 with **21/21 scenarios**. That is
-262 core checks, 475 widget PASS lines with real clangd (0 FAIL), 133
-Python live PASS lines with real Pyright (0 FAIL), and the console, CMake,
-vcpkg, debug and project scenarios. Logs are in
-`third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
-committed).
-M3.P P4 (several Python folders) is now resolved. P5 (packaging checks)
-remains deferred. M4 (productivity features and legacy functionality) is complete. The roadmap was
-reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
-
-**After M3 (2026-12-15):** the opt-in index now covers Lapis CMake builds
-(`build\lapis-<profile>`), see the M3.2 section. Full
-`test-migration.ps1 -IncludeVcpkg -IncludePython` at 9aca714: exit 0,
-**21/21**, 262 core, 482 widget PASS lines (0 FAIL), 133 Python live PASS
-lines (0 FAIL), Python console passed. Logs in
-`third_party\out\regression-80e11d202f934890986c4f87cc7e9457` (not
-committed). P4 was subsequently implemented and verified, as recorded
-below. P5 stays deferred to packaging.
-
-The [M3 interim verification](#m3-interim-verification) section
-below is history, superseded by the full run above.
 
 ## M3.5 Code actions (edits only)
 
@@ -838,7 +812,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | M1 | Complete. [M1.1 through M1.8](#m1-shared-language-server-work) and [exit checks](#m1-exit-verification-2026-12-14) verified. |
 | M2 | Complete. Python editor, environments, running, projects and mixed workspaces. Optional Pyright and Node.js kit approved. |
 | M3 | Complete. Language-aware navigation, symbols, code actions and safe refactoring previews. |
-| M4 | Outstanding (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
+| M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
 | M5 | Outstanding (formerly M6). Native interactive Windows ConPTY terminal. |
 | M6 | Outstanding (formerly M7). Package management through the selected Python interpreter and offline tests. |
 | M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
@@ -2256,7 +2230,7 @@ interpreter cancellation and selection, and independent settings.
 
 ## M4 — Productivity and Legacy Functionality
 
-**M4 In progress** · Audit M4.0 completed from the Lazarus source at a76409a.
+**M4 Complete** · Audit M4.0 completed from the Lazarus source at a76409a.
 
 | Capability | Status | Existing implementation and plan |
 | --- | --- | --- |
@@ -2285,57 +2259,37 @@ interpreter cancellation and selection, and independent settings.
 
 Each subsection will record its progress, focused tests and limitations. M5 remains out of scope.
 
-### M4.1 Configurable shortcuts — In progress
-
 ### M4.1 Configurable shortcuts — Verified
 
 Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.
-
-### M4.2 Quick Open File — In progress
 
 ### M4.2 Quick Open File — Verified
 
 File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python folder and open-editor paths. Results show full parent paths, cap at 500 and report deleted files on selection. EditorTests passed the filter and menu checks; test-python.ps1 -ProjectsOnly passed, including a mixed C++ and two-root Python snapshot. No filesystem index was added.
 
-### M4.3 Language snippets — In progress
-
 ### M4.3 Language snippets — Verified
 
 The existing Code Templates editor now stores a language in codeinsertion.ini. Python snippets appear under Edit > Insert > Python Snippets; existing C++ and legacy menu entries keep their locations. Legacy custom templates load unchanged with Python examples offered in memory. EditorTests passed insertion, caret, undo, legacy loading and language round-trip checks. Advanced placeholders remain deferred.
-
-### M4.4 Full Screen — In progress
 
 ### M4.4 Full Screen — Verified
 
 View > Full Screen (Shift+F11) hides the compiler, project and output panels while keeping the menu and editor accessible. Native window placement restores normal or maximized state and original panel visibility. Closing in full screen restores the saved layout first. test-window.ps1 passed six checks, including restart and full-screen exit.
 
-### M4.5 External tools — In progress
-
 ### M4.5 External tools — Verified
 
 Tools > External Tools configures, orders and removes personal entries in external-tools.json. Arguments are entered one per line, expanded with documented path substitutions and quoted for Windows. Launch is explicit, uses ProcessRun and supports cancellation. No project command is loaded or run. EditorTests passed round-trip, validation, Unicode quoting and cancellation checks. test-tools.ps1 passed three UI and security checks and is included in the migration suite.
-
-### M4.6 File Properties — In progress
-
-### M4.6 File Properties — In progress
 
 ### M4.6 File Properties — Verified
 
 File > File Properties shows path, extension, disk size, timestamps, read-only status, encoding, line endings and buffer state. Untitled and removed files are handled. EditorTests passed checks for untitled, Unicode, BOM, LF, read-only, unsaved and missing files. The dialog is read-only.
 
-### M4.7 TODO navigation — In progress
-
 ### M4.7 TODO navigation — Verified
 
 Search > TODO and FIXME scans the existing workspace snapshots and open buffers with SynEdit's C++ and Python tokenizers. It runs in a cancellable worker, skips unreadable or over-2-MiB disk files and limits results to 2,000. EditorTests passed comment/string, multiline, limit, missing-file, unsaved navigation and cancellation checks.
 
-### M4.8 Usability and integration — In progress
-
 ### M4.8 Usability and integration — Verified
 
 The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.
-
-### M4.9 Final verification — In progress
 
 ### M4.9 Final verification — Verified
 
@@ -2343,4 +2297,29 @@ The full `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` run pas
 
 M4 is complete. Existing actions, SynEdit, workspace snapshots, process management and configuration were reused. No dependencies were added. Native text-editing bindings remain read-only in shortcut settings. Quick Open limits results to 500 and TODO navigation to 2,000; disk files over 2 MiB are skipped. Advanced snippet placeholders remain future work. Shortcut dispatch was checked through the form handler and restart tests; physical foreground key delivery was unavailable in the automated environment.
 
-M5 remains deferred. The recommended starting point is the existing roadmap for the integrated terminal.
+
+
+## M5 — Native interactive Windows terminal
+
+**In progress**. M5.0 audit and design.
+
+* The Lazarus project targets x86_64 Win64 using the Windows API and LCL.
+  Preserve its existing Windows baseline. Resolve ConPTY exports at runtime;
+  ConPTY requires Windows 10 1809. No Windows 7 verification is claimed.
+* ProcessRun supplies patterns for child environment blocks, job containment
+  and asynchronous output. Its line-oriented transport remains independent.
+  Existing build, Run, debugger, ConsolePauser and Git paths remain unchanged.
+* Separate the ConPTY session and bounded transport, VT screen/parser, native
+  grid control and IDE integration. Drain output continuously and close the
+  pseudoconsole while draining. Use a job for ordinary child cleanup.
+* LclMain owns menu actions and panel layout. LclShortcuts collects menu
+  bindings; LclWindowState and full-screen code manage panel visibility.
+  LclTheme supplies appearance. Personal preferences use devcpp.ini.
+* ActivePython, PythonOwner, project root and saved editor paths supply the
+  initial directory. TPythonSettings.Executable and SelectedPythonUsable
+  resolve the selected interpreter. Apply environment changes only to the
+  new child. A running shell retains its directory and environment.
+* Test the backend with a deterministic console peer, simulated API failures,
+  large streamed output and real shells. Test parser and key generation in
+  CoreTests, then focused panel and environment integration. Finish with the
+  full migration regression including vcpkg and Python.

@@ -428,3 +428,8 @@ M4.7 TODO navigation is verified. Search > TODO and FIXME scans the existing wor
 M4.8 Usability and integration is verified. The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.
 
 M4.9 is verified. The full migration regression with vcpkg and Python passed 23/23 scenarios, with 262 core checks, 529 widget PASS lines and 190 Python live PASS lines. M4 is complete. M5 remains deferred.
+
+## M5 handoff
+
+M4.9 is complete at 771a556. M5 audit and design are recorded in LAZARUS_MIGRATION.md. The terminal must remain independent of existing execution paths. The current Lazarus target is Win64 using the Windows API. ConPTY is optional at runtime.
+
