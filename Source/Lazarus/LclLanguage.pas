@@ -8,7 +8,7 @@ interface
 
 uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   SynEditKeyCmds, LCLType,
-  LclEditor, ClangdSupport, LspManager, LspSession, CompilerProfile;
+  LclEditor, ClangdSupport, LspManager, LspSession, CompilerProfile, LspEditPlan;
 
 type
   TLanguageActions = class
@@ -41,6 +41,20 @@ type
     FRequestSession: TLspSession;
     FLabels: TArray<String>; // overloads of the signature tip; FLabel is shown
     FLabel: Integer;
+    // A validated WorkspaceEdit waiting for its preview (one at a time).
+    FPlan: TEditPlan;
+    FPlanChanges: TLspWorkspaceEdit;
+    FPlanSession, FEditSession: TLspSession;
+    FPlanStamps: array of Int64;
+    FPlanOld, FPlanNew, FPlanSummary: String;
+    FPlanEncoding: TLspEncoding;
+    FUnopened: TStringList;
+    FEditQueued: Boolean;
+    function EditSource(const FileName: String): TEditSource;
+    procedure PrepareEdits(Session: TLspSession; const Changes: TLspWorkspaceEdit;
+      const ExpectedOld, ExpectedNew, Summary: String);
+    procedure ConfirmEdits(Data: PtrInt);
+    function ApplyEdits: Boolean;
     procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
     procedure CancelPending;
     procedure Setup(Session: TLspSession);
@@ -90,7 +104,7 @@ type
 
 implementation
 
-uses StrUtils, Math, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
+uses StrUtils, Math, FpcFiles, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -113,6 +127,7 @@ begin
   FTip.Font.Color := clInfoText;
   FTip.ShowAccelChar := False;
   FManager := TLspManager.Create(Setup);
+  FUnopened := TStringList.Create;
   Self.Profile := Profile;
   FDefaultServer := Tools + 'llvm-mingw\bin\clangd.exe';
   FServerPath := FDefaultServer;
@@ -243,7 +258,10 @@ end;
 
 destructor TLanguageActions.Destroy;
 begin
+  Application.RemoveAsyncCalls(Self);
+  FPlanSession := nil;
   FManager.Free;
+  FUnopened.Free;
   FDelay.Free;
   FPopup.Free;
   FTip.Free;
@@ -447,6 +465,15 @@ end;
 procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
 begin
   if (Sender <> FRequestSession) or (Id <> FRequestId) then Exit;
+  // Results that will not be delivered say why, for commands the user waits on.
+  if FAction in [0, 1, 4, 5] then
+    case Outcome of
+      loStale, loCancelled: if FAction = 5 then
+          MainForm.Statusbar.SimpleText := 'Rename cancelled: the document changed while the server worked. No changes applied.'
+        else MainForm.Statusbar.SimpleText := 'Request cancelled: the document changed or another command started.';
+      loDisconnected, loRetired:
+        MainForm.Statusbar.SimpleText := TLspSession(Sender).ServerName + ' stopped before answering. Nothing was changed.';
+    end;
   FBusy := False;
   FRequestSession := nil;
   FRequestId := 0;
@@ -674,66 +701,172 @@ begin
   end;
 end;
 
-procedure TLanguageActions.Rename(const Changes: TLspWorkspaceEdit; const Error: String);
-type
-  TReplacement = record
-    E: TEditor;
-    A, B: TPoint;
-  end;
-var
-  Replacements: array of TReplacement;
-  FileEdits: TLspFileEdits;
-  Edit: TLspTextEdit;
-  R: TReplacement;
-  Original, E: TEditor;
-  I, J: Integer;
-  S: String;
+// The text an edit will apply to: the open buffer, or the file on disk for an unopened one.
+// A modified buffer this session does not track was never seen by the server: refuse it.
+function TLanguageActions.EditSource(const FileName: String): TEditSource;
+var E: TEditor; Data: TBytes; S: String; I: Integer;
 begin
-  if not Current then Exit;
-  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
-  Original := MainForm.Editor;
-  MainForm.Statusbar.SimpleText := 'Rename cancelled. No changes applied.';
-  Replacements := nil;
-  // Validate every original span before touching any document. Keep edits
-  // in reverse document order so a longer name cannot shift a later span.
-  for FileEdits in Changes do begin
-    if not FileExists(FileEdits.FileName) then Exit;
-    MainForm.OpenFile(FileEdits.FileName);
-    E := MainForm.Editor;
-    for Edit in FileEdits.Edits do begin
-      if (Edit.StartLine <> Edit.EndLine) or (Edit.StartLine < 1) or
-         (Edit.StartLine > E.Text.Lines.Count) or (Edit.NewText <> FNew) then Exit;
-      R.E := E;
-      R.A.Y := Edit.StartLine;
-      R.B.Y := Edit.EndLine;
-      S := E.Text.Lines[R.A.Y - 1];
-      if not TryEditorColumn(S, Edit.StartChar - 1, R.A.X, FRequestEncoding) or
-         not TryEditorColumn(S, Edit.EndChar - 1, R.B.X, FRequestEncoding) or
-         (Copy(S, R.A.X, R.B.X - R.A.X) <> FOld) then Exit;
-      J := Length(Replacements);
-      SetLength(Replacements, J + 1);
-      while (J > 0) and (Replacements[J-1].E = E) and
-        ((Replacements[J-1].A.Y < R.A.Y) or
-        ((Replacements[J-1].A.Y = R.A.Y) and (Replacements[J-1].A.X < R.A.X))) do begin
-        Replacements[J] := Replacements[J-1];
-        Dec(J);
-      end;
-      Replacements[J] := R;
+  Result := Default(TEditSource);
+  Result.Version := -1;
+  E := MainForm.FindEditor(FileName);
+  if Assigned(E) then begin
+    if Assigned(FEditSession) and (FManager.Find(FileName) = FEditSession) then
+      Result.Version := FEditSession.DocumentVersion(FileName)
+    else if E.Text.Modified then begin
+      Result.Problem := ExtractFileName(FileName) + ' has unsaved changes that the language server has not seen. ' +
+        'Save it, then try again. No edits applied.';
+      Exit;
+    end;
+    SetLength(Result.Lines, E.Text.Lines.Count);
+    for I := 0 to E.Text.Lines.Count - 1 do Result.Lines[I] := E.Text.Lines[I];
+    if Length(Result.Lines) = 0 then Result.Lines := [''];
+    Exit;
+  end;
+  if not FileExists(FileName) then begin
+    Result.Problem := 'The server targets a file that does not exist: ' + FileName + '. No edits applied.';
+    Exit;
+  end;
+  try
+    Data := TFile.ReadAllBytes(FileName);
+  except on Err: Exception do begin
+    Result.Problem := 'Cannot read ' + FileName + ': ' + Err.Message + ' No edits applied.';
+    Exit;
+  end end;
+  SetLength(S, Length(Data));
+  if Length(Data) > 0 then Move(Data[0], S[1], Length(Data));
+  if Copy(S, 1, 3) = #$EF#$BB#$BF then Delete(S, 1, 3);
+  if (Pos(#0, S) > 0) or not TryLspOffset(S, Length(S) + 1, I) then begin
+    Result.Problem := ExtractFileName(FileName) + ' is not UTF-8 text. Open it in the editor, then try again. No edits applied.';
+    Exit;
+  end;
+  Result.Lines := SplitLines(S);
+end;
+
+// The one path that applies a server WorkspaceEdit: plan and validate everything, show the
+// preview, open unopened targets, confirm the plan again on the buffers, then edit each buffer
+// in one undo block (reverse order, so earlier spans stay valid). Nothing is saved. Buffers are
+// only changed after every check passed; opening a target can still fail, and then no edit is
+// made at all, though files opened for the preview stay open, unchanged.
+// Runs while the reply is current: the buffers are what the server saw. Validates the whole
+// edit now and queues the preview; nothing modal runs inside a server callback.
+procedure TLanguageActions.PrepareEdits(Session: TLspSession; const Changes: TLspWorkspaceEdit;
+  const ExpectedOld, ExpectedNew, Summary: String);
+var Problem: String; I: Integer; E: TEditor;
+begin
+  if FEditQueued then Exit; // one preview at a time
+  FEditSession := Session;
+  try
+    Problem := PlanWorkspaceEdit(Changes, FRequestEncoding, EditSource, ExpectedOld, ExpectedNew, FPlan);
+  finally FEditSession := nil end;
+  if (Problem = '') and (Length(FPlan) = 0) then Problem := 'The server proposed no changes.';
+  if Problem <> '' then begin MainForm.Statusbar.SimpleText := Problem; FPlan := nil; Exit end;
+  FPlanChanges := Changes;
+  FPlanSession := Session;
+  FPlanOld := ExpectedOld;
+  FPlanNew := ExpectedNew;
+  FPlanSummary := Summary;
+  FPlanEncoding := FRequestEncoding;
+  FUnopened.Clear;
+  SetLength(FPlanStamps, Length(FPlan));
+  for I := 0 to High(FPlan) do begin
+    E := MainForm.FindEditor(FPlan[I].FileName);
+    if Assigned(E) then FPlanStamps[I] := E.Text.ChangeStamp
+    else FUnopened.Add(FPlan[I].FileName);
+  end;
+  FEditQueued := True;
+  Application.QueueAsyncCall(ConfirmEdits, 0);
+end;
+
+procedure TLanguageActions.ConfirmEdits(Data: PtrInt);
+begin
+  FEditQueued := False;
+  if Length(FPlan) > 0 then ApplyEdits;
+  FPlan := nil;
+  FPlanChanges := nil;
+  FPlanSession := nil;
+end;
+
+function TLanguageActions.ApplyEdits: Boolean;
+var Again: TEditPlan; Problem: String; P: TPlannedFile; Original, E: TEditor; I, J, Count: Integer;
+  function Unchanged: Boolean;
+  var K: Integer; Ed: TEditor;
+  begin
+    Result := FManager.Find(FPlan[0].FileName) = FPlanSession;
+    for K := 0 to High(FPlan) do begin
+      Ed := MainForm.FindEditor(FPlan[K].FileName);
+      if Assigned(Ed) and ((FUnopened.IndexOf(FPlan[K].FileName) >= 0) or (Ed.Text.ChangeStamp <> FPlanStamps[K])) or
+         (not Assigned(Ed) and (FUnopened.IndexOf(FPlan[K].FileName) < 0)) then Result := False;
     end;
   end;
-  I := 0;
-  while I < Length(Replacements) do begin
-    E := Replacements[I].E;
-    E.Text.BeginUndoBlock;
-    try
-      while (I < Length(Replacements)) and (Replacements[I].E = E) do begin
-        E.Text.TextBetweenPoints[Replacements[I].A, Replacements[I].B] := FNew;
-        Inc(I);
-      end;
-    finally E.Text.EndUndoBlock end;
+begin
+  Result := False;
+  Count := PlanEditCount(FPlan);
+  if not Unchanged then begin
+    MainForm.Statusbar.SimpleText := 'A file changed before the preview opened. No changes applied. Try again.';
+    Exit;
   end;
-  MainForm.OpenFile(Original.FileName);
-  MainForm.Statusbar.SimpleText := Format('Renamed %d occurrences. Changes are unsaved.', [I]);
+  if not PreviewEdits(Format('%s: %d edit(s) in %d file(s).', [FPlanSummary, Count, Length(FPlan)]), FPlan, FUnopened) then begin
+    MainForm.Statusbar.SimpleText := 'Cancelled. No changes applied.';
+    Exit;
+  end;
+  // Buffers cannot change behind a modal preview, but check: nothing is applied over a change.
+  if not Unchanged then begin
+    MainForm.Statusbar.SimpleText := 'A file changed while the preview was open. No changes applied.';
+    Exit;
+  end;
+  begin
+    Original := MainForm.Editor;
+    try
+      for I := 0 to FUnopened.Count - 1 do begin
+        MainForm.OpenFile(FUnopened[I]);
+        if MainForm.FindEditor(FUnopened[I]) = nil then raise Exception.Create('Cannot open ' + FUnopened[I]);
+      end;
+    except on Err: Exception do begin
+      MainForm.Statusbar.SimpleText := Err.Message + '. No changes applied.';
+      if Assigned(Original) then MainForm.OpenFile(Original.FileName);
+      Exit;
+    end end;
+    // A file on disk may differ from the opened buffer (another program, an encoding): plan again.
+    if FUnopened.Count > 0 then begin
+      FEditSession := FPlanSession;
+      try
+        Problem := PlanWorkspaceEdit(FPlanChanges, FPlanEncoding, EditSource, FPlanOld, FPlanNew, Again);
+      finally FEditSession := nil end;
+      if (Problem <> '') or not SamePlan(FPlan, Again) then begin
+        if Problem = '' then Problem := 'A file changed on disk since the preview. No changes applied.';
+        MainForm.Statusbar.SimpleText := Problem + ' Files opened for it stay open, unchanged.';
+        if Assigned(Original) then MainForm.OpenFile(Original.FileName);
+        Exit;
+      end;
+    end;
+    for P in FPlan do begin
+      E := MainForm.FindEditor(P.FileName);
+      E.Text.BeginUndoBlock;
+      try
+        for J := High(P.Edits) downto 0 do
+          with P.Edits[J] do
+            E.Text.TextBetweenPoints[Point(StartX, Line), Point(EndX, EndLine)] := NewText;
+      finally E.Text.EndUndoBlock end;
+    end;
+    if Assigned(Original) then MainForm.OpenFile(Original.FileName);
+    MainForm.Statusbar.SimpleText := Format('Applied %d edit(s) in %d file(s). Changes are unsaved; undo works per file.',
+      [Count, Length(FPlan)]);
+    Result := True;
+  end;
+end;
+
+procedure TLanguageActions.Rename(const Changes: TLspWorkspaceEdit; const Error: String);
+begin
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'Rename result is out of date (the editor changed). No changes applied.';
+    Exit;
+  end;
+  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  if Length(Changes) = 0 then begin
+    MainForm.Statusbar.SimpleText := 'The server found nothing to rename here.';
+    Exit;
+  end;
+  PrepareEdits(FManager.Find(FRequested), Changes, FOld, FNew, Format('Rename %s to %s', [FOld, FNew]));
 end;
 
 end.

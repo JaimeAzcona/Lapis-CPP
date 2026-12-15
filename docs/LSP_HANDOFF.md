@@ -1,8 +1,11 @@
 # Lapis++ LSP handoff · M3 in progress · 2026-12-15
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
-M3.P (carryover) is done. For current M3 status, see Resume here in the
-migration notes. The M2 record below is kept as reference.
+M3.P (carryover) and M3.4 (rename preview and safety) are done. For
+current M3 status, see Resume here in the migration notes. Every server
+WorkspaceEdit must go through TLanguageActions.PrepareEdits:
+ParseWorkspaceEdit, then LspEditPlan, then the preview, then
+ApplyEdits. Do not add another path. The M2 record below is kept as reference.
 
 [LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md#resume-here) remains authoritative.
 Use the existing linked worktree for `lazarus-migration`. On this PC that is

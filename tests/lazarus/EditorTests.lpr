@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -450,6 +450,151 @@ begin
     try P.SaveSettings(A, '', '', '', '') except on E: Exception do Refused := True end;
     Check(Refused and (TFile.ReadAllText(ProjectPath) = Data), 'project changed externally');
   finally P.Free end;
+end;
+
+// M3.4: the edit planner and WorkspaceEdit reader, without a server.
+type
+  TPlanTests = class
+    A, B: String;
+    Version: Integer;
+    Problem: String;
+    function Source(const FileName: String): TEditSource;
+    procedure Run;
+  end;
+
+function TPlanTests.Source(const FileName: String): TEditSource;
+begin
+  Result := Default(TEditSource);
+  Result.Version := Version;
+  if SameFileName(FileName, 'C:\fixture\b.py') then Result.Problem := Problem;
+  if SameFileName(FileName, 'C:\fixture\a.py') then Result.Lines := SplitLines(A)
+  else Result.Lines := SplitLines(B);
+end;
+
+function Edit1(Line, Char, EndLine, EndChar: Integer; const NewText: String): TLspTextEdit;
+begin
+  Result.StartLine := Line; Result.StartChar := Char; Result.EndLine := EndLine; Result.EndChar := EndChar;
+  Result.NewText := NewText;
+end;
+
+function Files(const Name: String; Version: Integer; const Edits: array of TLspTextEdit): TLspFileEdits;
+var I: Integer;
+begin
+  Result.FileName := Name;
+  Result.Version := Version;
+  SetLength(Result.Edits, Length(Edits));
+  for I := 0 to High(Edits) do Result.Edits[I] := Edits[I];
+end;
+
+procedure TPlanTests.Run;
+var Plan, Other: TEditPlan; M: String; W: TLspWorkspaceEdit; J: TJSONData;
+  function Parse(const Text: String): String;
+  begin
+    J := GetJSON(Text);
+    try Result := ParseWorkspaceEdit(J, W) finally J.Free end;
+  end;
+begin
+  A := 'é = foo + foo'#10'foo()'#10;
+  B := 'from a import foo'#10;
+  Version := 3;
+  // Server order is not document order; é is one UTF-16 unit and two UTF-8 bytes.
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', 3, [Edit1(1, 11, 1, 14, 'bar'), Edit1(2, 1, 2, 4, 'bar'), Edit1(1, 5, 1, 8, 'bar')]),
+    Files('C:\fixture\b.py', -1, [Edit1(1, 15, 1, 18, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Plan);
+  Check((M = '') and (Length(Plan) = 2) and (PlanEditCount(Plan) = 4) and (Plan[0].Edits[0].StartX = 6) and
+    (Plan[0].Edits[1].StartX = 12) and (Plan[0].Edits[2].Line = 2) and (Plan[0].Edits[0].OldText = 'foo') and
+    (Plan[0].Edits[0].Context = 'é = foo + foo'), 'plan: multi-file rename sorted, UTF-16 columns converted ' + M);
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 8, 'bar')]),
+    Files('C:\fixture\a.py', -1, [Edit1(1, 11, 1, 14, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Other);
+  Check((M = '') and (Length(Other) = 1) and (Length(Other[0].Edits) = 2), 'plan: entries for one file merge');
+  Check(SamePlan(Plan, Plan) and not SamePlan(Plan, Other), 'plan comparison');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 8, 'x'), Edit1(1, 7, 1, 10, 'y')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'overlapping') and (Plan = nil), 'plan: overlapping ranges rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 5, 'x'), Edit1(1, 5, 1, 5, 'y')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'overlapping'), 'plan: two insertions at one position rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 8, 'x'), Edit1(1, 8, 1, 8, 'y')])], lpeUtf16, Source, '', '', Plan);
+  Check(M = '', 'plan: adjacent edits accepted ' + M);
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(9, 1, 9, 2, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'range outside'), 'plan: line beyond the text rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(2, 1, 2, 40, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'range outside'), 'plan: column beyond the line rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 8, 1, 5, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'range outside'), 'plan: reversed range rejected');
+  A := '😀x'#10;
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 2, 1, 3, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'range outside'), 'plan: split surrogate pair rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 3, 1, 4, 'y')])], lpeUtf16, Source, '', '', Plan);
+  Check((M = '') and (Plan[0].Edits[0].StartX = 5) and (Plan[0].Edits[0].OldText = 'x'), 'plan: column after a surrogate pair');
+  A := 'one'#10'two'#10'three'#10;
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 2, 3, 3, '-')])], lpeUtf16, Source, '', '', Plan);
+  Check((M = '') and (Plan[0].Edits[0].OldText = 'ne'#10'two'#10'th'), 'plan: multi-line range text');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', 2, [Edit1(1, 1, 1, 2, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'changed after the server'), 'plan: stale document version rejected');
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 1, 1, 4, 'bar')])], lpeUtf16, Source, 'two', 'bar', Plan);
+  Check(ContainsText(M, 'not a rename of two'), 'plan: rename edit over other text rejected');
+  Problem := 'b.py has unsaved changes that the language server has not seen.';
+  M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 1, 1, 2, 'x')]), Files('C:\fixture\b.py', -1, [Edit1(1, 1, 1, 2, 'x')])],
+    lpeUtf16, Source, '', '', Plan);
+  Check((M = Problem) and (Plan = nil), 'plan: an unavailable target refuses the whole edit');
+  M := PlanWorkspaceEdit([Files('untitled:Untitled-1', -1, [Edit1(1, 1, 1, 2, 'x')])], lpeUtf16, Source, '', '', Plan);
+  Check(ContainsText(M, 'not a local file'), 'plan: non-file resource rejected');
+  Check((Parse('null') = '') and (W = nil), 'workspace edit: null means no changes');
+  M := Parse('{"documentChanges":[{"kind":"rename","oldUri":"file:///C:/a.py","newUri":"file:///C:/b.py"}]}');
+  Check(ContainsText(M, 'file operation (rename)') and (W = nil), 'workspace edit: file operations refused ' + M);
+  M := Parse('{"changes":{"file:///C:/a.py":[{"range":{"start":{"line":0,"character":0}},"newText":"x"}]}}');
+  Check(ContainsText(M, 'valid range') and (W = nil), 'workspace edit: incomplete range refused');
+  M := Parse('{"changes":{"file:///C:/a.py":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]}}');
+  Check(ContainsText(M, 'valid range'), 'workspace edit: missing newText refused');
+  M := Parse('{"changes":{"file:///C:/x.py":[]},"documentChanges":[{"textDocument":{"uri":"file:///C:/a%20b/%C3%A9.py","version":7},' +
+    '"edits":[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},"newText":"n"}]},' +
+    '{"textDocument":{"uri":"file:///C:/c.py","version":null},"edits":[]}]}');
+  Check((M = '') and (Length(W) = 1) and SameFileName(W[0].FileName, 'C:\a b\é.py') and (W[0].Version = 7) and
+    (W[0].Edits[0].StartLine = 2) and (W[0].Edits[0].StartChar = 3), 'workspace edit: documentChanges first, version, Unicode path ' + M);
+end;
+
+type
+  // Answers the preview dialog when it appears: records its tree, then Apply or Cancel.
+  TPreviewDriver = class
+    Timer: TTimer;
+    Answer: TModalResult;
+    Seen: String;
+    Shown: Integer;
+    constructor Create(AAnswer: TModalResult);
+    destructor Destroy; override;
+    procedure Tick(Sender: TObject);
+  end;
+
+constructor TPreviewDriver.Create(AAnswer: TModalResult);
+begin
+  Answer := AAnswer;
+  Timer := TTimer.Create(nil);
+  Timer.Interval := 50;
+  Timer.OnTimer := Tick;
+end;
+
+destructor TPreviewDriver.Destroy;
+begin
+  Timer.Free;
+  inherited;
+end;
+
+procedure TPreviewDriver.Tick(Sender: TObject);
+var I, K, N: Integer; F: TCustomForm;
+begin
+  for I := 0 to Screen.CustomFormCount - 1 do begin
+    F := Screen.CustomForms[I];
+    if F.Visible and (F.Caption = PreviewCaption) and (fsModal in F.FormState) and (F.ModalResult = mrNone) then begin
+      Seen := '';
+      for K := 0 to F.ComponentCount - 1 do
+        if F.Components[K] is TTreeView then
+          with TTreeView(F.Components[K]) do
+            for N := 0 to Items.Count - 1 do Seen := Seen + Items[N].Text + '|';
+      for K := 0 to F.ComponentCount - 1 do
+        if F.Components[K] is TLabel then Seen := TLabel(F.Components[K]).Caption + '|' + Seen;
+      Inc(Shown);
+      F.ModalResult := Answer;
+      Exit;
+    end;
+  end;
 end;
 
 type
@@ -908,7 +1053,7 @@ const
   Chain = '#include <vector>'#10'struct Shape { int width; int height; int area() const { return width * height; } };'#10 +
     'int main() {'#10'    std::vector<Shape> shapes(1);'#10'    int total = 0;'#10 +
     '    total += shapes.front()'#10'    return total;'#10'}'#10;
-var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word; Caret: TPoint; Seen: String;
+var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word; Caret: TPoint; Seen: String; Preview: TPreviewDriver;
 begin
   ForceDirectories(D);
   TFile.WriteAllText(D + 'shapes.h', Header);
@@ -936,18 +1081,84 @@ begin
       (Pos('main.cpp  5:30', FindOutput.Items[1]) > 0) and
       (Pos('shapes.h  4:9', FindOutput.Items[2]) > 0) and
       (Statusbar.SimpleText = '3 use(s) of area'), 'three ordered references and status');
-    Application.QueueAsyncCall(EnterName, 0);
-    MenuPath('Search|Rename Symbol').Click;
-    Deadline := GetTickCount64 + 8000;
-    while (Pos('surface', Src.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
-    Check(Asked, 'rename dialog asks for area');
-    Check((Editor = Src) and (Src.Text.Lines[4] = '    int total = s.surface() + s.surface();') and
-      (Pos('int surface() const', Hdr.BufferText) > 0), 'rename source and header in memory');
+    // M3.4: the preview lists every edit; Cancel changes nothing.
+    Preview := TPreviewDriver.Create(mrCancel);
+    try
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Preview.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check(Asked, 'rename dialog asks for area');
+      Check((Preview.Shown = 1) and ContainsText(Preview.Seen, 'Rename area to surface: 3 edit(s) in 2 file(s)') and
+        ContainsText(Preview.Seen, 'shapes.h  (1 edit(s))') and ContainsText(Preview.Seen, 'main.cpp  (2 edit(s))') and
+        ContainsText(Preview.Seen, '5:19   area  ->  surface') and ContainsText(Preview.Seen, 'int total = s.area() + s.area();'),
+        'rename preview lists files and edits ' + Preview.Seen);
+      Check((Src.BufferText = Body) and (Hdr.BufferText = Header) and not Src.Text.Modified and
+        (Statusbar.SimpleText = 'Cancelled. No changes applied.'), 'cancelled preview changes nothing');
+    finally Preview.Free end;
+    // An unrelated unsaved change survives the rename; the rename is undone on its own.
+    Src.Text.LogicalCaretXY := Point(1, Src.Text.Lines.Count);
+    TypeText(Src, '// keep');
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Src.Text.LogicalCaretXY := Point(20, 5);
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Pos('surface', Src.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
+      Check((Preview.Shown = 1) and (Editor = Src) and (Src.Text.Lines[4] = '    int total = s.surface() + s.surface();') and
+        (Pos('int surface() const', Hdr.BufferText) > 0) and (Pos('// keep', Src.BufferText) > 0),
+        'rename source and header in memory, unsaved change kept ' + Statusbar.SimpleText);
+    finally Preview.Free end;
     Check((TFile.ReadAllText(Src.FileName) = Body) and (TFile.ReadAllText(Hdr.FileName) = Header),
       'rename leaves disk untouched');
     Src.Text.Undo;
     Hdr.Text.Undo;
-    Check((Src.BufferText = Body) and (Hdr.BufferText = Header), 'one undo per renamed buffer');
+    Check((Pos('// keep', Src.BufferText) > 0) and (Pos('surface', Src.BufferText) = 0) and (Hdr.BufferText = Header),
+      'one undo per renamed buffer, unsaved change still there');
+    while (Src.BufferText <> Body) and Src.Text.CanUndo do Src.Text.Undo;
+    Check(Src.BufferText = Body, 'typed change undone');
+    Src.Text.Modified := False;
+    Hdr.Text.Modified := False;
+    // A target that is not open: listed as such, opened on Apply, edited unsaved.
+    OpenFile(Hdr.FileName);
+    MenuPath('File|Close').Click;
+    Check(FindEditor(D + 'shapes.h') = nil, 'header closed for the unopened-file rename');
+    OpenFile(Src.FileName);
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Src.Text.LogicalCaretXY := Point(20, 5);
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Pos('surface', Src.BufferText) = 0) and (Preview.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Hdr := FindEditor(D + 'shapes.h');
+      Check((Preview.Shown = 1) and Assigned(Hdr) and ContainsText(Preview.Seen, 'not open, will be opened') and
+        (Pos('int surface() const', Hdr.BufferText) > 0) and Hdr.Text.Modified and (Editor = Src) and
+        (TFile.ReadAllText(Hdr.FileName) = Header), 'unopened header opened and edited unsaved ' + Preview.Seen + Statusbar.SimpleText);
+    finally Preview.Free end;
+    if Assigned(Hdr) then begin Hdr.Text.Undo; Hdr.Text.Modified := False end;
+    Src.Text.Undo;
+    Src.Text.Modified := False;
+    Check((Src.BufferText = Body) and Assigned(Hdr) and (Hdr.BufferText = Header), 'unopened-file rename undone');
+    // An edit while the server works makes the result stale: no preview, nothing applied.
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Src.Text.LogicalCaretXY := Point(20, 5);
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      Src.Text.LogicalCaretXY := Point(1, Src.Text.Lines.Count);
+      TypeText(Src, 'x');
+      Deadline := GetTickCount64 + 3000;
+      while GetTickCount64 < Deadline do Pump;
+      Check((Preview.Shown = 0) and (Pos('surface', Src.BufferText) = 0) and ContainsText(Statusbar.SimpleText, 'Rename cancelled'),
+        'edit during rename: stale result rejected ' + Statusbar.SimpleText);
+    finally Preview.Free end;
+    Src.Text.Undo;
+    Src.Text.Modified := False;
+    Check(Src.BufferText = Body, 'stale-rename fixture restored');
     Src.Text.LogicalCaretXY := Point(Length(Src.Text.Lines[5]) + 1, 6);
     TypeText(Src, ' scale(');
     Deadline := GetTickCount64 + 10000;
@@ -1939,7 +2150,7 @@ begin
   try
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
-      with TLanguageUI.Create do try Run(D + 'navigation\') finally Free end;
+      with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
     // Discard only the fixture buffers before the isolated project-tree check.
     while Assigned(MainForm.Editor) do begin
       MainForm.Editor.Text.Modified := False;
@@ -2371,7 +2582,7 @@ const
   Source = 'import helper'#10'import only_in_env'#10'answer: str = helper.scale(2)'#10'print(helper.scale(3))'#10;
 var Root, Entry, Lib, Cpp, Node, Script, ToolDir, Root2, Other, Root3, Third: String;
   Settings, Second: TPythonSettings; Py, Py2, Py3, Clang: TLspSession; Deadline: QWord; Ed, Lib2: TEditor;
-  Pid, Pid2: DWORD; OldPath: String;
+  Pid, Pid2: DWORD; OldPath: String; Preview: TPreviewDriver;
   procedure WaitTip;
   begin
     Deadline := GetTickCount64 + 7000;
@@ -2446,10 +2657,15 @@ begin
     Check((MainForm.FindOutput.Count >= 3) and ContainsText(MainForm.FindOutput.Items.Text,'helper.py'), 'Pyright references across modules');
     // Rename through the menu and dialog, as a user would, then undo it per buffer.
     Ed.Text.LogicalCaretXY := Point(23,3);
-    Application.QueueAsyncCall(EnterName, 0);
-    MenuPath('Search|Rename Symbol').Click;
-    Deadline := GetTickCount64 + 10000;
-    while (Pos('twice', Ed.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      Deadline := GetTickCount64 + 10000;
+      while (Pos('twice', Ed.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
+      Check((Preview.Shown = 1) and ContainsText(Preview.Seen, 'Rename scale to twice: 3 edit(s) in 2 file(s)') and
+        ContainsText(Preview.Seen, 'helper.py  (1 edit(s))'), 'Pyright rename preview ' + Preview.Seen);
+    finally Preview.Free end;
     Lib2 := MainForm.FindEditor(Lib);
     Check(Asked and (MainForm.Editor = Ed) and (Ed.Text.Lines[2] = 'answer: str = helper.twice(2)') and
       (Ed.Text.Lines[3] = 'print(helper.twice(3))') and Assigned(Lib2) and
@@ -3321,6 +3537,7 @@ begin
     ProjectTree;
     GitParser;
     TestPreferences;
+    with TPlanTests.Create do try Run finally Free end;
     TestPythonEnvironment(False);
     MatchingBrackets;
     PythonEditing;

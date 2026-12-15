@@ -6,7 +6,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M3.4** Rename preview and safety.
+**In progress · M3.1** Definitions and references.
+
+**Done · M3.4** Rename preview and safety. See [M3.4](#m34-rename-preview-and-safety).
 
 **Done · M3.P** M2 carryover. See [M3.P](#m3p-m2-carryover). P4 (several
 Python folders) and P5 (packaging checks) are deferred with reasons.
@@ -42,6 +44,67 @@ distribution stays independent of Python, Node, npm and the network. Obtain
 approval for any additional dependency. To resume, start in the existing
 linked lazarus-migration worktree, check status, recent commits and a
 fetch, then commit an In progress entry before each new subsection.
+
+## M3.4 Rename preview and safety
+
+The rename command keeps its single edit path, now `TLanguageActions`
+PrepareEdits → ConfirmEdits → ApplyEdits. That path is shared and ready
+for code actions.
+
+* `LspSession.ParseWorkspaceEdit` reads `documentChanges` before `changes`,
+  as the specification says, and keeps each document version. It refuses
+  the whole edit for any file operation (create, rename, delete), a
+  malformed change, or an edit without a complete range or `newText`.
+  Rename now flushes every pending buffer of the session first, so the
+  server sees all open buffers. Before, only the requesting file was
+  flushed, and another open file's debounced edit could be unsent.
+* `LspEditPlan.PlanWorkspaceEdit` (no LCL) validates everything before any
+  change. It rejects targets that are not local files, missing or
+  non-UTF-8 unopened files, and stale document versions. It rejects lines
+  and columns outside the current text, positions inside a UTF-8 sequence
+  or surrogate pair (negotiated encoding), and reversed ranges. Overlaps
+  and two edits at one position are refused. For rename, each edit must
+  replace exactly the old name with the new one. Several entries for one
+  file are merged. A refused edit leaves no plan.
+* Unsaved buffers: a modified buffer that the server tracks is edited in
+  place, so its unrelated unsaved changes are kept. A modified buffer that
+  this server does not track (another root or language) is refused: the
+  server never saw it. Unopened files are read from disk.
+* The plan is made inside the current reply, so the buffers are what the
+  server saw. The preview (`LclEditPreview`, "Preview Changes") is queued
+  and not shown inside the callback. It lists each file with its edit
+  count, unopened files marked "not open, will be opened", and each edit
+  as line:column, old -> new and its line. Cancel changes nothing. Apply
+  first rechecks every buffer's change stamp and the session. It then
+  opens unopened targets and plans again on their buffers, which must
+  match the preview. Only then does it edit each buffer in one undo block,
+  in reverse order. Nothing is written to disk. Every failure says why and
+  ends in "No changes applied".
+* An edit to the file while the server works cancels the request. Status:
+  "Rename cancelled: the document changed while the server worked."
+  Results that are not delivered for definition and references also
+  explain themselves.
+
+**Limits.** This is preflight validation, not a transaction. Buffer edits
+cannot fail half-way after the checks, but a file that fails to open
+during Apply stops everything, and files already opened for the rename
+stay open, unchanged. Only one preview at a time. Disk changes to
+already-open targets go through the existing external-change prompt, not
+this path. An edit ending on the line after the last line (an LSP
+end-of-document position) is refused as out of range.
+
+Tests: the default widget suite has 21 new planner and WorkspaceEdit
+checks: sorting, UTF-16 columns, merge, overlaps, same-position inserts,
+adjacent edits, line, column, reversed and surrogate ranges, multi-line
+text, stale versions, wrong text, an unavailable target, non-file
+resources, file operations, incomplete ranges, missing newText, and
+precedence, versions and a Unicode path. With real clangd the fixture now
+sits in `navigation ü 中`: preview content, Cancel, Apply with an
+unrelated unsaved change kept, per-file undo, a closed header opened and
+edited unsaved, and an edit during the request rejected as stale. Pyright
+(`--pyright`) adds the preview of a two-file rename. Results:
+`build-lazarus -Target EditorTests -Toolchains` 461 PASS, exit 0; six
+Python modes 119 PASS, exit 0; the IDE target builds.
 
 ## M3.P M2 carryover
 

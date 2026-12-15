@@ -64,6 +64,8 @@ type
   end;
   TLspFileEdits = record
     FileName: String;
+    // documentChanges: the document version the edits were computed for; -1 if none given
+    Version: Integer;
     Edits: TArray<TLspTextEdit>;
   end;
   TLspWorkspaceEdit = TArray<TLspFileEdits>;
@@ -171,6 +173,10 @@ type
     function Rename(const FileName: String; Line, Char: integer; const NewName: String;
       const OnResult: TLspRenameProc
       {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+    {$IFDEF FPC}
+    // The version last sent for FileName, -1 if this session does not track it.
+    function DocumentVersion(const FileName: String): Integer;
+    {$ENDIF}
     // Short text for the status bar, e.g. "the server: 1 error, 2 warnings"; '' when not applicable
     function StatusText(const FileName: String): String;
     property State: TLspState read fState;
@@ -178,6 +184,10 @@ type
     // Fired when diagnostics or the state change (FileName '' for all files)
     property OnChange: TNotifyEvent read fOnChange write fOnChange;
   end;
+
+// Reads a WorkspaceEdit (null gives no changes). Returns '' or a message for the user when
+// the edit must be refused as a whole: file operations, malformed changes or ranges.
+function ParseWorkspaceEdit(Res: TJSONValue; out Changes: TLspWorkspaceEdit): String;
 
 implementation
 
@@ -1004,59 +1014,78 @@ begin
   {$ENDIF}
 end;
 
-// Adds the TextEdits of one file of a WorkspaceEdit to Changes
-procedure AddFileEdits(var Changes: TLspWorkspaceEdit; const Uri: String; Edits: TJSONArray);
+// Adds the TextEdits of one file of a WorkspaceEdit to Changes. False if an edit has no
+// valid range or text: the whole WorkspaceEdit is then refused, never applied in part.
+function AddFileEdits(var Changes: TLspWorkspaceEdit; const Uri: String; Edits: TJSONArray; Version: Integer): Boolean;
 var
   I: Integer;
   F: TLspFileEdits;
   E: TLspTextEdit;
   V: TJSONValue;
 begin
+  Result := True;
   F := Default(TLspFileEdits);
   F.FileName := UriToPath(Uri);
+  F.Version := Version;
   for I := 0 to Edits.Count - 1 do begin
     V := Edits.Items[I];
     E := Default(TLspTextEdit);
-    if ReadRange(V, E.StartLine, E.StartChar, E.EndLine, E.EndChar) then begin
-      E.NewText := (V.GetValue<String>('newText', ''));
-      F.Edits := F.Edits + [E];
-    end;
+    if not ReadRange(V, E.StartLine, E.StartChar, E.EndLine, E.EndChar) or
+       not (V.TryGetValue<String>('newText', E.NewText)) then Exit(False);
+    F.Edits := F.Edits + [E];
   end;
   if Length(F.Edits) > 0 then
     Changes := Changes + [F];
 end;
 
-procedure ReadRenameReply(Res: TJSONValue; const Error: String; const OnResult: TLspRenameProc);
+function ParseWorkspaceEdit(Res: TJSONValue; out Changes: TLspWorkspaceEdit): String;
 var
-  Changes: TLspWorkspaceEdit;
   Obj: TJSONObject;
-  I: Integer;
+  I, Version: Integer;
   {$IFNDEF FPC}Pair: TJSONPair;{$ENDIF}
   Arr, Edits: TJSONArray;
   V: TJSONValue;
-  Uri: String;
+  Uri, Kind: String;
 begin
   Changes := nil;
-  if (Error = '') and (Res is TJSONObject) then begin
-    // WorkspaceEdit: "changes" {uri: TextEdit[]} or "documentChanges" [{textDocument, edits}]
-    if (Res.TryGetValue<TJSONObject>('changes', Obj)) then begin
-      {$IFDEF FPC}
-      for I := 0 to Obj.Count - 1 do
-        if Obj.Items[I] is TJSONArray then
-          AddFileEdits(Changes, Obj.Names[I], TJSONArray(Obj.Items[I]));
-      {$ELSE}
-      for Pair in Obj do
-        if Pair.JsonValue is TJSONArray then
-          AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue));
-      {$ENDIF}
-    end else if (Res.TryGetValue<TJSONArray>('documentChanges', Arr)) then
-      for I := 0 to Arr.Count - 1 do begin
-        V := Arr.Items[I];
-        if (V.TryGetValue<String>('textDocument.uri', Uri)) and (V.TryGetValue<TJSONArray>('edits', Edits)) then
-          AddFileEdits(Changes, Uri, Edits);
-      end;
+  Result := '';
+  if not (Res is TJSONObject) then Exit;
+  // WorkspaceEdit: "documentChanges" [{textDocument, edits} | file operation] takes
+  // precedence over "changes" {uri: TextEdit[]}, as the specification says.
+  if (Res.TryGetValue<TJSONArray>('documentChanges', Arr)) then begin
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[I];
+      if (V.TryGetValue<String>('kind', Kind)) then
+        Exit('The server proposed a file operation (' + Kind + '), which Lapis++ does not apply. No edits applied.');
+      if not (V.TryGetValue<String>('textDocument.uri', Uri)) or not (V.TryGetValue<TJSONArray>('edits', Edits)) then
+        Exit('The server sent a malformed document change. No edits applied.');
+      if not (V.TryGetValue<Integer>('textDocument.version', Version)) then Version := -1;
+      if not AddFileEdits(Changes, Uri, Edits, Version) then
+        Exit('The server sent an edit without a valid range. No edits applied.');
+    end;
+  end else if (Res.TryGetValue<TJSONObject>('changes', Obj)) then begin
+    {$IFDEF FPC}
+    for I := 0 to Obj.Count - 1 do
+      if not (Obj.Items[I] is TJSONArray) or not AddFileEdits(Changes, Obj.Names[I], TJSONArray(Obj.Items[I]), -1) then
+        Exit('The server sent an edit without a valid range. No edits applied.');
+    {$ELSE}
+    for Pair in Obj do
+      if not (Pair.JsonValue is TJSONArray) or not AddFileEdits(Changes, Pair.JsonString.Value, TJSONArray(Pair.JsonValue), -1) then
+        Exit('The server sent an edit without a valid range. No edits applied.');
+    {$ENDIF}
   end;
-  OnResult(Changes, Error);
+end;
+
+procedure ReadRenameReply(Res: TJSONValue; const Error: String; const OnResult: TLspRenameProc);
+var
+  Changes: TLspWorkspaceEdit;
+  Problem: String;
+begin
+  Changes := nil;
+  Problem := Error;
+  if Problem = '' then Problem := ParseWorkspaceEdit(Res, Changes);
+  if Problem <> '' then Changes := nil;
+  OnResult(Changes, Problem);
 end;
 
 {$IFDEF FPC}
@@ -1082,6 +1111,8 @@ begin
   {$IFDEF FPC}
   if Assigned(RequestId) then RequestId^ := 0;
   if not (lfRename in fFeatures) then Exit(False);
+  // Edits may target any open buffer: the server must have seen all of them.
+  if fState = csReady then fDocuments.FlushAll;
   {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);
@@ -1103,6 +1134,13 @@ begin
     end);
   {$ENDIF}
 end;
+
+{$IFDEF FPC}
+function TLspSession.DocumentVersion(const FileName: String): Integer;
+begin
+  Result := fDocuments.VersionOf(FileName);
+end;
+{$ENDIF}
 
 function TLspSession.StatusText(const FileName: String): String;
 var

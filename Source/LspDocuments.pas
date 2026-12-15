@@ -45,6 +45,8 @@ type
     procedure Disconnect;
     function HasDocuments: Boolean;
     function RevisionOf(const Path: String): Int64;
+    // The version last sent for an open document; -1 if this set does not track it.
+    function VersionOf(const Path: String): Integer;
     property Revision: Int64 read FRevision;
     procedure Reopen;
     procedure Open(const Path, Language: String);
@@ -52,6 +54,8 @@ type
     function Save(const Path: String): Boolean;
     procedure Close(const Path: String);
     function BeforeRequest(const Path: String): Boolean;
+    // Sends every pending edit: workspace-wide requests must see all open buffers.
+    procedure FlushAll;
     function AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
   end;
 
@@ -117,6 +121,13 @@ var D: TDocument;
 begin
   if FItems.TryGetValue(Key(Path), D) then Result := D.Revision
   else Result := 0;
+end;
+
+function TLspDocuments.VersionOf(const Path: String): Integer;
+var D: TDocument;
+begin
+  if FItems.TryGetValue(Key(Path), D) then Result := D.Version
+  else Result := -1;
 end;
 
 procedure TLspDocuments.SendOpen(D: TDocument);
@@ -234,6 +245,13 @@ function TLspDocuments.BeforeRequest(const Path: String): Boolean;
 var D: TDocument;
 begin
   Result := FItems.TryGetValue(Key(Path), D) and Flush(D);
+end;
+
+procedure TLspDocuments.FlushAll;
+var D: TDocument;
+begin
+  for D in FItems.Values do
+    if D.Dirty then Flush(D);
 end;
 
 // False for a new file saved for the first time. The adapter picks its language.
