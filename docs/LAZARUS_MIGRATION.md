@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.7 asynchronous language-server launch, shutdown, initialization errors and bounded crash recovery with unsaved buffer replay.
+
 **Checkpoint 2026-12-14. M1 is incomplete. Resume at M1.7.** Read the
 [session handoff](LSP_HANDOFF.md) before coding. The verified source commit
 is 4734577. All 19 development groups passed with -IncludeVcpkg. The earlier
