@@ -10,6 +10,7 @@ Add-Type -Namespace LapisWin -Name Place -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT { public int length, flags, showCmd; public POINT min, max; public RECT normal; }
+[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
 [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
 [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
 [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
@@ -43,6 +44,12 @@ function Stop-Ide([IntPtr]$main) {
     if (!$p.WaitForExit(8000) -or $p.ExitCode) { throw 'IDE exit failed' }
 }
 
+function Find-Main {
+    $w = [LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match 'main.cpp - Lapis' } | Select-Object -First 1
+    if (!$w) { throw 'Main window unavailable after state change' }
+    [IntPtr][long]($w -split '\|')[0]
+}
+
 function Read-Ini { return @(Get-Content -LiteralPath $ini) }
 
 try {
@@ -55,11 +62,32 @@ try {
         throw "Placement not restored: $($place.showCmd) $($place.normal.L),$($place.normal.T),$($place.normal.R),$($place.normal.B)"
     }
     Write-Host '[PASS] saved window placement restored'
+    Invoke-IdeMenu $main '^View > Full Screen$' | Out-Null
+    Start-Sleep -Milliseconds 500
+    $main = Find-Main
+    if (([LapisWin.Place]::GetWindowLong($main, -16) -band 0x00C00000) -ne 0) { throw 'Full screen retained the caption' }
+    Invoke-IdeMenu $main '^View > Full Screen$' | Out-Null
+    Start-Sleep -Milliseconds 500
+    $main = Find-Main
+    $restored = [LapisWin.Place]::Get($main)
+    if ($restored.showCmd -ne 1 -or $restored.normal.L -ne 120 -or $restored.normal.T -ne 90 -or
+        $restored.normal.R -ne 1020 -or $restored.normal.B -ne 740) { throw "Normal placement lost after full screen: $($restored.showCmd) $($restored.normal.L),$($restored.normal.T),$($restored.normal.R),$($restored.normal.B)" }
+    Write-Host '[PASS] full screen restores normal placement'
     # 2. The user moves and maximizes the window; Exit saves it, keeping the other settings.
     [LapisWin.Place]::Set($main, 150, 110, 1100, 800, 1)
     Start-Sleep -Milliseconds 300
     [LapisWin.Place]::Set($main, 150, 110, 1100, 800, 3)
     Start-Sleep -Milliseconds 500
+    Invoke-IdeMenu $main '^View > Full Screen$' | Out-Null
+    Start-Sleep -Milliseconds 500
+    $main = Find-Main
+    Invoke-IdeMenu $main '^View > Full Screen$' | Out-Null
+    Start-Sleep -Milliseconds 500
+    $main = Find-Main
+    if (([LapisWin.Place]::Get($main)).showCmd -ne 3) { throw 'Maximized state lost after full screen' }
+    Invoke-IdeMenu $main '^View > Full Screen$' | Out-Null
+    Start-Sleep -Milliseconds 500
+    $main = Find-Main
     Stop-Ide $main
     $saved = Read-Ini
     # The panels kept the sizes they were given: saved as restored, not scaled again.
@@ -67,7 +95,7 @@ try {
         'ProjectWidth=260', 'OutputHeight=210') {
         if ($saved -notcontains $entry) { throw "Missing $entry after exit. $saved" }
     }
-    Write-Host '[PASS] moved and maximized window saved on exit, panel sizes unchanged, other settings kept'
+    Write-Host '[PASS] full-screen exit saves maximized placement and original panels'
     # 3. Restart: maximized again, with the same normal rectangle to restore to.
     $main = Start-Ide
     $place = [LapisWin.Place]::Get($main)

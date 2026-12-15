@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -68,6 +68,11 @@ type
     FInsert: TMenuItem;
     FEditorPopup: TPopupMenu;
     FPlacement: TRect; // the saved normal rectangle (workspace coordinates), empty when unusable
+    FFullScreen: Boolean;
+    FFullPlacement: TWindowPlacement;
+    FFullBorder: TFormBorderStyle;
+    FFullChrome: array[0..4] of Boolean;
+    FFullItem: TMenuItem;
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
@@ -132,6 +137,7 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure FullScreenAction(Sender: TObject);
     procedure QuickOpenAction(Sender: TObject);
     procedure ShortcutsAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
@@ -185,6 +191,8 @@ type
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
     procedure WorkspaceFiles(Files, OpenFiles: TStrings);
+    procedure SetFullScreen(Value: Boolean);
+    property FullScreen: Boolean read FFullScreen;
     procedure SaveAssemblySyntax(UseATT: Boolean);
   end;
 
@@ -201,7 +209,7 @@ implementation
 
 uses Math, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, Windows;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState;
 
 procedure TMainForm.CreateMenus;
 var
@@ -338,6 +346,9 @@ begin
   Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);
   Item('Navigate Forward', 'Alt+Right', 9, FLanguage.Execute);
   Category('&View');
+  Item('&Full Screen', 'Shift+F11', 0, FullScreenAction);
+  FFullItem := Group.Items[Group.Count - 1];
+  Item('-', '', 0, nil);
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);
   Category('F&ormat');
@@ -887,6 +898,48 @@ begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
+end;
+
+procedure TMainForm.SetFullScreen(Value: Boolean);
+var Bounds: TRect;
+begin
+  if Value = FFullScreen then Exit;
+  if Value then begin
+    FFullPlacement.length := SizeOf(FFullPlacement);
+    if not GetWindowPlacement(Handle, @FFullPlacement) then RaiseLastOSError;
+    Bounds := Monitor.BoundsRect;
+    FFullBorder := BorderStyle;
+    FFullChrome[0] := CompilerBar.Visible;
+    FFullChrome[1] := LeftPageControl.Visible;
+    FFullChrome[2] := LeftSplitter.Visible;
+    FFullChrome[3] := MessageControl.Visible;
+    FFullChrome[4] := LogSplitter.Visible;
+    FFullScreen := True;
+    WindowState := wsNormal;
+    BorderStyle := bsNone;
+    BoundsRect := Bounds;
+    CompilerBar.Visible := False;
+    LeftPageControl.Visible := False;
+    LeftSplitter.Visible := False;
+    MessageControl.Visible := False;
+    LogSplitter.Visible := False;
+  end else begin
+    FFullScreen := False;
+    WindowState := wsNormal;
+    BorderStyle := FFullBorder;
+    CompilerBar.Visible := FFullChrome[0];
+    LeftPageControl.Visible := FFullChrome[1];
+    LeftSplitter.Visible := FFullChrome[2];
+    MessageControl.Visible := FFullChrome[3];
+    LogSplitter.Visible := FFullChrome[4];
+    if not SetWindowPlacement(Handle, @FFullPlacement) then RaiseLastOSError;
+  end;
+  FFullItem.Checked := FFullScreen;
+end;
+
+procedure TMainForm.FullScreenAction(Sender: TObject);
+begin
+  SetFullScreen(not FFullScreen);
 end;
 
 procedure TMainForm.WorkspaceFiles(Files, OpenFiles: TStrings);
@@ -1651,6 +1704,7 @@ begin
         FRecent.Add(FileName);
   if Assigned(FProject) then FRecent.Add(FProject.FileName);
   RememberFile('', True);
+  if FFullScreen then SetFullScreen(False);
   SaveWindowState;
 end;
 

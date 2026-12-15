@@ -2305,3 +2305,7 @@ File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python
 The existing Code Templates editor now stores a language in codeinsertion.ini. Python snippets appear under Edit > Insert > Python Snippets; existing C++ and legacy menu entries keep their locations. Legacy custom templates load unchanged with Python examples offered in memory. EditorTests passed insertion, caret, undo, legacy loading and language round-trip checks. Advanced placeholders remain deferred.
 
 ### M4.4 Full Screen — In progress
+
+### M4.4 Full Screen — Verified
+
+View > Full Screen (Shift+F11) hides the compiler, project and output panels while keeping the menu and editor accessible. Native window placement restores normal or maximized state and original panel visibility. Closing in full screen restores the saved layout first. test-window.ps1 passed six checks, including restart and full-screen exit.
