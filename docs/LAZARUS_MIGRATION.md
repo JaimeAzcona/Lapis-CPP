@@ -6,9 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.3** Interpreter and virtual environment selection
-
-**M2.0 through M2.2 verified.** Native Python editing uses the SDK lexer without external tools.
+**M2.0 through M2.3 verified.** Next is M2.4. Use TPythonSettings.Executable for intelligence and execution.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -40,6 +38,29 @@ theme application, preference round trip and switching back to C++.
 Focused rerun with --python-editor. Indentation is a line-based heuristic,
 not a parser. Multiline expressions and embedded strings can require manual
 alignment. File detection uses extensions. No Python runtime needed.
+
+## M2.3 interpreters
+
+Tools > Python Interpreter lists local environments and installed interpreters,
+allows typed paths or Browse and checks the version of the chosen executable.
+Discovery inspects PythonCore registry keys, Python install manager folders,
+traditional install folders and absolute PATH entries. Skip Store aliases and
+manager shims. Auto selection uses installed candidates only. Choose local
+environments explicitly. A missing saved choice never silently falls back.
+Settings use the config folder's python subdirectory keyed by absolute root,
+with atomic writes via LclDebugState. Markers and standalone directory fallback
+handle subfolders. A moved root requires selecting its interpreter again.
+
+Create .venv requires an explicit Yes and refuses an existing target. Uses the
+standard library with --without-pip. Failed creation may leave a partial directory.
+Version checks and environment creation are synchronous, limited to 3 and
+30 seconds respectively. Only the explicit dialog runs these operations.
+No PATH or global installation changes.
+
+EditorTests --python-environment passed 11 checks with installed Python
+3.14.3 and a disposable local environment including spaces, refusal, missing
+and invalid selections, isolation and persistence. One installed base version
+was available. The live test is opt-in. Basic cases also run in the regular suite.
 
 ## M2.0 shared LSP readiness
 

@@ -111,6 +111,7 @@ type
     procedure ProjectAction(Sender: TObject);
     procedure ChangeProjectUnits(Add: Boolean);
     procedure ParametersAction(Sender: TObject);
+    procedure InterpreterAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
@@ -167,7 +168,7 @@ implementation
 
 {$R *.lfm}
 
-uses Math, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses Math, PythonEnvironment, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
   ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, Windows;
 
@@ -309,6 +310,7 @@ begin
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
   Item('Editor Options...', '', 2, OptionsAction);
+  Item('Python Interpreter...', '', 0, InterpreterAction);
   Item('Compiler Options...', '', 0, CompilerSetsAction);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
@@ -793,6 +795,18 @@ begin
   end;
   Statusbar.SimpleText := 'Parameters saved.';
 end;
+procedure TMainForm.InterpreterAction(Sender: TObject);
+var Settings: TPythonSettings; Version: String;
+begin
+  if (Editor = nil) or not Editor.IsPython or (Editor.FileName = '') then begin
+    Statusbar.SimpleText := 'Open or save a Python file first.';
+    Exit;
+  end;
+  Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName));
+  if ChooseInterpreter(Settings, Version) then
+    Statusbar.SimpleText := Version + '  ' + Settings.Executable;
+end;
+
 procedure TMainForm.OptionsAction(Sender: TObject);
 var D: TOptionsDialog; Value: TPreferences;
 begin

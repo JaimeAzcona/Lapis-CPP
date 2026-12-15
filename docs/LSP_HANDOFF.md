@@ -23,6 +23,10 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
 **M2.0 through M2.2 verified.** Native Python editing uses the SDK lexer without external tools. See the migration log for tests and limitations.
 
+## M2.3 checkpoint
+
+**M2.0 through M2.3 verified.** Next is M2.4. Use TPythonSettings.Executable for intelligence and execution. See the migration log for tests and limitations.
+
 ## M2.1 decision
 
 The user approved optional Pyright 1.1.414 and Node.js 24.24.0 for isolated

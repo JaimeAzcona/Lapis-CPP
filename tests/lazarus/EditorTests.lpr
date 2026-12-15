@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -2297,10 +2297,55 @@ begin
     'preserve unrelated keys and generate formatter arguments');
 end;
 
+procedure TestPythonEnvironment(Live: Boolean);
+var A, B: TPythonSettings; Root, Config, Base, Venv, Version: String;
+  Items: TStringList; Rejected: Boolean;
+begin
+  Root := ExtractFilePath(ParamStr(0)) + 'Python workspace ' + IntToHex(GetTickCount64,16);
+  Config := Root + '\config';
+  ForceDirectories(Root + '\src');
+  TFile.WriteAllText(Root + '\pyproject.toml', '');
+  A.Load(Config, PythonRoot(Root + '\src\example.py'));
+  Check(SameFileName(A.Root, Root), 'Python marker locates workspace from subfolder');
+  Base := A.Executable;
+  A.Interpreter := Root + '\missing python.exe';
+  A.Save;
+  B.Load(Config, Root + '\');
+  Check(B.Executable = A.Interpreter, 'remember removed interpreter without silent fallback');
+  Rejected := False;
+  try PythonVersion(B.Executable) except on E: Exception do Rejected := Pos('missing', E.Message)>0 end;
+  Check(Rejected, 'missing interpreter guidance');
+  B.Load(Config, Root + '\src');
+  Check(B.Interpreter = '', 'different root does not inherit selection');
+  Check((CreateEnvironment(Base, Root, False) = '') and not DirectoryExists(Root + '\.venv'), 'decline venv creation');
+  if not Live then Exit;
+  Version := PythonVersion(Base);
+  Check(StartsStr('Python 3.', Version), 'installed interpreter ' + Version);
+  Venv := CreateEnvironment(Base, Root, True);
+  Check((Version = PythonVersion(Venv)) and FileExists(Root + '\.venv\pyvenv.cfg'), 'real virtual environment in path with spaces');
+  Items := TStringList.Create;
+  try
+    PythonInterpreters(Root, Items);
+    Check((Items.IndexOf(Base) >= 0) and (Items.IndexOf(Venv) >= 0), 'system and project interpreters discovered');
+  finally Items.Free end;
+  A.Interpreter := Venv;
+  A.Save;
+  B.Load(Config, Root);
+  Check(B.Executable = Venv, 'project interpreter persisted');
+  Rejected := False;
+  try CreateEnvironment(Base, Root, True) except on E: Exception do Rejected := True end;
+  Check(Rejected, 'never overwrite a virtual environment');
+  if not RenameFile(Root + '\.venv\pyvenv.cfg', Root + '\.venv\broken.cfg') then RaiseLastOSError;
+  Rejected := False;
+  try PythonVersion(Venv) except on E: Exception do Rejected := Pos('Invalid environment',E.Message)>0 end;
+  Check(Rejected, 'invalid virtual environment reported');
+end;
+
 procedure RunSuite;
 begin
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--python-environment' then begin TestPythonEnvironment(True); Exit end;
   if ParamStr(1) = '--python-editor' then begin
     Path := ExtractFilePath(ParamStr(0)) + 'local-editor-' + IntToHex(GetTickCount64,16) + '.cpp';
     Host := TForm.CreateNew(nil);
@@ -2339,6 +2384,7 @@ begin
     ProjectTree;
     GitParser;
     TestPreferences;
+    TestPythonEnvironment(False);
     MatchingBrackets;
     PythonEditing;
     if ParamStr(1) = '--toolchains' then Formatting;
