@@ -92,6 +92,8 @@ type
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     property Running: boolean read fRunning;
+    // Zero before launch and after teardown. Diagnostics and tests only.
+    property ProcessId: DWORD read fProcess.dwProcessId;
     {$IFDEF FPC}property OnRequest: TLspRequestHandler read fOnRequest write fOnRequest;{$ENDIF}
     property OnNotification: TLspNotificationEvent read fOnNotification write fOnNotification;
     property OnExit: TNotifyEvent read fOnExit write fOnExit;

@@ -15,7 +15,10 @@ type
     Choice: TComboBox;
     Info: TLabel;
     Folder, Version: String;
+    Busy: Boolean;
     procedure ActionClick(Sender: TObject);
+    procedure CloseCheck(Sender: TObject; var CanClose: Boolean);
+    function CreateVenv(const Base: String): String;
     procedure Build(const Settings: TPythonSettings);
   end;
 
@@ -59,7 +62,9 @@ begin
   Info.SetBounds(16,100,588,82);
   Info.WordWrap := True;
   Info.ShowAccelChar := False;
-  Info.Caption := 'Select a trusted Python 3 executable. Check version runs it. Creating a virtual environment uses the selected interpreter and requires confirmation.';
+  Info.Caption := 'Select a trusted Python 3 executable. Check version runs it. Creating a virtual environment ' +
+    'uses the selected interpreter, includes pip from its bundled copy (no network) and requires confirmation.';
+  OnCloseQuery := CloseCheck;
   Button('Check version',16,196,125,3);
   Button('Create .venv...',150,196,140,4);
   Button('Use interpreter',365,196,132,1);
@@ -82,13 +87,45 @@ begin
     if TButton(Sender).Tag = 4 then begin
       if MessageDlg('Create .venv in ' + Folder + ' using ' + Exe + '?', mtConfirmation,
         [mbYes,mbNo],0,mbNo) <> mrYes then Exit;
-      Exe := CreateEnvironment(Exe, Folder, True);
+      Exe := CreateVenv(Exe);
+      if Exe = '' then Exit;
       Choice.Text := Exe;
     end;
     Version := PythonVersion(Exe);
     Info.Caption := Version + '  ' + Exe;
     if TButton(Sender).Tag = 1 then ModalResult := mrOK;
   except on E: Exception do Info.Caption := E.Message end;
+end;
+
+procedure TInterpreterDialog.CloseCheck(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose := not Busy;
+end;
+
+// Creation can take a while (pip comes from the interpreter's own wheel). Keep the dialog
+// painting and refuse to close it until the worker has finished.
+function TInterpreterDialog.CreateVenv(const Base: String): String;
+var Job: TEnvironmentJob; I: Integer;
+begin
+  Result := '';
+  Busy := True;
+  for I := 0 to ControlCount - 1 do Controls[I].Enabled := False;
+  Info.Enabled := True;
+  Info.Caption := 'Creating .venv with pip in ' + Folder + '...';
+  Job := TEnvironmentJob.Create(Base, Folder);
+  try
+    while not Job.Done do begin
+      Application.ProcessMessages;
+      Sleep(15);
+    end;
+    Job.WaitFor;
+    if Job.Error <> '' then Info.Caption := Job.Error
+    else Result := Job.Created;
+  finally
+    Job.Free;
+    Busy := False;
+    for I := 0 to ControlCount - 1 do Controls[I].Enabled := True;
+  end;
 end;
 
 function ChooseInterpreter(var Settings: TPythonSettings; out Version: String): Boolean;

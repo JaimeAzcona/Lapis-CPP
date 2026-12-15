@@ -1,6 +1,6 @@
 # Lapis++ M2 checkpoint · 2026-12-14
 
-**M2 remains open. Resume at M2.5.** The last implementation commit is
+**M2 remains open. M2.R is done; resume at M2.5.** The last M2.4 implementation commit is
 `599a0a0106f07343dacc1013cacfb7a787bf9620`. The M2.5 start marker
 `59d7998` changes documentation only. The user requested wind-down
 before any execution implementation. No pending source patch, M2 exit
@@ -23,7 +23,8 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.1 | 7a74eee, 384c9db | Dependency proposal, user-approved optional kit, integrity, version and archive checks, notice inventory. | No full IDE redistribution or release certification. |
 | M2.2 | ff468fb | SynEdit Python creation, recognition, lexer, colors, indentation, folds, comments, pairing and preferences. 426 toolchain widget checks passed. | Manual edge cases and project workflows. |
 | M2.3 | cceb077 | Interpreter selection, version, discovery, per-root storage, confirmed venv creation and refusal. 11 focused checks passed with installed Python 3.14.3. | Multiple distinct base versions, moved folders and dialog automation. |
-| M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Actual Pyright rename application/undo, two real Python roots and real crash recovery. |
+| M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Closed by M2.R. |
+| M2.R | see Resume here | Review fixes: pip in new venvs, background creation with own-folder cleanup, output draining, Pyright without an interpreter. UI rename and undo, two real roots, real crash recovery. 15 environment and 24 Pyright checks. | None for these items. |
 
 ## Wind-down verification
 
@@ -58,16 +59,17 @@ The M1 19/19 result below belongs only to M1.
 * PythonEnvironment.TPythonSettings.Load(config directory, PythonRoot(path))
   and .Executable are the common selection boundary. LclPythonOptions
   lists local candidates without probing untrusted project executables on
-  open. Explicit checks and creation are synchronous (3/30 second limits).
-  Creation uses --without-pip and may leave a partial folder on failure.
-  Config/python holds personal INIs keyed by absolute root. Moving a root
+  open. Version checks are synchronous (3 s). Since M2.R, creation includes
+  pip (offline ensurepip), runs on TEnvironmentJob (180 s) and removes only a
+  folder it created itself when it fails. Config/python holds personal INIs keyed by absolute root. Moving a root
   currently requires reselection. No global install or system PATH change.
 * PyrightSupport.TPyright implements discovery, --stdio and workspace
   settings. LclLanguage routes tabs and requests, including shared hover
   through LspCapabilities and LspWorkspace. Hover uses a command and displays
   up to 12 lines. Live tests established interpreter-dependent resolution.
-  The adapter currently requires an available interpreter. Basic editing
-  works independently. Missing tools result in guidance. Keep M1 limitations
+  Since M2.R the adapter starts without a usable interpreter. Its Warning
+  says imports are limited and pythonPath names a never-existing path so
+  Pyright cannot pick a PATH python itself. Basic editing works independently. Missing tools result in guidance. Keep M1 limitations
   on static providers, versionless diagnostics and one UI request slot.
 * The user approved Pyright 1.1.414 and Node 24.24.0 as independently
   discoverable optional tools, with isolated development copies and a

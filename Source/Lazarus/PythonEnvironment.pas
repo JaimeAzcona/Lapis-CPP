@@ -15,11 +15,29 @@ type
 function PythonRoot(const Path: String): String;
 procedure PythonInterpreters(const Root: String; Items: TStrings);
 function PythonVersion(const Exe: String): String;
+// Creates Root\.venv with pip from the interpreter's bundled wheel (ensurepip, no network).
+// A folder this call created is removed again when creation fails; an existing one is never touched.
 function CreateEnvironment(const Base, Root: String; Confirmed: Boolean): String;
+// A present executable outside a broken environment. Never runs it.
+function UsableInterpreter(const Exe: String): Boolean;
+
+type
+  // Runs CreateEnvironment on a worker so the dialog stays responsive.
+  TEnvironmentJob = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Base, Root, Created, Error: String;
+    Done: Boolean;
+    constructor Create(const ABase, ARoot: String);
+  end;
+
+const
+  CreateLimit = 180000;
 
 implementation
 
-uses Windows, Registry, MD5, Process, UTF8Process, StrUtils, LclDebugState;
+uses Windows, Registry, MD5, Process, UTF8Process, StrUtils, FileUtil, LclDebugState;
 
 function PythonRoot(const Path: String): String;
 var Folder, Parent: String;
@@ -147,13 +165,25 @@ begin
 end;
 
 function InvokePython(const Exe: String; const Args: array of String; Limit: Integer): String;
-var Child: TProcessUTF8; Arg: String; StopAt: QWord; Buf: array[0..4095] of AnsiChar; N: Integer;
+var Child: TProcessUTF8; Arg, Output, Part: String; StopAt: QWord; Buf: array[0..4095] of AnsiChar; N: Integer;
+  procedure Drain;
+  begin
+    // Read while the child runs: a full pipe would otherwise stall it until the time limit.
+    while Child.Output.NumBytesAvailable > 0 do begin
+      N := Child.Output.Read(Buf, SizeOf(Buf));
+      if N <= 0 then Break;
+      SetString(Part, PAnsiChar(@Buf[0]), N);
+      Output := Output + Part;
+      if Length(Output) > 65536 then Delete(Output, 1, Length(Output) - 65536);
+    end;
+  end;
 begin
   if (Exe = '') or not FileExists(Exe) then
     raise Exception.Create('Python interpreter missing. Select one in Tools > Python Interpreter. ' + Exe);
   if (ExtractFileDrive(Exe) = '') or not SameText(ExtractFileExt(Exe), '.exe') or
     ContainsText(Exe, '\Microsoft\WindowsApps\') then
     raise Exception.Create('Choose the installed Python executable, not a launcher alias.');
+  Output := '';
   Child := TProcessUTF8.Create(nil);
   try
     Child.Executable := Exe;
@@ -163,18 +193,17 @@ begin
     Child.Execute;
     StopAt := GetTickCount64 + QWord(Limit);
     while Child.Running do begin
+      Drain;
       if GetTickCount64 >= StopAt then begin
         Child.Terminate(1);
-        raise Exception.Create('Python timed out. Check the selected interpreter.');
+        raise Exception.Create('Python timed out after ' + IntToStr(Limit div 1000) + ' s. Check the selected interpreter.');
       end;
       Sleep(10);
     end;
-    N := Child.Output.NumBytesAvailable;
-    if N > SizeOf(Buf) then N := SizeOf(Buf);
-    if N > 0 then N := Child.Output.Read(Buf, N);
-    SetString(Result, PAnsiChar(@Buf[0]), N);
-    Result := Trim(Result);
-    if Child.ExitStatus <> 0 then raise Exception.Create('Python failed. ' + Result);
+    Drain;
+    Result := Trim(Output);
+    if Child.ExitStatus <> 0 then
+      raise Exception.Create('Python failed (exit ' + IntToStr(Child.ExitStatus) + '). ' + Result);
   finally Child.Free end;
 end;
 
@@ -187,6 +216,13 @@ begin
   if not StartsStr('Python 3.', Result) then raise Exception.Create('Select a Python 3 interpreter.');
 end;
 
+function UsableInterpreter(const Exe: String): Boolean;
+begin
+  Result := (Exe <> '') and (ExtractFileDrive(Exe) <> '') and FileExists(Exe) and
+    not (SameText(ExtractFileName(ExtractFileDir(Exe)), 'Scripts') and
+         not FileExists(ExtractFileDir(ExtractFileDir(Exe)) + '\pyvenv.cfg'));
+end;
+
 function CreateEnvironment(const Base, Root: String; Confirmed: Boolean): String;
 var Target: String;
 begin
@@ -196,9 +232,35 @@ begin
   if not DirectoryExists(Root) or DirectoryExists(Target) or FileExists(Target) then
     raise Exception.Create('Choose an existing folder without a .venv. Existing environments are never replaced.');
   PythonVersion(Base);
+  // CreateDir fails if the folder appeared meanwhile, so cleanup only ever removes our own folder.
   if not CreateDir(Target) then raise Exception.Create('Cannot create ' + Target);
-  InvokePython(Base, ['-I','-m','venv','--without-pip',Target], 30000);
-  Result := Target + '\Scripts\python.exe';
-  PythonVersion(Result);
+  try
+    // ensurepip installs the wheel bundled with this interpreter: no network access.
+    InvokePython(Base, ['-I','-m','venv',Target], CreateLimit);
+    Result := Target + '\Scripts\python.exe';
+    PythonVersion(Result);
+  except
+    on E: Exception do begin
+      if DirectoryExists(Target) and not DeleteDirectory(Target, False) then
+        raise Exception.Create('Creating .venv failed and the partial folder could not be removed: ' +
+          Target + '. ' + E.Message);
+      raise Exception.Create('Creating .venv failed. The partial folder was removed. ' + E.Message);
+    end;
+  end;
+end;
+
+constructor TEnvironmentJob.Create(const ABase, ARoot: String);
+begin
+  Base := ABase;
+  Root := ARoot;
+  inherited Create(False);
+end;
+
+procedure TEnvironmentJob.Execute;
+begin
+  try
+    Created := CreateEnvironment(Base, Root, True);
+  except on E: Exception do Error := E.Message end;
+  Done := True;
 end;
 end.

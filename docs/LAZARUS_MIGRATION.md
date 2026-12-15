@@ -6,7 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.R** Independent review of M2.0–M2.4 before M2.5.
+**Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
 **In progress · M2.5** Native Python execution and console. Paused at
 the documentation marker `59d7998`. No Python execution code has been
@@ -55,6 +55,29 @@ The historical intermittent .layout assertion remains unexplained.
 No full suite, portable rebuild or performance rerun at wind-down.
 Do not treat prior suite results as M2 exit verification.
 
+## M2.R independent review
+
+A second agent reviewed M2.0–M2.4 before M2.5. Findings and outcomes:
+
+| # | Finding | Class | Outcome |
+| --- | --- | --- | --- |
+| 1 | Venv creation passed `--without-pip`, so `pip install` failed in Lapis-made environments. | Confirmed defect | Removed. `python -m venv` runs ensurepip from the interpreter's bundled wheel, which needs no network. Test runs `pip --version` in the new environment. |
+| 2 | Creation ran on the UI thread with a 30 s limit and left a partial `.venv` on failure. | Confirmed defect | TEnvironmentJob runs it on a worker. The dialog keeps painting, disables its controls and refuses to close until done. Limit 180 s. On failure the folder is removed only because this call created it (CreateDir fails if it exists). A pre-existing folder is refused and left untouched. Tests use a compiled stand-in interpreter that fails half-way. |
+| 2a | InvokePython read output only after exit, so more than one pipe buffer of output stalled the child until the time limit, and the error text was lost. | Confirmed defect | Output is drained while the child runs (last 64 KiB kept). The exit code and output appear in the message. |
+| 3 | Pyright refused to start without an interpreter. | Confirmed defect | Pyright now starts. Missing node.exe or the script still blocks. With no usable interpreter the status says imports are limited to the standard library. pythonPath then names a path that is never a file. Without it, Pyright runs a bare `python` from PATH, a second selection path outside TPythonSettings. Negative control: with an empty pythonPath and a stand-in python.exe first on PATH, the new test fails. Node 24 did not search the working folder in a direct check. |
+| 4 | Not verified with real servers: rename applied in the UI and undone, two Python roots, real crash recovery. | Gap | Added to `--pyright`. Menu rename through the dialog in two buffers, disk untouched, one undo per buffer. Two roots with different interpreters at once. Killing one real node process recovers that root with a new process and diagnostics, while the other root keeps its process. |
+| 5 | The live rename test asserted only the server reply. | Confirmed (test) | Replaced by the UI-level test above. Other live checks already assert visible state (tips, lists, status, editor text). |
+
+Short pass over lifecycle, cancellation, recovery and config isolation found no
+further defect. Limitations kept: a moved root needs its interpreter selected
+again; the crash budget is per session; an interpreter process started by the
+dialog is not in a job object, so killing the IDE during creation can leave it
+running until it finishes or reaches its limit.
+
+Verified at the M2.R commit: default widget suite 385 PASS. `--python-environment`
+15 PASS, `--pyright` 24 PASS with Python 3.14.3, Pyright 1.1.414 and Node 24.24.0,
+each with a fresh `-c` folder.
+
 ## M2.2 native Python editor
 
 File > New Python File, Open and Save As recognize .py, .pyw and .pyi.
@@ -85,10 +108,10 @@ Settings use the config folder's python subdirectory keyed by absolute root,
 with atomic writes via LclDebugState. Markers and standalone directory fallback
 handle subfolders. A moved root requires selecting its interpreter again.
 
-Create .venv requires an explicit Yes and refuses an existing target. Uses the
-standard library with --without-pip. Failed creation may leave a partial directory.
-Version checks and environment creation are synchronous, limited to 3 and
-30 seconds respectively. Only the explicit dialog runs these operations.
+Create .venv requires an explicit Yes and refuses an existing target. Since M2.R it
+includes pip from the interpreter's bundled wheel (offline), runs on a worker and
+removes its own partial folder on failure. Version checks are synchronous (3 s);
+creation is limited to 180 s. Only the explicit dialog runs these operations.
 No PATH or global installation changes.
 
 EditorTests --python-environment passed 11 checks with installed Python

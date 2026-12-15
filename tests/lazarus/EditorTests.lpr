@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PyrightSupport, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, Windows, Process, PyrightSupport, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -2298,24 +2298,79 @@ begin
     'preserve unrelated keys and generate formatter arguments');
 end;
 
+// A stand-in python.exe built with the bundled GCC. Every start appends to ran.txt next
+// to it. --version answers like Python 3; anything else creates part of the venv target
+// passed after "venv" and exits 3, so creation fails half-way.
+function FakePython(const Dir: String): String;
+const Source =
+  '#include <windows.h>'#10'#include <stdio.h>'#10'#include <wchar.h>'#10 +
+  'int wmain(int argc, wchar_t** argv) {'#10 +
+  '  wchar_t p[MAX_PATH]; GetModuleFileNameW(0, p, MAX_PATH); wcscpy(wcsrchr(p, L''\\'') + 1, L"ran.txt");'#10 +
+  '  FILE* f = _wfopen(p, L"a"); if (f) { fputs("ran\n", f); fclose(f); }'#10 +
+  '  for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--version")) { puts("Python 3.99.0"); return 0; }'#10 +
+  '  for (int i = 1; i + 1 < argc; i++) if (!wcscmp(argv[i], L"venv")) {'#10 +
+  '    wchar_t t[MAX_PATH]; CreateDirectoryW(argv[i + 1], 0); swprintf(t, MAX_PATH, L"%ls\\Lib", argv[i + 1]);'#10 +
+  '    CreateDirectoryW(t, 0); wcscat(t, L"\\partial.txt"); FILE* g = _wfopen(t, L"w"); if (g) fclose(g); }'#10 +
+  '  fputs("simulated failure\n", stderr); return 3;'#10 +
+  '}'#10;
+var Output, Gpp: String;
+begin
+  ForceDirectories(Dir);
+  Result := IncludeTrailingPathDelimiter(Dir) + 'python.exe';
+  TFile.WriteAllText(Dir + '\fake.cpp', Source);
+  Gpp := ExpandFileName('third_party\toolchains\winlibs-gcc\bin\g++.exe');
+  if not RunCommand(Gpp, ['-municode', '-O1', '-s', '-static', Dir + '\fake.cpp', '-o', Result], Output) or
+     not FileExists(Result) then raise Exception.Create('Cannot build the fake interpreter. ' + Output);
+  DeleteFile(Dir + '\fake.cpp');
+end;
+
+type TSessionAccess = class(TLspSession);
+
+function ServerPid(Session: TLspSession): DWORD;
+begin
+  Result := 0;
+  if Assigned(TSessionAccess(Session).Client) then Result := TSessionAccess(Session).Client.ProcessId;
+end;
+
+// Kill a server process the way a crash would, without telling the session.
+procedure CrashServer(Session: TLspSession);
+var H: THandle;
+begin
+  if ServerPid(Session) = 0 then raise Exception.Create('No server process');
+  H := OpenProcess(PROCESS_TERMINATE or SYNCHRONIZE, False, ServerPid(Session));
+  if H = 0 then RaiseLastOSError;
+  try
+    TerminateProcess(H, 9);
+    WaitForSingleObject(H, 5000);
+  finally CloseHandle(H) end;
+end;
+
 type
   TPythonLive = class
-    Renamed: Integer;
-    procedure Rename(const Changes: TLspWorkspaceEdit; const Error: String);
+    Asked: Boolean;
+    procedure EnterName(Data: PtrInt);
     procedure Run;
   end;
 
-procedure TPythonLive.Rename(const Changes: TLspWorkspaceEdit; const Error: String);
+procedure TPythonLive.EnterName(Data: PtrInt);
+var Form: TCustomForm; I: Integer;
 begin
-  Renamed := Length(Changes);
-  Check((Error = '') and (Renamed = 2) and (Changes[0].Edits[0].NewText = 'twice'), 'Pyright cross-file rename ' + Error);
+  Form := Screen.ActiveCustomForm;
+  if not Assigned(Form) or (Form = MainForm) then Exit;
+  for I := 0 to Form.ComponentCount - 1 do
+    if Form.Components[I] is TEdit then begin
+      Asked := (Form.Caption = 'Rename Symbol') and (TEdit(Form.Components[I]).Text = 'scale');
+      TEdit(Form.Components[I]).Text := 'twice';
+    end;
+  Form.ModalResult := mrOK;
 end;
 
 procedure TPythonLive.Run;
 const
   Source = 'import helper'#10'import only_in_env'#10'answer: str = helper.scale(2)'#10'print(helper.scale(3))'#10;
-var Root, Entry, Lib, Cpp, Node, Script, ToolDir: String;
-  Settings: TPythonSettings; Py, Clang: TLspSession; Deadline: QWord; Ed: TEditor;
+var Root, Entry, Lib, Cpp, Node, Script, ToolDir, Root2, Other, Root3, Third: String;
+  Settings, Second: TPythonSettings; Py, Py2, Py3, Clang: TLspSession; Deadline: QWord; Ed, Lib2: TEditor;
+  Pid, Pid2: DWORD; OldPath: String;
   procedure WaitTip;
   begin
     Deadline := GetTickCount64 + 7000;
@@ -2388,10 +2443,25 @@ begin
     Deadline := GetTickCount64 + 7000;
     while (MainForm.FindOutput.Count = 0) and (GetTickCount64 < Deadline) do Pump;
     Check((MainForm.FindOutput.Count >= 3) and ContainsText(MainForm.FindOutput.Items.Text,'helper.py'), 'Pyright references across modules');
-    Check(Py.Rename(Entry,3,23,'twice',Rename), 'Pyright accepts rename');
+    // Rename through the menu and dialog, as a user would, then undo it per buffer.
+    Ed.Text.LogicalCaretXY := Point(23,3);
+    Application.QueueAsyncCall(EnterName, 0);
+    MenuPath('Search|Rename Symbol').Click;
+    Deadline := GetTickCount64 + 10000;
+    while (Pos('twice', Ed.BufferText) = 0) and (GetTickCount64 < Deadline) do Pump;
+    Lib2 := MainForm.FindEditor(Lib);
+    Check(Asked and (MainForm.Editor = Ed) and (Ed.Text.Lines[2] = 'answer: str = helper.twice(2)') and
+      (Ed.Text.Lines[3] = 'print(helper.twice(3))') and Assigned(Lib2) and
+      (Lib2.Text.Lines[0] = 'def twice(value: int) -> int:'), 'Pyright rename applied in both buffers ' + MainForm.Statusbar.SimpleText);
+    Check((TFile.ReadAllText(Entry) = Source) and (Pos('def scale', TFile.ReadAllText(Lib)) = 1) and
+      ContainsText(MainForm.Statusbar.SimpleText, 'unsaved'), 'Pyright rename leaves disk untouched');
+    Ed.Text.Undo;
+    Lib2.Text.Undo;
+    Check((Ed.BufferText = Source) and (Lib2.Text.Lines[0] = 'def scale(value: int) -> int:'), 'Pyright rename undone per buffer');
+    Ed.Text.Modified := False;
+    Lib2.Text.Modified := False;
     Deadline := GetTickCount64 + 7000;
-    while (Renamed = 0) and (GetTickCount64 < Deadline) do Pump;
-    Check(Renamed = 2, 'two rename targets');
+    while (Length(Py.Diagnostics(Entry)) <> 1) and (GetTickCount64 < Deadline) do Pump;
     MenuPath('Search|Goto Implementation').Click;
     Deadline := GetTickCount64 + 7000;
     while (MainForm.Editor = Ed) and (GetTickCount64 < Deadline) do Pump;
@@ -2417,6 +2487,61 @@ begin
     Check((Length(Py.Diagnostics(Entry)) > 0) and (Py.Diagnostics(Entry)[0].StartLine = 2),
       'switch to base interpreter invalidates environment-only import');
     Check((MainForm.Language.SessionFor(Cpp) = Clang) and (Clang.State = csReady), 'interpreter switch keeps clangd');
+    // A second independent root that selects the first root's environment.
+    Root2 := ExpandFileName(ParamStr(3)) + '\second root';
+    Other := Root2 + '\other.py';
+    ForceDirectories(Root2);
+    TFile.WriteAllText(Root2 + '\pyproject.toml', '');
+    TFile.WriteAllText(Other, 'import only_in_env'#10'value: int = only_in_env.x'#10'bad: str = 1'#10);
+    Second.Load(ParamStr(3), Root2);
+    Second.Interpreter := Root + '\.venv\Scripts\python.exe';
+    Second.Save;
+    MainForm.OpenFile(Other);
+    Py2 := MainForm.Language.SessionFor(Other);
+    Deadline := GetTickCount64 + 20000;
+    while (Length(Py2.Diagnostics(Other)) = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((Py2 is TPyright) and (Py2 <> Py) and (Py.State = csReady) and (Py2.State = csReady) and
+      (Length(Py2.Diagnostics(Other)) = 1) and (Py2.Diagnostics(Other)[0].StartLine = 3) and
+      (Length(Py.Diagnostics(Entry)) > 0) and (Py.Diagnostics(Entry)[0].StartLine = 2),
+      'two Python roots with separate interpreters at once');
+    // A real crash of one Pyright process recovers it and leaves the other root alone.
+    Pid := ServerPid(Py);
+    Pid2 := ServerPid(Py2);
+    CrashServer(Py2);
+    Deadline := GetTickCount64 + 25000;
+    while not ((Py2.State = csReady) and (ServerPid(Py2) <> 0) and (ServerPid(Py2) <> Pid2) and
+      (Length(Py2.Diagnostics(Other)) = 1)) and (GetTickCount64 < Deadline) do Pump;
+    Check((Py2.State = csReady) and (ServerPid(Py2) <> Pid2) and (Length(Py2.Diagnostics(Other)) = 1) and
+      (Py.State = csReady) and (ServerPid(Py) = Pid) and (MainForm.Language.SessionFor(Other) = Py2),
+      'Pyright crash recovery keeps the other root ' + Py2.StatusText(Other));
+    MainForm.OpenFile(Other);
+    MenuPath('File|Close').Click;
+    Check((MainForm.Language.SessionFor(Other) = nil) and (Py.State = csReady), 'closing one root keeps the other');
+    // No usable interpreter: Pyright still starts, says imports are limited, and runs no
+    // interpreter of its own choosing (one selection path for every Python feature).
+    Root3 := ExpandFileName(ParamStr(3)) + '\untrusted root';
+    Third := Root3 + '\third.py';
+    FakePython(Root3);
+    TFile.WriteAllText(Root3 + '\pyproject.toml', '');
+    TFile.WriteAllText(Third, 'import os'#10'import only_in_env'#10'sep: str = os.sep'#10);
+    Second.Load(ParamStr(3), Root3);
+    Second.Interpreter := Root3 + '\removed env\Scripts\python.exe';
+    Second.Save;
+    // Put the stand-in first on PATH: a bare "python" from Pyright would run it.
+    OldPath := GetEnvironmentVariable('PATH');
+    Windows.SetEnvironmentVariable('PATH', PChar(Root3 + ';' + OldPath));
+    MainForm.OpenFile(Third);
+    Py3 := MainForm.Language.SessionFor(Third);
+    Deadline := GetTickCount64 + 20000;
+    while (Length(Py3.Diagnostics(Third)) = 0) and (GetTickCount64 < Deadline) do Pump;
+    Pump;
+    Check((Py3 is TPyright) and (Py3.State = csReady) and (Length(Py3.Diagnostics(Third)) = 1) and
+      (Py3.Diagnostics(Third)[0].StartLine = 2), 'Pyright runs without an interpreter, standard library resolves');
+    Check(ContainsText(MainForm.LanguageStatus.Caption, 'imports limited'), 'limited import status ' + MainForm.LanguageStatus.Caption);
+    Windows.SetEnvironmentVariable('PATH', PChar(OldPath));
+    Check(not FileExists(Root3 + '\ran.txt'), 'no interpreter outside the selection is executed');
+    MenuPath('File|Close').Click;
+    MainForm.OpenFile(Entry);
     MainForm.Language.ConfigurePython(True,Node,Root + '\removed.js');
     Py := MainForm.Language.SessionFor(Entry);
     Deadline := GetTickCount64 + 3000;
@@ -2431,8 +2556,8 @@ begin
 end;
 
 procedure TestPythonEnvironment(Live: Boolean);
-var A, B: TPythonSettings; Root, Config, Base, Venv, Version: String;
-  Items: TStringList; Rejected: Boolean;
+var A, B: TPythonSettings; Root, Config, Base, Venv, Version, Output, Fake: String;
+  Items: TStringList; Rejected: Boolean; Job: TEnvironmentJob;
 begin
   Root := ExtractFilePath(ParamStr(0)) + 'Python workspace ' + IntToHex(GetTickCount64,16);
   Config := Root + '\config';
@@ -2456,6 +2581,27 @@ begin
   Check(StartsStr('Python 3.', Version), 'installed interpreter ' + Version);
   Venv := CreateEnvironment(Base, Root, True);
   Check((Version = PythonVersion(Venv)) and FileExists(Root + '\.venv\pyvenv.cfg'), 'real virtual environment in path with spaces');
+  Check(RunCommand(Venv, ['-I', '-m', 'pip', '--version'], Output, [poNoConsole]) and StartsStr('pip ', Output),
+    'new environment includes pip ' + Trim(Output));
+  // A failed creation removes only the folder it made itself.
+  Fake := FakePython(Root + '\fake base');
+  Rejected := False;
+  try CreateEnvironment(Fake, Root + '\src', True)
+  except on E: Exception do Rejected := ContainsText(E.Message, 'partial folder was removed') and ContainsText(E.Message, 'exit 3') end;
+  Check(Rejected and not DirectoryExists(Root + '\src\.venv') and FileExists(Root + '\fake base\ran.txt'),
+    'failed creation cleans up its own folder and reports why');
+  ForceDirectories(Root + '\src\.venv');
+  TFile.WriteAllText(Root + '\src\.venv\keep.txt', 'mine');
+  Rejected := False;
+  try CreateEnvironment(Fake, Root + '\src', True) except on E: Exception do Rejected := True end;
+  Check(Rejected and (TFile.ReadAllText(Root + '\src\.venv\keep.txt') = 'mine'), 'existing folder untouched on refusal');
+  Job := TEnvironmentJob.Create(Fake, Root + '\fake base');
+  try
+    while not Job.Done do Pump;
+    Job.WaitFor;
+    Check((Job.Error <> '') and (Job.Created = '') and not DirectoryExists(Root + '\fake base\.venv'),
+      'background creation reports failure ' + Job.Error);
+  finally Job.Free end;
   Items := TStringList.Create;
   try
     PythonInterpreters(Root, Items);

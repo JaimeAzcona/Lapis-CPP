@@ -7,8 +7,9 @@ uses SysUtils, Classes, fpjson, LspSession;
 type
   TPyright = class(TLspSession)
   private
-    FScript, FProblem: String;
+    FScript, FProblem, FWarning: String;
     function Setting(const Section, ScopeUri: String): TJSONData;
+    function PythonPath: String;
   protected
     function FindServer: String; override;
     function Arguments: String; override;
@@ -17,11 +18,23 @@ type
     constructor Create; override;
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
+    // Problem: a missing tool, so no server starts. Warning: the server runs, but
+    // without a usable interpreter only the bundled standard library stubs resolve.
     property Problem: String read FProblem;
+    property Warning: String read FWarning;
   end;
 
 implementation
-uses LclPythonFold, StrUtils;
+uses LclPythonFold, StrUtils, PythonEnvironment;
+
+// Without pythonPath Pyright runs a bare "python" with the workspace as its current
+// directory, which on Windows can execute a project-local python.exe. When nothing
+// usable is selected, name a path that is never a file so nothing is executed.
+function TPyright.PythonPath: String;
+begin
+  if UsableInterpreter(Interpreter) then Result := Interpreter
+  else Result := ExtractFilePath(ParamStr(0)) + 'no python interpreter selected\python.exe';
+end;
 
 constructor TPyright.Create;
 begin
@@ -45,7 +58,7 @@ function TPyright.Setting(const Section, ScopeUri: String): TJSONData;
   end;
 begin
   // Pyright asks separately for python, python.analysis and pyright.
-  if Section = 'python' then Exit(TJSONObject.Create(['pythonPath', Interpreter, 'analysis', Analysis]));
+  if Section = 'python' then Exit(TJSONObject.Create(['pythonPath', PythonPath, 'analysis', Analysis]));
   if Section = 'python.analysis' then Exit(Analysis);
   if Section = 'pyright' then Exit(TJSONObject.Create(['openFilesOnly',True]));
   Result := nil;
@@ -59,6 +72,7 @@ var Base, Dir: String; Paths: TStringList;
   end;
 begin
   FProblem := '';
+  FWarning := '';
   Result := ServerPath;
   FScript := ScriptPath;
   Base := ExtractFilePath(ParamStr(0)) + 'Tools\Python\';
@@ -78,12 +92,14 @@ begin
     end;
   finally Paths.Free end;
   if not FileExists(FScript) then FProblem := 'Select langserver.index.js in Editor Options > Python.'
-  else if not FileExists(Result) then FProblem := 'Select node.exe in Editor Options > Python.'
-  else if SameText(ExtractFileName(ExtractFileDir(Interpreter)), 'Scripts') and
-    not FileExists(ExtractFileDir(ExtractFileDir(Interpreter)) + '\pyvenv.cfg') then
-    FProblem := 'Invalid environment. Use Tools > Python Interpreter.'
-  else if not FileExists(Interpreter) then FProblem := 'Select Python in Tools > Python Interpreter.';
-  if FProblem <> '' then Result := '';
+  else if not FileExists(Result) then FProblem := 'Select node.exe in Editor Options > Python.';
+  if FProblem <> '' then Exit('');
+  if Interpreter = '' then
+    FWarning := 'no Python selected, imports limited to the standard library (Tools > Python Interpreter)'
+  else if not FileExists(Interpreter) then
+    FWarning := 'interpreter missing, imports limited to the standard library (Tools > Python Interpreter)'
+  else if not UsableInterpreter(Interpreter) then
+    FWarning := 'invalid environment, imports limited to the standard library (Tools > Python Interpreter)';
 end;
 
 function TPyright.Arguments: String;

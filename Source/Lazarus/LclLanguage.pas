@@ -295,6 +295,8 @@ begin
   Session := FManager.Find(E.FileName);
   if (Session is TPyright) and (TPyright(Session).Problem <> '') then
     MainForm.LanguageStatus.Caption := TPyright(Session).Problem
+  else if (Session is TPyright) and (TPyright(Session).Warning <> '') and (Session.StatusText(E.FileName) <> '') then
+    MainForm.LanguageStatus.Caption := Session.StatusText(E.FileName) + '; ' + TPyright(Session).Warning
   else if Assigned(Session) then MainForm.LanguageStatus.Caption := Session.StatusText(E.FileName)
   else if E.IsPython and FPythonDisabled then MainForm.LanguageStatus.Caption := 'Pyright disabled'
   else if FDisabled and (TClangd.LanguageId(E.FileName) <> '') then MainForm.LanguageStatus.Caption := 'clangd disabled';
