@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Personal overrides for the IDE's existing menu commands.
+unit LclShortcuts;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, SysUtils, Menus, Forms, Controls, StdCtrls, ComCtrls, LCLType;
+
+type
+  TShortcutEntry = record
+    Path: String;
+    Menu: TMenuItem;
+    DefaultKey: TShortCut;
+  end;
+
+  TShortcutManager = class
+  private
+    FEntries: TArray<TShortcutEntry>;
+    function GetCount: Integer;
+    function GetEntry(I: Integer): TShortcutEntry;
+    procedure Collect(Menu: TMenuItem; const Parent: String);
+  public
+    constructor Create(Menu: TMainMenu);
+    function Problem(const Keys: TArray<TShortCut>): String;
+    function Current: TArray<TShortCut>;
+    function Defaults: TArray<TShortCut>;
+    procedure Apply(const Keys: TArray<TShortCut>);
+    procedure Load(const FileName: String);
+    procedure Save(const FileName: String);
+    property Count: Integer read GetCount;
+    property Entries[I: Integer]: TShortcutEntry read GetEntry; default;
+  end;
+
+  TShortcutDialog = class(TForm)
+  private
+    FManager: TShortcutManager;
+    FKeys: TArray<TShortCut>;
+    FList: TListView;
+    FKey: TEdit;
+    FInfo: TLabel;
+    procedure SelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure Capture(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure AssignKey(Sender: TObject);
+    procedure ClearKey(Sender: TObject);
+    procedure DefaultKeys(Sender: TObject);
+    procedure Accept(Sender: TObject);
+    procedure RefreshKeys;
+  public
+    constructor CreateFor(Manager: TShortcutManager);
+  end;
+
+implementation
+
+uses Dialogs, IniFiles, LCLProc;
+
+function PlainCaption(const S: String): String;
+begin
+  Result := StringReplace(S, '&', '', [rfReplaceAll]);
+  if Pos(#9, Result) > 0 then SetLength(Result, Pos(#9, Result) - 1);
+end;
+
+procedure TShortcutManager.Collect(Menu: TMenuItem; const Parent: String);
+var I, N: Integer; Path: String; M: TMenuItem;
+begin
+  for I := 0 to Menu.Count - 1 do begin
+    M := Menu.Items[I];
+    if M.IsLine then Continue;
+    Path := PlainCaption(M.Caption);
+    if Parent <> '' then Path := Parent + ' > ' + Path;
+    if Assigned(M.OnClick) then begin
+      N := Length(FEntries);
+      SetLength(FEntries, N + 1);
+      FEntries[N].Path := Path;
+      FEntries[N].Menu := M;
+      FEntries[N].DefaultKey := M.ShortCut;
+    end;
+    if M.Count > 0 then Collect(M, Path);
+  end;
+end;
+
+constructor TShortcutManager.Create(Menu: TMainMenu);
+begin
+  inherited Create;
+  Collect(Menu.Items, '');
+end;
+
+function TShortcutManager.GetCount: Integer;
+begin Result := Length(FEntries) end;
+function TShortcutManager.GetEntry(I: Integer): TShortcutEntry;
+begin Result := FEntries[I] end;
+
+function TShortcutManager.Defaults: TArray<TShortCut>;
+var I: Integer;
+begin
+  SetLength(Result, Count);
+  for I := 0 to Count - 1 do Result[I] := FEntries[I].DefaultKey;
+end;
+
+function TShortcutManager.Current: TArray<TShortCut>;
+var I: Integer;
+begin
+  SetLength(Result, Count);
+  for I := 0 to Count - 1 do Result[I] := FEntries[I].Menu.ShortCut;
+end;
+
+// Native editing and navigation keys must remain available to SynEdit.
+function NativeKey(Key: TShortCut): Boolean;
+begin
+  Result := (Key = ShortCut(VK_TAB, [])) or (Key = ShortCut(VK_TAB, [ssShift])) or
+    (Key = ShortCut(VK_RETURN, [])) or (Key = ShortCut(VK_BACK, [])) or
+    (Key = ShortCut(VK_DELETE, [])) or (Key = ShortCut(VK_INSERT, [ssShift])) or
+    (Key = ShortCut(VK_INSERT, [ssCtrl])) or
+    (Key = ShortCut(VK_Z, [ssCtrl])) or (Key = ShortCut(VK_Y, [ssCtrl])) or
+    (Key = ShortCut(VK_X, [ssCtrl])) or (Key = ShortCut(VK_C, [ssCtrl])) or
+    (Key = ShortCut(VK_V, [ssCtrl])) or (Key = ShortCut(VK_A, [ssCtrl])) or
+    (Key = ShortCut(VK_LEFT, [])) or (Key = ShortCut(VK_RIGHT, [])) or
+    (Key = ShortCut(VK_UP, [])) or (Key = ShortCut(VK_DOWN, [])) or
+    (Key = ShortCut(VK_HOME, [])) or (Key = ShortCut(VK_END, [])) or
+    (Key = ShortCut(VK_PRIOR, [])) or (Key = ShortCut(VK_NEXT, [])) or
+    (Key = ShortCut(VK_ESCAPE, []));
+end;
+
+function TShortcutManager.Problem(const Keys: TArray<TShortCut>): String;
+var I, J: Integer;
+begin
+  Result := '';
+  if Length(Keys) <> Count then Exit('The shortcut list has changed.');
+  for I := 0 to Count - 1 do begin
+    if Keys[I] = 0 then Continue;
+    if NativeKey(Keys[I]) and (Keys[I] <> FEntries[I].DefaultKey) then
+      Exit('This key is reserved for text editing or navigation: ' + ShortCutToText(Keys[I]));
+    for J := 0 to I - 1 do
+      if (Keys[J] = Keys[I]) and
+         not ((FEntries[J].DefaultKey = Keys[J]) and (FEntries[I].DefaultKey = Keys[I])) then
+        Exit(ShortCutToText(Keys[I]) + ' is already assigned to ' + FEntries[J].Path + '.');
+  end;
+end;
+
+procedure TShortcutManager.Apply(const Keys: TArray<TShortCut>);
+var I: Integer; Error: String;
+begin
+  Error := Problem(Keys);
+  if Error <> '' then raise Exception.Create(Error);
+  for I := 0 to Count - 1 do FEntries[I].Menu.ShortCut := Keys[I];
+end;
+
+procedure TShortcutManager.Load(const FileName: String);
+var Ini: TMemIniFile; Keys: TArray<TShortCut>; I, N: Integer;
+begin
+  if not FileExists(FileName) then Exit;
+  Keys := Defaults;
+  Ini := TMemIniFile.Create(FileName);
+  try
+    for I := 0 to Count - 1 do begin
+      N := Ini.ReadInteger('Shortcuts', FEntries[I].Path, Keys[I]);
+      if (N < 0) or (N > High(TShortCut)) then
+        raise Exception.Create('Invalid shortcut for ' + FEntries[I].Path);
+      Keys[I] := N;
+    end;
+  finally Ini.Free end;
+  Apply(Keys);
+end;
+
+procedure TShortcutManager.Save(const FileName: String);
+var Ini: TMemIniFile; I: Integer;
+begin
+  ForceDirectories(ExtractFileDir(FileName));
+  Ini := TMemIniFile.Create(FileName);
+  try
+    Ini.EraseSection('Shortcuts');
+    for I := 0 to Count - 1 do
+      if FEntries[I].Menu.ShortCut <> FEntries[I].DefaultKey then
+        Ini.WriteInteger('Shortcuts', FEntries[I].Path, FEntries[I].Menu.ShortCut);
+    Ini.UpdateFile;
+  finally Ini.Free end;
+end;
+
+constructor TShortcutDialog.CreateFor(Manager: TShortcutManager);
+var B: TButton; I: Integer;
+  procedure ButtonAt(const S: String; X: Integer; Handler: TNotifyEvent);
+  begin
+    B := TButton.Create(Self);
+    B.Parent := Self;
+    B.SetBounds(X, 390, 100, 30);
+    B.Caption := S;
+    B.OnClick := Handler;
+  end;
+begin
+  inherited CreateNew(Application.MainForm);
+  FManager := Manager;
+  FKeys := Manager.Current;
+  Caption := 'Keyboard Shortcuts';
+  Position := poOwnerFormCenter;
+  ClientWidth := 650;
+  ClientHeight := 432;
+  BorderStyle := bsDialog;
+  FList := TListView.Create(Self);
+  FList.Parent := Self;
+  FList.SetBounds(10, 10, 630, 300);
+  FList.ViewStyle := vsReport;
+  FList.RowSelect := True;
+  FList.ReadOnly := True;
+  FList.Columns.Add.Caption := 'Command';
+  FList.Columns[0].Width := 440;
+  FList.Columns.Add.Caption := 'Shortcut';
+  FList.Columns[1].Width := 160;
+  FList.OnSelectItem := SelectItem;
+  for I := 0 to Manager.Count - 1 do
+    with FList.Items.Add do begin
+      Caption := Manager[I].Path;
+      SubItems.Add(ShortCutToText(FKeys[I]));
+    end;
+  FKey := TEdit.Create(Self);
+  FKey.Parent := Self;
+  FKey.SetBounds(10, 318, 190, 26);
+  FKey.ReadOnly := True;
+  FKey.Text := 'Press a shortcut';
+  FKey.OnKeyDown := Capture;
+  B := TButton.Create(Self);
+  B.Parent := Self;
+  B.SetBounds(210, 316, 100, 30);
+  B.Caption := 'Assign';
+  B.OnClick := AssignKey;
+  B := TButton.Create(Self);
+  B.Parent := Self;
+  B.SetBounds(318, 316, 100, 30);
+  B.Caption := 'Clear';
+  B.OnClick := ClearKey;
+  FInfo := TLabel.Create(Self);
+  FInfo.Parent := Self;
+  FInfo.SetBounds(10, 350, 625, 36);
+  FInfo.WordWrap := True;
+  FInfo.Caption := 'Select a command, then focus the shortcut field and press a key combination.';
+  ButtonAt('Defaults', 10, DefaultKeys);
+  ButtonAt('OK', 430, Accept);
+  ButtonAt('Cancel', 540, nil);
+  B.Cancel := True;
+  B.ModalResult := mrCancel;
+end;
+
+procedure TShortcutDialog.SelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+begin
+  if Selected then begin
+    FKey.Text := 'Press a shortcut';
+    FKey.Tag := 0;
+  end;
+end;
+
+procedure TShortcutDialog.Capture(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_CONTROL) or (Key = VK_SHIFT) or (Key = VK_MENU) then begin
+    Key := 0;
+    Exit;
+  end;
+  FKey.Tag := ShortCut(Key, Shift);
+  FKey.Text := ShortCutToText(FKey.Tag);
+  Key := 0;
+end;
+
+procedure TShortcutDialog.RefreshKeys;
+var I: Integer;
+begin
+  for I := 0 to High(FKeys) do FList.Items[I].SubItems[0] := ShortCutToText(FKeys[I]);
+end;
+
+procedure TShortcutDialog.AssignKey(Sender: TObject);
+var I: Integer; Old: TShortCut; Error: String;
+begin
+  I := FList.ItemIndex;
+  if (I < 0) or (FKey.Tag = 0) then Exit;
+  Old := FKeys[I];
+  FKeys[I] := FKey.Tag;
+  Error := FManager.Problem(FKeys);
+  if Error <> '' then begin FKeys[I] := Old; FInfo.Caption := Error; Exit end;
+  RefreshKeys;
+  FInfo.Caption := 'Shortcut assigned.';
+end;
+
+procedure TShortcutDialog.ClearKey(Sender: TObject);
+var I: Integer;
+begin
+  I := FList.ItemIndex;
+  if I < 0 then Exit;
+  FKeys[I] := 0;
+  RefreshKeys;
+  FInfo.Caption := 'Shortcut cleared.';
+end;
+
+procedure TShortcutDialog.DefaultKeys(Sender: TObject);
+begin
+  FKeys := FManager.Defaults;
+  RefreshKeys;
+  FInfo.Caption := 'Default shortcuts restored.';
+end;
+
+procedure TShortcutDialog.Accept(Sender: TObject);
+begin
+  FManager.Apply(FKeys);
+  ModalResult := mrOk;
+end;
+
+end.

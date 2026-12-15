@@ -410,3 +410,5 @@ earlier request.
 ## M4 handoff
 
 M4 is in progress on lazarus-migration. The source audit and implementation sequence are in LAZARUS_MIGRATION.md. Preserve existing menu handlers, SynEdit undo, project snapshots, process cleanup and LSP navigation. Work only in the linked worktree and push HEAD:refs/heads/lazarus-migration after each verified checkpoint.
+
+M4.1 Configurable shortcuts is verified. Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.

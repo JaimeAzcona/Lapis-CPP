@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2426,6 +2426,42 @@ end;
 procedure Folding(const D: String); forward;
 procedure EditorLayout(const D: String); forward;
 
+procedure TestShortcutSettings(const Dir: String);
+var M, Restart: TShortcutManager; Keys, Original: TArray<TShortCut>; I, NewId, OpenId: Integer; FileName: String;
+begin
+  M := TShortcutManager.Create(MainForm.MainMenu);
+  try
+    NewId := -1;
+    OpenId := -1;
+    for I := 0 to M.Count - 1 do begin
+      if M[I].Menu = MenuPath('File|New Source File') then NewId := I;
+      if M[I].Menu = MenuPath('File|Open') then OpenId := I;
+    end;
+    Check((NewId >= 0) and (OpenId >= 0), 'shortcut manager uses existing menu commands');
+    if (NewId < 0) or (OpenId < 0) then Exit;
+    Original := M.Current;
+    Keys := Copy(Original);
+    Keys[NewId] := Keys[OpenId];
+    Check(M.Problem(Keys) <> '', 'duplicate shortcut is rejected');
+    Keys[NewId] := ShortCut(VK_C, [ssCtrl]);
+    Check(M.Problem(Keys) <> '', 'native copy is reserved');
+    Keys[NewId] := ShortCut(VK_F23, []);
+    Check(M.Problem(Keys) = '', 'unused shortcut accepted');
+    M.Apply(Keys);
+    Check(MenuPath('File|New Source File').ShortCut = Keys[NewId], 'menu updates immediately');
+    FileName := Dir + 'shortcuts.ini';
+    M.Save(FileName);
+    M.Apply(Original);
+    Restart := TShortcutManager.Create(MainForm.MainMenu);
+    try
+      Restart.Load(FileName);
+      Check(MenuPath('File|New Source File').ShortCut = Keys[NewId], 'shortcut restored on restart');
+      Restart.Apply(Restart.Defaults);
+      Check(MenuPath('File|New Source File').ShortCut = Original[NewId], 'defaults restore menu keys');
+    finally Restart.Free end;
+  finally M.Free end;
+end;
+
 procedure ProjectTree;
 var D: String; I: Integer; Source: String; Node: TTreeNode;
 begin
@@ -2444,6 +2480,7 @@ begin
   SaveOptions(D);
   Application.CreateForm(TMainForm, MainForm);
   try
+    TestShortcutSettings(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;

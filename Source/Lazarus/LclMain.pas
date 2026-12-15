@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch;
+  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -70,6 +70,7 @@ type
     FPlacement: TRect; // the saved normal rectangle (workspace coordinates), empty when unusable
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
+    FShortcuts: TShortcutManager;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
@@ -131,6 +132,7 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure ShortcutsAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
@@ -351,6 +353,7 @@ begin
   Category('&Tools');
   Item('Environment Options...', '', 0, OptionsAction);
   Item('Editor Options...', '', 2, OptionsAction);
+  Item('Keyboard Shortcuts...', '', 0, ShortcutsAction);
   Item('Python Interpreter...', '', 0, InterpreterAction);
   Item('Compiler Options...', '', 0, CompilerSetsAction);
   Category('E&xecute');
@@ -497,6 +500,12 @@ begin
   FDebug.OnNote := DebugNote;
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   CreateMenus;
+  FShortcuts := TShortcutManager.Create(MainMenu);
+  try
+    FShortcuts.Load(ExtractFilePath(FSettings) + 'shortcuts.ini');
+  except
+    on E: Exception do LogLine('Could not load keyboard shortcuts. ' + E.Message);
+  end;
   FRecent := TRecentFiles.Create;
   try
     FRecent.Load(FSettings);
@@ -877,6 +886,20 @@ begin
   end;
 end;
 
+procedure TMainForm.ShortcutsAction(Sender: TObject);
+var D: TShortcutDialog;
+begin
+  D := TShortcutDialog.CreateFor(FShortcuts);
+  try
+    if D.ShowModal <> mrOk then Exit;
+    try
+      FShortcuts.Save(ExtractFilePath(FSettings) + 'shortcuts.ini');
+    except
+      on E: Exception do MessageDlg('Could not save keyboard shortcuts. ' + E.Message, mtError, [mbOK], 0);
+    end;
+  finally D.Free end;
+end;
+
 procedure TMainForm.OptionsAction(Sender: TObject);
 var D: TOptionsDialog; Value: TPreferences;
 begin
@@ -952,6 +975,7 @@ begin
   FreeAndNil(FFindHistory);
   FreeAndNil(FRecent);
   FreeAndNil(FTemplates);
+  FreeAndNil(FShortcuts);
   FreeAndNil(FReplaceHistory);
   FreeAndNil(FLanguage);
   FMessages.Free;
