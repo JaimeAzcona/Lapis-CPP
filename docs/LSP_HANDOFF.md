@@ -406,3 +406,7 @@ network writes in tests. Keep logs, toolchains, local configuration and
 .layout out of Git. LAPIS_LSP_LOG can contain full buffers, so use it only
 with disposable sources. Reserve final packaging for the final milestone (M8) or an explicit
 earlier request.
+
+## M4 handoff
+
+M4 is in progress on lazarus-migration. The source audit and implementation sequence are in LAZARUS_MIGRATION.md. Preserve existing menu handlers, SynEdit undo, project snapshots, process cleanup and LSP navigation. Work only in the linked worktree and push HEAD:refs/heads/lazarus-migration after each verified checkpoint.

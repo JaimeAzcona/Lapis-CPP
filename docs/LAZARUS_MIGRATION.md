@@ -10,7 +10,7 @@ Python project management follow-up is complete. Windows directory
 notifications now refresh open folders in the background. Relocation offers
 an explicit interpreter selection and optional import of previous run
 settings. See [Python project management follow-up](#python-project-management-follow-up).
-M4 remains unstarted.
+M4 is in progress. See [M4](#m4--productivity-and-legacy-functionality).
 
 
 **M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
@@ -2254,3 +2254,34 @@ live PASS lines. Logs are in
 uncommitted. Tests include notification bursts, rename and deletion, missing
 and exclusively locked directories, cleanup, Unicode paths, explicit
 interpreter cancellation and selection, and independent settings.
+
+## M4 — Productivity and Legacy Functionality
+
+**M4 In progress** · Audit M4.0 completed from the Lazarus source at a76409a.
+
+| Capability | Status | Existing implementation and plan |
+| --- | --- | --- |
+| Commands and context menus | A | LclMain.CreateMenus dispatches through existing handlers; EditorPopupShow copies their state and handlers. Preserve this routing. |
+| Keyboard shortcuts | B | Menu items have fixed ShortCut values, with SynEdit native keys and caption-only bookmarks. Add personal overrides to menu items, conflict validation and settings UI. Keep native editing keys reserved. |
+| Quick Open | C | DevProject.UnitFiles and each TPythonFolder.Files supply existing lists. Combine with open editors, filter in a bounded picker and skip missing files. |
+| Templates | B | LclCodeIns and LclCodeInsDlg load and edit codeinsertion.ini, LclEditor.InsertTemplate supports the caret marker and undo. Add language organization and Python defaults without replacing custom files. |
+| Full Screen | C | LclWindowState persists normal placement and panel sizes. Save and restore live state around native window changes. |
+| External tools | C | ProcessRun provides asynchronous output and cancellation for builds and Git. Add explicitly launched personal tools with executable and directory validation. |
+| File Properties | C | TEditor tracks filename, modified state and line ending. Expose available metadata in a read-only dialog. |
+| TODO navigation | C | LclFind and FolderSearch handle text search; existing C++ and Python highlighters can distinguish comments. Scan the existing file lists and unsaved buffers in bounded batches. |
+| Navigation and preferences | A | Window actions, LSP navigation history, LclOptions and theme services already exist. Reuse them. |
+| Legacy commands | D | Delphi remains the reference. Existing restored edit, project and window commands use LCL and SynEdit equivalents; no Delphi form or command framework is needed. |
+| Tests | A | EditorTests exercises menu shortcuts, templates, undo, navigation and themes. The PowerShell UI scenarios cover window, options, Git, Python and process flows. Extend these suites. |
+
+### M4 implementation sequence
+
+1. M4.1 Add configurable menu shortcuts and persist overrides in personal settings, with native editing protection and conflict checks.
+2. M4.2 Build a keyboard picker from existing project and folder snapshots.
+3. M4.3 Extend the template engine and editor for language-specific snippets.
+4. M4.4 Restore window and panel state around full screen.
+5. M4.5 Configure and explicitly launch personal external tools through the process utility.
+6. M4.6 Show active-file and buffer properties.
+7. M4.7 Navigate comments containing TODO or FIXME using existing language highlighting.
+8. M4.8 Review integrated workflows and M4.9 run the full migration regression.
+
+Each subsection will record its progress, focused tests and limitations. M5 remains out of scope.
