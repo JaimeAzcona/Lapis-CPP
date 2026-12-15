@@ -6,11 +6,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3, and M3.2
-symbols. **Open:** the M3.2 opt-in clangd indexing setting (needs its
-cache verified first), M3.6 integration and usability pass, M3.5 code
-actions. Next session: the indexing option, then M3.6, then M3.5 if
-budget allows, then the full suite. M3.7 final verification was run only for the completed
+**In progress · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3,
+M3.2 (symbols and opt-in clangd background index). **Open:** M3.6
+integration and usability pass, M3.5 code actions, then the full suite. M3.7 final verification was run only for the completed
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
 

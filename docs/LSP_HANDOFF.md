@@ -2,10 +2,11 @@
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
 M3.P (carryover), M3.4 (rename preview and safety), M3.1 (definitions
-and references), M3.3 (navigation history) and M3.2 symbols (05dda5a)
-are done. Still open, so **M3 is not complete**: the opt-in clangd
-background-index setting (verify the pinned clangd's `.cache/clangd`
-behaviour first), M3.6 integration and usability, M3.5 code actions
+and references), M3.3 (navigation history) and M3.2 (symbols 05dda5a,
+opt-in clangd background index 868eaf6: it needs a database clangd finds
+itself, skips the per-file command push then, and writes
+`<root>\.cache\clangd\index`) are done. Still open, so **M3 is not
+complete**: M3.6 integration and usability, M3.5 code actions
 (through PrepareEdits only, never server commands), and a full suite
 run. Search menu tags in TLanguageActions.Request: 0–7 LSP, 8/9 Back and
 Forward, 10/11 file and workspace symbols. All result jumps go through
