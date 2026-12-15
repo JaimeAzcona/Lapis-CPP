@@ -2329,3 +2329,5 @@ File > File Properties shows path, extension, disk size, timestamps, read-only s
 ### M4.7 TODO navigation — Verified
 
 Search > TODO and FIXME scans the existing workspace snapshots and open buffers with SynEdit's C++ and Python tokenizers. It runs in a cancellable worker, skips unreadable or over-2-MiB disk files and limits results to 2,000. EditorTests passed comment/string, multiline, limit, missing-file, unsaved navigation and cancellation checks.
+
+### M4.8 Usability and integration — In progress
