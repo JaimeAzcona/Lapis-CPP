@@ -2183,3 +2183,8 @@ State on 2026-12-13, not further investigated by decision:
 * Map remaining Delphi IDE cases to LCL tests (the Delphi driver itself is no
   longer a release gate). Review redistribution licenses before release. This is
   a development checkpoint with incomplete feature parity.
+
+## Multiple Python folders (In progress)
+
+Implement and verify M3.P P4 on lazarus-migration. M4 remains unstarted.
+
