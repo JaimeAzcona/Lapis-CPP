@@ -18,7 +18,8 @@ type
     FUseCMake: Boolean;
     FRequestEncoding: TLspEncoding;
     FDefaultServer: String;
-    FDisabled: Boolean;
+    FDisabled, FPythonDisabled: Boolean;
+    FNode, FScript: String;
     FPopup: TListBox;
     FTip: TStaticText;
     FDelay: TTimer;
@@ -43,6 +44,7 @@ type
     procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
     procedure CancelPending;
     procedure Setup(Session: TLspSession);
+    procedure HoverText(const Text: String);
     function Bind(const Path: String): TLspSession;
     procedure BindEditors;
     procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
@@ -77,6 +79,9 @@ type
     property CompletionList: TListBox read FPopup;
     property SignatureTip: TStaticText read FTip;
     procedure Refresh;
+    procedure ConfigurePython(Enabled: Boolean; const Node, Script: String);
+    procedure PythonChanged(const Root: String);
+    function SessionFor(const Path: String): TLspSession;
     procedure Configure(Enabled, UseCMake: Boolean; const Path: String);
     procedure SettingsChanged(const Root: String = '');
     procedure DocumentSaved(const Path: String);
@@ -85,7 +90,7 @@ type
 
 implementation
 
-uses StrUtils, Math, LclMain, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
+uses StrUtils, Math, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -116,12 +121,17 @@ begin
 end;
 
 procedure TLanguageActions.Setup(Session: TLspSession);
-var Cpp: TClangd;
+var Cpp: TClangd; Settings: TPythonSettings;
 begin
   Session.ReadBuffer := ReadBuffer;
   Session.OnFinished := Finished;
   Session.OnChange := OnChange;
-  if Session is TClangd then begin
+  if Session is TPyright then begin
+    Settings.Load(ExtractFileDir(MainForm.SettingsFile), Session.WorkspaceRoot);
+    TPyright(Session).Interpreter := Settings.Executable;
+    TPyright(Session).ScriptPath := FScript;
+    Session.ServerPath := FNode;
+  end else if Session is TClangd then begin
     Cpp := TClangd(Session);
     Cpp.ServerPath := FServerPath;
     Cpp.DriverPaths := FDriverPaths;
@@ -137,6 +147,10 @@ function TLanguageActions.Bind(const Path: String): TLspSession;
 var Root: String;
 begin
   Result := nil;
+  if PythonFile(Path) then begin
+    if not FPythonDisabled then Result := FManager.Bind(Path, PythonRoot(Path), TPyright);
+    Exit;
+  end;
   if FDisabled or (TClangd.LanguageId(Path) = '') then Exit;
   Root := '';
   if (ProjectDir <> '') and (StartsText(IncludeTrailingPathDelimiter(ProjectDir), Path) or
@@ -150,7 +164,35 @@ procedure TLanguageActions.BindEditors;
 var I: Integer;
 begin
   for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
-    Bind(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
+    if not TEditor(MainForm.EditorPageControlLeft.Pages[I]).IsPython then
+      Bind(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
+end;
+
+function TLanguageActions.SessionFor(const Path: String): TLspSession;
+begin Result := FManager.Find(Path) end;
+
+procedure TLanguageActions.ConfigurePython(Enabled: Boolean; const Node, Script: String);
+begin
+  if (FPythonDisabled = not Enabled) and (FNode = Node) and (FScript = Script) then Exit;
+  FPythonDisabled := not Enabled;
+  FNode := Node;
+  FScript := Script;
+  PythonChanged('');
+end;
+
+procedure TLanguageActions.PythonChanged(const Root: String);
+var I: Integer; Path: String;
+begin
+  if TLspManager.Matches(FManager.Find(FRequested), TPyright, Root) then begin
+    CancelPending;
+    Dismiss(nil);
+  end;
+  FManager.Retire(TPyright, Root);
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do begin
+    Path := TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName;
+    if PythonFile(Path) then Bind(Path);
+  end;
+  Refresh;
 end;
 
 procedure TLanguageActions.Configure(Enabled, UseCMake: Boolean; const Path: String);
@@ -251,8 +293,11 @@ begin
   if E = nil then Exit;
   E.Text.Invalidate;
   Session := FManager.Find(E.FileName);
-  if Assigned(Session) then MainForm.LanguageStatus.Caption := Session.StatusText(E.FileName)
-  else if FDisabled then MainForm.LanguageStatus.Caption := 'clangd disabled';
+  if (Session is TPyright) and (TPyright(Session).Problem <> '') then
+    MainForm.LanguageStatus.Caption := TPyright(Session).Problem
+  else if Assigned(Session) then MainForm.LanguageStatus.Caption := Session.StatusText(E.FileName)
+  else if E.IsPython and FPythonDisabled then MainForm.LanguageStatus.Caption := 'Pyright disabled'
+  else if FDisabled and (TClangd.LanguageId(E.FileName) <> '') then MainForm.LanguageStatus.Caption := 'clangd disabled';
 end;
 
 procedure TLanguageActions.OnChange(Sender: TObject);
@@ -327,11 +372,19 @@ begin
     MainForm.Statusbar.SimpleText := 'No language server enabled for this document.';
     Exit;
   end;
+  if (Server is TPyright) and (TPyright(Server).Problem <> '') then begin
+    MainForm.Statusbar.SimpleText := TPyright(Server).Problem;
+    Exit;
+  end;
   FRequestEncoding := Server.Encoding;
   if not E.LspCaret(L, C, FRequestEncoding) then Exit;
   Inc(L);
   Inc(C);
   Dismiss(nil);
+  if (Action = 7) and (Server.State = csReady) and not (lfHover in Server.Features) then begin
+    MainForm.Statusbar.SimpleText := 'Hover is unavailable for this server.';
+    Exit;
+  end;
   if (Server.State = csReady) and (Action in [Low(Required)..High(Required)]) and
      not (Required[Action] in Server.Features) then begin
     MainForm.Statusbar.SimpleText := 'The language server does not support this command.';
@@ -342,6 +395,7 @@ begin
   FStamp := E.Text.ChangeStamp;
   FCaret := E.Text.LogicalCaretXY;
   case Action of
+    7: FBusy := Server.Hover(FRequested, L, C, HoverText, @FRequestId);
     0, 1: FBusy := Server.FindDefinition(FRequested, L, C, Action = 1, Definition, @FRequestId);
     2: FBusy := Server.Complete(FRequested, L, C, Completions, @FRequestId);
     3: FBusy := Server.SignatureHelp(FRequested, L, C, Signatures, @FRequestId);
@@ -407,7 +461,7 @@ begin
   FCommand := ecNone;
   FPopup.Hide;
   FTip.Hide;
-  if FBusy and ((FAction in [2, 3]) or (MainForm.Editor = nil) or
+  if FBusy and ((FAction in [2, 3, 7]) or (MainForm.Editor = nil) or
     not SameFileName(MainForm.Editor.FileName, FRequested)) then CancelPending;
 end;
 
@@ -433,7 +487,7 @@ procedure TLanguageActions.Processed(Sender: TObject; var Command: TSynEditorCom
 begin
   // SynEdit finalizes ChangeStamp after OnCommandProcessed, before OnChange.
   FCommand := ecNone;
-  if FDisabled or (Command = ecNone) then Exit;
+  if Command = ecNone then Exit;
   if (Command <> ecChar) and (Command <> ecDeleteLastChar) then begin Dismiss(nil); Exit end;
   FCommand := Command;
   FTyped := AChar;
@@ -471,7 +525,7 @@ end;
 procedure TLanguageActions.KeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
   if (Key = VK_ESCAPE) and (FPopup.Visible or FTip.Visible or FDelay.Enabled or
-     (FBusy and (FAction in [2,3]))) then begin
+     (FBusy and (FAction in [2,3,7]))) then begin
     Dismiss(nil);
     Key := 0;
   end;
@@ -553,6 +607,23 @@ begin
       if MainForm.Showing and CanFocus then SetFocus;
     end;
   end else Dismiss(nil);
+end;
+
+procedure TLanguageActions.HoverText(const Text: String);
+var Lines: TStringList; I, Width: Integer;
+begin
+  if not Current then Exit;
+  FLabels := nil;
+  if Text = '' then begin MainForm.Statusbar.SimpleText := 'No hover information.'; Exit end;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Text;
+    while Lines.Count > 12 do Lines.Delete(Lines.Count-1);
+    Width := 0;
+    for I := 0 to Lines.Count-1 do Width := Max(Width, MainForm.Canvas.TextWidth(Lines[I]));
+    FTip.Caption := TrimRight(Lines.Text);
+    ShowAtCaret(FTip, Width+32, Lines.Count * MainForm.Editor.Text.LineHeight + 8);
+  finally Lines.Free end;
 end;
 
 procedure TLanguageActions.Signatures(const Labels: TArray<String>);

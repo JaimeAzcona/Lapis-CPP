@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, PyrightSupport, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -559,6 +559,7 @@ begin
     Server.DocumentChanged(Name);
     Expect('open 1/0 v1 startup');
     Check(not Server.Complete(Name, 1, 1, Completion), 'peer advertises no completion');
+    Check(not Server.Hover(Name,1,1,nil), 'peer advertises no hover');
     Buffer := 'second';
     Server.DocumentChanged(Name);
     Check(Note = '', 'edits invalidate published diagnostics immediately');
@@ -2297,6 +2298,138 @@ begin
     'preserve unrelated keys and generate formatter arguments');
 end;
 
+type
+  TPythonLive = class
+    Renamed: Integer;
+    procedure Rename(const Changes: TLspWorkspaceEdit; const Error: String);
+    procedure Run;
+  end;
+
+procedure TPythonLive.Rename(const Changes: TLspWorkspaceEdit; const Error: String);
+begin
+  Renamed := Length(Changes);
+  Check((Error = '') and (Renamed = 2) and (Changes[0].Edits[0].NewText = 'twice'), 'Pyright cross-file rename ' + Error);
+end;
+
+procedure TPythonLive.Run;
+const
+  Source = 'import helper'#10'import only_in_env'#10'answer: str = helper.scale(2)'#10'print(helper.scale(3))'#10;
+var Root, Entry, Lib, Cpp, Node, Script, ToolDir: String;
+  Settings: TPythonSettings; Py, Clang: TLspSession; Deadline: QWord; Ed: TEditor;
+  procedure WaitTip;
+  begin
+    Deadline := GetTickCount64 + 7000;
+    while not MainForm.Language.SignatureTip.Visible and (GetTickCount64 < Deadline) do Pump;
+  end;
+  procedure WaitAnalysis;
+  begin
+    Deadline := GetTickCount64 + 20000;
+    while (Length(Py.Diagnostics(Entry)) = 0) and (GetTickCount64 < Deadline) do Pump;
+  end;
+begin
+  if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then raise Exception.Create('Pass -c and an isolated test config folder');
+  ToolDir := ExpandFileName('third_party\out\python-tools-1.1.414-24.24.0\');
+  Node := ToolDir + 'node-v24.24.0-win-x64\node.exe';
+  Script := ToolDir + 'package\langserver.index.js';
+  if GetEnvironmentVariable('LAPIS_TEST_PYTHON_TOOLS') <> '' then begin
+    ToolDir := IncludeTrailingPathDelimiter(GetEnvironmentVariable('LAPIS_TEST_PYTHON_TOOLS'));
+    Node := ToolDir + 'node.exe';
+    Script := ToolDir + 'package\langserver.index.js';
+  end;
+  if not FileExists(Script) or not FileExists(Node) then raise Exception.Create('Missing pinned test tools');
+  Root := ExpandFileName(ParamStr(3)) + '\mixed folder';
+  ForceDirectories(Root);
+  Entry := Root + '\main.py';
+  Lib := Root + '\helper.py';
+  Cpp := Root + '\sample.cpp';
+  TFile.WriteAllText(Entry,Source);
+  TFile.WriteAllText(Lib,'def scale(value: int) -> int:'#10'    return value * 2'#10);
+  TFile.WriteAllText(Cpp,'int main() {return 0;}'#10);
+  Settings.Load(ParamStr(3),Root);
+  Settings.Interpreter := CreateEnvironment(Settings.Executable, Root, True);
+  TFile.WriteAllText(Root + '\.venv\Lib\site-packages\only_in_env.py','x = 42'#10);
+  Settings.Save;
+  Application.CreateForm(TMainForm,MainForm);
+  try
+    MainForm.Show;
+    MainForm.Language.ConfigurePython(True,Node,Script);
+    MainForm.OpenFile(Cpp);
+    Clang := MainForm.Language.SessionFor(Cpp);
+    MainForm.OpenFile(Lib);
+    MainForm.OpenFile(Entry);
+    Ed := MainForm.Editor;
+    Py := MainForm.Language.SessionFor(Entry);
+    Check((Py is TPyright) and (Clang is TClangd) and (MainForm.Language.SessionFor(Lib) = Py), 'real mixed workspace routing');
+    WaitAnalysis;
+    Check((Clang.State = csReady) and (Py.State = csReady), 'both servers ready ' + Py.StatusText(Entry));
+    Check((Length(Py.Diagnostics(Entry)) = 1) and (Py.Diagnostics(Entry)[0].StartLine = 3)
+      and (Py.Diagnostics(Entry)[0].Severity = 1), 'type error only, environment import resolved ' + Py.StatusText(Entry));
+    Ed.Text.LogicalCaretXY := Point(23,3);
+    MenuPath('Search|Hover Information').Click;
+    WaitTip;
+    Check(MainForm.Language.SignatureTip.Visible and ContainsText(MainForm.Language.SignatureTip.Caption,'scale'),
+      'Pyright hover ' + MainForm.Language.SignatureTip.Caption);
+    MainForm.Language.Dismiss(nil);
+    Ed.Text.LogicalCaretXY := Point(28,3);
+    MenuPath('Search|Signature Help').Click;
+    WaitTip;
+    Check(MainForm.Language.SignatureTip.Visible and ContainsText(MainForm.Language.SignatureTip.Caption,'value'),
+      'Pyright signature ' + MainForm.Language.SignatureTip.Caption);
+    MainForm.Language.Dismiss(nil);
+    Ed.Text.LogicalCaretXY := Point(22,3);
+    MenuPath('Search|Code Completion').Click;
+    Deadline := GetTickCount64 + 7000;
+    while not MainForm.Language.CompletionList.Visible and (GetTickCount64 < Deadline) do Pump;
+    Check(MainForm.Language.CompletionList.Visible and ContainsText(MainForm.Language.CompletionList.Items.Text,'scale'),
+      'Pyright member completion');
+    MainForm.Language.Dismiss(nil);
+    Ed.Text.LogicalCaretXY := Point(23,3);
+    MenuPath('Search|Find References').Click;
+    Deadline := GetTickCount64 + 7000;
+    while (MainForm.FindOutput.Count = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check((MainForm.FindOutput.Count >= 3) and ContainsText(MainForm.FindOutput.Items.Text,'helper.py'), 'Pyright references across modules');
+    Check(Py.Rename(Entry,3,23,'twice',Rename), 'Pyright accepts rename');
+    Deadline := GetTickCount64 + 7000;
+    while (Renamed = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check(Renamed = 2, 'two rename targets');
+    MenuPath('Search|Goto Implementation').Click;
+    Deadline := GetTickCount64 + 7000;
+    while (MainForm.Editor = Ed) and (GetTickCount64 < Deadline) do Pump;
+    Check(SameFileName(MainForm.Editor.FileName,Lib) and (MainForm.Editor.Text.CaretY = 1), 'Pyright definition opens helper');
+    MainForm.OpenFile(Entry);
+    Ed.Text.BlockBegin := Point(9,3);
+    Ed.Text.BlockEnd := Point(12,3);
+    TypeText(Ed,'int');
+    Check(Ed.Text.Modified and (Ed.Text.Lines[2] = 'answer: int = helper.scale(2)'),
+      'SynEdit user edit stays unsaved ' + Ed.Text.Lines[2]);
+    Deadline := GetTickCount64 + 7000;
+    while (Py.StatusText(Entry) <> 'Pyright: no problems') and (GetTickCount64 < Deadline) do Pump;
+    Check((Py.StatusText(Entry) = 'Pyright: no problems') and (TFile.ReadAllText(Entry) = Source), 'Pyright unsaved diagnostics clear');
+    MainForm.Language.Configure(False,True,'');
+    Check((MainForm.Language.SessionFor(Entry) = Py) and (Py.State = csReady), 'disable clangd keeps Pyright');
+    MainForm.Language.Configure(True,True,'');
+    Clang := MainForm.Language.SessionFor(Cpp);
+    Settings.Interpreter := '';
+    Settings.Save;
+    MainForm.Language.PythonChanged(Root);
+    Py := MainForm.Language.SessionFor(Entry);
+    WaitAnalysis;
+    Check((Length(Py.Diagnostics(Entry)) > 0) and (Py.Diagnostics(Entry)[0].StartLine = 2),
+      'switch to base interpreter invalidates environment-only import');
+    Check((MainForm.Language.SessionFor(Cpp) = Clang) and (Clang.State = csReady), 'interpreter switch keeps clangd');
+    MainForm.Language.ConfigurePython(True,Node,Root + '\removed.js');
+    Py := MainForm.Language.SessionFor(Entry);
+    Deadline := GetTickCount64 + 3000;
+    while (Py.State = csStarting) and (GetTickCount64 < Deadline) do Pump;
+    Check((Py.State = csNotFound) and (Ed.Text.Modified) and (Clang.State = csReady), 'missing Pyright retains unsaved editor and clangd');
+    Ed.Text.Modified := False;
+    MenuPath('File|Close').Click;
+    MainForm.OpenFile(Lib);
+    MenuPath('File|Close').Click;
+    Check((MainForm.Language.SessionFor(Lib) = nil) and (Clang.State = csReady), 'last Python close leaves clangd running');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure TestPythonEnvironment(Live: Boolean);
 var A, B: TPythonSettings; Root, Config, Base, Venv, Version: String;
   Items: TStringList; Rejected: Boolean;
@@ -2345,6 +2478,10 @@ procedure RunSuite;
 begin
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--pyright' then begin
+    with TPythonLive.Create do try Run finally Free end;
+    Exit;
+  end;
   if ParamStr(1) = '--python-environment' then begin TestPythonEnvironment(True); Exit end;
   if ParamStr(1) = '--python-editor' then begin
     Path := ExtractFilePath(ParamStr(0)) + 'local-editor-' + IntToHex(GetTickCount64,16) + '.cpp';

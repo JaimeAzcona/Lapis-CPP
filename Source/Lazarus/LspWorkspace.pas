@@ -54,6 +54,7 @@ begin
   TextDoc.Add('publishDiagnostics', TJSONObject.Create(['versionSupport',True]));
   TextDoc.Add('completion', TJSONObject.Create(['completionItem',
     TJSONObject.Create(['snippetSupport',False])]));
+  TextDoc.Add('hover', TJSONObject.Create(['contentFormat',TJSONArray.Create(['plaintext'])]));
   TextDoc.Add('signatureHelp', TJSONObject.Create);
   TextDoc.Add('references', TJSONObject.Create);
   TextDoc.Add('rename', TJSONObject.Create);

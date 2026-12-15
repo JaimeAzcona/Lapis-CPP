@@ -15,7 +15,8 @@ const
 type
   TPreferences = record
     UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
-    EditorFont: String;
+    EditorFont, NodePath, PyrightPath: String;
+    UsePyright: Boolean;
     EditorSize, EditorTab, PythonTab, Scheme, Ruler: Integer;
     Spaces, PythonSpaces, AutoIndent, SystemStyle, DefCpp: Boolean;
     LineNumbers, HighlightLine, CloseBrackets: Boolean;
@@ -42,7 +43,8 @@ type
     IndentAuto, UseSpaces, Numbers, CurrentLine, AutoClose: TCheckBox;
     CompilerPage, ColorsPage, PythonPage: TTabSheet;
     PythonWidth: TEdit;
-    PySpaces: TCheckBox;
+    PySpaces, PyEnabled: TCheckBox;
+    NodeEdit, ScriptEdit: TEdit;
     TokenList: TListBox;
     Fore, Back: TColorBox;
     BoldBox, ItalicBox, UnderlineBox: TCheckBox;
@@ -92,6 +94,7 @@ begin
   EditorTab := 4;
   PythonTab := 4;
   PythonSpaces := True;
+  UsePyright := True;
   Ruler := 80;
   AutoIndent := True;
   LineNumbers := True;
@@ -128,6 +131,9 @@ begin
     EditorSize := EnsureRange(ReadInteger('Editor', 'FontSize', EditorSize), 6, 72);
     EditorTab := EnsureRange(ReadInteger('Editor', 'TabSize', EditorTab), 1, 32);
     Ruler := EnsureRange(ReadInteger('Editor', 'RightEdge', Ruler), 0, 1000);
+    UsePyright := ReadBool('Python','UsePyright',True);
+    NodePath := ReadString('Python','NodePath','');
+    PyrightPath := ReadString('Python','PyrightPath','');
     PythonTab := EnsureRange(ReadInteger('Python', 'TabSize', 4), 1, 32);
     PythonSpaces := ReadBool('Python', 'TabsToSpaces', True);
     Spaces := ReadBool('Editor', 'TabsToSpaces', False);
@@ -188,6 +194,9 @@ begin
       WriteInteger('Editor', 'FontSize', EditorSize);
       WriteInteger('Editor', 'TabSize', EditorTab);
       WriteInteger('Editor', 'RightEdge', Ruler);
+      WriteInteger('Python','UsePyright',Ord(UsePyright));
+      WriteString('Python','NodePath',NodePath);
+      WriteString('Python','PyrightPath',PyrightPath);
       WriteInteger('Python', 'TabSize', PythonTab);
       WriteInteger('Python', 'TabsToSpaces', Ord(PythonSpaces));
       WriteInteger('Editor', 'TabsToSpaces', Ord(Spaces));
@@ -356,6 +365,10 @@ begin
   PythonPage.Caption := 'Python';
   PythonWidth := Field(PythonPage, 'Indent width', 12);
   PySpaces := Toggle(PythonPage, 'Use spaces for tabs in Python', 52);
+  PyEnabled := Toggle(PythonPage, 'Use Pyright for Python files', 104);
+  NodeEdit := Field(PythonPage, 'Node executable', 146);
+  ScriptEdit := Field(PythonPage, 'langserver.index.js', 188);
+  LabelAt(PythonPage, 'Leave paths blank for automatic detection.', 234);
   TokenList := TListBox.Create(Self);
   TokenList.Parent := ColorsPage;
   TokenList.SetBounds(16, 12, 170, 196);
@@ -453,6 +466,9 @@ begin
   TabEdit.Text := IntToStr(Value.EditorTab);
   PythonWidth.Text := IntToStr(Value.PythonTab);
   PySpaces.Checked := Value.PythonSpaces;
+  PyEnabled.Checked := Value.UsePyright;
+  NodeEdit.Text := Value.NodePath;
+  ScriptEdit.Text := Value.PyrightPath;
   EdgeEdit.Text := IntToStr(Value.Ruler);
   IndentAuto.Checked := Value.AutoIndent;
   UseSpaces.Checked := Value.Spaces;
@@ -583,6 +599,16 @@ begin
   FOptions.PythonTab := Number(PythonWidth, 32);
   if FOptions.PythonTab = 0 then Invalid(PythonWidth, 'Use a Python indent width from 1 to 32.');
   FOptions.PythonSpaces := PySpaces.Checked;
+  FOptions.UsePyright := PyEnabled.Checked;
+  FOptions.NodePath := Trim(NodeEdit.Text);
+  FOptions.PyrightPath := Trim(ScriptEdit.Text);
+  if FOptions.UsePyright then begin
+    FOptions.NodePath := Tool(NodeEdit);
+    if (FOptions.PyrightPath <> '') and (not FileExists(FOptions.PyrightPath) or
+      not SameText(ExtractFileName(FOptions.PyrightPath), 'langserver.index.js')) then
+      Invalid(ScriptEdit, 'Choose the installed Pyright langserver.index.js or leave this blank.');
+    if FOptions.PyrightPath <> '' then FOptions.PyrightPath := ExpandFileName(FOptions.PyrightPath);
+  end;
   if FOptions.EditorTab = 0 then Invalid(TabEdit, 'Use a tab width from 1 to 32.');
   if Trim(EdgeEdit.Text) = '0' then FOptions.Ruler := 0 else FOptions.Ruler := Number(EdgeEdit, 1000);
   FOptions.AutoIndent := IndentAuto.Checked;

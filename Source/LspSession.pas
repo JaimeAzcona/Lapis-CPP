@@ -76,6 +76,7 @@ type
   // The LCL document adapter supplies snapshots on the main thread.
   TBufferReader = TLspBufferReader;
   TLspOutcome = (loDisconnected, loRetired, loCancelled, loStale, loError, loSuccess);
+  TLspHoverProc = procedure(const Text: String) of object;
   TLspFinished = procedure(Sender: TObject; Id: Integer; Outcome: TLspOutcome) of object;
   {$ENDIF}
 
@@ -129,6 +130,8 @@ type
     OnSetting: TLspSettingReader;
     property Features: TLspFeatures read fFeatures;
     property Encoding: TLspEncoding read GetEncoding;
+    function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
+      RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
@@ -202,6 +205,8 @@ type
     Signatures: TLspSignaturesProc;
     Locations: TLspLocationsProc;
     Rename: TLspRenameProc;
+    HoverText: TLspHoverProc;
+    procedure HoverResult(Res: TJSONValue; const Error: String);
     destructor Destroy; override;
     constructor Create(Session: TLspSession; const Path: String);
     procedure DefinitionResult(Res: TJSONValue; const Error: String);
@@ -647,6 +652,46 @@ begin
 end;
 
 {$IFDEF FPC}
+procedure TLspReply.HoverResult(Res: TJSONValue; const Error: String);
+var Value: TJSONData; Text: String;
+  procedure Append(V: TJSONData);
+  var I: Integer; S: String;
+  begin
+    if V is TJSONArray then begin
+      for I := 0 to V.Count-1 do Append(V.Items[I]);
+      Exit;
+    end;
+    if V is TJSONObject then S := V.GetValue<String>('value','')
+    else if V is TJSONString then S := V.AsString else Exit;
+    if Text <> '' then Text := Text + LineEnding;
+    Text := Text + S;
+  end;
+begin
+  if not Current(Error) then Exit;
+  Text := Error;
+  if Res is TJSONObject then begin
+    Value := Res.FindPath('contents');
+    Append(Value);
+  end;
+  HoverText(Trim(Text));
+end;
+
+function TLspSession.Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
+  RequestId: System.PInteger): Boolean;
+var Reply: TLspReply; Params: TJSONObject; Id: Integer;
+begin
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfHover in fFeatures) then Exit(False);
+  Params := PositionParams(FileName, Line, Char);
+  if Params = nil then Exit(False);
+  Reply := TLspReply.Create(Self, FileName);
+  Reply.HoverText := OnResult;
+  Id := fClient.Request('textDocument/hover', Params, Reply.HoverResult, Reply);
+  Result := Id <> 0;
+  if Result then Reply.Id := Id;
+  if Assigned(RequestId) then RequestId^ := Id;
+end;
+
 procedure TLspReply.DefinitionResult(Res: TJSONValue; const Error: String);
 begin
   if Current(Error) then ReadDefinitionReply(Res, Error, Location);

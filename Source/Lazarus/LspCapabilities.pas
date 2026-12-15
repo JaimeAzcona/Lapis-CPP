@@ -9,7 +9,7 @@ uses fpjson;
 
 type
   TLspFeature = (lfDefinition, lfDeclaration, lfCompletion, lfSignatureHelp,
-    lfReferences, lfRename);
+    lfReferences, lfRename, lfHover);
   TLspFeatures = set of TLspFeature;
 
 // Snapshot the static providers in an initialize result. The JSON is borrowed
@@ -21,7 +21,7 @@ implementation
 function ReadLspFeatures(InitializeResult: TJSONData): TLspFeatures;
 const
   Providers: array[TLspFeature] of String = ('definitionProvider', 'declarationProvider',
-    'completionProvider', 'signatureHelpProvider', 'referencesProvider', 'renameProvider');
+    'completionProvider', 'signatureHelpProvider', 'referencesProvider', 'renameProvider', 'hoverProvider');
 var
   Capabilities, Provider: TJSONData;
   Feature: TLspFeature;

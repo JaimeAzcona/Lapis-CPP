@@ -6,9 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.4** Pyright adapter and shared hover support
-
-**M2.0 through M2.3 verified.** Next is M2.4. Use TPythonSettings.Executable for intelligence and execution.
+**M2.0 through M2.4 verified.** Next is native Python execution. Keep interpreter resolution shared.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -63,6 +61,33 @@ EditorTests --python-environment passed 11 checks with installed Python
 3.14.3 and a disposable local environment including spaces, refusal, missing
 and invalid selections, isolation and persistence. One installed base version
 was available. The live test is opt-in. Basic cases also run in the regular suite.
+
+## M2.4 Pyright
+
+TPyright subclasses TLspSession. Explicit Node and langserver.index.js
+paths in Editor Options > Python override independent discovery under
+Tools/Python, standard installation folders and PATH. No npm or shell.
+Scoped workspace/configuration returns the selected pythonPath, basic
+checking and open-file diagnostics. The IDE skips launch on missing tools.
+The shared client now advertises plain text hover and checks the provider.
+Search > Hover Information (Ctrl+Shift+H) shows up to 12 lines. The other
+features use the existing shared request, UI and document paths.
+
+Verified EditorTests --pyright -c <fresh config> with LAPIS_TEST_PYTHON_TOOLS
+pointing to the staged Tools/Python directory. 18 checks passed with real
+clangd 23.1.7 and Pyright 1.1.414 on Node 24.24.0. Disposable log under
+third_party/out/py-7e4f714c305c4b6082fd2392182a5698. Tested simultaneous
+sessions, member completion, type error, hover, signature, cross-file
+references, definition and two-file rename response, unsaved correction,
+missing script, independent close, disable and interpreter change. A module
+available only inside the selected .venv resolved, then became a missing
+import on switching to the base interpreter. Direct test assignment to
+SynEdit Lines bypassed change tracking. The fixture now types through
+CommandProcessor and asserts Modified as well as unchanged disk text.
+
+Hover is command-driven. The live rename test examines the returned edits.
+The existing clangd UI suite covers the shared application and undo path.
+Retain M1 caveats for versionless diagnostics and static capabilities.
 
 ## M2.0 shared LSP readiness
 

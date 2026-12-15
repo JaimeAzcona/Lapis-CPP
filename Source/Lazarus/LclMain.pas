@@ -292,6 +292,7 @@ begin
   Item('Find References', 'Shift+F6', 4, FLanguage.Execute);
   Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
   Item('Diagnostics', '', 6, FLanguage.Execute);
+  Item('Hover Information', 'Ctrl+Shift+H', 7, FLanguage.Execute);
   Category('&View');
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);
@@ -533,6 +534,7 @@ begin
     for I := 0 to Problems.Count - 1 do LogLine(Problems[I]);
   finally Problems.Free end;
   DefaultFormatStyle := FPrefs.Command;
+  FLanguage.ConfigurePython(FPrefs.UsePyright, FPrefs.NodePath, FPrefs.PyrightPath);
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdPath);
   ApplyTheme;
   if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
@@ -803,8 +805,10 @@ begin
     Exit;
   end;
   Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName));
-  if ChooseInterpreter(Settings, Version) then
+  if ChooseInterpreter(Settings, Version) then begin
+    FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
+  end;
 end;
 
 procedure TMainForm.OptionsAction(Sender: TObject);
