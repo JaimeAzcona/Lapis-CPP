@@ -8,6 +8,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
+**In progress · M2.7** Usability and failure handling.
+
 **Done · M2.6** Python and mixed projects. See [M2.6](#m26-python-and-mixed-projects).
 
 **Done · M2.5** Run Python. See [M2.5 Run Python](#m25-run-python). **M2 is incomplete.**
