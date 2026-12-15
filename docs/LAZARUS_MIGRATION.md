@@ -6,7 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M2.1** Python language server distribution plan
+**M2.1 proposal recorded.** Dependency approval pending. Next is M2.0 readiness.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -16,10 +16,40 @@ b01d629 includes automatic crash recovery and stale-response handling.
 The historical .layout assertion passed again. Capture the intermediate
 state if it recurs. The old portable package predates M1.
 
-Next session, use the linked `lazarus-migration` worktree, check Git state
-and commit a one-line In progress entry before starting M2. Obtain approval
+Use the linked `lazarus-migration` worktree. Commit an In progress entry
+before each subsection. Obtain approval
 before adding any new dependency, including Pyright or Node.js. Keep
 Lazarus primary and preserve the existing .dev path.
+
+## M2.1 dependency proposal
+
+Recommend optional external tools with isolated development copies under
+ignored third_party. No installer, global PATH edits, npm, runtime downloads
+or bundled tools. The IDE adds zero redistribution bytes for these tools.
+Windows x64 planning data from official metadata on 2026-12-14 (decimal MB).
+
+| Component | Compressed | Unpacked payload |
+| --- | ---: | ---: |
+| [Microsoft Pyright 1.1.414](https://registry.npmjs.org/pyright/1.1.414) | 4,226,827 B tgz (range header) | 19,457,120 B across 5,423 files |
+| [Node.js 24.24.0](https://nodejs.org/dist/v24.24.0/) | 38 MB full zip or 24 MB 7z | ~91 MB [node.exe](https://nodejs.org/dist/v24.24.0/win-x64/) alone |
+
+An offline kit could extract just node.exe, notices and the whole Pyright
+package (~110 MB plus notices and filesystem overhead). Before shipping,
+retain [Microsoft's MIT notice](https://github.com/microsoft/pyright/blob/main/LICENSE.txt),
+audit bundled JS, typeshed and associated notices and retain the complete
+[Node license including third-party terms](https://github.com/nodejs/node/blob/v24.x/LICENSE).
+No authorization to redistribute is inferred from development testing.
+
+Explicit trusted executable and langserver.index.js overrides should win
+over installed locations. Avoid searching arbitrary project scripts. Start
+node with that script and --stdio on Python open only. Use the selected
+interpreter for import resolution and execution. Everything runs offline.
+Missing Node or Pyright disables intelligence only. Missing Python should
+leave editing available. No automatically fetched interpreters.
+Review upstream releases and security fixes manually, pin exact versions,
+verify npm SHA-512 integrity and Node SHA-256 against the release manifest,
+repeat licensing, mixed-server, regression and performance checks before
+changing pins. Keep previous known-good versions available for rollback.
 
 ## Product roadmap
 

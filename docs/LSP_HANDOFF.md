@@ -2,7 +2,7 @@
 
 ## Starting point
 
-**M1 complete. M2 has not started.** Verified implementation
+**M1 complete. See the migration notes for M2 progress and dependency decisions.** Verified implementation
 `b01d629d32a475e0c7bc06b97c0d234dddbb0985`. Later documentation commits
 record verification. The previous handoff at ae44189 had M1.6 code and
 M1.7 planning only. The linked worktree was clean. There was no partial
