@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress** M1.8 stale reply rejection across document changes, session recovery and rebinds.
+
 **Checkpoint 2026-12-14. M1.7 lifecycle verified.** Next, test stale
 replies after edits, close/reopen, root changes and restart. Run the full
 development suite and repeat M0 measurements before closing M1. The
