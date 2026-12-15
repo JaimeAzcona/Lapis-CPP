@@ -7,10 +7,35 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 ## Resume here
 
 **In progress · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3,
-M3.2 (symbols and opt-in clangd background index). **Open:** M3.6
-integration and usability pass, M3.5 code actions, then the full suite. M3.7 final verification was run only for the completed
+M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
+usability). **Open:** M3.5 code actions, then the full suite. M3.7 final verification was run only for the completed
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
+
+## M3.6 Integration and usability
+
+* Escape now cancels a pending definition, declaration, references,
+  rename or symbol request. Completion, signature and hover already
+  cancelled this way. The status says "Cancelled. Nothing was changed."
+  (`FUserCancel`, so a user cancel is not reported as an edit-caused one).
+  This removes the M3.1 limit.
+* Commands that used to do nothing now explain themselves:
+  * no file open: "Open a file to use language commands."
+  * a command already pending: "<server> is still answering the previous
+    command. Press Esc to cancel it."
+  * a caret that cannot be converted: "The caret position cannot be sent
+    to the language server."
+  * Symbol results that go stale, are cancelled, or whose server stops
+    report it like definitions and references.
+* Search menu order: language commands, symbols, then Back and Forward.
+  Items stay enabled: disabling them would also disable their shortcuts
+  until the menu reopened, so they explain instead.
+
+Tests:
+* `-Toolchains`: 472 PASS, exit 0. A second command while references is
+  pending is explained. Escape cancels it, with the caret and text
+  unchanged. A new references request then works ("3 use(s) of area").
+* `test-python.ps1`: 133 PASS, exit 0.
 
 ## M3.2 Symbol navigation and opt-in indexing
 

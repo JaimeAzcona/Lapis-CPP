@@ -6,7 +6,8 @@ and references), M3.3 (navigation history) and M3.2 (symbols 05dda5a,
 opt-in clangd background index 868eaf6: it needs a database clangd finds
 itself, skips the per-file command push then, and writes
 `<root>\.cache\clangd\index`) are done. Still open, so **M3 is not
-complete**: M3.6 integration and usability, M3.5 code actions
+complete**: M3.5 code actions (M3.6 integration is done: Escape cancels
+every pending request, silent no-ops now explain)
 (through PrepareEdits only, never server commands), and a full suite
 run. Search menu tags in TLanguageActions.Request: 0–7 LSP, 8/9 Back and
 Forward, 10/11 file and workspace symbols. All result jumps go through

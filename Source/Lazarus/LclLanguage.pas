@@ -58,6 +58,7 @@ type
     FPlace: Integer;
     FSymbols: TLspSymbols;
     FSymbolsQueued: Boolean;
+    FUserCancel: Boolean;
     procedure SymbolsArrived(const Symbols: TLspSymbols; const Error: String);
     procedure ShowSymbols(Data: PtrInt);
     procedure Remember(E: TEditor);
@@ -410,7 +411,14 @@ begin
     Exit;
   end;
   E := MainForm.Editor;
-  if (E = nil) or FBusy then Exit;
+  if E = nil then begin
+    MainForm.Statusbar.SimpleText := 'Open a file to use language commands.';
+    Exit;
+  end;
+  if FBusy then begin
+    MainForm.Statusbar.SimpleText := FRequestSession.ServerName + ' is still answering the previous command. Press Esc to cancel it.';
+    Exit;
+  end;
   Server := FManager.Find(E.FileName);
   if Server = nil then begin
     MainForm.Statusbar.SimpleText := 'No language server enabled for this document.';
@@ -421,7 +429,10 @@ begin
     Exit;
   end;
   FRequestEncoding := Server.Encoding;
-  if not E.LspCaret(L, C, FRequestEncoding) then Exit;
+  if not E.LspCaret(L, C, FRequestEncoding) then begin
+    MainForm.Statusbar.SimpleText := 'The caret position cannot be sent to the language server.';
+    Exit;
+  end;
   Inc(L);
   Inc(C);
   Dismiss(nil);
@@ -776,14 +787,17 @@ procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspO
 begin
   if (Sender <> FRequestSession) or (Id <> FRequestId) then Exit;
   // Results that will not be delivered say why, for commands the user waits on.
-  if FAction in [0, 1, 4, 5] then
+  if FAction in [0, 1, 4, 5, 10, 11] then
     case Outcome of
-      loStale, loCancelled: if FAction = 5 then
+      loStale, loCancelled: if FUserCancel then
+          MainForm.Statusbar.SimpleText := 'Cancelled. Nothing was changed.'
+        else if FAction = 5 then
           MainForm.Statusbar.SimpleText := 'Rename cancelled: the document changed while the server worked. No changes applied.'
         else MainForm.Statusbar.SimpleText := 'Request cancelled: the document changed or another command started.';
       loDisconnected, loRetired:
         MainForm.Statusbar.SimpleText := TLspSession(Sender).ServerName + ' stopped before answering. Nothing was changed.';
     end;
+  FUserCancel := False;
   FBusy := False;
   FRequestSession := nil;
   FRequestId := 0;
@@ -866,6 +880,11 @@ begin
   if (Key = VK_ESCAPE) and (FPopup.Visible or FTip.Visible or FDelay.Enabled or
      (FBusy and (FAction in [2,3,7]))) then begin
     Dismiss(nil);
+    Key := 0;
+  end else if (Key = VK_ESCAPE) and FBusy then begin
+    // Definitions, references, rename and symbols: Escape drops the pending request.
+    FUserCancel := True;
+    CancelPending;
     Key := 0;
   end;
 end;

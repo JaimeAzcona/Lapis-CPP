@@ -1308,6 +1308,26 @@ begin
       Check((Symbols.Shown = 0) and (Statusbar.SimpleText = 'No symbols found for NoSuchSymbolAnywhere.'),
         'empty workspace symbol result explained ' + Statusbar.SimpleText);
     finally Symbols.Free end;
+    // M3.6: a second command while one is pending is explained; Escape drops a pending
+    // references request without moving or editing. No pumping, so the reply cannot land first.
+    Src.Text.LogicalCaretXY := Point(20, 5);
+    Caret := Src.Text.LogicalCaretXY;
+    Seen := Src.BufferText;
+    MenuPath('Search|Find References').Click;
+    MenuPath('Search|Goto Implementation').Click;
+    Check(Statusbar.SimpleText = 'clangd is still answering the previous command. Press Esc to cancel it.',
+      'busy command explained ' + Statusbar.SimpleText);
+    Key := VK_ESCAPE;
+    Src.Text.OnKeyDown(Src.Text, Key, []);
+    Deadline := GetTickCount64 + 3000;
+    while GetTickCount64 < Deadline do Pump;
+    Check((Key = 0) and (Statusbar.SimpleText = 'Cancelled. Nothing was changed.') and (Editor = Src) and
+      (Src.Text.LogicalCaretXY = Caret) and (Src.BufferText = Seen),
+      'Escape cancels a pending references request ' + Statusbar.SimpleText);
+    MenuPath('Search|Find References').Click;
+    Deadline := GetTickCount64 + 8000;
+    while not ContainsText(Statusbar.SimpleText, 'use(s) of') and (GetTickCount64 < Deadline) do Pump;
+    Check(ContainsText(Statusbar.SimpleText, 'use(s) of'), 'a new request works after Escape ' + Statusbar.SimpleText);
     Src.Text.LogicalCaretXY := Point(Length(Src.Text.Lines[5]) + 1, 6);
     TypeText(Src, ' scale(');
     Deadline := GetTickCount64 + 10000;
