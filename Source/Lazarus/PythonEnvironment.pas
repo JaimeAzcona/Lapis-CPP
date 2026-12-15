@@ -25,7 +25,9 @@ function CreateEnvironment(const Base, Root: String; Confirmed: Boolean): String
 function UsableInterpreter(const Exe: String): Boolean;
 
 type
-  // Runs CreateEnvironment on a worker so the dialog stays responsive.
+  // Runs CreateEnvironment, or with an empty root only PythonVersion (its own 3 s
+  // limit), on a worker so the dialog stays responsive. Created holds the new
+  // interpreter or the version text.
   TEnvironmentJob = class(TThread)
   protected
     procedure Execute; override;
@@ -274,7 +276,8 @@ end;
 procedure TEnvironmentJob.Execute;
 begin
   try
-    Created := CreateEnvironment(Base, Root, True);
+    if Root = '' then Created := PythonVersion(Base)
+    else Created := CreateEnvironment(Base, Root, True);
   except on E: Exception do Error := E.Message end;
   Done := True;
 end;

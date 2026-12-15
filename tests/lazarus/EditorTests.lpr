@@ -2307,7 +2307,8 @@ const Source =
   'int wmain(int argc, wchar_t** argv) {'#10 +
   '  wchar_t p[MAX_PATH]; GetModuleFileNameW(0, p, MAX_PATH); wcscpy(wcsrchr(p, L''\\'') + 1, L"ran.txt");'#10 +
   '  FILE* f = _wfopen(p, L"a"); if (f) { fputs("ran\n", f); fclose(f); }'#10 +
-  '  for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--version")) { puts("Python 3.99.0"); return 0; }'#10 +
+  '  wcscpy(wcsrchr(p, L''\\'') + 1, L"hang.txt"); DWORD hang = GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;'#10 +
+  '  for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--version")) { if (hang) Sleep(8000); puts("Python 3.99.0"); return 0; }'#10 +
   '  for (int i = 1; i + 1 < argc; i++) if (!wcscmp(argv[i], L"venv")) {'#10 +
   '    wchar_t t[MAX_PATH]; CreateDirectoryW(argv[i + 1], 0); swprintf(t, MAX_PATH, L"%ls\\Lib", argv[i + 1]);'#10 +
   '    CreateDirectoryW(t, 0); wcscat(t, L"\\partial.txt"); FILE* g = _wfopen(t, L"w"); if (g) fclose(g); }'#10 +
@@ -2918,6 +2919,18 @@ begin
     TFile.WriteAllText(App + '\sub\added later.py', 'print("added")'#10);
     MainForm.OpenFile(App + '\sub\added later.py');
     Check(ContainsText(TreeText, 'sub\added later.py'), 'added file appears in the folder tree');
+    // M3.P: changes made by other programs appear when the IDE is activated again.
+    Check(not MainForm.RefreshPythonFolder, 'unchanged folder keeps its tree');
+    TFile.WriteAllText(App + '\outside new.py', 'x = 1'#10);
+    Application.IntfAppDeactivate; // what Windows does when the user leaves and returns
+    Application.IntfAppActivate;
+    Check(ContainsText(TreeText, '|outside new.py|') and not MainForm.RefreshPythonFolder,
+      'file created outside appears on activation ' + TreeText);
+    RenameFile(App + '\outside new.py', App + '\sub\outside renamed.py');
+    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'outside new.py') and
+      ContainsText(TreeText, 'sub\outside renamed.py'), 'file renamed outside follows on refresh ' + TreeText);
+    DeleteFile(App + '\sub\outside renamed.py');
+    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'outside renamed'), 'file deleted outside leaves the tree');
     // Mixed routing, started lazily.
     Cpp := App + '\native.cpp';
     MainForm.OpenFile(Cpp);
@@ -3031,12 +3044,23 @@ begin
     2: if Assigned(F) then begin
       if InfoText(F) <> Seen then WriteLn('driver: ', InfoText(F));
       Seen := InfoText(F);
-      if StartsStr('Creating .venv', Seen) then Inc(BusyTicks)
+      if StartsStr('Creating .venv', Seen) or StartsStr('Checking ', Seen) then Inc(BusyTicks)
       else if StartsStr('Python 3.', Seen) then begin
         Step := 3;
         FindButton(F, 'Use interpreter').Click;
       end else if (Seen <> '') and not StartsStr('Select a trusted', Seen) then begin Step := 9; F.ModalResult := mrCancel end;
     end;
+    // M3.P: Check version of a hung interpreter on a worker, then cancel the dialog.
+    10: if Assigned(F) then begin
+      for I := 0 to F.ComponentCount - 1 do
+        if F.Components[I] is TComboBox then TComboBox(F.Components[I]).Text := Base;
+      Step := 11;
+      FindButton(F, 'Check version').Click; // returns after the worker
+      Seen := InfoText(F);
+      Step := 12;
+      F.ModalResult := mrCancel;
+    end;
+    11: if Assigned(F) and StartsStr('Checking ', InfoText(F)) then Inc(BusyTicks);
   end;
 end;
 
@@ -3153,6 +3177,25 @@ begin
       Check((Driver.Step = 3) and SameFileName(S.Interpreter, Root + '\.venv\Scripts\python.exe') and
         FileExists(Root + '\.venv\Scripts\pip.exe'), 'dialog creates .venv with pip and selects it ' + Driver.Seen);
       Check(Driver.BusyTicks >= 5, Format('dialog stays responsive during creation (%d timer ticks)', [Driver.BusyTicks]));
+    finally Driver.Free end;
+    // A hung interpreter: the check runs on a worker, the dialog keeps painting, the
+    // 3 s limit reports a timeout and the selection is unchanged after Cancel.
+    Driver := TInterpreterDriver.Create;
+    try
+      Driver.Base := FakePython(Root + '\hung python');
+      TFile.WriteAllText(Root + '\hung python\hang.txt', '');
+      Driver.Step := 10;
+      Driver.Timer := TTimer.Create(nil);
+      Driver.Timer.Interval := 50;
+      Driver.Timer.OnTimer := Driver.Tick;
+      Deadline := GetTickCount64;
+      MenuPath('Tools|Python Interpreter').Click;
+      Driver.Timer.Free;
+      S.Load(ParamStr(3), Root);
+      Check((Driver.Step = 12) and ContainsText(Driver.Seen, 'timed out after 3 s') and
+        SameFileName(S.Interpreter, Root + '\.venv\Scripts\python.exe'), 'hung interpreter check times out, selection kept ' + Driver.Seen);
+      Check(Driver.BusyTicks >= 20, Format('dialog stays responsive during the version check (%d timer ticks in %d ms)',
+        [Driver.BusyTicks, GetTickCount64 - Deadline]));
     finally Driver.Free end;
     Session := MainForm.Language.SessionFor(Py);
     Check((Session is TPyright) and SameFileName(TPyright(Session).Interpreter, Root + '\.venv\Scripts\python.exe'),

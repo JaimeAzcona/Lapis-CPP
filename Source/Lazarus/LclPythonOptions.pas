@@ -25,7 +25,7 @@ type
     Busy: Boolean;
     procedure ActionClick(Sender: TObject);
     procedure CloseCheck(Sender: TObject; var CanClose: Boolean);
-    function CreateVenv(const Base: String): String;
+    function RunJob(const Base, Root, Activity: String): String;
     procedure Build(const Settings: TPythonSettings; const Hint: String);
   end;
 
@@ -99,11 +99,14 @@ begin
     if TButton(Sender).Tag = 4 then begin
       if MessageDlg('Create .venv in ' + Folder + ' using ' + Exe + '?', mtConfirmation,
         [mbYes,mbNo],0,mbNo) <> mrYes then Exit;
-      Exe := CreateVenv(Exe);
+      Exe := RunJob(Exe, Folder, 'Creating .venv with pip in ' + Folder + '...');
       if Exe = '' then Exit;
       Choice.Text := Exe;
     end;
-    Version := PythonVersion(Exe);
+    // The check runs the selected program: on a worker, so a slow or hung
+    // interpreter cannot freeze the IDE during its 3 s limit.
+    Version := RunJob(Exe, '', 'Checking ' + Exe + '...');
+    if Version = '' then Exit;
     Info.Caption := Version + '  ' + Exe;
     if TButton(Sender).Tag = 1 then ModalResult := mrOK;
   except on E: Exception do Info.Caption := E.Message end;
@@ -114,17 +117,18 @@ begin
   CanClose := not Busy;
 end;
 
-// Creation can take a while (pip comes from the interpreter's own wheel). Keep the dialog
-// painting and refuse to close it until the worker has finished.
-function TInterpreterDialog.CreateVenv(const Base: String): String;
+// Creation can take a while (pip comes from the interpreter's own wheel), a version check
+// up to 3 s. Keep the dialog painting and refuse to close it until the worker has finished.
+// Returns '' after showing the error.
+function TInterpreterDialog.RunJob(const Base, Root, Activity: String): String;
 var Job: TEnvironmentJob; I: Integer;
 begin
   Result := '';
   Busy := True;
   for I := 0 to ControlCount - 1 do Controls[I].Enabled := False;
   Info.Enabled := True;
-  Info.Caption := 'Creating .venv with pip in ' + Folder + '...';
-  Job := TEnvironmentJob.Create(Base, Folder);
+  Info.Caption := Activity;
+  Job := TEnvironmentJob.Create(Base, Root);
   try
     while not Job.Done do begin
       Application.ProcessMessages;

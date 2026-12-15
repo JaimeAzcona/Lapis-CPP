@@ -152,6 +152,8 @@ type
     procedure SaveLayouts;
     // Opens Folder as the Python folder: its tree, entry point and project settings.
     procedure OpenPythonFolder(const Folder: String);
+    // Rescans the open Python folder; True when its file list changed (tree rebuilt).
+    function RefreshPythonFolder: Boolean;
     property PythonFolder: TPythonProject read FPython;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
@@ -1204,6 +1206,27 @@ end;
 procedure TMainForm.DiskTimer(Sender: TObject);
 begin
   CheckDiskChanges;
+  // No folder watcher: the open Python folder is rescanned when the IDE is activated,
+  // so files created, deleted or renamed in other programs appear on return.
+  if Sender <> FDiskTimer then RefreshPythonFolder;
+end;
+
+function TMainForm.RefreshPythonFolder: Boolean;
+var Old: TStringList;
+begin
+  Result := False;
+  if FPython.Root = '' then Exit;
+  if not DirectoryExists(FPython.Root) then begin
+    Statusbar.SimpleText := 'The open Python folder no longer exists: ' + FPython.Root;
+    Exit;
+  end;
+  Old := TStringList.Create;
+  try
+    Old.Assign(FPythonFiles);
+    ScanPythonFolder;
+    Result := Old.Text <> FPythonFiles.Text;
+  finally Old.Free end;
+  if Result then RefreshTree;
 end;
 
 // Like the Delphi IDE's file monitor (devFileMonitor):

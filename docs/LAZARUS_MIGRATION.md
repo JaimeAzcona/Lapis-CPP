@@ -6,9 +6,10 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M3.P** M2 carryover: handoff cleanup, background
-interpreter version check, Python folder refresh on activation,
-multiple-folder assessment, deferred packaging notes.
+**In progress · M3.4** Rename preview and safety.
+
+**Done · M3.P** M2 carryover. See [M3.P](#m3p-m2-carryover). P4 (several
+Python folders) and P5 (packaging checks) are deferred with reasons.
 
 **M3 plan (2026-12-15).** Order: M3.P, M3.4 rename preview and safety,
 M3.1 definitions and references, M3.3 navigation history, M3.2 symbols
@@ -41,6 +42,44 @@ distribution stays independent of Python, Node, npm and the network. Obtain
 approval for any additional dependency. To resume, start in the existing
 linked lazarus-migration worktree, check status, recent commits and a
 fetch, then commit an In progress entry before each new subsection.
+
+## M3.P M2 carryover
+
+* **P1** The interim M2.4 wind-down text that contradicted M2.8 is now
+  labelled as archived history here and in the handoff.
+* **P2** Tools > Python Interpreter runs Check version and the implicit
+  check of Use interpreter and Create .venv on `TEnvironmentJob` (an empty
+  root means version only). The dialog paints, refuses to close while busy
+  and shows "Checking ...". Limits are unchanged: 3 s for a version, 180 s
+  for creation. Errors appear in the dialog. Selection still happens only
+  on Use interpreter and is saved per root in the personal INI.
+* **P3** No folder watcher. When the IDE is activated (Windows focus
+  returns to it) the open Python folder is rescanned. The tree is rebuilt
+  only if the list of sources changed. Saving or opening a file inside the
+  folder still adds it at once. A folder deleted outside the IDE is
+  reported in the status bar. Activation-only refresh means a change made
+  while the IDE stays in front, such as a script it runs, appears after
+  the next activation or save.
+* **P4 deferred.** Several open Python folders would need a list in place
+  of the single `TMainForm.FPython`. The tree, Run and Set Python Entry
+  Point (which folder's entry point applies), Close Folder, recent files
+  and the activation rescan all assume one folder. That is a project-system
+  change, not a small extension, so it is deferred. The language layer
+  already handles several roots: each Python root gets its own Pyright
+  session with its own interpreter. The existing `--pyright` live test
+  covers two roots at once, crash recovery of one, and closing one while
+  the other keeps running. The `--python-projects` test covers two roots
+  with separate run settings.
+* **P5 deferred to packaging (not M3):** rebuild the portable package with
+  and without the optional Python kit; test on a clean VM without Python;
+  check interpreter reselection after moving a project folder (personal
+  INIs are keyed by absolute root).
+
+Tests: `--python-projects` 30 PASS (new: unchanged folder, created file
+on activation, rename and delete on refresh) and `--python-usability` 18
+PASS (new: a stand-in interpreter that hangs on `--version` times out
+after 3 s with 47 dialog timer ticks in 3.36 s, and the selection is
+kept). The default widget suite gave 385 PASS lines.
 
 ## M2.8 exit verification
 
@@ -130,9 +169,11 @@ initial open 22.33 ms; within the M2.0 baseline.
   optional kit, which ships separately with its own notices folder. This is
   a notice inventory, not a legal audit.
 
-## Wind-down verification
+## Archived: M2.4 interim checkpoint (superseded by M2.8)
 
-Windows development IDE and widget target rebuilt from 599a0a0.
+Kept for history only. This was an interim stop at 599a0a0, before M2.R and
+M2.5–M2.8; the [M2.8 exit verification](#m28-exit-verification) above is the
+M2 result. Windows development IDE and widget target rebuilt from 599a0a0.
 IDE SHA-256
 `1C6765058AC28930B5C7337D13A3A3D08968070083A918C8176F4341FA7C8548`.
 All four focused invocations exited 0. Python editor 11, environment 11,
@@ -144,8 +185,8 @@ did not generate SynEdit user changes. The corrected test types through
 CommandProcessor and verifies Modified and disk content. The initial
 benchmark's trailing blank was trimmed. Interior edits now verify size.
 The historical intermittent .layout assertion remains unexplained.
-No full suite, portable rebuild or performance rerun at wind-down.
-Do not treat prior suite results as M2 exit verification.
+That interim stop had no full suite, portable rebuild or performance rerun;
+M2.8 later ran all three except the portable rebuild.
 
 ## M2.7 Usability and failure handling
 

@@ -1,7 +1,8 @@
-# Lapis++ M2 handoff · 2026-12-15
+# Lapis++ LSP handoff · M3 in progress · 2026-12-15
 
-**M2 is complete (M2.R and M2.5–M2.8). M3 has not started.** Hard stop
-after M2: M3 needs its own brief and approval.
+**M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
+M3.P (carryover) is done. For current M3 status, see Resume here in the
+migration notes. The M2 record below is kept as reference.
 
 [LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md#resume-here) remains authoritative.
 Use the existing linked worktree for `lazarus-migration`. On this PC that is
@@ -27,9 +28,10 @@ relevant files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.7 | see Resume here | Language-aware commands, broken-environment refusal, runner timeouts and exit codes. Save As across languages, server start failure, interpreter dialog with background venv. 16 checks. | Machine without any Python. |
 | M2.8 | see Resume here | Full suite with vcpkg and Python 21/21 (262 core, 432 widgets, 112 Python live, 4 Python console). C/C++, 2 MiB, Python, mixed and package performance; sync benchmark; kit rebuild and drop-in discovery. | Portable rebuild deferred. Machine without any Python not tested. |
 
-## Wind-down verification
+## Archived: M2.4 interim checkpoint (superseded by M2.8)
 
-Windows development IDE and widget target rebuilt from 599a0a0.
+History only. The M2.8 row above and the migration notes hold the M2
+result. Windows development IDE and widget target rebuilt from 599a0a0.
 IDE SHA-256
 `1C6765058AC28930B5C7337D13A3A3D08968070083A918C8176F4341FA7C8548`.
 All four focused invocations exited 0. Python editor 11, environment 11,
@@ -41,8 +43,9 @@ did not generate SynEdit user changes. The corrected test types through
 CommandProcessor and verifies Modified and disk content. The initial
 benchmark's trailing blank was trimmed. Interior edits now verify size.
 The historical intermittent .layout assertion remains unexplained.
-No full suite, portable rebuild or performance rerun at wind-down.
-The M1 19/19 result below belongs only to M1.
+That interim stop had no full suite, portable rebuild or performance rerun;
+M2.8 ran the suite and performance later. The M1 19/19 result below
+belongs only to M1.
 
 ## Current architecture and known limits
 
@@ -94,11 +97,12 @@ longest pump median 5.46 ms, max 8.81 ms; all within the M2.0 baseline.
 
 Known limits carried into M3:
 
-* No folder watcher: files created outside the IDE appear in the Python
-  tree after reopening the folder or saving a Python file there.
-* One open Python folder at a time. Personal interpreter INIs are keyed by
-  absolute root, so a moved folder needs reselection.
-* Version checks of a chosen interpreter are synchronous (3 s limit).
+* No folder watcher. Since M3.P the open Python folder is rescanned when
+  the IDE is activated.
+* One open Python folder at a time (M3.P P4 deferred, reasons in the
+  migration notes). Personal interpreter INIs are keyed by absolute root,
+  so a moved folder needs reselection.
+* Since M3.P, version checks run on a worker thread (3 s limit).
 * Python debugging, an integrated terminal and pip/package UI are absent
   (planned M8, M6, M7). Execute > Debug on Python says so.
 * Pyright runs with openFilesOnly. No workspace-wide diagnostics.
@@ -107,8 +111,9 @@ Known limits carried into M3:
 * The portable package was not rebuilt in M2; its notices omit the
   separate optional kit. The license inventory is not a legal audit.
 
-Suggested first M3 steps: rebuild and smoke the portable package with and
-without the kit; decide on a folder watcher; add a clean-VM no-Python check.
+Still deferred to packaging (not M3): rebuild and smoke the portable
+package with and without the kit; test on a clean VM without Python;
+check interpreter reselection after moving a project folder.
 
 ## Focused reruns
 
