@@ -2303,3 +2303,5 @@ File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python
 ### M4.3 Language snippets — Verified
 
 The existing Code Templates editor now stores a language in codeinsertion.ini. Python snippets appear under Edit > Insert > Python Snippets; existing C++ and legacy menu entries keep their locations. Legacy custom templates load unchanged with Python examples offered in memory. EditorTests passed insertion, caret, undo, legacy loading and language round-trip checks. Advanced placeholders remain deferred.
+
+### M4.4 Full Screen — In progress
