@@ -65,7 +65,7 @@ type
     FFormatOnSave: TMenuItem;
     FReopen: TMenuItem;           // File > Reopen
     FRecent: TRecentFiles;
-    FInsert: TMenuItem;
+    FInsert, FInsertDate, FInsertHeader, FInsertConfig: TMenuItem;
     FEditorPopup: TPopupMenu;
     FPlacement: TRect; // the saved normal rectangle (workspace coordinates), empty when unusable
     FFullScreen: Boolean;
@@ -251,6 +251,14 @@ var
     Item(S, '', Id, Handler);
     Group.Items[Group.Count - 1].ShortCut := ShortCut(VK, Shift);
   end;
+  function InsertCommand(const Caption: String; Id: Integer): TMenuItem;
+  begin
+    Result := TMenuItem.Create(FInsert);
+    Result.Caption := Caption;
+    Result.Tag := Id;
+    Result.OnClick := InsertAction;
+    FInsert.Add(Result);
+  end;
   // Bookmarks 1..9: SynEdit's own keys, shown in the caption only.
   procedure Bookmarks(const S, Keys: String; Base: Integer);
   var Sub, M: TMenuItem; N: Integer;
@@ -328,6 +336,9 @@ begin
   FInsert := TMenuItem.Create(MainMenu);
   FInsert.Caption := 'I&nsert';
   Group.Add(FInsert);
+  FInsertDate := InsertCommand('&Date/Time', 0);
+  FInsertHeader := InsertCommand('&Comment Header', 1);
+  FInsertConfig := InsertCommand('Code &Templates...', 2);
   Bookmarks('Toggle &Bookmark', 'Ctrl+Shift+', 100);
   Bookmarks('Goto Boo&kmark', 'Ctrl+', 200);
   Item('-', '', 0, nil);
@@ -353,7 +364,7 @@ begin
   Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
   Item('Diagnostics', '', 6, FLanguage.Execute);
   Item('Hover Information', 'Ctrl+Shift+H', 7, FLanguage.Execute);
-  Item('Code Actions...', 'Ctrl+.', 12, FLanguage.Execute);
+  KeyItem('Code Actions...', VK_OEM_PERIOD, [ssCtrl, ssShift], 12, FLanguage.Execute);
   Item('Go to Symbol in File...', 'Ctrl+F12', 10, FLanguage.Execute);
   Item('Go to Symbol in Workspace...', 'Ctrl+T', 11, FLanguage.Execute);
   Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);
@@ -1980,7 +1991,7 @@ end;
 // Edit > Insert, as Delphi's InsertItem: Date/Time, Comment Header, then the templates of
 // codeinsertion.ini with a separator before each new section, and the template editor.
 procedure TMainForm.RebuildInsert;
-var I, Sep: Integer; Python, M: TMenuItem;
+var I, J, Sep: Integer; Python, M: TMenuItem;
   procedure Add(const S: String; Id: Integer);
   var M: TMenuItem;
   begin
@@ -1988,12 +1999,13 @@ var I, Sep: Integer; Python, M: TMenuItem;
     M.Caption := S;
     M.Tag := Id;
     if S <> '-' then M.OnClick := InsertAction;
-    FInsert.Add(M);
+    FInsert.Insert(FInsert.Count - 1, M);
   end;
 begin
-  FInsert.Clear;
-  Add('&Date/Time', 0);
-  Add('&Comment Header', 1);
+  // Keep the fixed commands alive for the shortcut manager.
+  for J := FInsert.Count - 1 downto 0 do
+    if (FInsert.Items[J] <> FInsertDate) and (FInsert.Items[J] <> FInsertHeader) and
+       (FInsert.Items[J] <> FInsertConfig) then FInsert.Items[J].Free;
   Sep := -1;
   for I := 0 to FTemplates.Count - 1 do begin
     if SameText(FTemplates[I].Language, 'Python') then Continue;
@@ -2011,7 +2023,7 @@ begin
         Add('-', -1);
         Python := TMenuItem.Create(FInsert);
         Python.Caption := '&Python Snippets';
-        FInsert.Add(Python);
+        FInsert.Insert(FInsert.Count - 1, Python);
       end;
       M := TMenuItem.Create(Python);
       M.Caption := StringReplace(FTemplates[I].Caption, '&', '&&', [rfReplaceAll]);
@@ -2021,7 +2033,6 @@ begin
       Python.Add(M);
     end;
   Add('-', -1);
-  Add('Code &Templates...', 2);
 end;
 
 procedure TMainForm.InsertAction(Sender: TObject);

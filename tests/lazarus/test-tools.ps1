@@ -15,7 +15,8 @@ $result = Join-Path $dir 'result.txt'
 [IO.File]::WriteAllText($project, "[Project]`r`nName=fixture`r`nUnitCount=1`r`nType=1`r`nIsCpp=1`r`n[Unit1]`r`nFileName=main.cpp`r`n")
 $tool = @{ name = 'Fixture Tool'; executable = $child; directory = '$(ProjectDir)';
     arguments = "--external-child`r`n" + $result + "`r`n" + '$(File)' + "`r`na & b`r`na`"b`r`nend\" }
-$json = ConvertTo-Json -InputObject @($tool) -Depth 4
+$second = @{ name = 'Second Tool'; executable = $child; directory = ''; arguments = '' }
+$json = ConvertTo-Json -InputObject @($tool, $second) -Depth 4
 [IO.File]::WriteAllText((Join-Path $dir 'external-tools.json'), $json, [Text.UTF8Encoding]::new($false))
 $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + $project + '"') -WorkingDirectory $dir -PassThru
 try {
@@ -30,6 +31,23 @@ try {
     $expected = $source + "`r`na & b`r`na`"b`r`nend\"
     if ([IO.File]::ReadAllText($result) -ne $expected) { throw 'External tool arguments changed' }
     Write-Host '[PASS] menu launch preserves paths and arguments'
+    Invoke-IdeMenu $main '^Tools > External Tools > Configure External Tools' | Out-Null
+    $dialog = Wait-LclWindow $p 'Configure External Tools$'
+    $controls = [LapisIde]::Children($dialog)
+    $nameEdit = $controls | Where-Object { $_ -match '\|Edit\|Fixture Tool$' } | Select-Object -First 1
+    $down = $controls | Where-Object { $_ -match '\|Button\|Down$' } | Select-Object -First 1
+    $ok = $controls | Where-Object { $_ -match '\|Button\|OK$' } | Select-Object -First 1
+    if (!$nameEdit -or !$down -or !$ok) { throw "Missing tool settings controls. $controls" }
+    [LapisIde]::SetText([IntPtr][long]($nameEdit -split '\|')[0], 'Renamed Tool')
+    [void][LapisIde]::PostMessage([IntPtr][long]($down -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    $saved = Get-Content -Raw -LiteralPath (Join-Path $dir 'external-tools.json') | ConvertFrom-Json
+    if ($saved.Count -ne 2 -or $saved[0].name -ne 'Second Tool' -or $saved[1].name -ne 'Renamed Tool') {
+        throw 'Tool edits and ordering were not saved'
+    }
+    Write-Host '[PASS] tool edits and ordering persist'
     Invoke-IdeMenu $main '^Tools > External Tools > Configure External Tools' | Out-Null
     $dialog = Wait-LclWindow $p 'Configure External Tools$'
     [void][LapisIde]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)

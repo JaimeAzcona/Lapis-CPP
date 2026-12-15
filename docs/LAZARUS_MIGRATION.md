@@ -10,7 +10,7 @@ Python project management follow-up is complete. Windows directory
 notifications now refresh open folders in the background. Relocation offers
 an explicit interpreter selection and optional import of previous run
 settings. See [Python project management follow-up](#python-project-management-follow-up).
-M4 is in progress. See [M4](#m4--productivity-and-legacy-functionality).
+M4.0–M4.7 are verified. M4.8 integration review is in progress. See [M4](#m4--productivity-and-legacy-functionality).
 
 
 **M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
@@ -24,8 +24,7 @@ vcpkg, debug and project scenarios. Logs are in
 `third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
 committed).
 M3.P P4 (several Python folders) is now resolved. P5 (packaging checks)
-remains deferred. The next milestone is M4 (productivity
-features and legacy functionality); it is not started. The roadmap was
+remains deferred. M4 (productivity features and legacy functionality) is in progress. The roadmap was
 reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
 
 **After M3 (2026-12-15):** the opt-in index now covers Lapis CMake builds
@@ -2331,3 +2330,7 @@ File > File Properties shows path, extension, disk size, timestamps, read-only s
 Search > TODO and FIXME scans the existing workspace snapshots and open buffers with SynEdit's C++ and Python tokenizers. It runs in a cancellable worker, skips unreadable or over-2-MiB disk files and limits results to 2,000. EditorTests passed comment/string, multiline, limit, missing-file, unsaved navigation and cancellation checks.
 
 ### M4.8 Usability and integration — In progress
+
+### M4.8 Usability and integration — Verified
+
+The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.

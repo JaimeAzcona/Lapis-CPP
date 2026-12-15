@@ -12,7 +12,7 @@ type
   TShortcutEntry = record
     Path: String;
     Menu: TMenuItem;
-    DefaultKey: TShortCut;
+    DefaultKey, EditorKey: TShortCut;
   end;
 
   TShortcutManager = class
@@ -75,6 +75,8 @@ begin
       FEntries[N].Path := Path;
       FEntries[N].Menu := M;
       FEntries[N].DefaultKey := M.ShortCut;
+      if Pos(#9, M.Caption) > 0 then
+        FEntries[N].EditorKey := TextToShortCutRaw(Copy(M.Caption, Pos(#9, M.Caption) + 1, MaxInt));
     end;
     if M.Count > 0 then Collect(M, Path);
   end;
@@ -107,7 +109,17 @@ end;
 
 // Native editing and navigation keys must remain available to SynEdit.
 function NativeKey(Key: TShortCut): Boolean;
+var Code: Word; Shift: TShiftState;
 begin
+  ShortCutToKey(Key, Code, Shift);
+  // Printable keys without Ctrl, and Ctrl+Alt (AltGr on many layouts), must
+  // remain available for typing. SynEdit also owns the bookmark digits.
+  if (((Code >= $20) and (Code <= $5A)) or ((Code >= $60) and (Code <= $6F)) or
+      ((Code >= $BA) and (Code <= $E2))) and
+     ((not (ssCtrl in Shift)) or (ssAlt in Shift)) then Exit(True);
+  if (Code >= VK_0) and (Code <= VK_9) and (ssCtrl in Shift) then Exit(True);
+  if (Code in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT,
+      VK_BACK, VK_DELETE]) then Exit(True);
   Result := (Key = ShortCut(VK_TAB, [])) or (Key = ShortCut(VK_TAB, [ssShift])) or
     (Key = ShortCut(VK_RETURN, [])) or (Key = ShortCut(VK_BACK, [])) or
     (Key = ShortCut(VK_DELETE, [])) or (Key = ShortCut(VK_INSERT, [ssShift])) or
@@ -128,6 +140,8 @@ begin
   Result := '';
   if Length(Keys) <> Count then Exit('The shortcut list has changed.');
   for I := 0 to Count - 1 do begin
+    if (FEntries[I].EditorKey <> 0) and (Keys[I] <> 0) then
+      Exit('This shortcut belongs to the editor: ' + FEntries[I].Path + '.');
     if Keys[I] = 0 then Continue;
     if NativeKey(Keys[I]) and (Keys[I] <> FEntries[I].DefaultKey) then
       Exit('This key is reserved for text editing or navigation: ' + ShortCutToText(Keys[I]));
@@ -210,7 +224,8 @@ begin
   for I := 0 to Manager.Count - 1 do
     with FList.Items.Add do begin
       Caption := Manager[I].Path;
-      SubItems.Add(ShortCutToText(FKeys[I]));
+      if Manager[I].EditorKey <> 0 then SubItems.Add(ShortCutToText(Manager[I].EditorKey) + ' (editor)')
+      else SubItems.Add(ShortCutToText(FKeys[I]));
     end;
   FKey := TEdit.Create(Self);
   FKey.Parent := Self;
@@ -250,6 +265,7 @@ end;
 
 procedure TShortcutDialog.Capture(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if (Key = VK_ESCAPE) or ((Key = VK_TAB) and (Shift <= [ssShift])) then Exit;
   if (Key = VK_CONTROL) or (Key = VK_SHIFT) or (Key = VK_MENU) then begin
     Key := 0;
     Exit;
@@ -262,7 +278,9 @@ end;
 procedure TShortcutDialog.RefreshKeys;
 var I: Integer;
 begin
-  for I := 0 to High(FKeys) do FList.Items[I].SubItems[0] := ShortCutToText(FKeys[I]);
+  for I := 0 to High(FKeys) do
+    if FManager[I].EditorKey <> 0 then FList.Items[I].SubItems[0] := ShortCutToText(FManager[I].EditorKey) + ' (editor)'
+    else FList.Items[I].SubItems[0] := ShortCutToText(FKeys[I]);
 end;
 
 procedure TShortcutDialog.AssignKey(Sender: TObject);
@@ -270,6 +288,7 @@ var I: Integer; Old: TShortCut; Error: String;
 begin
   I := FList.ItemIndex;
   if (I < 0) or (FKey.Tag = 0) then Exit;
+  if FManager[I].EditorKey <> 0 then begin FInfo.Caption := 'This shortcut is managed by the editor.'; Exit end;
   Old := FKeys[I];
   FKeys[I] := FKey.Tag;
   Error := FManager.Problem(FKeys);
@@ -283,6 +302,7 @@ var I: Integer;
 begin
   I := FList.ItemIndex;
   if I < 0 then Exit;
+  if FManager[I].EditorKey <> 0 then begin FInfo.Caption := 'This shortcut is managed by the editor.'; Exit end;
   FKeys[I] := 0;
   RefreshKeys;
   FInfo.Caption := 'Shortcut cleared.';

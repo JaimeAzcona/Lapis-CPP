@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2521,6 +2521,113 @@ begin
 end;
 
 type
+  TProductivityDriver = class
+    Timer: TTimer;
+    Mode: Integer;
+    Seen, Conflict, Missing: Boolean;
+    Deadline: QWord;
+    procedure Tick(Sender: TObject);
+  end;
+
+procedure TProductivityDriver.Tick(Sender: TObject);
+var D: TCustomForm; I: Integer; V: TListView; L: TListBox; Edit: TEdit; C: TControl;
+  AssignButton, OkButton, Defaults: TButton; Key: Word;
+begin
+  D := Screen.ActiveCustomForm;
+  if not ((D is TShortcutDialog) or (D is TFilePicker)) then Exit;
+  if GetTickCount64 > Deadline then begin Timer.Enabled := False; D.ModalResult := mrCancel; Exit end;
+  V := nil; L := nil; Edit := nil; AssignButton := nil; OkButton := nil; Defaults := nil;
+  for I := 0 to D.ComponentCount - 1 do begin
+    if D.Components[I] is TListView then V := TListView(D.Components[I]);
+    if D.Components[I] is TListBox then L := TListBox(D.Components[I]);
+    if D.Components[I] is TEdit then Edit := TEdit(D.Components[I]);
+    if D.Components[I] is TButton then begin
+      if TButton(D.Components[I]).Caption = 'Assign' then AssignButton := TButton(D.Components[I]);
+      if TButton(D.Components[I]).Caption = 'OK' then OkButton := TButton(D.Components[I]);
+      if TButton(D.Components[I]).Caption = 'Defaults' then Defaults := TButton(D.Components[I]);
+    end;
+  end;
+  if (D is TShortcutDialog) and Assigned(V) and Assigned(Edit) and Assigned(OkButton) then begin
+    Timer.Enabled := False;
+    if Mode = 1 then begin
+      Defaults.Click;
+      Seen := True;
+      OkButton.Click;
+      Exit;
+    end;
+    for I := 0 to V.Items.Count - 1 do
+      if V.Items[I].Caption = 'File > New Source File' then begin V.ItemIndex := I; Break end;
+    Key := VK_O;
+    Edit.OnKeyDown(Edit, Key, [ssCtrl]);
+    AssignButton.Click;
+    for I := 0 to D.ComponentCount - 1 do
+      if D.Components[I] is TLabel then
+        if Pos('already assigned', TLabel(D.Components[I]).Caption) > 0 then Conflict := True;
+    Key := VK_F23;
+    Edit.OnKeyDown(Edit, Key, []);
+    AssignButton.Click;
+    Seen := True;
+    OkButton.Click;
+  end else if (D is TFilePicker) and Assigned(L) and Assigned(Edit) then begin
+    Timer.Enabled := False;
+    Edit.Text := 'missing-picker.cpp';
+    Key := VK_RETURN;
+    Edit.OnKeyDown(Edit, Key, []);
+    for I := 0 to D.ComponentCount - 1 do
+      if D.Components[I] is TLabel then
+        if Pos('no longer exists', TLabel(D.Components[I]).Caption) > 0 then Missing := True;
+    Edit.Text := 'present-picker.cpp';
+    Key := VK_RETURN;
+    Edit.OnKeyDown(Edit, Key, []);
+    Seen := True;
+  end;
+end;
+
+procedure TestProductivityDialogs(const Dir: String);
+var Driver: TProductivityDriver; Msg: TLMKey; Count: Integer; Files, OpenFiles: TStringList;
+  Picker: TFilePicker; Present: String;
+begin
+  Driver := TProductivityDriver.Create;
+  Driver.Timer := TTimer.Create(nil);
+  try
+    Driver.Timer.Interval := 50;
+    Driver.Timer.OnTimer := Driver.Tick;
+    Driver.Deadline := GetTickCount64 + 10000;
+    Driver.Timer.Enabled := True;
+    MenuPath('Tools|Keyboard Shortcuts').Click;
+    Check(Driver.Seen and Driver.Conflict and (MenuPath('File|New Source File').ShortCut = ShortCut(VK_F23, [])),
+      'shortcut dialog rejects conflicts and updates the menu');
+    Count := MainForm.EditorPageControlLeft.PageCount;
+    FillChar(Msg, SizeOf(Msg), 0);
+    Msg.Msg := WM_KEYDOWN;
+    Msg.CharCode := VK_F23;
+    Check(MainForm.IsShortcut(Msg) and (MainForm.EditorPageControlLeft.PageCount = Count + 1),
+      'custom shortcut dispatches with menus closed');
+    MenuPath('File|Close').Click;
+    Driver.Mode := 1; Driver.Seen := False;
+    Driver.Timer.Enabled := True;
+    MenuPath('Tools|Keyboard Shortcuts').Click;
+    Check(Driver.Seen and (MenuPath('File|New Source File').ShortCut = ShortCut(VK_N, [ssCtrl])),
+      'shortcut dialog restores defaults');
+    Files := TStringList.Create;
+    OpenFiles := TStringList.Create;
+    try
+      Present := Dir + 'present-picker.cpp';
+      TFile.WriteAllText(Present, 'int x;');
+      Files.Add(Dir + 'missing-picker.cpp');
+      Files.Add(Present);
+      Picker := TFilePicker.CreateFor(Files, OpenFiles);
+      try
+        Driver.Seen := False;
+        Driver.Timer.Enabled := True;
+        Check((Picker.ShowModal = mrOk) and Driver.Seen and Driver.Missing and
+          (Picker.SelectedFile = Present), 'picker keyboard opens a file after rejecting a missing one');
+      finally Picker.Free end;
+    finally OpenFiles.Free; Files.Free end;
+  finally Driver.Timer.Free; Driver.Free end;
+end;
+
+type
   TTodoTestDriver = class
     Timer: TTimer;
     Cancel, Seen: Boolean;
@@ -2673,23 +2780,46 @@ end;
 
 procedure TestShortcutSettings(const Dir: String);
 var M, Restart: TShortcutManager; Keys, Original: TArray<TShortCut>; I, NewId, OpenId: Integer; FileName: String;
+  NativeFound, TemplateFound, Unique: Boolean; J: Integer;
 begin
   M := TShortcutManager.Create(MainForm.MainMenu);
   try
     NewId := -1;
     OpenId := -1;
+    NativeFound := False; TemplateFound := False;
     for I := 0 to M.Count - 1 do begin
       if M[I].Menu = MenuPath('File|New Source File') then NewId := I;
       if M[I].Menu = MenuPath('File|Open') then OpenId := I;
+      if M[I].Menu = MenuPath('Edit|Indent') then
+        NativeFound := M[I].EditorKey = ShortCut(VK_TAB, []);
+      if M[I].Menu = MenuPath('Edit|Insert|Code Templates') then
+        TemplateFound := True;
     end;
+    Check(NativeFound, 'native editor shortcut is displayed');
+    Check(TemplateFound, 'template editor is included in shortcuts');
     Check((NewId >= 0) and (OpenId >= 0), 'shortcut manager uses existing menu commands');
     if (NewId < 0) or (OpenId < 0) then Exit;
     Original := M.Current;
+    Unique := True;
+    for I := 0 to High(Original) do
+      if Original[I] <> 0 then
+        for J := 0 to I - 1 do
+          if Original[J] = Original[I] then begin
+            WriteLn('Duplicate default: ', M[J].Path, ' / ', M[I].Path);
+            Unique := False;
+          end;
+    Check(Unique, 'default menu shortcuts are unique');
+    Check(MenuPath('Search|Code Actions').ShortCut = ShortCut(VK_OEM_PERIOD, [ssCtrl, ssShift]),
+      'code actions has a distinct shortcut');
     Keys := Copy(Original);
     Keys[NewId] := Keys[OpenId];
     Check(M.Problem(Keys) <> '', 'duplicate shortcut is rejected');
     Keys[NewId] := ShortCut(VK_C, [ssCtrl]);
     Check(M.Problem(Keys) <> '', 'native copy is reserved');
+    Keys[NewId] := ShortCut(VK_A, []);
+    Check(M.Problem(Keys) <> '', 'ordinary typing is reserved');
+    Keys[NewId] := ShortCut(VK_E, [ssCtrl, ssAlt]);
+    Check(M.Problem(Keys) <> '', 'AltGr typing is reserved');
     Keys[NewId] := ShortCut(VK_F23, []);
     Check(M.Problem(Keys) = '', 'unused shortcut accepted');
     M.Apply(Keys);
@@ -2726,6 +2856,7 @@ begin
   Application.CreateForm(TMainForm, MainForm);
   try
     TestShortcutSettings(D);
+    TestProductivityDialogs(D);
     TestExternalTools(D);
     TestFileProperties(D);
     TestTodoNavigation(D);

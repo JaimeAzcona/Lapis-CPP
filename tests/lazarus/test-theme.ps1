@@ -53,6 +53,26 @@ function Test-Menu([int]$style) {
         Start-Sleep -Milliseconds 300
     }
 }
+function Test-ProductivityDialogs([int]$style) {
+    $dialogs = @(
+        @('^File > Quick Open File', '\|Quick Open File$'),
+        @('^Tools > Keyboard Shortcuts', '\|Keyboard Shortcuts$'),
+        @('^Tools > External Tools > Configure External Tools', '\|Configure External Tools$'),
+        @('^File > File Properties', '\|File Properties$'),
+        @('^Search > TODO and FIXME', '\|TODO and FIXME$')
+    )
+    foreach ($entry in $dialogs) {
+        Invoke-IdeMenu $main $entry[0] | Out-Null
+        $win = Find-Window $entry[1]
+        try {
+            Start-Sleep -Milliseconds 500
+            Test-Part ("productivity " + $entry[1] + " " + $style) $style $win $win
+        } finally {
+            [void][LapisIde]::PostMessage($win, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
 # Radio and check box captions in the Find dialog stay readable: bright text in the dark
 # style (the dark Explorer theme alone draws radio captions black).
 function Test-FindDialog([int]$style) {
@@ -196,10 +216,12 @@ foreach ($pass in 1,2) {
             Test-Colors 'editor-dark' 9 0x0f1a2e
             Select-Setting 'Environment Options' 3 2
             Test-Colors 'dark' 10 0x0f1a2e
+            Test-ProductivityDialogs 10
         } else {
             Test-Colors 'restart' 10 0x0f1a2e
             Select-Setting 'Environment Options' 3 1
             Test-Colors 'light' 9 0xffffff
+            Test-ProductivityDialogs 9
             Select-Setting 'Environment Options' 3 0
             Test-Colors 'windows' 1 0xffffff
         }

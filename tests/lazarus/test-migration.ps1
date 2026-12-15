@@ -49,7 +49,7 @@ Invoke-Scenario 'cmake' $ui $exe
 Invoke-Scenario 'project' $ui ($exe + @('-Fixture','Dev'))
 Invoke-Scenario 'project-options' $ui ($exe + @('-Fixture','Dev','-WithCompilerOptions'))
 Invoke-Scenario 'new-project' $ui ($exe + @('-Fixture','NewProject'))
-foreach ($case in 'console','recovery','git','options','window','theme','diagnostics','debug','external','tools') {
+foreach ($case in 'console','recovery','git','options','window','theme','diagnostics','debug','external','tools','productivity') {
     if ($case -eq 'recovery' -and $failed.Contains('widgets')) {
         $failed.Add('recovery (needs widget build)')
         continue
