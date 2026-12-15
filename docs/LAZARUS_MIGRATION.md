@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M2.4** Pyright adapter and shared hover support
+
 **M2.0 through M2.3 verified.** Next is M2.4. Use TPythonSettings.Executable for intelligence and execution.
 
 **M1 complete, 2026-12-14.** Read the
