@@ -5,6 +5,11 @@ interface
 uses Classes, SysUtils, Forms, Controls, StdCtrls, Dialogs, PythonEnvironment;
 
 function ChooseInterpreter(var Settings: TPythonSettings; out Version: String): Boolean;
+// Execute > Parameters for Python: arguments, working directory and child-only variables.
+// Saves the per-root settings on OK.
+function EditPythonRun(var Settings: TPythonSettings): Boolean;
+// The working directory Run uses: the saved one (relative to the root) or the root.
+function PythonWorkDir(const Settings: TPythonSettings): String;
 
 implementation
 uses LclPrompt;
@@ -141,5 +146,79 @@ begin
       Version := D.Version;
     end;
   finally D.Free end;
+end;
+function PythonWorkDir(const Settings: TPythonSettings): String;
+begin
+  Result := Settings.WorkDir;
+  if Result = '' then Exit(Settings.Root);
+  if ExtractFileDrive(Result) = '' then Result := IncludeTrailingPathDelimiter(Settings.Root) + Result;
+  Result := ExpandFileName(Result);
+end;
+
+function EditPythonRun(var Settings: TPythonSettings): Boolean;
+var F: TForm; Args, Dir: TEdit; Vars: TMemo; Ok, Cancel: TButton; S: String; Bad: Boolean;
+  function Caption(const Text: String; Y: Integer): TLabel;
+  begin
+    Result := TLabel.Create(F);
+    Result.Parent := F;
+    Result.Caption := Text;
+    Result.SetBounds(12, Y, 560, 20);
+  end;
+begin
+  Result := False;
+  F := TForm.CreateNew(Application.MainForm);
+  try
+    F.Caption := 'Python Run Parameters';
+    F.Position := poOwnerFormCenter;
+    F.BorderStyle := bsDialog;
+    F.ClientWidth := 584;
+    F.ClientHeight := 344;
+    Caption('Arguments (a command line: quote values that contain spaces)', 10);
+    Args := TEdit.Create(F);
+    Args.Parent := F;
+    Args.SetBounds(12, 32, 560, 26);
+    Args.Text := Settings.Args;
+    Caption('Working directory (empty: ' + Settings.Root + ')', 68).ShowAccelChar := False;
+    Dir := TEdit.Create(F);
+    Dir.Parent := F;
+    Dir.SetBounds(12, 90, 560, 26);
+    Dir.Text := Settings.WorkDir;
+    Caption('Environment for the program only, one NAME=value per line', 126);
+    Vars := TMemo.Create(F);
+    Vars.Parent := F;
+    Vars.SetBounds(12, 148, 560, 140);
+    Vars.ScrollBars := ssAutoBoth;
+    Vars.WordWrap := False;
+    for S in Settings.Env do Vars.Lines.Add(S);
+    Ok := TButton.Create(F);
+    Ok.Parent := F;
+    Ok.Caption := 'OK';
+    Ok.Default := True;
+    Ok.ModalResult := mrOK;
+    Ok.SetBounds(392, 302, 86, 30);
+    Cancel := TButton.Create(F);
+    Cancel.Parent := F;
+    Cancel.Caption := 'Cancel';
+    Cancel.Cancel := True;
+    Cancel.ModalResult := mrCancel;
+    Cancel.SetBounds(486, 302, 86, 30);
+    repeat
+      if F.ShowModal <> mrOK then Exit;
+      Bad := False;
+      for S in Vars.Lines do
+        if (Trim(S) <> '') and ((Pos('=', S) < 2) or (Trim(Copy(S, 1, Pos('=', S) - 1)) <> Copy(S, 1, Pos('=', S) - 1))) then begin
+          MessageDlg('Use NAME=value for each variable: ' + S, mtWarning, [mbOK], 0);
+          Bad := True;
+          Break;
+        end;
+    until not Bad;
+    Settings.Args := Trim(Args.Text);
+    Settings.WorkDir := Trim(Dir.Text);
+    Settings.Env := nil;
+    for S in Vars.Lines do
+      if Trim(S) <> '' then Settings.Env := Settings.Env + [S];
+    Settings.Save;
+    Result := True;
+  finally F.Free end;
 end;
 end.

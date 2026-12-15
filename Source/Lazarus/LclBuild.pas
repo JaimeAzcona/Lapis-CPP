@@ -26,6 +26,8 @@ type
     FLog: TRunLineEvent;
     FDone: TRunDoneEvent;
     procedure StartTool(Stage: TBuildStage; const Command: String);
+    procedure StartProcess(Stage: TBuildStage; const Command, PathPrefix: String; const Env: array of String);
+    function Paused(const Command: String): String;
     procedure ProjectBuild;
     procedure Build;
     function SyntaxOrClean: Boolean;
@@ -35,10 +37,14 @@ type
     UseCMake, CaptureOutput, ConsolePause: Boolean;
     CMakePath, VcpkgPath: String;
     RunParams: String; // Execute > Parameters for single files; projects keep theirs in the .dev
+    OnLines: TRunLinesEvent; // optional batch receiver for output (see TProcessRun.OnLines)
     function VcpkgRoot: String;
     constructor Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
     destructor Destroy; override;
     procedure Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
+    // Runs Script with Interpreter in Dir. No shell and no compiler PATH: the interpreter's
+    // folder goes in front of PATH and Env (NAME=value) applies to the child only.
+    procedure RunPython(const Interpreter, Script, Args, Dir: String; const Env: array of String);
     procedure Cancel;
     property Target: String read FExe;
     property WorkDir: String read FWork;
@@ -51,7 +57,7 @@ type
 
 implementation
 
-uses CMakeSupport, VcpkgSupport;
+uses CMakeSupport, VcpkgSupport, StrUtils;
 
 function Q(const S: String): String;
 begin
@@ -98,12 +104,64 @@ end;
 
 procedure TBuild.StartTool(Stage: TBuildStage; const Command: String);
 begin
+  StartProcess(Stage, Command, FProfile.SearchPath + ';' + FTools + 'ninja;' + FTools + 'cmake\bin',
+    ['VCPKG_DISABLE_METRICS=1']);
+end;
+
+procedure TBuild.StartProcess(Stage: TBuildStage; const Command, PathPrefix: String; const Env: array of String);
+begin
   FLog(Command);
-  FWorker := TProcessRun.Create(Command, FWork, FProfile.SearchPath + ';' +
-    FTools + 'ninja;' + FTools + 'cmake\bin', ['VCPKG_DISABLE_METRICS=1'], FLog, Finished);
+  FWorker := TProcessRun.Create(Command, FWork, PathPrefix, Env, FLog, Finished);
   FWorker.NewConsole := (Stage = bsRun) and not CaptureOutput;
+  FWorker.OnLines := OnLines;
   FStage := Stage;
   FWorker.Start;
+end;
+
+// Wrap a console program in ConsolePauser when its own console window should stay open.
+function TBuild.Paused(const Command: String): String;
+var Pauser: String;
+begin
+  Result := Command;
+  if CaptureOutput or not ConsolePause then Exit;
+  Pauser := ExtractFilePath(ParamStr(0)) + 'ConsolePauser.exe';
+  if FileExists(Pauser) then Result := Q(Pauser) + ' ' + Command
+  else FLog('ConsolePauser.exe was not found. Running without a pause.');
+end;
+
+procedure TBuild.RunPython(const Interpreter, Script, Args, Dir: String; const Env: array of String);
+var Vars: TArray<String>; I: Integer; Name: String;
+begin
+  if FStage <> bsIdle then Exit;
+  if Interpreter = '' then
+    raise Exception.Create('No Python interpreter found. Select one in Tools > Python Interpreter.');
+  if not FileExists(Interpreter) then
+    raise Exception.Create('The selected Python interpreter is missing: ' + Interpreter +
+      '. Select another in Tools > Python Interpreter.');
+  if not SameText(ExtractFileExt(Interpreter), '.exe') then
+    raise Exception.Create('Select a Python executable (.exe) in Tools > Python Interpreter.');
+  if not FileExists(Script) then raise Exception.Create('Cannot find ' + Script);
+  if not DirectoryExists(Dir) then
+    raise Exception.Create('The working directory does not exist: ' + Dir + '. Change it in Execute > Parameters.');
+  Vars := nil;
+  for I := 0 to High(Env) do begin
+    Name := Copy(Env[I], 1, Pos('=', Env[I]) - 1);
+    if (Trim(Name) = '') or (Name <> Trim(Name)) then
+      raise Exception.Create('Environment entries need NAME=value: ' + Env[I]);
+    Vars := Vars + [Env[I]];
+  end;
+  // Pipes have no console code page: keep output UTF-8 and unbuffered so it arrives in order.
+  // A variable set in Env wins over these defaults.
+  if CaptureOutput then Vars := ['PYTHONIOENCODING=utf-8', 'PYTHONUNBUFFERED=1'] + Vars;
+  FProfile := nil;
+  FProject := nil;
+  FFile := Script;
+  FAction := baRun;
+  FRoot := '';
+  FExe := Interpreter;
+  FWork := Dir;
+  StartProcess(bsRun, Paused(Q(Interpreter) + ' ' + Q(Script) + IfThen(Args <> '', ' ' + Args, '')),
+    ExtractFileDir(Interpreter), Vars);
 end;
 
 procedure TBuild.Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
@@ -267,7 +325,7 @@ begin
 end;
 
 procedure TBuild.Run;
-var Command, Pauser, Exe, Args, Dir: String;
+var Command, Exe, Args, Dir: String;
 begin
   if not FileExists(FExe) then raise Exception.Create('Compile the program before running it.');
   Exe := FExe;
@@ -279,11 +337,7 @@ begin
   end;
   Command := Q(Exe);
   if Args <> '' then Command := Command + ' ' + Args;
-  if not CaptureOutput and ConsolePause and ProgramHasConsole(Exe) then begin
-    Pauser := ExtractFilePath(ParamStr(0)) + 'ConsolePauser.exe';
-    if FileExists(Pauser) then Command := Q(Pauser) + ' ' + Command
-    else FLog('ConsolePauser.exe was not found. Running without a pause.');
-  end;
+  if ProgramHasConsole(Exe) then Command := Paused(Command);
   StartTool(bsRun, Command);
 end;
 

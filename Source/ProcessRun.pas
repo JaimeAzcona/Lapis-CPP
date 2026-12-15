@@ -25,6 +25,8 @@ uses
 type
   {$IFDEF FPC}
   TRunLineEvent = procedure(const Line: String) of object;
+  // Every line that arrived since the last delivery, in order.
+  TRunLinesEvent = procedure(Lines: TStrings) of object;
   TRunDoneEvent = procedure(ExitCode: DWORD; Cancelled: Boolean) of object;
   {$ELSE}
   TRunLineEvent = reference to procedure(const Line: String);
@@ -42,9 +44,19 @@ type
     fCancel, fNewConsole: Boolean;
     {$IFDEF FPC}
     fExitCode: DWORD;
+    // Lines wait here until the main thread takes them all at once, so a program that
+    // prints fast costs one queued call per batch instead of one per line.
+    fLock: TRTLCriticalSection;
+    fPending: TStringList;
+    fQueued: Boolean;
+    fOnLines: TRunLinesEvent;
     {$ENDIF}
     fJob: THandle;
-    {$IFDEF FPC}procedure DeliverDone;{$ENDIF}
+    {$IFDEF FPC}
+    function PendingCount: Integer;
+    procedure DeliverLines;
+    procedure DeliverDone;
+    {$ENDIF}
     procedure Emit(const Line: String);
   protected
     procedure Execute; override;
@@ -56,6 +68,10 @@ type
     procedure Cancel;
     // Set before Start. Console applications need their own input and output handles.
     property NewConsole: Boolean read fNewConsole write fNewConsole;
+    {$IFDEF FPC}
+    // Optional, set before Start: receives batches instead of OnLine's single lines.
+    property OnLines: TRunLinesEvent read fOnLines write fOnLines;
+    {$ENDIF}
   end;
 
 
@@ -69,24 +85,42 @@ uses
   {$IFDEF FPC}JwaWinNT, JwaWinBase,{$ENDIF} StrUtils;
 
 {$IFDEF FPC}
-type
-  TLineDispatch = class
-    Handler: TRunLineEvent;
-    Value: String;
-    procedure Deliver;
-  end;
-
-procedure TLineDispatch.Deliver;
+function TProcessRun.PendingCount: Integer;
 begin
+  System.EnterCriticalSection(fLock);
   try
-    Handler(Value);
+    Result := fPending.Count;
   finally
-    Free;
+    System.LeaveCriticalSection(fLock);
+  end;
+end;
+
+procedure TProcessRun.DeliverLines;
+var
+  Batch: TStringList;
+  S: String;
+begin
+  System.EnterCriticalSection(fLock);
+  try
+    Batch := fPending;
+    fPending := TStringList.Create;
+    fQueued := False;
+  finally
+    System.LeaveCriticalSection(fLock);
+  end;
+  try
+    if Batch.Count = 0 then Exit;
+    if Assigned(fOnLines) then fOnLines(Batch)
+    else if Assigned(fOnLine) then
+      for S in Batch do fOnLine(S);
+  finally
+    Batch.Free;
   end;
 end;
 
 procedure TProcessRun.DeliverDone;
 begin
+  DeliverLines; // anything that arrived after the last queued delivery
   if Assigned(fOnDone) then fOnDone(fExitCode, fCancel);
 end;
 {$ENDIF}
@@ -107,6 +141,10 @@ begin
   fPathPrefix := PathPrefix;
   fOnLine := OnLine;
   fOnDone := OnDone;
+  {$IFDEF FPC}
+  System.InitCriticalSection(fLock);
+  fPending := TStringList.Create;
+  {$ENDIF}
   FreeOnTerminate := True;
 end;
 
@@ -115,6 +153,10 @@ begin
   if fJob <> 0 then
     CloseHandle(fJob);
   inherited;
+  {$IFDEF FPC}
+  fPending.Free;
+  System.DoneCriticalSection(fLock);
+  {$ENDIF}
 end;
 
 procedure TProcessRun.Cancel;
@@ -125,13 +167,19 @@ end;
 procedure TProcessRun.Emit(const Line: String);
 var
   {$IFDEF FPC}
-  Item: TLineDispatch;
+  First: Boolean;
 begin
-  if not Assigned(fOnLine) then Exit;
-  Item := TLineDispatch.Create;
-  Item.Handler := fOnLine;
-  Item.Value := Line;
-  Queue(Item.Deliver);
+  if not Assigned(fOnLine) and not Assigned(fOnLines) then Exit;
+  System.EnterCriticalSection(fLock);
+  try
+    fPending.Add(Line);
+    First := not fQueued;
+    fQueued := True;
+  finally
+    System.LeaveCriticalSection(fLock);
+  end;
+  // Queued calls run in order and before the final Synchronize(DeliverDone).
+  if First then Queue(DeliverLines);
   {$ELSE}
   Handler: TRunLineEvent;
 begin
@@ -277,6 +325,14 @@ begin
           Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
           Continue;
         end;
+        {$IFDEF FPC}
+        // Back-pressure: stop reading while the UI is far behind. The child then
+        // blocks on its full pipe instead of the IDE buffering without limit.
+        if not fCancel and (PendingCount > 50000) then begin
+          Sleep(5);
+          Continue;
+        end;
+        {$ENDIF}
         Avail := 0;
         if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
           Done := True // the writing ends are closed: every process holding one has ended

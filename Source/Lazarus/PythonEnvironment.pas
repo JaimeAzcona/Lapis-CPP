@@ -5,8 +5,11 @@ interface
 uses Classes, SysUtils;
 
 type
+  // Personal per-root choices in <config>\python\<md5 of root>.ini: the interpreter and
+  // how Run starts the program (arguments, working directory, child-only variables).
   TPythonSettings = record
-    Root, StateFile, Interpreter: String;
+    Root, StateFile, Interpreter, Args, WorkDir: String;
+    Env: TArray<String>; // NAME=value, applied to the child only
     procedure Load(const Config, Folder: String);
     procedure Save;
     function Executable: String;
@@ -57,7 +60,7 @@ begin
 end;
 
 procedure TPythonSettings.Load(const Config, Folder: String);
-var Data: TStringList;
+var Data: TStringList; I: Integer;
 begin
   Root := ExpandFileName(Folder);
   if Length(Root) > 3 then Root := ExcludeTrailingPathDelimiter(Root);
@@ -66,17 +69,28 @@ begin
   try
     ReadStateSection(StateFile, 'Python', Data);
     Interpreter := Data.Values['Interpreter'];
+    Args := Data.Values['Args'];
+    WorkDir := Data.Values['WorkDir'];
+    Env := nil;
+    I := 1;
+    while Data.IndexOfName('Env' + IntToStr(I)) >= 0 do begin
+      Env := Env + [Data.Values['Env' + IntToStr(I)]];
+      Inc(I);
+    end;
   finally Data.Free end;
 end;
 
 procedure TPythonSettings.Save;
-var Data: TStringList;
+var Data: TStringList; I: Integer;
 begin
   Data := TStringList.Create;
   try
     Data.Values['Folder'] := Root;
     Data.Values['Interpreter'] := Interpreter;
-    WriteStateSection(StateFile, 'Python', ['Folder=', 'Interpreter='], Data);
+    if Args <> '' then Data.Add('Args=' + Args);
+    if WorkDir <> '' then Data.Add('WorkDir=' + WorkDir);
+    for I := 0 to High(Env) do Data.Add('Env' + IntToStr(I + 1) + '=' + Env[I]);
+    WriteStateSection(StateFile, 'Python', ['Folder=', 'Interpreter=', 'Args=', 'WorkDir=', 'Env'], Data);
   finally Data.Free end;
 end;
 

@@ -8,7 +8,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
-**In progress · M2.5** Run Python (resumed after M2.R at `25dd5fa`). **M2 is incomplete.**
+**Done · M2.5** Run Python. See [M2.5 Run Python](#m25-run-python). **M2 is incomplete.**
 Read the current [M2 handoff](LSP_HANDOFF.md) before resuming.
 
 M2.0 readiness, M2.1 distribution planning and the optional kit, M2.2
@@ -52,6 +52,59 @@ benchmark's trailing blank was trimmed. Interior edits now verify size.
 The historical intermittent .layout assertion remains unexplained.
 No full suite, portable rebuild or performance rerun at wind-down.
 Do not treat prior suite results as M2 exit verification.
+
+## M2.5 Run Python
+
+Execute > Run, Compile & Run and the toolbar Run start the active Python file with
+TPythonSettings.Executable, the same resolution Pyright uses. The branch in
+ExecuteActionClick comes before the compiler check, so Python runs with no
+compiler installed. Compile, Rebuild, Syntax Check and Clean on a Python file
+explain that Python needs no compilation; Start Debugging says Python debugging
+is not available yet (M8). C++ single files, .dev, CMake, profiles and GDB keep
+their paths. Execute > Parameters on a Python file opens Python Run Parameters:
+arguments (a command line, as for C++), working directory (empty: the root;
+relative: under the root) and NAME=value variables for the child only. They are
+personal and stored per root in the same config\python INI as the interpreter.
+
+TBuild.RunPython uses StartProcess, the compiler-free part of StartTool, and
+the existing TProcessRun and ConsolePauser. No shell: CreateProcessW gets the
+quoted interpreter and script plus the argument text. The interpreter's folder
+goes first on the child's PATH. Captured output adds PYTHONIOENCODING=utf-8 and
+PYTHONUNBUFFERED=1 unless the user sets them. The console window mode uses the
+real console, so input() and Unicode work there. Run saves the active buffer
+through SaveEditor (an untitled one asks for a name, Cancel runs nothing) and
+saves other modified Python buffers under the same root. Missing interpreter,
+missing working directory and malformed variables are reported in the log and
+status bar before anything starts.
+
+Abort stops the job object and so the whole tree. Closing the IDE during a run
+stops the program and keeps the IDE open with "Close again when it finishes";
+the second close proceeds. If the IDE process itself dies, the job's
+kill-on-close ends the program.
+
+Heavy output was a real defect, also for C++ captured runs: each line was a
+separate queued call and memo insert, and 200,000 lines held the UI for 293 s in
+one pass. TProcessRun now coalesces lines under a lock and delivers one batch per
+queued call, stops reading above 50,000 pending lines (the child blocks on its
+pipe) and TMainForm.LogLines appends run output with one EM_REPLACESEL per batch.
+The run log keeps about the last 2,000,000 UTF-16 units and notes the removal.
+Build output still goes through LogLine for message parsing.
+
+Tests: `EditorTests --python-run -c <fresh>` (20 checks, captured mode, root path
+with spaces): stdout, stderr, exit code, quoted script path, Unicode, arguments
+with spaces and Unicode, relative working directory, missing directory,
+child-only variables, traceback with exit 1, exit 7, refusal of a second Run,
+stop without a surviving process, three repeated runs, 200,000 lines with the
+longest UI pass at 78 ms and a bounded log, save before run, cancelled save of
+an untitled buffer, missing interpreter, close during a run without an orphan.
+`tests\lazarus\test-python-console.ps1` drives the real IDE: the script types
+into its own console, reads it with input(), verifies its Unicode output in the
+console buffer, pauses, stops, returns exit 23 with and without ConsolePauser
+and dies with a killed IDE. `test-python.ps1` runs all live Python modes;
+`test-migration.ps1 -IncludePython` adds both. The C++ console test still passes.
+
+Limits: no terminal emulation (M6) and no traceback links in Messages. Arguments
+are one command-line string. The project entry point comes with M2.6.
 
 ## M2.R independent review
 

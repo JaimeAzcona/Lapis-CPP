@@ -2555,6 +2555,219 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
+// Native file dialogs run their own loop: a thread timer closes the first one shown.
+var DialogSeen: Boolean;
+
+function CloseDialog(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
+var Cls: array[0..63] of AnsiChar;
+begin
+  Result := True;
+  if IsWindowVisible(Wnd) and (GetClassNameA(Wnd, Cls, 64) > 0) and (StrPas(Cls) = '#32770') then begin
+    DialogSeen := True;
+    PostMessage(Wnd, WM_CLOSE, 0, 0);
+    Result := False;
+  end;
+end;
+
+procedure CancelDialogs(Wnd: HWND; Msg: UINT; Id: UINT_PTR; Time: DWORD); stdcall;
+begin
+  EnumThreadWindows(GetCurrentThreadId, @CloseDialog, 0);
+end;
+
+type
+  TPythonRun = class
+    Root, Probe: String;
+    Settings: TPythonSettings;
+    LongestPump: QWord;
+    function Log: String;
+    function Finished: Boolean;
+    procedure Run(const Args: String; Timeout: Integer = 20000);
+    function Line(const S: String): Boolean;
+    function PidAlive: Boolean;
+    procedure Execute;
+  end;
+
+function TPythonRun.Log: String;
+begin Result := MainForm.LogOutput.Lines.Text end;
+
+function TPythonRun.Finished: Boolean;
+var L: TStrings;
+begin
+  L := MainForm.LogOutput.Lines;
+  Result := (L.Count > 0) and (StartsStr('Exit code ', L[L.Count - 1]) or (L[L.Count - 1] = 'Stopped'));
+end;
+
+function TPythonRun.Line(const S: String): Boolean;
+begin Result := MainForm.LogOutput.Lines.IndexOf(S) >= 0 end;
+
+// Set the saved arguments, press Run and wait for the end (or Timeout, for runs stopped later).
+procedure TPythonRun.Run(const Args: String; Timeout: Integer);
+var Deadline, T: QWord;
+begin
+  Settings.Load(ParamStr(3), Root);
+  Settings.Args := Args;
+  Settings.Save;
+  MainForm.OpenFile(Probe);
+  MainForm.LogOutput.Clear;
+  MenuPath('Execute|Run').Click;
+  LongestPump := 0;
+  Deadline := GetTickCount64 + QWord(Timeout);
+  while not Finished and (GetTickCount64 < Deadline) do begin
+    T := GetTickCount64;
+    Application.ProcessMessages;
+    if GetTickCount64 - T > LongestPump then LongestPump := GetTickCount64 - T;
+    Sleep(5);
+  end;
+end;
+
+function TPythonRun.PidAlive: Boolean;
+var H: THandle; Pid: DWORD;
+begin
+  Pid := StrToIntDef(Trim(TFile.ReadAllText(Root + '\pid.txt')), 0);
+  H := OpenProcess(SYNCHRONIZE, False, Pid);
+  if H = 0 then Exit(False);
+  try Result := WaitForSingleObject(H, 3000) <> WAIT_OBJECT_0 finally CloseHandle(H) end;
+end;
+
+procedure TPythonRun.Execute;
+const
+  Source = 'import os, sys, time'#10 +
+    'm = sys.argv[1]'#10 +
+    'if m == "ok":'#10 +
+    '    print("out line")'#10 +
+    '    print("err line", file=sys.stderr)'#10 +
+    '    print("uni héllo 中文 \U0001F600")'#10 +
+    'elif m == "args":'#10 +
+    '    print("ARGS", sys.argv[2:])'#10 +
+    'elif m == "cwd":'#10 +
+    '    print("CWD", os.getcwd())'#10 +
+    'elif m == "env":'#10 +
+    '    print("ENV", os.environ.get("LAPIS_RUN_VAR"), os.environ.get("PYTHONIOENCODING"))'#10 +
+    'elif m == "raise":'#10 +
+    '    raise ValueError("boom")'#10 +
+    'elif m == "exit":'#10 +
+    '    sys.exit(7)'#10 +
+    'elif m == "sleep":'#10 +
+    '    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pid.txt"), "w").write(str(os.getpid()))'#10 +
+    '    print("started", flush=True)'#10 +
+    '    time.sleep(60)'#10 +
+    'elif m == "flood":'#10 +
+    '    for i in range(200000): print("flood", i)'#10 +
+    '    print("flood done")'#10;
+var Deadline: QWord; CanClose: Boolean; Ed: TEditor; Timer: UINT_PTR; Edit: String; Count: Integer;
+begin
+  if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then raise Exception.Create('Pass -c and an isolated test config folder');
+  Root := ExpandFileName(ParamStr(3)) + '\run root with spaces';
+  Probe := Root + '\probe script.py';
+  Edit := Root + '\edited.py';
+  ForceDirectories(Root + '\sub dir');
+  TFile.WriteAllText(Root + '\pyproject.toml', '');
+  TFile.WriteAllText(Probe, Source);
+  TFile.WriteAllText(Edit, 'print("before")'#10);
+  TFile.WriteAllText(ExpandFileName(ParamStr(3)) + '\devcpp.ini', '[Options]'#13#10'CaptureOutput=1'#13#10);
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Run('ok');
+    Check(Line('Exit code 0') and Line('out line') and Line('err line') and (Pos('"' + Probe + '" ok', Log) > 0),
+      'Python run captures stdout, stderr, exit code and quotes the script path');
+    Check(Line(UTF8String('uni héllo 中文 😀')), 'Python run Unicode output');
+    Run('args "two words" plain "café"');
+    Check(Line(UTF8String('ARGS [''two words'', ''plain'', ''café'']')), 'Python arguments with spaces and Unicode ' + Log);
+    Settings.WorkDir := 'sub dir';
+    Settings.Save;
+    Run('cwd');
+    Check(Line('CWD ' + Root + '\sub dir'), 'Python working directory relative to root');
+    Settings.WorkDir := Root + '\missing dir';
+    Settings.Save;
+    Run('cwd', 3000);
+    Check(ContainsText(Log, 'working directory does not exist') and not Line('Exit code 0'), 'missing working directory reported');
+    Settings.WorkDir := '';
+    Settings.Env := [UTF8String('LAPIS_RUN_VAR=hello wörld')];
+    Settings.Save;
+    Run('env');
+    Check(Line(UTF8String('ENV hello wörld utf-8')) and (GetEnvironmentVariable('LAPIS_RUN_VAR') = ''),
+      'per-run environment reaches the child only');
+    Settings.Env := nil;
+    Settings.Save;
+    Run('raise');
+    Check(Line('Exit code 1') and ContainsText(Log, 'Traceback (most recent call last)') and Line('ValueError: boom'),
+      'uncaught exception shows traceback and exit code 1');
+    Run('exit');
+    Check(Line('Exit code 7'), 'nonzero exit code');
+    Run('sleep', 0);
+    Deadline := GetTickCount64 + 15000;
+    while not Line('started') and (GetTickCount64 < Deadline) do Pump;
+    MenuPath('Execute|Run').Click;
+    Check(ContainsText(MainForm.Statusbar.SimpleText, 'Abort'), 'second Run while running asks to stop first');
+    MenuPath('Execute|Abort Compilation').Click;
+    Deadline := GetTickCount64 + 10000;
+    while not Finished and (GetTickCount64 < Deadline) do Pump;
+    Check(Line('Stopped') and not PidAlive, 'stop ends the Python process');
+    Count := 0;
+    while Count < 3 do begin
+      Run('ok');
+      if Line('Exit code 0') then Inc(Count) else Break;
+    end;
+    Check(Count = 3, 'repeated runs after stop');
+    Run('flood', 60000);
+    Check(Line('flood done') and Line('Exit code 0') and Line('flood 199999'),
+      Format('heavy output completes, longest UI pass %d ms', [LongestPump]));
+    Check(LongestPump < 500, 'UI stays responsive under heavy output');
+    Check(Line('[Earlier output removed to limit memory]') and not Line('flood 0') and
+      (GetWindowTextLengthW(MainForm.LogOutput.Handle) <= 2000000), 'run log keeps only recent output');
+    // Unsaved edits are saved before running.
+    MainForm.OpenFile(Edit);
+    Ed := MainForm.Editor;
+    Ed.Text.BlockBegin := Point(8, 1);
+    Ed.Text.BlockEnd := Point(14, 1);
+    TypeText(Ed, 'after');
+    MainForm.LogOutput.Clear;
+    MenuPath('Execute|Run').Click;
+    Deadline := GetTickCount64 + 20000;
+    while not Finished and (GetTickCount64 < Deadline) do Pump;
+    Check(Line('after') and not Ed.Text.Modified and (TFile.ReadAllText(Edit) = 'print("after")'#10),
+      'Run saves the modified buffer first');
+    // An untitled buffer asks for a name; Cancel runs nothing.
+    MenuPath('File|New Python File').Click;
+    Ed := MainForm.Editor;
+    TypeText(Ed, 'print("untitled")');
+    MainForm.LogOutput.Clear;
+    DialogSeen := False;
+    Timer := SetTimer(0, 0, 300, @CancelDialogs);
+    try
+      MenuPath('Execute|Run').Click;
+    finally KillTimer(0, Timer) end;
+    Deadline := GetTickCount64 + 1500;
+    while GetTickCount64 < Deadline do Pump;
+    Check(DialogSeen and (Ed.FileName = '') and (MainForm.LogOutput.Lines.Count = 0), 'cancelled save runs nothing');
+    Ed.Text.Modified := False;
+    MenuPath('File|Close').Click;
+    // A missing interpreter explains itself and starts nothing.
+    Settings.Load(ParamStr(3), Root);
+    Settings.Interpreter := Root + '\gone\python.exe';
+    Settings.Save;
+    Run('ok', 3000);
+    Check(ContainsText(Log, 'interpreter is missing') and ContainsText(MainForm.Statusbar.SimpleText, 'Tools > Python Interpreter')
+      and not Line('out line'), 'missing interpreter reported');
+    Settings.Interpreter := '';
+    Settings.Save;
+    // Closing the IDE during a run stops the program first, then closes.
+    Run('sleep', 0);
+    Deadline := GetTickCount64 + 15000;
+    while not Line('started') and (GetTickCount64 < Deadline) do Pump;
+    CanClose := True;
+    MainForm.FormCloseQuery(MainForm, CanClose);
+    Check(not CanClose and ContainsText(MainForm.Statusbar.SimpleText, 'Close again'), 'close during run stops it first');
+    Deadline := GetTickCount64 + 10000;
+    while not Finished and (GetTickCount64 < Deadline) do Pump;
+    Check(Line('Stopped') and not PidAlive, 'no orphan after close request');
+    CanClose := True;
+    MainForm.FormCloseQuery(MainForm, CanClose);
+    Check(CanClose, 'second close proceeds');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure TestPythonEnvironment(Live: Boolean);
 var A, B: TPythonSettings; Root, Config, Base, Venv, Version, Output, Fake: String;
   Items: TStringList; Rejected: Boolean; Job: TEnvironmentJob;
@@ -2629,6 +2842,10 @@ begin
     Exit;
   end;
   if ParamStr(1) = '--python-environment' then begin TestPythonEnvironment(True); Exit end;
+  if ParamStr(1) = '--python-run' then begin
+    with TPythonRun.Create do try Execute finally Free end;
+    Exit;
+  end;
   if ParamStr(1) = '--python-editor' then begin
     Path := ExtractFilePath(ParamStr(0)) + 'local-editor-' + IntToHex(GetTickCount64,16) + '.cpp';
     Host := TForm.CreateNew(nil);

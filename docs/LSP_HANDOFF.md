@@ -1,6 +1,6 @@
 # Lapis++ M2 checkpoint · 2026-12-14
 
-**M2 remains open. M2.R is done; resume at M2.5.** The last M2.4 implementation commit is
+**M2 remains open. M2.R and M2.5 are done; resume at M2.6.** The last M2.4 implementation commit is
 `599a0a0106f07343dacc1013cacfb7a787bf9620`. The M2.5 start marker
 `59d7998` changes documentation only. The user requested wind-down
 before any execution implementation. No pending source patch, M2 exit
@@ -25,6 +25,7 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.3 | cceb077 | Interpreter selection, version, discovery, per-root storage, confirmed venv creation and refusal. 11 focused checks passed with installed Python 3.14.3. | Multiple distinct base versions, moved folders and dialog automation. |
 | M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Closed by M2.R. |
 | M2.R | see Resume here | Review fixes: pip in new venvs, background creation with own-folder cleanup, output draining, Pyright without an interpreter. UI rename and undo, two real roots, real crash recovery. 15 environment and 24 Pyright checks. | None for these items. |
+| M2.5 | see Resume here | Python Run through TBuild.RunPython, StartProcess, ProcessRun and ConsolePauser. Parameters per root. Output batching fix. 20 captured-run checks and 4 real-IDE console checks. | Project entry point (M2.6). |
 
 ## Wind-down verification
 
@@ -83,7 +84,7 @@ The M1 19/19 result below belongs only to M1.
 
 ## Resume sequence
 
-1. Check Git status and read both notes. M2.5 has **no Python Run path**.
+1. Done in M2.5 (kept for reference). Before M2.5 there was no Python Run path.
    Execute still dispatches through C++ actions. Use disposable settings.
    In LclMain.ExecuteActionClick branch on Editor.IsPython before the compiler
    check, handle ParametersAction separately, and preserve .dev, CMake,

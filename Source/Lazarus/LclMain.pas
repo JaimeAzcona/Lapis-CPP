@@ -128,6 +128,8 @@ type
     procedure EditAction(Sender: TObject);
     procedure ThemeAction(Sender: TObject);
     procedure ExecuteActionClick(Sender: TObject);
+    procedure RunPython(Id: Integer);
+    procedure LogLines(Lines: TStrings);
     procedure LogLine(const S: String);
     procedure Finished(Code: DWORD; Cancelled: Boolean);
     function SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;
@@ -415,6 +417,7 @@ begin
   if not DirectoryExists(Tools) then Tools := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\toolchains\');
   FMessages := TBuildMessages.Create(MessageControl);
   FBuild := TBuild.Create(Tools, LogLine, Finished);
+  FBuild.OnLines := LogLines;
   Detect('winlibs-gcc', False);
   Detect('llvm-mingw', True);
   RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
@@ -782,8 +785,17 @@ end;
 // Execute > Parameters (actExecParamsExecute): arguments for the open project, or for
 // single files for this session; the host application only for DLL projects.
 procedure TMainForm.ParametersAction(Sender: TObject);
-var Args, Host: String;
+var Args, Host: String; Settings: TPythonSettings;
 begin
+  if Assigned(Editor) and Editor.IsPython then begin
+    if Editor.FileName = '' then begin
+      Statusbar.SimpleText := 'Save the Python file first. Run parameters belong to its folder.';
+      Exit;
+    end;
+    Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName));
+    if EditPythonRun(Settings) then Statusbar.SimpleText := 'Python run parameters saved for ' + Settings.Root;
+    Exit;
+  end;
   if Assigned(FProject) then begin
     Args := FProject.Options.CmdLineArgs;
     Host := FProject.Options.HostApplication;
@@ -2063,6 +2075,7 @@ var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
+  if Assigned(Editor) and Editor.IsPython then begin RunPython(Id); Exit end;
   if Id = 6 then Id := Ord(baDebug) + 1
   else if Id = 7 then Id := Ord(baSyntax) + 1
   else if Id = 8 then Id := Ord(baClean) + 1;
@@ -2095,6 +2108,75 @@ begin
       Statusbar.SimpleText := 'Failed';
     end;
   end;
+end;
+
+// Python runs directly. Compile-only commands explain that instead of reaching a compiler.
+procedure TMainForm.RunPython(Id: Integer);
+var E, Other: TEditor; Settings: TPythonSettings; J: Integer;
+begin
+  if FBuild.Stage <> bsIdle then begin
+    Statusbar.SimpleText := 'A program or build is running. Stop it with Execute > Abort first.';
+    Exit;
+  end;
+  case Id of
+    1, 4, 7, 8: begin Statusbar.SimpleText := 'Python needs no compilation. Use Execute > Run (F10).'; Exit end;
+    6: begin Statusbar.SimpleText := 'Python debugging is not available yet. Use Execute > Run (F10).'; Exit end;
+  end;
+  E := Editor;
+  if ((E.FileName = '') or E.Text.Modified) and not SaveEditor(E, False) then Exit;
+  if not E.IsPython then begin
+    Statusbar.SimpleText := 'Saved as a non-Python file. Run again to use its own tools.';
+    Exit;
+  end;
+  Settings.Load(ExtractFileDir(FSettings), PythonRoot(E.FileName));
+  // Imported modules of the same root run from disk: save them too, as a project build would.
+  for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    Other := TEditor(EditorPageControlLeft.Pages[J]);
+    if (Other <> E) and Other.IsPython and Other.Text.Modified and (Other.FileName <> '') and
+       StartsText(IncludeTrailingPathDelimiter(Settings.Root), Other.FileName) and
+       not SaveEditor(Other, False) then Exit;
+  end;
+  MessageControl.ActivePage := LogSheet;
+  FMessages.Clear;
+  LogOutput.Clear;
+  try
+    FBuild.RunPython(Settings.Executable, E.FileName, Settings.Args, PythonWorkDir(Settings), Settings.Env);
+    Statusbar.SimpleText := 'Running ' + ExtractFileName(E.FileName) + '...';
+  except
+    on Err: Exception do begin
+      LogLine(Err.Message);
+      Statusbar.SimpleText := Err.Message;
+    end;
+  end;
+end;
+
+// Program output arrives in batches. Build output is parsed line by line as before; run
+// output goes into the log with one edit-control call per batch, and the log keeps only
+// its most recent part so a program that prints without end cannot exhaust memory.
+procedure TMainForm.LogLines(Lines: TStrings);
+const Limit = 2000000; // UTF-16 code units, about 4 MB in the control
+var S: String; W: UnicodeString; Len, Cut: PtrInt;
+begin
+  if FBuild.Stage <> bsRun then begin
+    for S in Lines do LogLine(S);
+    Exit;
+  end;
+  W := UTF8Decode(Lines.Text);
+  if (Length(W) >= 2) and (W[Length(W)] = #10) then SetLength(W, Length(W) - 2);
+  Len := GetWindowTextLengthW(LogOutput.Handle);
+  if Len > 0 then W := #13#10 + W;
+  if Len + Length(W) > Limit then begin
+    // Drop whole lines from the top, down to about half the limit.
+    Cut := SendMessageW(LogOutput.Handle, EM_LINEINDEX,
+      SendMessageW(LogOutput.Handle, EM_LINEFROMCHAR, Min(Len, Len + Length(W) - Limit div 2), 0) + 1, 0);
+    if Cut > 0 then begin
+      SendMessageW(LogOutput.Handle, EM_SETSEL, 0, Cut);
+      SendMessageW(LogOutput.Handle, EM_REPLACESEL, 0, LPARAM(PWideChar(UnicodeString('[Earlier output removed to limit memory]'#13#10))));
+    end;
+    Len := GetWindowTextLengthW(LogOutput.Handle);
+  end;
+  SendMessageW(LogOutput.Handle, EM_SETSEL, Len, Len);
+  SendMessageW(LogOutput.Handle, EM_REPLACESEL, 0, LPARAM(PWideChar(W)));
 end;
 
 procedure TMainForm.LogLine(const S: String);

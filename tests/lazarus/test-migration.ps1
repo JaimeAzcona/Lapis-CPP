@@ -1,5 +1,6 @@
 # Run from PowerShell 5.1. The portable option tests an already staged distribution.
-param([switch]$IncludeVcpkg, [switch]$Portable)
+# -IncludePython adds the optional Python groups (installed Python 3 and the Pyright kit).
+param([switch]$IncludeVcpkg, [switch]$Portable, [switch]$IncludePython)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $logs = Join-Path $root ('third_party\out\regression-' + [guid]::NewGuid().ToString('N'))
@@ -59,6 +60,11 @@ Invoke-Scenario 'debug-cmake' 'tests\lazarus\test-debug.ps1' ($exe + @('-CMake')
 if ($IncludeVcpkg) {
     Invoke-Scenario 'cmake-packages' $ui ($exe + @('-Fixture','CMakePackages'))
     Invoke-Scenario 'project-packages' $ui ($exe + @('-Fixture','Packages'))
+}
+if ($IncludePython) {
+    Invoke-Scenario 'python-console' 'tests\lazarus\test-python-console.ps1' $exe
+    if ($failed.Contains('widgets')) { $failed.Add('python (needs widget build)') }
+    else { Invoke-Scenario 'python' 'tests\lazarus\test-python.ps1' @() }
 }
 if ($failed.Count) { throw "Failed scenarios in $logs. $($failed -join ', ')" }
 Write-Host "All $(@(Get-Content -LiteralPath $results).Count) selected scenarios passed."
