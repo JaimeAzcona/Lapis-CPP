@@ -315,6 +315,7 @@ begin
   Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
   Item('Diagnostics', '', 6, FLanguage.Execute);
   Item('Hover Information', 'Ctrl+Shift+H', 7, FLanguage.Execute);
+  Item('Code Actions...', 'Ctrl+.', 12, FLanguage.Execute);
   Item('Go to Symbol in File...', 'Ctrl+F12', 10, FLanguage.Execute);
   Item('Go to Symbol in Workspace...', 'Ctrl+T', 11, FLanguage.Execute);
   Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);

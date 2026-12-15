@@ -86,6 +86,14 @@ type
   end;
   TLspSymbols = TArray<TLspSymbol>;
   TLspSymbolsProc = procedure(const Symbols: TLspSymbols; const Error: String) of object;
+  // A code action Lapis++ can apply: a WorkspaceEdit and no server command.
+  TLspCodeAction = record
+    Title, Kind: String;
+    Edit: TLspWorkspaceEdit;
+  end;
+  TLspCodeActions = TArray<TLspCodeAction>;
+  // Refused: actions that need a server command (or carry an unusable edit); never run.
+  TLspCodeActionsProc = procedure(const Actions: TLspCodeActions; Refused: Integer; const Error: String) of object;
   TLspFinished = procedure(Sender: TObject; Id: Integer; Outcome: TLspOutcome) of object;
   {$ENDIF}
 
@@ -143,6 +151,10 @@ type
       RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
     // textDocument/documentSymbol: hierarchical DocumentSymbol[] or flat SymbolInformation[].
+    // textDocument/codeAction at Line:Char (1-based, negotiated units) with the diagnostics on that
+    // line as context; only edit-only actions come back.
+    function CodeActions(const FileName: String; Line, Char: Integer; const OnResult: TLspCodeActionsProc;
+      RequestId: System.PInteger = nil): Boolean;
     function DocumentSymbols(const FileName: String; const OnResult: TLspSymbolsProc;
       RequestId: System.PInteger = nil): Boolean;
     // workspace/symbol for Query; FileName is the open document whose revision the reply follows.
@@ -233,6 +245,8 @@ type
     Rename: TLspRenameProc;
     HoverText: TLspHoverProc;
     Symbols: TLspSymbolsProc;
+    Actions: TLspCodeActionsProc;
+    procedure ActionsResult(Res: TJSONValue; const Error: String);
     procedure SymbolsResult(Res: TJSONValue; const Error: String);
     procedure HoverResult(Res: TJSONValue; const Error: String);
     destructor Destroy; override;
@@ -271,7 +285,7 @@ end;
 function TLspReply.Current(const Error: String): Boolean;
 begin
   Result := (FRevision <> 0) and (FDocuments.RevisionOf(FPath) = FRevision);
-  if not Result or (Assigned(Rename) and (FWorkspaceRevision <> FDocuments.Revision)) then Finish(loStale)
+  if not Result or ((Assigned(Rename) or Assigned(Actions)) and (FWorkspaceRevision <> FDocuments.Revision)) then Finish(loStale)
   else if Error <> '' then Finish(loError)
   else Finish(loSuccess);
 end;
@@ -749,6 +763,91 @@ begin
       if not Seen then Locs := Locs + [Loc];
   end;
   Locations(Locs, Error);
+end;
+
+procedure TLspReply.ActionsResult(Res: TJSONValue; const Error: String);
+var List: TLspCodeActions; A: TLspCodeAction; I, Refused: Integer; V, Edit, Cmd: TJSONValue; S, Problem, Why: String;
+begin
+  if not Current(Error) then Exit;
+  List := nil;
+  Refused := 0;
+  Problem := '';
+  if (Error = '') and (Res is TJSONArray) then
+    for I := 0 to Res.Count - 1 do begin
+      V := Res.Items[I];
+      // A bare Command ({"command": "name"}), or an action that also needs a command: never run.
+      if (V.TryGetValue<String>('command', S)) or (V.TryGetValue<TJSONValue>('command', Cmd)) then begin
+        Inc(Refused);
+        Continue;
+      end;
+      if (V.TryGetValue<TJSONValue>('disabled', Cmd)) then Continue;
+      if not (V.TryGetValue<TJSONValue>('edit', Edit)) then begin
+        Inc(Refused); // needs codeAction/resolve, which Lapis++ does not ask for
+        Continue;
+      end;
+      A := Default(TLspCodeAction);
+      A.Title := (V.GetValue<String>('title', ''));
+      A.Kind := (V.GetValue<String>('kind', ''));
+      Why := ParseWorkspaceEdit(Edit, A.Edit);
+      if (Why = '') and (Length(A.Edit) = 0) then Why := 'The server proposed no changes.';
+      if Why <> '' then begin
+        // An edit Lapis++ cannot use: say why when nothing else is offered.
+        if Problem = '' then Problem := Format('%s: %s', [V.GetValue<String>('title', 'Code action'), Why]);
+        Continue;
+      end;
+      List := List + [A];
+    end;
+  if (Error = '') and (Length(List) = 0) and (Problem <> '') then Actions(List, Refused, Problem)
+  else Actions(List, Refused, Error);
+end;
+
+function TLspSession.CodeActions(const FileName: String; Line, Char: Integer; const OnResult: TLspCodeActionsProc;
+  RequestId: System.PInteger): Boolean;
+var Reply: TLspReply; Id: Integer; Params, Pos, Range, Context, Diag: TJSONObject; Diags: TJSONArray;
+  D: TLspDiagnostic;
+  function Point(L, C: Integer): TJSONObject;
+  begin
+    Result := TJSONObject.Create;
+    Result.AddPair('line', TJSONNumber.Create(L));
+    Result.AddPair('character', TJSONNumber.Create(C));
+  end;
+begin
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfCodeAction in fFeatures) then Exit(False);
+  if fState = csReady then fDocuments.FlushAll; // edits may target any open buffer
+  Pos := PositionParams(FileName, Line, Char);
+  if not Assigned(Pos) then Exit(False);
+  Params := TJSONObject.Create;
+  Params.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
+  Pos.Free;
+  Range := TJSONObject.Create;
+  Range.AddPair('start', Point(Line - 1, Char - 1));
+  Range.AddPair('end', Point(Line - 1, Char - 1));
+  Params.AddPair('range', Range);
+  // The published diagnostics on this line, as the server sent them (diagnostics keep the
+  // server's positions plus one): servers match their quick fixes by range and message.
+  Diags := TJSONArray.Create;
+  for D in Diagnostics(FileName) do
+    if (D.StartLine <= Line) and (D.EndLine >= Line) then begin
+      Diag := TJSONObject.Create;
+      Range := TJSONObject.Create;
+      Range.AddPair('start', Point(D.StartLine - 1, D.StartChar - 1));
+      Range.AddPair('end', Point(D.EndLine - 1, D.EndChar - 1));
+      Diag.AddPair('range', Range);
+      Diag.AddPair('severity', TJSONNumber.Create(D.Severity));
+      Diag.AddPair('message', D.Message);
+      Diags.Add(Diag);
+    end;
+  Context := TJSONObject.Create;
+  Context.AddPair('diagnostics', Diags);
+  Params.AddPair('context', Context);
+  Reply := TLspReply.Create(Self, FileName);
+  Reply.Actions := OnResult;
+  Id := fClient.Request('textDocument/codeAction', Params, Reply.ActionsResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False);
+  Reply.Id := Id;
+  Result := True;
 end;
 
 procedure TLspReply.SymbolsResult(Res: TJSONValue; const Error: String);

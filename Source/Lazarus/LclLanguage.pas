@@ -12,6 +12,7 @@ uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, Std
 
 const
   SymbolPickerCaption = 'Go to Symbol';
+  CodeActionCaption = 'Code Actions';
 
 type
   TLanguageActions = class
@@ -59,6 +60,9 @@ type
     FSymbols: TLspSymbols;
     FSymbolsQueued: Boolean;
     FUserCancel: Boolean;
+    FActions: TLspCodeActions;
+    procedure ActionsArrived(const Actions: TLspCodeActions; Refused: Integer; const Error: String);
+    procedure ChooseAction(Data: PtrInt);
     procedure SymbolsArrived(const Symbols: TLspSymbols; const Error: String);
     procedure ShowSymbols(Data: PtrInt);
     procedure Remember(E: TEditor);
@@ -440,6 +444,10 @@ begin
     MainForm.Statusbar.SimpleText := 'Hover is unavailable for this server.';
     Exit;
   end;
+  if (Server.State = csReady) and (Action = 12) and not (lfCodeAction in Server.Features) then begin
+    MainForm.Statusbar.SimpleText := Server.ServerName + ' offers no code actions.';
+    Exit;
+  end;
   if (Server.State = csReady) and (((Action = 10) and not (lfDocumentSymbol in Server.Features)) or
      ((Action = 11) and not (lfWorkspaceSymbol in Server.Features))) then begin
     MainForm.Statusbar.SimpleText := Server.ServerName + ' does not offer symbol search.';
@@ -456,6 +464,7 @@ begin
   FCaret := E.Text.LogicalCaretXY;
   case Action of
     7: FBusy := Server.Hover(FRequested, L, C, HoverText, @FRequestId);
+    12: FBusy := Server.CodeActions(FRequested, L, C, ActionsArrived, @FRequestId);
     10: begin
       FOld := 'this file';
       FBusy := Server.DocumentSymbols(FRequested, SymbolsArrived, @FRequestId);
@@ -787,7 +796,7 @@ procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspO
 begin
   if (Sender <> FRequestSession) or (Id <> FRequestId) then Exit;
   // Results that will not be delivered say why, for commands the user waits on.
-  if FAction in [0, 1, 4, 5, 10, 11] then
+  if FAction in [0, 1, 4, 5, 10, 11, 12] then
     case Outcome of
       loStale, loCancelled: if FUserCancel then
           MainForm.Statusbar.SimpleText := 'Cancelled. Nothing was changed.'
@@ -1192,6 +1201,49 @@ begin
     Exit;
   end;
   PrepareEdits(FManager.Find(FRequested), Changes, FOld, FNew, Format('Rename %s to %s', [FOld, FNew]));
+end;
+
+// Code actions: only WorkspaceEdits, through the same plan, preview and apply as rename.
+// Server commands are never executed; the session already left those out (Refused).
+procedure TLanguageActions.ActionsArrived(const Actions: TLspCodeActions; Refused: Integer; const Error: String);
+begin
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'The code action result is out of date (the editor changed or the caret moved).';
+    Exit;
+  end;
+  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  if Length(Actions) = 0 then begin
+    if Refused > 0 then
+      MainForm.Statusbar.SimpleText := Format('No code action here that Lapis++ can apply (%d would need a server command, which Lapis++ does not run).', [Refused])
+    else MainForm.Statusbar.SimpleText := 'No code actions here.';
+    Exit;
+  end;
+  FActions := Actions;
+  if Length(Actions) = 1 then begin
+    PrepareEdits(FManager.Find(FRequested), Actions[0].Edit, '', '', 'Code action: ' + Actions[0].Title);
+    FActions := nil;
+  end else Application.QueueAsyncCall(ChooseAction, 0);
+end;
+
+procedure TLanguageActions.ChooseAction(Data: PtrInt);
+var Titles: array of String; I: Integer; Chosen: TLspCodeAction;
+begin
+  if Length(FActions) = 0 then Exit;
+  SetLength(Titles, Length(FActions));
+  for I := 0 to High(FActions) do Titles[I] := FActions[I].Title;
+  I := InputCombo(CodeActionCaption, 'Apply which change? You will see a preview first.', Titles);
+  if I < 0 then begin
+    FActions := nil;
+    MainForm.Statusbar.SimpleText := 'Code action cancelled.';
+    Exit;
+  end;
+  Chosen := FActions[I];
+  FActions := nil;
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'The code action result is out of date (the editor changed or the caret moved).';
+    Exit;
+  end;
+  PrepareEdits(FManager.Find(FRequested), Chosen.Edit, '', '', 'Code action: ' + Chosen.Title);
 end;
 
 end.

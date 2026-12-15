@@ -1328,6 +1328,44 @@ begin
     Deadline := GetTickCount64 + 8000;
     while not ContainsText(Statusbar.SimpleText, 'use(s) of') and (GetTickCount64 < Deadline) do Pump;
     Check(ContainsText(Statusbar.SimpleText, 'use(s) of'), 'a new request works after Escape ' + Statusbar.SimpleText);
+    // M3.5: clangd's missing-semicolon fix is an edit: previewed, applied unsaved, undoable.
+    TFile.WriteAllText(D + 'fix.cpp', 'int main() {'#10'    int x = 1'#10'    return x;'#10'}'#10);
+    OpenFile(D + 'fix.cpp');
+    Ed := Editor;
+    Deadline := GetTickCount64 + 15000;
+    while not ContainsText(LanguageStatus.Caption, 'error') and (GetTickCount64 < Deadline) do Pump;
+    MenuPath('Search|Diagnostics').Click;
+    Seen := FindOutput.Items.Text;
+    // clang reports the missing ';' at the next token (3:5), where the squiggle is; the fix edits line 2.
+    Ed.Text.LogicalCaretXY := Point(5, 3);
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      MenuPath('Search|Code Actions').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Preview.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check((Preview.Shown = 1) and ContainsText(Preview.Seen, 'Code action:') and
+        (Ed.Text.Lines[1] = '    int x = 1;') and Ed.Text.Modified and FileExists(D + 'fix.cpp') and
+        (TFile.ReadAllText(D + 'fix.cpp') = 'int main() {'#10'    int x = 1'#10'    return x;'#10'}'#10),
+        'clangd quick fix previewed and applied to the unsaved buffer ' + Seen + ' ' + Preview.Seen + ' ' + Statusbar.SimpleText + ' ' + Ed.Text.Lines[1]);
+    finally Preview.Free end;
+    Ed.Text.Undo;
+    Check(Ed.Text.Lines[1] = '    int x = 1', 'the code action undoes in one step');
+    // A position without a fix: refactorings that need server commands are refused, never run.
+    Ed.Text.LogicalCaretXY := Point(1, 1);
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Statusbar.SimpleText := '';
+      MenuPath('Search|Code Actions').Click;
+      Deadline := GetTickCount64 + 8000;
+      while not ContainsText(Statusbar.SimpleText, 'code action') and (GetTickCount64 < Deadline) do Pump;
+      Check((Preview.Shown = 0) and (Ed.Text.Lines[1] = '    int x = 1') and
+        ((Statusbar.SimpleText = 'No code actions here.') or ContainsText(Statusbar.SimpleText, 'which Lapis++ does not run')),
+        'no applicable code action is explained, nothing changes ' + Statusbar.SimpleText);
+    finally Preview.Free end;
+    Ed.Text.Modified := False;
+    MenuPath('File|Close').Click;
+    OpenFile(Src.FileName);
     Src.Text.LogicalCaretXY := Point(Length(Src.Text.Lines[5]) + 1, 6);
     TypeText(Src, ' scale(');
     Deadline := GetTickCount64 + 10000;

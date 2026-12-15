@@ -8,9 +8,43 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **In progress · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3,
 M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
-usability). **Open:** M3.5 code actions, then the full suite. M3.7 final verification was run only for the completed
+usability), M3.5 (edit-only code actions). **Open:** the full suite run
+that closes M3. M3.7 final verification was run only for the completed
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
+
+## M3.5 Code actions (edits only)
+
+* Search > Code Actions... (Ctrl+.) sends `textDocument/codeAction` at the
+  caret. The request context carries the published diagnostics on the
+  caret line, echoed with the server's own range, severity and message:
+  clangd matches its quick fixes by range and message. Code actions
+  therefore apply to the diagnostic under the caret, which is where the
+  underline is. clang places the missing ';' at the next token (3:5) even
+  though the fix edits line 2.
+* The FPC initialize (`LspWorkspace.InitializeParams`) advertises
+  `codeActionLiteralSupport` (quickfix, refactor, source). Without it,
+  clangd sends fixes as `clangd.applyFix` commands, which was observed.
+  The Delphi builder in `LspSession` is unchanged.
+* Safety: only actions with a WorkspaceEdit and no `command` are offered.
+  Bare Commands, actions with a command, disabled actions, and actions
+  that need `codeAction/resolve` (not advertised) are counted and refused.
+  Lapis++ never executes a server command. clangd refactorings
+  (`clangd.applyTweak`) therefore show as "No code action here that
+  Lapis++ can apply (N would need a server command, which Lapis++ does not
+  run)". An unusable edit reports its `ParseWorkspaceEdit` problem.
+* The edit goes through the one existing path: `PrepareEdits`, the plan
+  (versions, ranges, overlaps, file operations refused), the "Preview
+  Changes" dialog, then `ApplyEdits` (unsaved, one undo step per file).
+  With several actions, an `InputCombo` asks which one first. Escape
+  cancels, and stale results are reported like the other requests.
+
+Tests (`-Toolchains` 475 PASS, exit 0; `test-python.ps1` 133 PASS):
+* clangd "insert ';'" shows in the preview ("Code action: insert ';': 1
+  edit(s) in 1 file(s).") and applies to the unsaved buffer. The file on
+  disk is unchanged, and one undo restores the line.
+* A position without a fix shows no preview and leaves the text
+  unchanged.
 
 ## M3.6 Integration and usability
 

@@ -5,13 +5,15 @@ M3.P (carryover), M3.4 (rename preview and safety), M3.1 (definitions
 and references), M3.3 (navigation history) and M3.2 (symbols 05dda5a,
 opt-in clangd background index 868eaf6: it needs a database clangd finds
 itself, skips the per-file command push then, and writes
-`<root>\.cache\clangd\index`) are done. Still open, so **M3 is not
-complete**: M3.5 code actions (M3.6 integration is done: Escape cancels
-every pending request, silent no-ops now explain)
-(through PrepareEdits only, never server commands), and a full suite
-run. Search menu tags in TLanguageActions.Request: 0–7 LSP, 8/9 Back and
-Forward, 10/11 file and workspace symbols. All result jumps go through
-GoTo1. For
+`<root>\.cache\clangd\index`), M3.6 (Escape cancels every pending
+request, silent no-ops now explain) and M3.5 (code actions: edit-only,
+through PrepareEdits; server commands are counted and refused, never run)
+are done. M3 is closed only by the full `test-migration.ps1 -IncludeVcpkg
+-IncludePython` run recorded in the migration notes. Search menu tags in
+TLanguageActions.Request: 0–7 LSP, 8/9 Back and Forward, 10/11 file and
+workspace symbols, 12 code actions. All result jumps go through GoTo1.
+FPC initialize capabilities live in `LspWorkspace.InitializeParams` (the
+builder in LspSession is the Delphi path). For
 current M3 status, see Resume here in the migration notes. Every server
 WorkspaceEdit must go through TLanguageActions.PrepareEdits:
 ParseWorkspaceEdit, then LspEditPlan, then the preview, then

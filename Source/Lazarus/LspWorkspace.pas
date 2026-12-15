@@ -58,6 +58,9 @@ begin
   TextDoc.Add('signatureHelp', TJSONObject.Create);
   TextDoc.Add('references', TJSONObject.Create);
   TextDoc.Add('rename', TJSONObject.Create);
+  // CodeAction literals, so quick fixes arrive as edits and not as server commands.
+  TextDoc.Add('codeAction', TJSONObject.Create(['codeActionLiteralSupport', TJSONObject.Create(['codeActionKind',
+    TJSONObject.Create(['valueSet', TJSONArray.Create(['quickfix', 'refactor', 'source'])])])]));
   Caps := TJSONObject.Create(['textDocument',TextDoc,'workspace',
     TJSONObject.Create(['workspaceFolders',True,'configuration',True]),
     'general',TJSONObject.Create(['positionEncodings',TJSONArray.Create(['utf-16','utf-8','utf-32'])])]);
