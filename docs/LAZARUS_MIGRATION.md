@@ -6,41 +6,117 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
+**Done · M2** M2.R review and M2.5–M2.8 are complete. See [M2.8 exit
+verification](#m28-exit-verification). Hard stop: M3 has not started and
+needs its own brief. Read the [M2 handoff](LSP_HANDOFF.md) first.
 
-**In progress · M2.8** Final verification.
+**Done · M2.8** Full suite 21/21, Python live checks, performance and
+distribution. See [M2.8](#m28-exit-verification).
 
 **Done · M2.7** Usability and failure handling. See [M2.7](#m27-usability-and-failure-handling).
 
 **Done · M2.6** Python and mixed projects. See [M2.6](#m26-python-and-mixed-projects).
 
-**Done · M2.5** Run Python. See [M2.5 Run Python](#m25-run-python). **M2 is incomplete.**
-Read the current [M2 handoff](LSP_HANDOFF.md) before resuming.
+**Done · M2.5** Run Python. See [M2.5 Run Python](#m25-run-python).
+
+**Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
 M2.0 readiness, M2.1 distribution planning and the optional kit, M2.2
 native editing, M2.3 interpreter management and M2.4 Pyright integration
-are implemented with the focused verification below. M2.0 measurements
-cover synchronization with peers. Real mixed-server performance remains
-open. Pyright and Node.js were explicitly approved as optional pinned
-tools. Keep the base distribution independent and obtain approval for any
-additional dependency. No M3 work.
+were implemented by the previous agent and reviewed in M2.R. Pyright
+1.1.414 and Node.js 24.24.0 are approved optional pinned tools. The base
+distribution stays independent of Python, Node, npm and the network. Obtain
+approval for any additional dependency. To resume, start in the existing
+linked lazarus-migration worktree, check status, recent commits and a
+fetch, then commit an In progress entry before each new subsection.
 
-Resume in the existing linked lazarus-migration worktree. Check status
-and recent commits. M2.5 already has its start marker. Begin with the
-Python path in LclMain.ExecuteActionClick and ParametersAction before
-compiler selection. Use TPythonSettings.Executable and the existing
-LclBuild, ProcessRun and ConsolePauser path. Run still follows C++ logic.
-Preserve save and cancel behavior. Verify active file and entry point,
-arguments, working directory, child environment, interactive input,
-Unicode stdout/stderr, exit, stop, restart and error reporting.
+## M2.8 exit verification
 
-M2.6 project folders, M2.7 integrated failure scenarios and M2.8 exit
-verification have not started as subsections. Existing file navigation
-and root detection do not yet provide Python project creation or opening.
-Commit a new In progress entry before each later subsection. Record tests
-and limitations, commit and push verified changes only to lazarus-migration.
-The handoff lists outstanding tests, performance comparisons and commands.
-The last complete development run is M1 (19/19, 262 core, 377 widgets).
+Clean tree at `12396a9` plus the new `tests/lazarus/measure-python.ps1`.
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` exited 0:
+**21/21 scenarios**, 262 core checks, 432 widget PASS lines (the widget
+scenario's FAIL matches are compiler hints for unused LangIDs constants),
+4 python-console and 112 Python live PASS lines across six modes (editor,
+environment, run, Pyright, projects, usability). Both GDB groups, Git and
+both vcpkg groups passed. Logs in
+`third_party/out/regression-f4112bf90f184cc1969bd0d50e804cbf`. The historical
+intermittent .layout assertion did not recur. One run, no reruns.
+
+### Performance
+
+Same machine as M0/M1 (Ryzen 7 8845HS, Windows 10.0.26300, PS 5.1), idle,
+after the suite. IDE SHA-256
+`A25A290233D7E1A5BA8714C6143A11B917446FEC3362242C7396B861D3ED5901`.
+One warm-up and five measured runs (three for the large cases). IDE memory
+is the devcpp.exe process only; server memory is measured separately.
+
+| Median | M0 | M1 | M2.8 |
+| --- | ---: | ---: | ---: |
+| Empty startup ms | 553 | 525 | 461 |
+| C++ project startup ms | 597 | 579 | 530 |
+| Empty WS / private MiB | 20.46 / 4.70 | 20.30 / 4.71 | 18.27 / 4.56 |
+| C++ project WS / private MiB | 21.26 / 5.33 | 21.19 / 5.39 | 19.16 / 5.18 |
+| clangd WS MiB | 58.26 | 57.09 | 57.11 |
+| clangd start→diagnostics ms | 899 | 905 | 888 |
+| C++ edit p50 / p95 ms | 5.23 / 9.32 | 5.33 / 9.49 | 4.66 / 5.60 |
+| 2 MiB C++ startup ms | – | 668 | 593 |
+| 2 MiB C++ IDE WS / private MiB | – | 31.79 / 16.15 | 29.79 / 15.93 |
+| 2 MiB clangd WS MiB, diagnostics ms | – | 67.36, 1075 | 68.96, 1023 |
+| 2 MiB C++ edit p50 / p95 ms | – | 5.77 / 9.41 | 4.19 / 5.16 |
+
+Python and mixed numbers have **no M0/M1 baseline**. Fixture: a
+lapis-project.json folder with main.py importing helper.py, the installed
+Python 3.14 selected per root, the staged kit set in Editor Options.
+
+| Median (no baseline) | Python | Mixed | 2 MiB Python | 40-module package |
+| --- | ---: | ---: | ---: | ---: |
+| Startup to ready window ms | 500 | 520 | 618 | 506 |
+| Pyright start→diagnostics ms | 1059 | 1233 | 1202 | 1298 |
+| Pyright didOpen→diagnostics ms | 761 | 900 | 851 | 993 |
+| clangd start→diagnostics ms | – | 916 | – | – |
+| IDE WS / private MiB | 19.12 / 5.16 | 19.71 / 5.86 | 29.39 / 15.56 | 19.17 / 5.16 |
+| node.exe WS / private MiB | 112.71 / 131.23 | 113.11 / 131.32 | 122.13 / 138.62 | 137.17 / 143.64 |
+| clangd WS MiB | – | 57.17 | – | – |
+| Python edit p50 / p95 ms | 3.87 / 4.38 | – | 4.26 / 4.78 | 4.07 / 4.78 |
+
+Every run checked a clean IDE exit and that node.exe and clangd exited
+within three seconds of closing. Python-only runs had exactly one node.exe
+and no clangd child; mixed runs one of each. That C/C++-only work starts no
+node.exe is covered by the python-projects live check, not this harness. Pyright uses
+`openFilesOnly`, so the package case measures the open file plus its
+imports, not a full workspace index. Logs in
+`third_party/out/perf-d5cf1ff0b7bf45a09cca6d7d6b883036` (C/C++),
+`perf-01db88d9d6b84f51a99637348b50e2f1` (2 MiB C++, disposable copy of the
+harness as in M1) and `perf-python-afe2e1ae5695464bb3640e689b7699fe`.
+The 2 MiB C++ ranges include one 1184 ms startup outlier. Startup and
+typing are at or below M0/M1; Node/Pyright memory (about 113 MiB working
+set) is the main cost of Python support and is paid only when a Python
+file is open.
+
+`EditorTests --measure-sync` (one warm-up, 12 pairs) gave medians of
+edit 1.72/1.73 ms, snapshot 1.16/1.46 ms and delta 2.92/2.49 ms for
+C++/Python, longest pump per pair median 5.46 ms and maximum 8.81 ms,
+initial open 22.33 ms; within the M2.0 baseline.
+
+### Distribution
+
+- The suite ran the IDE from `third_party/out/IDE`, which has no
+  Tools\Python; all C/C++ scenarios passed without Python, Node or network.
+- `scripts\make-python-tools.ps1` rebuilt the kit offline from the cached,
+  hash-verified archives and 38 pinned notices: Node v24.24.0, Pyright
+  1.1.414, ZIP 41,911,236 bytes, 110,742,316 bytes installed (unchanged
+  from M2.1).
+- Drop-in check: devcpp.exe plus the staged Tools folder in a new folder,
+  launched with PATH set to System32 and Windows only. Pyright started from
+  `<ide>\Tools\Python\node.exe` and published diagnostics; no file was
+  created next to the IDE, the user PATH was unchanged, node.exe exited
+  after File > Exit and also after a forced IDE kill (job object).
+- No first-run download exists; the IDE never invokes the kit script.
+- The portable package in `dist/Lapis++-Lazarus` was **not rebuilt** in
+  M2.8 (optional, deferred). It still contains no Tools\Python.
+- THIRD_PARTY_NOTICES.md for the portable package does not list the
+  optional kit, which ships separately with its own notices folder. This is
+  a notice inventory, not a legal audit.
 
 ## Wind-down verification
 

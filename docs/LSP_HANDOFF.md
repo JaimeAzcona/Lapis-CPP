@@ -1,19 +1,16 @@
-# Lapis++ M2 checkpoint · 2026-12-14
+# Lapis++ M2 handoff · 2026-12-15
 
-**M2 remains open. M2.R and M2.5–M2.7 are done; resume at M2.8.** The last M2.4 implementation commit is
-`599a0a0106f07343dacc1013cacfb7a787bf9620`. The M2.5 start marker
-`59d7998` changes documentation only. The user requested wind-down
-before any execution implementation. No pending source patch, M2 exit
-verification, M3 handoff or M3 work.
+**M2 is complete (M2.R and M2.5–M2.8). M3 has not started.** Hard stop
+after M2: M3 needs its own brief and approval.
 
 [LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md#resume-here) remains authoritative.
 Use the existing linked worktree for `lazarus-migration`. On this PC that is
 `C:\Users\jazco\.codex\worktrees\lazarus-migration\Lapis-CPP`. The original
 checkout is on `modernization` and must stay untouched. Verify the current
-directory with `git status -sb` and `git log -5 --oneline`. Stop for unexpected
-edits. M2.5 already has its In progress entry. Commit a new entry
-under Resume here before each later subsection. After verification, refresh both documents, commit the relevant
-files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
+directory with `git status -sb`, `git log -5 --oneline` and a fetch. Stop for
+unexpected edits. Commit an In progress entry under Resume here before each
+new subsection. After verification, refresh both documents, commit the
+relevant files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
 ## Verified scope and evidence
 
@@ -28,6 +25,7 @@ files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.5 | see Resume here | Python Run through TBuild.RunPython, StartProcess, ProcessRun and ConsolePauser. Parameters per root. Output batching fix. 20 captured-run checks and 4 real-IDE console checks. | Project entry point (M2.6). |
 | M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Folder watcher, several Python folders. |
 | M2.7 | see Resume here | Language-aware commands, broken-environment refusal, runner timeouts and exit codes. Save As across languages, server start failure, interpreter dialog with background venv. 16 checks. | Machine without any Python. |
+| M2.8 | see Resume here | Full suite with vcpkg and Python 21/21 (262 core, 432 widgets, 112 Python live, 4 Python console). C/C++, 2 MiB, Python, mixed and package performance; sync benchmark; kit rebuild and drop-in discovery. | Portable rebuild deferred. Machine without any Python not tested. |
 
 ## Wind-down verification
 
@@ -84,58 +82,49 @@ The M1 19/19 result below belongs only to M1.
   ZIP 41,911,236 bytes, unpacked files 110,742,316 bytes. No interpreter
   included. See the migration notes for the audit and benchmark methodology.
 
-## Resume sequence
+## M2.8 results and M3 notes
 
-1. Done in M2.5 (kept for reference). Before M2.5 there was no Python Run path.
-   Execute still dispatches through C++ actions. Use disposable settings.
-   In LclMain.ExecuteActionClick branch on Editor.IsPython before the compiler
-   check, handle ParametersAction separately, and preserve .dev, CMake,
-   profiles, GDB and existing C++ shortcuts. Resolve the same TPythonSettings
-   as Pyright. Handle untitled, unsaved and externally changed files through
-   SaveEditor and respect cancellation. Avoid sending Python to C++ builds.
-2. Reuse LclBuild.TBuild.Run/StartTool, ProcessRun.TProcessRun and
-   Source/Tools/ConsolePauser/main.cpp. StartTool currently assumes a
-   compiler profile. Provide Python's interpreter, quoted script, arguments,
-   working directory and child-only environment without compiler PATH
-   requirements. Run the active file or a configured project entry point.
-   Verify interactive console input, Unicode output, stderr, captured output,
-   exit codes, errors, stop and restart, including paths with spaces.
-   tests/lazarus/test-console.ps1 provides the existing native fixture pattern.
-3. Done in M2.6 (kept for reference). Before it there was no dedicated Python folder/project workflow. Add create/open,
-   multi-file navigation, portable project settings and mixed workspaces.
-   Marker-based inference already works for some roots. Keep personal
-   choices outside shared project files. Avoid forcing a .dev structure.
-4. Done in M2.7 (kept for reference). It needed end-to-end missing/removed interpreter and server,
-   invalid environment, moved project, process failure, crash, multiple
-   projects, unsaved-buffer and clean shutdown checks. Verify C++-only
-   launches start no Python processes and editing works with neither tool.
-5. M2.8 still needs the full development suite with toolchains and vcpkg,
-   explicit real-server and execution tests and M0/M1 warm-cache comparisons.
-   Include Python startup, initialization and first diagnostics, key latency,
-   the 2 MiB comment case, large meaningful include/import projects, repeated
-   edits, snapshot/delta costs, responsiveness during flush and separate
-   IDE, clangd and Node memory in mixed workspaces. Investigate regressions.
-   Only after all gates pass update both notes, prepare the M3 handoff,
-   commit, push, verify a clean tree and stop. Do not implement M3.
+Performance tables are in the migration notes. C/C++ startup, memory,
+clangd timing and typing are at or below M0/M1. Python numbers have no
+earlier baseline: Pyright first diagnostics about 1.1 s after server start
+(0.76 s after didOpen), node.exe about 113 MiB working set, Python edit
+p50/p95 3.87/4.38 ms. `EditorTests --measure-sync` medians were edit
+1.72/1.73 ms, snapshot 1.16/1.46 ms, delta 2.92/2.49 ms (C++/Python),
+longest pump median 5.46 ms, max 8.81 ms; all within the M2.0 baseline.
+
+Known limits carried into M3:
+
+* No folder watcher: files created outside the IDE appear in the Python
+  tree after reopening the folder or saving a Python file there.
+* One open Python folder at a time. Personal interpreter INIs are keyed by
+  absolute root, so a moved folder needs reselection.
+* Version checks of a chosen interpreter are synchronous (3 s limit).
+* Python debugging, an integrated terminal and pip/package UI are absent
+  (planned M8, M6, M7). Execute > Debug on Python says so.
+* Pyright runs with openFilesOnly. No workspace-wide diagnostics.
+* A machine with no Python at all was simulated (sentinel path, missing
+  interpreter checks) but not tested on a clean VM.
+* The portable package was not rebuilt in M2; its notices omit the
+  separate optional kit. The license inventory is not a legal audit.
+
+Suggested first M3 steps: rebuild and smoke the portable package with and
+without the kit; decide on a folder watcher; add a clean-VM no-Python check.
 
 ## Focused reruns
 
-Build EditorTests with the existing Lazarus SDK. Point the test-only
-variable at the verified staged directory. Use a fresh -c folder each run.
-No external Git remotes in tests.
+Build EditorTests with `scripts\build-lazarus.ps1 -Target EditorTests`
+(it runs the default widget suite). The Python live checks need the staged
+optional kit (`scripts\make-python-tools.ps1`) and an installed Python 3.
 
 ```powershell
-$kit = Get-ChildItem third_party/out/python-tools-1.1.414-24.24.0/stage-*/Tools/Python -Directory |
-  Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$kit) { throw 'Locate or build the approved optional kit first' }
-$env:LAPIS_TEST_PYTHON_TOOLS = $kit.FullName
-foreach ($mode in 'python-editor','python-environment','pyright','documents') {
-  $cfg = Join-Path (Get-Location) ('third_party/out/check-' + [guid]::NewGuid().ToString('N'))
-  [void][IO.Directory]::CreateDirectory($cfg)
-  & .\third_party\out\EditorTests\EditorTests.exe "--$mode" -c $cfg
-  if ($LASTEXITCODE) { throw $mode }
-}
+powershell.exe -NoProfile -File tests\lazarus\test-python.ps1
+powershell.exe -NoProfile -File tests\lazarus\test-python-console.ps1 third_party\out\IDE\devcpp.exe
+powershell.exe -NoProfile -File tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython
+powershell.exe -NoProfile -File tests\lazarus\measure-performance.ps1
+powershell.exe -NoProfile -File tests\lazarus\measure-python.ps1
 ```
+
+Run the measurements separately on an idle desktop after the suite.
 
 ## Historical M1 record
 
