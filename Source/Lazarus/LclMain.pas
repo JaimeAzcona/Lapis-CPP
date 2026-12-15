@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject;
+  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -28,6 +28,8 @@ type
     Files: TStringList;
     Nodes: TFPList;
     RootNode: TTreeNode;
+    Watch: TPythonFolderWatch;
+    WatchProblem: String;
     constructor Create(const Folder: String);
     destructor Destroy; override;
   end;
@@ -128,7 +130,7 @@ type
     procedure ParametersAction(Sender: TObject);
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
-    procedure ScanPythonFolder(Folder: TPythonFolder);
+    procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
@@ -161,7 +163,7 @@ type
     procedure SaveLayouts;
     // Opens Folder as the Python folder: its tree, entry point and project settings.
     procedure OpenPythonFolder(const Folder: String);
-    // Rescans the open Python folder; True when its file list changed (tree rebuilt).
+    // Applies completed background snapshots; True when tree nodes changed.
     function RefreshPythonFolder: Boolean;
     property PythonFolder: TPythonProject read PythonFolderValue;
     property PythonFolders: TObjectList read FPythonFolders;
@@ -1043,8 +1045,6 @@ begin
     FLanguage.Attach(E);
     LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
-    // A source added to the folder outside the IDE joins the tree when opened.
-    if PythonFile(Path) and (PythonOwner(Path) <> nil) then ScanPythonFolder(PythonOwner(Path));
     RefreshTree;
   except
     E.Free;
@@ -1200,7 +1200,6 @@ begin
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
   FLanguage.DocumentSaved(E.FileName);
-  if PythonFile(E.FileName) and (PythonOwner(E.FileName) <> nil) then ScanPythonFolder(PythonOwner(E.FileName));
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -1226,29 +1225,30 @@ end;
 procedure TMainForm.DiskTimer(Sender: TObject);
 begin
   CheckDiskChanges;
-  // No folder watcher: the open Python folder is rescanned when the IDE is activated,
-  // so files created, deleted or renamed in other programs appear on return.
-  if Sender <> FDiskTimer then RefreshPythonFolder;
+  if Sender = FDiskTimer then RefreshPythonFolder;
 end;
 
 function TMainForm.RefreshPythonFolder: Boolean;
-var Old: TStringList; P: TPythonFolder; I: Integer;
+var Files: TStringList; P: TPythonFolder; I: Integer; Problem: String;
 begin
   Result := False;
-  Old := TStringList.Create;
+  Files := TStringList.Create;
+  Files.Sorted := True;
   try
     for I := 0 to FPythonFolders.Count - 1 do begin
       P := TPythonFolder(FPythonFolders[I]);
-      if not DirectoryExists(P.Project.Root) then begin
-        Statusbar.SimpleText := 'The open Python folder no longer exists: ' + P.Project.Root;
-        Continue;
+      if (P.Watch = nil) or not P.Watch.Take(Files, Problem) then Continue;
+      if Problem <> P.WatchProblem then begin
+        P.WatchProblem := Problem;
+        if Problem <> '' then Statusbar.SimpleText := Problem
+        else Statusbar.SimpleText := 'Python folder available: ' + P.Project.Root;
       end;
-      Old.Assign(P.Files);
-      ScanPythonFolder(P);
-      if Old.Text <> P.Files.Text then Result := True;
+      if (Problem = '') and (P.Files.Text <> Files.Text) then begin
+        UpdatePythonFiles(P, Files);
+        Result := True;
+      end;
     end;
-  finally Old.Free end;
-  if Result then RefreshTree;
+  finally Files.Free end;
 end;
 
 // Like the Delphi IDE's file monitor (devFileMonitor):
@@ -2232,7 +2232,7 @@ end;
 
 // Python runs directly. Compile-only commands explain that instead of reaching a compiler.
 procedure TMainForm.RunPython(Id: Integer);
-var E, Other: TEditor; Settings: TPythonSettings; J: Integer; Script: String; P: TPythonFolder;
+var E, Other: TEditor; Settings: TPythonSettings; J: Integer; Script, Hint, Version: String; P: TPythonFolder;
 begin
   if FBuild.Stage <> bsIdle then begin
     Statusbar.SimpleText := 'A program or build is running. Stop it with Execute > Abort first.';
@@ -2275,6 +2275,20 @@ begin
   end;
   if (Id <> 9) and (P <> nil) then Settings.Load(ExtractFileDir(FSettings), P.Project.Root)
   else Settings.Load(ExtractFileDir(FSettings), PythonRoot(Script));
+  P := PythonOwner(Script);
+  Hint := '';
+  if (P <> nil) and SameFileName(P.Project.Root, Settings.Root) then Hint := P.Project.Hint;
+  if not SelectedPythonUsable(Settings) and
+     ((SuggestedPython(Settings.Root, Hint) <> '') or (Hint <> '') or
+       DirectoryExists(IncludeTrailingPathDelimiter(Settings.Root) + '.venv')) then begin
+    if Hint = '' then Hint := SuggestedPython(Settings.Root, Hint)
+    else if SuggestedPython(Settings.Root, Hint) <> '' then Hint := SuggestedPython(Settings.Root, Hint);
+    if not ChooseInterpreter(Settings, Version, Hint) then begin
+      Statusbar.SimpleText := 'Python run cancelled. Select a trusted interpreter in Tools > Python Interpreter.';
+      Exit;
+    end;
+    FLanguage.PythonChanged(Settings.Root);
+  end;
   // Imported modules of the same root run from disk: save them too, as a project build would.
   for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
     Other := TEditor(EditorPageControlLeft.Pages[J]);
@@ -2306,10 +2320,13 @@ begin
   Nodes := TFPList.Create;
   Project.Load(Folder);
   PythonFolderFiles(Project.Root, Files);
+  Watch := TPythonFolderWatch.Create(Project.Root);
 end;
 
 destructor TPythonFolder.Destroy;
 begin
+  if Watch <> nil then Watch.Stop;
+  Watch := nil;
   Nodes.Free;
   Files.Free;
   inherited Destroy;
@@ -2353,9 +2370,52 @@ begin
   if P <> nil then Result := P.Project;
 end;
 
-procedure TMainForm.ScanPythonFolder(Folder: TPythonFolder);
+procedure TMainForm.UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+var I, N: Integer; Node, Sibling: TTreeNode; E: TEditor; Path: String;
+  function CaptionFor(const Rel: String): String;
+  begin
+    Result := Rel;
+    if SameFileName(IncludeTrailingPathDelimiter(Folder.Project.Root) + Rel, Folder.Project.Entry) then
+      Result := Result + '  (entry point)';
+  end;
 begin
-  if Folder <> nil then PythonFolderFiles(Folder.Project.Root, Folder.Files);
+  if Folder.RootNode = nil then Exit;
+  ProjectView.Items.BeginUpdate;
+  try
+    for I := Folder.Files.Count - 1 downto 0 do
+      if Files.IndexOf(Folder.Files[I]) < 0 then begin
+        Path := IncludeTrailingPathDelimiter(Folder.Project.Root) + Folder.Files[I];
+        Node := TTreeNode(Folder.Nodes[I]);
+        Folder.Nodes.Delete(I);
+        Folder.Files.Delete(I);
+        Node.Free;
+        E := FindEditor(Path);
+        if Assigned(E) and (not Assigned(FProject) or not FProject.HasFile(Path)) then
+          ProjectView.Items.AddObject(nil, E.Caption, E);
+      end;
+    for I := 0 to Files.Count - 1 do begin
+      if (I < Folder.Files.Count) and SameText(Folder.Files[I], Files[I]) then begin
+        Folder.Files[I] := Files[I];
+        TTreeNode(Folder.Nodes[I]).Text := CaptionFor(Files[I]);
+        Continue;
+      end;
+      Path := IncludeTrailingPathDelimiter(Folder.Project.Root) + Files[I];
+      E := FindEditor(Path);
+      if Assigned(E) then begin
+        Sibling := ProjectView.Items.GetFirstNode;
+        while Sibling <> nil do begin
+          Node := Sibling.GetNextSibling;
+          if Sibling.Data = E then Sibling.Free;
+          Sibling := Node;
+        end;
+      end;
+      N := Folder.Nodes.Count;
+      if I < N then Node := ProjectView.Items.Insert(TTreeNode(Folder.Nodes[I]), CaptionFor(Files[I]))
+      else Node := ProjectView.Items.AddChild(Folder.RootNode, CaptionFor(Files[I]));
+      Folder.Files.Insert(I, Files[I]);
+      Folder.Nodes.Insert(I, Node);
+    end;
+  finally ProjectView.Items.EndUpdate end;
 end;
 
 procedure TMainForm.OpenPythonFolder(const Folder: String);

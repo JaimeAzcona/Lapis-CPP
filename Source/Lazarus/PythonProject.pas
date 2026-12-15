@@ -32,6 +32,7 @@ function IsPythonFolder(const Folder: String): Boolean;
 function CreatePythonProject(const Folder: String): String;
 // Python sources under Root, relative paths sorted, skipping environments and caches.
 procedure PythonFolderFiles(const Root: String; Files: TStrings; Limit: Integer = 5000);
+function TryPythonFolderFiles(const Root: String; Files: TStrings; out Problem: String; Limit: Integer = 5000): Boolean;
 
 implementation
 uses fpjson, jsonparser, StrUtils, LclPythonFold, FpcFiles;
@@ -68,7 +69,7 @@ begin
 end;
 
 procedure TPythonProject.Load(const Folder: String);
-var Obj: TJSONObject; Py: TJSONData; S, Full: String;
+var Obj: TJSONObject; Py, Value: TJSONData; S, Full: String;
 begin
   Root := ExpandFileName(Folder);
   if Length(Root) > 3 then Root := ExcludeTrailingPathDelimiter(Root);
@@ -80,12 +81,20 @@ begin
     Py := Obj.Find('python');
     if Py = nil then Exit;
     if not (Py is TJSONObject) then begin Problem := '"python" in ' + PythonProjectFile + ' must be an object.'; Exit end;
-    S := TJSONObject(Py).Get('entry', '');
+    Value := TJSONObject(Py).Find('entry');
+    S := '';
+    if Assigned(Value) then
+      if Value.JSONType = jtString then S := Value.AsString
+      else Problem := 'The Python entry must be a string. It was ignored.';
     if S <> '' then begin
       if Inside(Root, S, Full) and PythonFile(Full) then Entry := Full
       else Problem := 'Entry point "' + S + '" must be a .py file inside the project folder. It was ignored.';
     end;
-    S := TJSONObject(Py).Get('interpreter', '');
+    Value := TJSONObject(Py).Find('interpreter');
+    S := '';
+    if Assigned(Value) then
+      if Value.JSONType = jtString then S := Value.AsString
+      else Problem := 'The Python interpreter hint must be a string. It was ignored.';
     if S <> '' then begin
       if Inside(Root, S, Full) and SameText(ExtractFileExt(Full), '.exe') then Hint := Full
       else Problem := 'Interpreter hint "' + S + '" must be a relative .exe path inside the project folder. It was ignored.';
@@ -139,33 +148,51 @@ begin
   P.SaveEntry(Result);
 end;
 
-procedure PythonFolderFiles(const Root: String; Files: TStrings; Limit: Integer);
+function TryPythonFolderFiles(const Root: String; Files: TStrings; out Problem: String; Limit: Integer): Boolean;
 var List: TStringList;
   procedure Walk(const Dir, Rel: String);
-  var R: TSearchRec; Name: String;
+  var R: TSearchRec; Name: String; Code: Integer;
   begin
-    if FindFirst(IncludeTrailingPathDelimiter(Dir) + '*', faAnyFile, R) <> 0 then Exit;
+    if Problem <> '' then Exit;
+    Code := FindFirst(IncludeTrailingPathDelimiter(Dir) + '*', faAnyFile, R);
+    if Code <> 0 then begin
+      if not ((Code = 2) and DirectoryExists(Dir)) then Problem := 'Cannot scan Python folder: ' + Dir;
+      Exit;
+    end;
     try
-      repeat
+      while True do begin
         Name := R.Name;
-        if (Name = '.') or (Name = '..') or (List.Count >= Limit) then Continue;
-        if (R.Attr and faDirectory) <> 0 then begin
-          // Environments, caches and tool folders hold no project sources.
-          if (Name[1] = '.') or SameText(Name, '__pycache__') or SameText(Name, 'node_modules') or
-             SameText(Name, 'venv') or SameText(Name, 'env') or
-             FileExists(IncludeTrailingPathDelimiter(Dir) + Name + '\pyvenv.cfg') or
-             ((R.Attr and faSymLink) <> 0) then Continue;
-          Walk(IncludeTrailingPathDelimiter(Dir) + Name, Rel + Name + '\');
-        end else if PythonFile(Name) then List.Add(Rel + Name);
-      until FindNext(R) <> 0;
+        if (Name <> '.') and (Name <> '..') and (List.Count < Limit) then begin
+          if (R.Attr and faDirectory) <> 0 then begin
+            if (Name[1] <> '.') and not SameText(Name, '__pycache__') and not SameText(Name, 'node_modules') and
+               not SameText(Name, 'venv') and not SameText(Name, 'env') and
+               not FileExists(IncludeTrailingPathDelimiter(Dir) + Name + '\pyvenv.cfg') and
+               ((R.Attr and faSymLink) = 0) then
+              Walk(IncludeTrailingPathDelimiter(Dir) + Name, Rel + Name + '\');
+          end else if PythonFile(Name) then List.Add(Rel + Name);
+        end;
+        Code := FindNext(R);
+        if Code <> 0 then Break;
+      end;
+      if (Code <> 18) and (Code <> 2) then Problem := 'Cannot finish scanning Python folder: ' + Dir;
     finally SysUtils.FindClose(R) end;
   end;
 begin
+  Problem := '';
   List := TStringList.Create;
   try
     Walk(Root, '');
-    List.Sort;
-    Files.Assign(List);
+    Result := Problem = '';
+    if Result then begin
+      List.Sort;
+      Files.Assign(List);
+    end;
   finally List.Free end;
+end;
+
+procedure PythonFolderFiles(const Root: String; Files: TStrings; Limit: Integer);
+var Problem: String;
+begin
+  TryPythonFolderFiles(Root, Files, Problem, Limit);
 end;
 end.

@@ -6,6 +6,13 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+Python project management follow-up is complete. Windows directory
+notifications now refresh open folders in the background. Relocation offers
+an explicit interpreter selection and optional import of previous run
+settings. See [Python project management follow-up](#python-project-management-follow-up).
+M4 remains unstarted.
+
+
 **M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
 M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
 usability), M3.5 (edit-only code actions). M3.7
@@ -355,7 +362,7 @@ Python modes 119 PASS, exit 0; the IDE target builds.
   and shows "Checking ...". Limits are unchanged: 3 s for a version, 180 s
   for creation. Errors appear in the dialog. Selection still happens only
   on Use interpreter and is saved per root in the personal INI.
-* **P3** No folder watcher. When the IDE is activated (Windows focus
+* **P3 (historical)** No folder watcher. When the IDE is activated (Windows focus
   returns to it) the open Python folder is rescanned. The tree is rebuilt
   only if the list of sources changed. Saving or opening a file inside the
   folder still adds it at once. A folder deleted outside the IDE is
@@ -367,7 +374,7 @@ Python modes 119 PASS, exit 0; the IDE target builds.
   verification. The existing language manager continues to bind by root.
 * **P5 deferred to packaging (not M3):** rebuild the portable package with
   and without the optional Python kit; test on a clean VM without Python;
-  check interpreter reselection after moving a project folder (personal
+  check the relocation workflow on a clean installation (personal
   INIs are keyed by absolute root).
 
 Tests: `--python-projects` 30 PASS (new: unchanged folder, created file
@@ -2182,11 +2189,11 @@ project file. Close Folder prompts for modified Python files belonging to
 that folder, closes those editors and retires only that root's server.
 Cancellation leaves the folder open.
 
-Activation rescans every open folder and rebuilds the tree only when a
-source list changes. There is no filesystem watcher. Personal interpreter
-and execution settings remain in per-root user configuration. The shareable
-project file contains only the entry and an optional relative interpreter
-hint. Moving a folder still requires selecting its personal interpreter again.
+At this checkpoint activation rescanned every open folder. The subsequent
+[project management follow-up](#python-project-management-follow-up) adds
+background notifications and explicit relocation recovery. Personal settings
+remain in per-root user configuration. The shareable project file contains
+the entry and an optional relative interpreter hint.
 
 Verification on 2026-12-15 used disposable paths with spaces and Unicode.
 `tests\lazarus\test-python.ps1 -ProjectsOnly` passed with 91 PASS
@@ -2198,3 +2205,52 @@ with 21/21 scenarios, 262 core checks, 482 widget PASS lines and 155 Python
 live PASS lines, with no failures. Logs are in
 `third_party\out\regression-e316f9546b7a48a5835ae8fa7bd7c1eb` and remain
 uncommitted. M4 has not started.
+
+## Python project management follow-up
+
+Each open folder owns a Windows directory notification worker. It watches
+file and directory names recursively, ignores excluded environments and cache
+directories, and coalesces relevant changes for 400 ms, with a two-second
+maximum delay during a burst. The worker scans off the UI thread. The UI
+takes completed snapshots on its existing one-second timer and changes only
+affected Python nodes, preserving other selections and expanded nodes.
+Closing a folder or the IDE signals its worker and releases it after pending
+I/O completes. A missing or inaccessible root retains its last good tree and
+reports the problem. The worker retries after five seconds.
+
+The existing project limit of 5,000 source files remains. The filesystem must
+support Windows directory notifications. If notifications cannot be opened,
+the IDE reports the problem and retries. Large initial folder scans still occur
+when opening a folder. Open buffers continue to use the existing disk-change
+prompts.
+
+Personal settings remain keyed by absolute root. A usable explicitly selected
+interpreter takes priority. Otherwise the IDE can suggest a local .venv or
+the project's validated relative hint. Discovery checks paths and the virtual
+environment's base directory without running an interpreter or script. Run
+asks for an interpreter selection when a project suggestion or local .venv
+needs attention. Check version and Use interpreter execute the chosen
+executable only after the user invokes them. A missing selection without a
+candidate produces the existing error and points to Tools > Python Interpreter.
+
+To recover run settings after a move, open Tools > Python Interpreter and
+choose Import previous run settings. Select the old root from the saved
+personal settings list and confirm the displayed arguments and working
+directory. The settings are staged until Use interpreter succeeds. Only
+arguments and a working directory inside the old root are transferred.
+The directory becomes relative to the new root. External directories are
+omitted with a warning. Interpreter paths and environment variables are
+never imported. Cancel discards the staged changes. Similar folder names
+never trigger migration. No project identifier or shareable format change is
+required. A moved environment with a missing base needs a new selection or
+recreation.
+
+Verification on 2026-12-15 passed all six focused Python modes with 189 PASS
+lines and no failures. The full
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` exited 0
+with 21/21 scenarios, 262 core checks, 482 widget PASS lines and 189 Python
+live PASS lines. Logs are in
+`third_party\out\regression-1fea85805a7044929341bbfde8552e13` and remain
+uncommitted. Tests include notification bursts, rename and deletion, missing
+and exclusively locked directories, cleanup, Unicode paths, explicit
+interpreter cancellation and selection, and independent settings.

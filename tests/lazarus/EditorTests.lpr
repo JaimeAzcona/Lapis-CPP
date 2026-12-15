@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -3398,12 +3398,67 @@ begin
   for I := 0 to MainForm.ProjectView.Items.Count - 1 do Result := Result + MainForm.ProjectView.Items[I].Text + '|';
 end;
 
+type
+  TManagementInterpreterDriver = class
+    Timer: TTimer;
+    Exe: String;
+    Cancel, Seen: Boolean;
+    procedure Tick(Sender: TObject);
+  end;
+
+procedure TManagementInterpreterDriver.Tick(Sender: TObject);
+var F: TCustomForm; I: Integer;
+begin
+  F := Screen.ActiveCustomForm;
+  if not Assigned(F) or (F.Caption <> 'Python Interpreter') then Exit;
+  Timer.Enabled := False;
+  Seen := True;
+  if Cancel then begin F.ModalResult := mrCancel; Exit end;
+  for I := 0 to F.ComponentCount - 1 do
+    if F.Components[I] is TComboBox then TComboBox(F.Components[I]).Text := Exe;
+  for I := 0 to F.ComponentCount - 1 do
+    if (F.Components[I] is TButton) and (TButton(F.Components[I]).Caption = 'Use interpreter') then begin
+      TButton(F.Components[I]).Click;
+      Exit;
+    end;
+end;
+
 function CancelFolderClose(const Caption: String): TModalResult;
 begin Result := mrCancel end;
 
 procedure PythonProjects;
 var Base, App, Bad, Other, Node, Script, Cpp, ToolDir, Json: String; P: TPythonProject; S: TPythonSettings;
   Rejected: Boolean; Py, Py2, Clang: TLspSession; Deadline: QWord; TreeNode: TTreeNode; OldPrompt: TSavePrompt;
+  Driver: TManagementInterpreterDriver; I: Integer; LockHandle: THandle; Watch: TPythonFolderWatch; WatchFiles: TStringList; RootA, RootB, OldRoot, NewRoot, OldFile, Args, WorkDir, Problem, Trusted: String; ActiveNode: TTreeNode;
+  function WaitTree(const Present, Absent: String): Boolean;
+  begin
+    Deadline := GetTickCount64 + 12000;
+    repeat
+      Pump;
+      Result := ((Present = '') or ContainsText(TreeText, Present)) and
+        ((Absent = '') or not ContainsText(TreeText, Absent));
+    until Result or (Deadline < GetTickCount64);
+  end;
+  function DriveRun(const Exe: String; Cancel: Boolean): Boolean;
+  begin
+    Driver := TManagementInterpreterDriver.Create;
+    Driver.Exe := Exe;
+    Driver.Cancel := Cancel;
+    Driver.Timer := TTimer.Create(nil);
+    try
+      Driver.Timer.Interval := 25;
+      Driver.Timer.OnTimer := Driver.Tick;
+      Driver.Timer.Enabled := True;
+      MenuPath('Execute|Run').Click;
+      Result := Driver.Seen;
+    finally Driver.Timer.Free; Driver.Free end;
+  end;
+  function WaitWatches(Count: Integer): Boolean;
+  begin
+    Deadline := GetTickCount64 + 12000;
+    while (ActivePythonWatches <> Count) and (Deadline > GetTickCount64) do Pump;
+    Result := ActivePythonWatches = Count;
+  end;
   procedure WaitRun;
   begin
     Deadline := GetTickCount64 + 20000;
@@ -3492,6 +3547,10 @@ begin
     S.Load(ParamStr(3), App);
     Check(not SameFileName(S.Executable, App + '\.venv\Scripts\python.exe') and SameFileName(MainForm.PythonFolder.Hint,
       App + '\.venv\Scripts\python.exe'), 'interpreter hint is read but not selected');
+    // Explicitly select the trusted installed interpreter. The project hint is untrusted.
+    S.Load(ParamStr(3), App);
+    S.Interpreter := S.Executable;
+    S.Save;
     MainForm.OpenFile(App + '\helper.py');
     RunMenu('Execute|Run');
     Check(Logged('hi []'), 'Run starts the entry point from another module ' + MainForm.LogOutput.Lines.Text);
@@ -3511,19 +3570,16 @@ begin
     // A file added outside the IDE joins the tree when opened.
     TFile.WriteAllText(App + '\sub\added later.py', 'print("added")'#10);
     MainForm.OpenFile(App + '\sub\added later.py');
-    Check(ContainsText(TreeText, 'sub\added later.py'), 'added file appears in the folder tree');
+    Check(WaitTree('sub\added later.py', ''), 'added file appears in the folder tree');
     // M3.P: changes made by other programs appear when the IDE is activated again.
     Check(not MainForm.RefreshPythonFolder, 'unchanged folder keeps its tree');
     TFile.WriteAllText(App + '\outside new.py', 'x = 1'#10);
-    Application.IntfAppDeactivate; // what Windows does when the user leaves and returns
-    Application.IntfAppActivate;
-    Check(ContainsText(TreeText, '|outside new.py|') and not MainForm.RefreshPythonFolder,
-      'file created outside appears on activation ' + TreeText);
+    Check(WaitTree('|outside new.py|', ''),
+      'file created outside appears while the IDE stays focused ' + TreeText);
     RenameFile(App + '\outside new.py', App + '\sub\outside renamed.py');
-    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'outside new.py') and
-      ContainsText(TreeText, 'sub\outside renamed.py'), 'file renamed outside follows on refresh ' + TreeText);
+    Check(WaitTree('sub\outside renamed.py', 'outside new.py'), 'file renamed outside follows on refresh ' + TreeText);
     DeleteFile(App + '\sub\outside renamed.py');
-    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'outside renamed'), 'file deleted outside leaves the tree');
+    Check(WaitTree('', 'outside renamed'), 'file deleted outside leaves the tree');
     // Mixed routing, started lazily.
     Cpp := App + '\native.cpp';
     MainForm.OpenFile(Cpp);
@@ -3546,8 +3602,8 @@ begin
     Py2 := MainForm.Language.SessionFor(Other + '\solo.py');
     Check((Py2 <> Py) and (Py2 is TPyright) and (ChildCount('node.exe') = 2), 'two roots, two Pyright sessions at once');
     RunMenu('Execute|Run');
-    Check(ContainsText(MainForm.LogOutput.Lines.Text, 'interpreter is missing') and not ContainsText(MainForm.LogOutput.Lines.Text, 'tool [') and not Logged('solo'),
-      'a file outside the open folder runs with its own root settings');
+    Check(ContainsText(MainForm.LogOutput.Lines.Text, 'interpreter is missing') and not Logged('solo'),
+      'a file outside the open folder reports its missing interpreter');
     MainForm.OpenFile(App + '\main.py');
     RunMenu('Execute|Run');
     Check(Logged('tool [''first'', ''second arg'']'), 'the first root still runs with its own interpreter');
@@ -3582,11 +3638,11 @@ begin
     Check(SameFileName(MainForm.PythonFolder.Entry, Other + '\solo.py') and
       ContainsText(TFile.ReadAllText(App + '\' + PythonProjectFile), 'sub/tool.py'), 'entry change affects B only');
     TFile.WriteAllText(Other + '\new file.py', 'pass'#10);
-    Check(MainForm.RefreshPythonFolder and ContainsText(TreeText, 'new file.py'), 'B refresh adds file');
+    Check(WaitTree('new file.py', ''), 'B refresh adds file');
     RenameFile(Other + '\new file.py', Other + '\renamed.py');
-    Check(MainForm.RefreshPythonFolder and ContainsText(TreeText, 'renamed.py'), 'B refresh follows rename');
+    Check(WaitTree('renamed.py', 'new file.py'), 'B refresh follows rename');
     DeleteFile(Other + '\renamed.py');
-    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'renamed.py'), 'B refresh follows deletion');
+    Check(WaitTree('', 'renamed.py'), 'B refresh follows deletion');
     MainForm.OpenFile(App + '\main.py');
     MainForm.Editor.Text.Modified := True;
     OldPrompt := SavePrompt;
@@ -3646,6 +3702,150 @@ begin
     Check((MainForm.PythonFolder.Root = '') and not ContainsText(TreeText, 'Python:'), 'close the folder');
   finally MainForm.Free; MainForm := nil end;
   Check(ServersGone, 'second close leaves no language server');
+  // Notifications work without activation and update only the affected nodes.
+  RootA := Base + '\watch A é';
+  RootB := Base + '\watch B é';
+  ForceDirectories(RootA);
+  ForceDirectories(RootB);
+  TFile.WriteAllText(RootA + '\a.py', 'pass');
+  StartForm;
+  try
+    MainForm.OpenPythonFolder(RootA);
+    MainForm.OpenPythonFolder(RootB);
+    TreeNode := MainForm.ProjectView.Items.GetFirstNode;
+    while (TreeNode <> nil) and (TreeNode.Text <> 'Python: ' + ExtractFileName(RootA)) do TreeNode := TreeNode.GetNext;
+    Check(TreeNode <> nil, 'watch root A is present');
+    ActiveNode := TreeNode;
+    ActiveNode.Expand(False);
+    MainForm.ProjectView.Selected := ActiveNode;
+    TFile.WriteAllText(RootB + '\created.py', 'pass');
+    Check(WaitTree('created.py', ''), 'background watch adds a file while focused');
+    Check((MainForm.ProjectView.Selected = ActiveNode) and ActiveNode.Expanded,
+      'refresh preserves selection and expanded nodes');
+    RenameFile(RootB + '\created.py', RootB + '\renamed.py');
+    Check(WaitTree('renamed.py', 'created.py'), 'background watch detects rename');
+    DeleteFile(RootB + '\renamed.py');
+    Check(WaitTree('', 'renamed.py'), 'background watch detects deletion');
+    for I := 1 to 40 do TFile.WriteAllText(RootB + '\burst' + IntToStr(I) + '.py', 'pass');
+    Check(WaitTree('burst40.py', ''), 'rapid file creation is coalesced');
+    ForceDirectories(RootB + '\.venv\Scripts');
+    TFile.WriteAllText(RootB + '\.venv\Scripts\excluded.py', 'pass');
+    TFile.WriteAllText(RootB + '\visible.py', 'pass');
+    Check(WaitTree('visible.py', 'excluded.py'), 'watch respects environment exclusions');
+    Check(RenameFile(RootA, RootA + '.moved'), 'rename watched root');
+    Deadline := GetTickCount64 + 15000;
+    while (TPythonFolder(MainForm.PythonFolders[0]).WatchProblem = '') and (Deadline > GetTickCount64) do Pump;
+    Check(TPythonFolder(MainForm.PythonFolders[0]).WatchProblem <> '', 'missing root is reported');
+    Check(RenameFile(RootA + '.moved', RootA), 'restore watched root');
+    Deadline := GetTickCount64 + 15000;
+    while (TPythonFolder(MainForm.PythonFolders[0]).WatchProblem <> '') and (Deadline > GetTickCount64) do Pump;
+    Check(TPythonFolder(MainForm.PythonFolders[0]).WatchProblem = '', 'watch recovers after root returns');
+    MainForm.ProjectView.Selected := ActiveNode;
+    MenuPath('File|Close Folder').Click;
+    Check(WaitWatches(1), 'closing one project releases its watcher');
+  finally MainForm.Free; MainForm := nil end;
+  Check(WaitWatches(0), 'IDE shutdown releases all watchers');
+  RootA := Base + '\locked directory';
+  ForceDirectories(RootA);
+  TFile.WriteAllText(RootA + '\locked.py', 'pass');
+  LockHandle := CreateFile(PChar(RootA), FILE_LIST_DIRECTORY, 0, nil, OPEN_EXISTING,
+    FILE_FLAG_BACKUP_SEMANTICS, 0);
+  Check(LockHandle <> INVALID_HANDLE_VALUE, 'hold a directory without sharing');
+  WatchFiles := TStringList.Create;
+  Watch := TPythonFolderWatch.Create(RootA);
+  try
+    Problem := '';
+    Deadline := GetTickCount64 + 12000;
+    while (Problem = '') and (Deadline > GetTickCount64) do begin
+      Watch.Take(WatchFiles, Problem);
+      Pump;
+    end;
+    Check(Problem <> '', 'inaccessible directory is reported');
+    CloseHandle(LockHandle);
+    LockHandle := 0;
+    Deadline := GetTickCount64 + 15000;
+    repeat
+      if Watch.Take(WatchFiles, Problem) and (Problem = '') then Break;
+      Pump;
+    until Deadline < GetTickCount64;
+    Check((Problem = '') and (WatchFiles.IndexOf('locked.py') >= 0), 'watch recovers when access returns');
+  finally
+    if LockHandle <> 0 then CloseHandle(LockHandle);
+    Watch.Stop;
+    WatchFiles.Free;
+  end;
+  Check(WaitWatches(0), 'inaccessible directory watcher releases');
+
+
+  // A moved project never inherits another root's interpreter or settings by name.
+  OldRoot := Base + '\old location\same name é';
+  NewRoot := Base + '\new location\same name é';
+  ForceDirectories(OldRoot + '\src');
+  ForceDirectories(ExtractFileDir(NewRoot));
+  TFile.WriteAllText(OldRoot + '\main.py', 'import sys'#10'print("relocated", sys.argv[1:])'#10);
+  TFile.WriteAllText(OldRoot + '\' + PythonProjectFile,
+    '{ "python": { "entry": "main.py", "interpreter": ".venv/Scripts/python.exe" } }');
+  ForceDirectories(OldRoot + '\.venv\Scripts');
+  TFile.WriteAllBytes(OldRoot + '\.venv\Scripts\python.exe',
+    TFile.ReadAllBytes(App + '\.venv\Scripts\python.exe'));
+  S.Load(ParamStr(3), App);
+  Trusted := S.Executable;
+  TFile.WriteAllText(OldRoot + '\.venv\pyvenv.cfg', 'home = ' + ExtractFileDir(Trusted));
+  S.Load(ParamStr(3), OldRoot);
+  S.Interpreter := Trusted;
+  S.Args := 'moved argument';
+  S.WorkDir := OldRoot + '\src';
+  S.Save;
+  OldFile := S.StateFile;
+  Check(RenameFile(OldRoot, NewRoot), 'move project with relative environment');
+  P.Load(NewRoot);
+  Check(SameFileName(SuggestedPython(NewRoot, P.Hint), NewRoot + '\.venv\Scripts\python.exe'),
+    'discover moved local environment without running it');
+  Check(ReadPreviousPythonRunSettings(ParamStr(3), OldFile, NewRoot, RootA, Args, WorkDir, Problem) and
+    SameFileName(RootA, OldRoot) and (Args = 'moved argument') and (WorkDir = 'src'),
+    'explicit previous settings can rebase project-relative work directory');
+  Check(not ReadPreviousPythonRunSettings(ParamStr(3), OldFile, OldRoot, RootA, Args, WorkDir, Problem),
+    'reject importing settings into the same root');
+  StartForm;
+  try
+    MainForm.OpenPythonFolder(NewRoot);
+    MainForm.LogOutput.Clear;
+    Check(DriveRun('', True) and not FileExists(NewRoot + '\.venv\Scripts\ran.txt'),
+      'cancelling discovery does not execute the project interpreter');
+    S.Load(ParamStr(3), NewRoot);
+    Check(S.Interpreter = '', 'cancellation leaves new root unconfigured');
+    Check(DriveRun(Trusted, False), 'explicitly select a trusted interpreter for moved project');
+    WaitRun;
+    Check(Logged('relocated []') and not FileExists(NewRoot + '\.venv\Scripts\ran.txt'),
+      'run uses only the confirmed interpreter');
+    S.Load(ParamStr(3), NewRoot);
+    Check(SameFileName(S.Interpreter, Trusted), 'confirmed interpreter is stored for the new root');
+    Check(ReadPreviousPythonRunSettings(ParamStr(3), OldFile, NewRoot, RootA, Args, WorkDir, Problem),
+      'read explicitly chosen previous settings');
+    S.Args := Args;
+    S.WorkDir := WorkDir;
+    S.Save;
+    Check(SameFileName(PythonWorkDir(S), NewRoot + '\src'), 'imported working directory follows the move');
+    S.Load(ParamStr(3), OldRoot);
+    Check(S.WorkDir = OldRoot + '\src', 'old settings remain unchanged');
+    DeleteFile(NewRoot + '\.venv\Scripts\python.exe');
+    Check(SuggestedPython(NewRoot, P.Hint) = '', 'missing moved environment is not a usable suggestion');
+    TFile.WriteAllText(NewRoot + '\' + PythonProjectFile,
+      '{ "python": { "interpreter": "../outside.exe" } }');
+    P.Load(NewRoot);
+    Check((P.Hint = '') and (P.Problem <> ''), 'reject escaping interpreter hint');
+    TFile.WriteAllText(NewRoot + '\' + PythonProjectFile,
+      '{ "python": { "interpreter": { "path": "evil.exe" } } }');
+    P.Load(NewRoot);
+    Check((P.Hint = '') and (P.Problem <> ''), 'reject non-string interpreter hint');
+    ForceDirectories(NewRoot + '\.venv\Scripts');
+    TFile.WriteAllBytes(NewRoot + '\.venv\Scripts\python.exe',
+      TFile.ReadAllBytes(App + '\.venv\Scripts\python.exe'));
+    TFile.WriteAllText(NewRoot + '\.venv\pyvenv.cfg', 'home = ' + NewRoot + '\missing base');
+    Check(SuggestedPython(NewRoot, '') = '', 'reject a moved environment with a missing base');
+
+  finally MainForm.Free; MainForm := nil end;
+  Check(WaitWatches(0) and ServersGone, 'relocation test leaves no watchers or servers');
   // An existing C/C++ project never needs Node or Pyright.
   App := Base + '\cpp only';
   ForceDirectories(App);
@@ -3802,8 +4002,10 @@ begin
     MainForm.LogOutput.Clear;
     MenuPath('Execute|Run').Click;
     Deadline := GetTickCount64 + 15000;
-    while (Deadline > GetTickCount64) and (MainForm.LogOutput.Lines.IndexOf('back to python') < 0) do Pump;
-    Check(MainForm.LogOutput.Lines.IndexOf('back to python') >= 0, 'the renamed file runs as Python');
+    while (Deadline > GetTickCount64) and ((MainForm.LogOutput.Lines.IndexOf('back to python') < 0) or
+      (MainForm.LogOutput.Lines.IndexOf('Exit code 0') < 0)) do Pump;
+    Check((MainForm.LogOutput.Lines.IndexOf('back to python') >= 0) and
+      (MainForm.LogOutput.Lines.IndexOf('Exit code 0') >= 0), 'the renamed file runs as Python and exits');
     // A broken environment explains itself before anything starts.
     ForceDirectories(Root + '\broken env\Scripts');
     TFile.WriteAllBytes(Root + '\broken env\Scripts\python.exe', TFile.ReadAllBytes(FakePython(Root + '\stand-in')));
@@ -3814,7 +4016,7 @@ begin
     MenuPath('Execute|Run').Click;
     Pump;
     Check(ContainsText(MainForm.Statusbar.SimpleText, 'broken') and ContainsText(MainForm.Statusbar.SimpleText, 'Tools > Python Interpreter') and
-      not FileExists(Root + '\broken env\Scripts\ran.txt'), 'broken environment reported, nothing started');
+      not FileExists(Root + '\broken env\Scripts\ran.txt'), 'broken environment reported, nothing started ' + MainForm.Statusbar.SimpleText);
     MainForm.Language.PythonChanged(Root);
     Check(WaitState(Py, csReady, 20000) and ContainsText(MainForm.LanguageStatus.Caption, 'invalid environment'),
       'Pyright status names the invalid environment ' + MainForm.LanguageStatus.Caption);

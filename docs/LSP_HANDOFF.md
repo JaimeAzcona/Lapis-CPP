@@ -50,8 +50,38 @@ passed 21/21 with 262 core checks, 482 widget PASS lines and 155 Python
 live PASS lines, with no failures. The run includes Unicode paths, close
 cancellation and C++ compilation alongside Python folders. Logs are in
 `third_party\out\regression-e316f9546b7a48a5835ae8fa7bd7c1eb`. There is
-no folder watcher. Moved roots require interpreter reselection. M4 remains
-unstarted.
+The follow-up below supersedes the activation-only refresh and relocation
+limits. M4 remains unstarted.
+
+## Python project management follow-up
+
+The per-root Windows notification worker uses overlapped
+ReadDirectoryChangesW. Relevant name changes are coalesced for 400 ms up to
+two seconds during continuous activity. Scans run on the worker and the
+one-second UI timer applies changed nodes. Missing or inaccessible folders
+retain the last good snapshot and are retried after five seconds. Closing
+signals the worker and a cleanup thread releases its I/O resources. The
+5,000-file limit remains. Filesystems without notification support report an
+error and are retried. Initial folder opening still scans synchronously.
+
+Interpreter discovery only inspects paths and pyvenv.cfg. A valid existing
+personal selection wins. Local .venv and validated relative project hints
+are suggestions requiring an explicit interpreter choice. Version checks
+execute only after the user requests them. Tools > Python Interpreter offers
+Import previous run settings. The user selects a saved root and confirms
+arguments and a project-relative working directory. Changes are saved after
+Use interpreter succeeds. External working directories are omitted.
+Interpreter paths and environment variables are never migrated. No stable
+project identifier is needed because there is no automatic name matching.
+A moved or broken environment may need recreation.
+
+All six focused Python modes passed with 189 PASS lines and no failures.
+The full `test-migration.ps1 -IncludeVcpkg -IncludePython` passed 21/21,
+with 262 core checks, 482 widget PASS lines and 189 Python live PASS lines.
+Logs are in
+`third_party\out\regression-1fea85805a7044929341bbfde8552e13`.
+The run covers notifications, inaccessible and missing roots, cleanup,
+Unicode paths, cancellation, relocation and C++ compatibility.
 
 ## Verified scope and evidence
 
@@ -64,7 +94,7 @@ unstarted.
 | M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Closed by M2.R. |
 | M2.R | see Resume here | Review fixes: pip in new venvs, background creation with own-folder cleanup, output draining, Pyright without an interpreter. UI rename and undo, two real roots, real crash recovery. 15 environment and 24 Pyright checks. | None for these items. |
 | M2.5 | see Resume here | Python Run through TBuild.RunPython, StartProcess, ProcessRun and ConsolePauser. Parameters per root. Output batching fix. 20 captured-run checks and 4 real-IDE console checks. | Project entry point (M2.6). |
-| M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Folder watcher. Multiple folders are now supported. |
+| M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Multiple folders and background notifications are now supported. |
 | M2.7 | see Resume here | Language-aware commands, broken-environment refusal, runner timeouts and exit codes. Save As across languages, server start failure, interpreter dialog with background venv. 16 checks. | Machine without any Python. |
 | M2.8 | see Resume here | Full suite with vcpkg and Python 21/21 (262 core, 432 widgets, 112 Python live, 4 Python console). C/C++, 2 MiB, Python, mixed and package performance; sync benchmark; kit rebuild and drop-in discovery. | Portable rebuild deferred. Machine without any Python not tested. |
 
@@ -105,8 +135,8 @@ belongs only to M1.
   lists local candidates without probing untrusted project executables on
   open. Version checks are synchronous (3 s). Since M2.R, creation includes
   pip (offline ensurepip), runs on TEnvironmentJob (180 s) and removes only a
-  folder it created itself when it fails. Config/python holds personal INIs keyed by absolute root. Moving a root
-  currently requires reselection. No global install or system PATH change.
+  folder it created itself when it fails. Config/python holds personal INIs keyed by absolute root. Relocation
+  recovery is explicit, as described below. No global install or PATH change.
 * PyrightSupport.TPyright implements discovery, --stdio and workspace
   settings. LclLanguage routes tabs and requests, including shared hover
   through LspCapabilities and LspWorkspace. Hover uses a command and displays
@@ -137,9 +167,8 @@ longest pump median 5.46 ms, max 8.81 ms; all within the M2.0 baseline.
 
 Known limits carried into M3:
 
-* No folder watcher. All open Python folders are rescanned when the IDE
-  is activated. Personal interpreter INIs are keyed by absolute root, so a
-  moved folder needs reselection.
+* Folder refresh and relocation limits in this historical M3 record are
+  superseded by the project management follow-up above.
 * Since M3.P, version checks run on a worker thread (3 s limit).
 * Python debugging, an integrated terminal and pip/package UI are absent
   (planned M7, M5, M6 since the 2026-12-15 reordering). Execute > Debug on Python says so.
@@ -151,7 +180,7 @@ Known limits carried into M3:
 
 Still deferred to packaging (not M3): rebuild and smoke the portable
 package with and without the kit; test on a clean VM without Python;
-check interpreter reselection after moving a project folder.
+check the relocation workflow on a clean installation.
 
 ## Focused reruns
 

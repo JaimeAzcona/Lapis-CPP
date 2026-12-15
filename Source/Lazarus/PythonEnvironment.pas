@@ -25,6 +25,13 @@ function PythonVersion(const Exe: String): String;
 function CreateEnvironment(const Base, Root: String; Confirmed: Boolean): String;
 // A present executable outside a broken environment. Never runs it.
 function UsableInterpreter(const Exe: String): Boolean;
+// Discovery only checks paths. It never launches a project executable.
+function SelectedPythonUsable(const Settings: TPythonSettings): Boolean;
+function SuggestedPython(const Root, Hint: String): String;
+// Read a user-selected personal settings file. Only arguments and a working
+// directory inside the old root can be imported. No interpreter is imported.
+function ReadPreviousPythonRunSettings(const Config, StateFile, NewRoot: String;
+  out OldRoot, Args, WorkDir, Problem: String): Boolean;
 
 type
   // Runs CreateEnvironment, or with an empty root only PythonVersion (its own 3 s
@@ -241,6 +248,64 @@ begin
   finally Child.Free end;
 end;
 
+function SelectedPythonUsable(const Settings: TPythonSettings): Boolean;
+begin
+  Result := (Settings.Interpreter <> '') and UsableInterpreter(Settings.Executable) and
+    SameText(ExtractFileExt(Settings.Executable), '.exe') and
+    not ContainsText(Settings.Executable, '\WindowsApps\');
+end;
+
+function SuggestedPython(const Root, Hint: String): String;
+var Candidate: String;
+begin
+  Result := '';
+  Candidate := IncludeTrailingPathDelimiter(Root) + '.venv\Scripts\python.exe';
+  if FileExists(IncludeTrailingPathDelimiter(Root) + '.venv\pyvenv.cfg') and UsableInterpreter(Candidate) then
+    Exit(Candidate);
+  if (Hint <> '') and UsableInterpreter(Hint) and SameText(ExtractFileExt(Hint), '.exe') and
+     StartsText(IncludeTrailingPathDelimiter(Root), ExpandFileName(Hint)) and
+     not ContainsText(Hint, '\WindowsApps\') then Result := Hint;
+end;
+
+function ReadPreviousPythonRunSettings(const Config, StateFile, NewRoot: String;
+  out OldRoot, Args, WorkDir, Problem: String): Boolean;
+var Data: TStringList; Previous: TPythonSettings; Full: String;
+begin
+  Result := False;
+  OldRoot := ''; Args := ''; WorkDir := ''; Problem := '';
+  if not SameFileName(ExtractFileDir(ExpandFileName(StateFile)),
+    ExpandFileName(IncludeTrailingPathDelimiter(Config) + 'python')) or not FileExists(StateFile) then begin
+    Problem := 'Choose a personal Python settings file from the current configuration folder.';
+    Exit;
+  end;
+  Data := TStringList.Create;
+  try
+    ReadStateSection(StateFile, 'Python', Data);
+    OldRoot := Data.Values['Folder'];
+    if (OldRoot = '') or (ExtractFileDrive(OldRoot) = '') then begin
+      Problem := 'The settings file has no absolute project root.';
+      Exit;
+    end;
+    OldRoot := ExpandFileName(OldRoot);
+    if Length(OldRoot) > 3 then OldRoot := ExcludeTrailingPathDelimiter(OldRoot);
+    Previous.Load(Config, OldRoot);
+    if not SameFileName(Previous.StateFile, ExpandFileName(StateFile)) or SameFileName(OldRoot, NewRoot) then begin
+      Problem := 'The settings file does not match a different saved project root.';
+      Exit;
+    end;
+    Args := Previous.Args;
+    if Previous.WorkDir <> '' then begin
+      if ExtractFileDrive(Previous.WorkDir) <> '' then Full := ExpandFileName(Previous.WorkDir)
+      else Full := ExpandFileName(IncludeTrailingPathDelimiter(OldRoot) + Previous.WorkDir);
+      if SameFileName(Full, OldRoot) then WorkDir := ''
+      else if StartsText(IncludeTrailingPathDelimiter(OldRoot), Full) then
+        WorkDir := ExtractRelativePath(IncludeTrailingPathDelimiter(OldRoot), Full)
+      else Problem := 'The previous working directory was outside the old project and will be omitted.';
+    end;
+    Result := True;
+  finally Data.Free end;
+end;
+
 function PythonVersion(const Exe: String): String;
 begin
   if SameText(ExtractFileName(ExtractFileDir(Exe)), 'Scripts') and
@@ -251,10 +316,33 @@ begin
 end;
 
 function UsableInterpreter(const Exe: String): Boolean;
+var Config, Line, Home: String; Lines: TStringList; Stream: TFileStream;
 begin
-  Result := (Exe <> '') and (ExtractFileDrive(Exe) <> '') and FileExists(Exe) and
-    not (SameText(ExtractFileName(ExtractFileDir(Exe)), 'Scripts') and
-         not FileExists(ExtractFileDir(ExtractFileDir(Exe)) + '\pyvenv.cfg'));
+  Result := (Exe <> '') and (ExtractFileDrive(Exe) <> '') and FileExists(Exe);
+  if not Result or not SameText(ExtractFileName(ExtractFileDir(Exe)), 'Scripts') then Exit;
+  Config := ExtractFileDir(ExtractFileDir(Exe)) + '\pyvenv.cfg';
+  if not FileExists(Config) then Exit(False);
+  // A moved virtual environment can retain its launcher while losing its base.
+  // Inspect its configuration without running any project executable.
+  Lines := TStringList.Create;
+  try
+    try
+      Stream := TFileStream.Create(Config, fmOpenRead or fmShareDenyNone);
+      try
+        if Stream.Size > 65536 then Exit(False);
+        Lines.LoadFromStream(Stream);
+      finally Stream.Free end;
+      Home := '';
+      for Line in Lines do
+        if (Pos('=', Line) > 0) and SameText(Trim(Copy(Line, 1, Pos('=', Line) - 1)), 'home') then begin
+          Home := Trim(Copy(Line, Pos('=', Line) + 1, MaxInt));
+          Break;
+        end;
+      Result := (Home <> '') and (ExtractFileDrive(Home) <> '') and DirectoryExists(Home);
+    except
+      Result := False;
+    end;
+  finally Lines.Free end;
 end;
 
 function CreateEnvironment(const Base, Root: String; Confirmed: Boolean): String;
