@@ -8,7 +8,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **Done · M2.R** Independent review of M2.0–M2.4. See [M2.R review](#m2r-independent-review).
 
-**In progress · M2.6** Python and mixed projects.
+**Done · M2.6** Python and mixed projects. See [M2.6](#m26-python-and-mixed-projects).
 
 **Done · M2.5** Run Python. See [M2.5 Run Python](#m25-run-python). **M2 is incomplete.**
 Read the current [M2 handoff](LSP_HANDOFF.md) before resuming.
@@ -54,6 +54,57 @@ benchmark's trailing blank was trimmed. Interior edits now verify size.
 The historical intermittent .layout assertion remains unexplained.
 No full suite, portable rebuild or performance rerun at wind-down.
 Do not treat prior suite results as M2 exit verification.
+
+## M2.6 Python and mixed projects
+
+A Python project is a folder. PythonProject.IsPythonFolder and PythonRoot
+recognise `lapis-project.json`, pyproject.toml, pyrightconfig.json, setup.cfg,
+.venv or venv\pyvenv.cfg. The optional shareable file is JSON:
+
+```json
+{ "format": 1, "python": { "entry": "src/main.py", "interpreter": ".venv/Scripts/python.exe" } }
+```
+
+Only these two settings, both relative to the folder with / or \. Absolute paths,
+`..` and non-.py entries are rejected with a status message; malformed JSON is
+reported and ignored. The IDE rewrites only `python.entry` and keeps other keys.
+The interpreter hint is never executed by opening the folder, by Pyright or by
+Run: TPythonSettings.Executable ignores it. Tools > Python Interpreter offers it
+only when nothing is chosen, says it has not been run, and running it (Check
+version or Use interpreter) is the user's confirmation; the confirmed absolute
+path is saved in the personal config. Arguments, working directory, variables
+and layout stay personal. .dev and CMake are unchanged.
+
+File > New Python Project creates the folder if needed, main.py (kept if present)
+and the project file. File > Open Folder opens any folder, as does opening its
+lapis-project.json (which also enters File > Reopen and the command line). The
+Project tab shows a `Python: <folder>` node with the sources, skipping dot
+folders, environments (pyvenv.cfg), `__pycache__`, `node_modules`, venv and env;
+double-click opens. The list is cached and rescanned on open, when a new file is
+saved into the folder or opened from it. Execute > Set Python Entry Point stores
+the active file. Execute > Run starts the entry point when the active file is in
+the folder (or nothing is open); Run Current Python File (Shift+F10) starts the
+active file. A file outside the folder runs with its own root's settings. Close
+Folder forgets the folder and keeps editors. A .dev project and a Python folder
+can be open together.
+
+Language servers stay lazy: opening a folder only opens the entry point, so
+Pyright starts with the first Python editor and clangd with the first C/C++ one.
+
+`EditorTests --python-projects -c <fresh>` (26 checks, paths with spaces):
+creation, refusal to overwrite, malformed file, escaping entry and absolute hint,
+marker root, open via the project file, tree contents and exclusions, Python-only
+use starts node and no clangd, hint read but not selected, entry from another
+module, Run Current Python File, entry change keeping other keys, saved
+arguments, a file added outside the IDE, mixed routing started on first use, two
+roots with two Pyright sessions, isolation of a moved interpreter in the second
+root, the hint stand-in never executed, no server process after closing, reopen
+with entry and arguments, no clangd on reopen, Close Folder, and a .dev project
+that starts clangd and never Node.
+
+Limits: no folder watcher (deleted files leave the tree on the next scan), one
+Python folder at a time, no rename/move from the tree, and the first 5,000
+sources only.
 
 ## M2.5 Run Python
 

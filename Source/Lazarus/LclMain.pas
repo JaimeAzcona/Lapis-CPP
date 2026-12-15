@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns;
+  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -68,6 +68,9 @@ type
     FDebugNotes: String;          // breakpoint messages of the current reload
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
+    FPython: TPythonProject;      // the open Python folder, Root = '' when none
+    FPythonFiles: TStringList;    // its sources, relative, as last scanned
+    FPythonNodes: TFPList;        // tree nodes in FPythonFiles order
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
     procedure EditorPopupShow(Sender: TObject);
@@ -112,6 +115,9 @@ type
     procedure ChangeProjectUnits(Add: Boolean);
     procedure ParametersAction(Sender: TObject);
     procedure InterpreterAction(Sender: TObject);
+    procedure PythonProjectAction(Sender: TObject);
+    procedure ScanPythonFolder;
+    function InPythonFolder(const Path: String): Boolean;
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
@@ -142,6 +148,9 @@ type
     procedure SaveDebugState;
     // Every open editor's layout and the project's open units (SaveEditorLayout, SaveProjectLayout).
     procedure SaveLayouts;
+    // Opens Folder as the Python folder: its tree, entry point and project settings.
+    procedure OpenPythonFolder(const Folder: String);
+    property PythonFolder: TPythonProject read FPython;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     // Find/Replace settings of this session (Search Again uses them).
@@ -170,7 +179,7 @@ implementation
 
 {$R *.lfm}
 
-uses Math, PythonEnvironment, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses Math, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
   ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, Windows;
 
@@ -229,8 +238,10 @@ begin
   Category('&File');
   Item('&New Source File', 'Ctrl+N', 0, FileAction);
   Item('New Python File', '', 13, FileAction);
+  Item('New Python Project...', '', 0, PythonProjectAction);
   Item('New &Project...', '', 6, FileAction);
   Item('&Open...', 'Ctrl+O', 1, FileAction);
+  Item('Open Folder...', '', 1, PythonProjectAction);
   FReopen := TMenuItem.Create(MainMenu);
   FReopen.Caption := '&Reopen';
   Group.Add(FReopen);
@@ -243,6 +254,7 @@ begin
   Item('Close All', 'Ctrl+Shift+W', 9, FileAction);
   Item('Close All Except This', '', 10, FileAction);
   Item('Close Project', '', 7, FileAction);
+  Item('Close Folder', '', 2, PythonProjectAction);
   Item('-', '', 0, nil);
   Item('Open Containing Folder', 'Ctrl+B', 11, FileAction);
   Item('-', '', 0, nil);
@@ -324,6 +336,9 @@ begin
   Item('C&lean', '', 8, ExecuteActionClick);
   Item('&Abort Compilation', 'Ctrl+F2', 5, ExecuteActionClick);
   Item('&Parameters...', '', 0, ParametersAction);
+  Item('-', '', 0, nil);
+  Item('Run Current Python File', 'Shift+F10', 9, ExecuteActionClick);
+  Item('Set Python Entry Point', '', 3, PythonProjectAction);
   Category('&Debug');
   Item('Start Debugging', 'F5', 6, ExecuteActionClick);
   Item('Toggle Breakpoint', 'F4', 1, FDebug.Execute);
@@ -404,6 +419,8 @@ begin
   FDiskTimer.OnTimer := DiskTimer;
   Application.AddOnActivateHandler(DiskTimer);
   FFolderNodes := TStringList.Create;
+  FPythonFiles := TStringList.Create;
+  FPythonNodes := TFPList.Create;
   ProjectView.PopupMenu := TPopupMenu.Create(Self);
   for I := 0 to 6 do begin
     ProjectView.PopupMenu.Items.Add(TMenuItem.Create(ProjectView.PopupMenu));
@@ -810,14 +827,17 @@ begin
   Statusbar.SimpleText := 'Parameters saved.';
 end;
 procedure TMainForm.InterpreterAction(Sender: TObject);
-var Settings: TPythonSettings; Version: String;
+var Settings: TPythonSettings; Version, Hint: String;
 begin
-  if (Editor = nil) or not Editor.IsPython or (Editor.FileName = '') then begin
-    Statusbar.SimpleText := 'Open or save a Python file first.';
+  if Assigned(Editor) and Editor.IsPython and (Editor.FileName <> '') then
+    Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName))
+  else if FPython.Root <> '' then Settings.Load(ExtractFileDir(FSettings), FPython.Root)
+  else begin
+    Statusbar.SimpleText := 'Open a Python folder or save a Python file first.';
     Exit;
   end;
-  Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName));
-  if ChooseInterpreter(Settings, Version) then begin
+  if SameFileName(Settings.Root, FPython.Root) then Hint := FPython.Hint else Hint := '';
+  if ChooseInterpreter(Settings, Version, Hint) then begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
@@ -941,6 +961,10 @@ end;
 procedure TMainForm.OpenFile(const Path: String);
 var E: TEditor; Project: TDevProject; PreviousRoot: String;
 begin
+  if SameText(ExtractFileName(Path), PythonProjectFile) then begin
+    OpenPythonFolder(ExtractFileDir(ExpandFileName(Path)));
+    Exit;
+  end;
   if SameText(ExtractFileExt(Path), '.dev') then begin
     if FBuild.Stage <> bsIdle then raise Exception.Create('Wait for the current task to finish.');
     Project := TDevProject.Create(Path);
@@ -985,6 +1009,10 @@ begin
     FLanguage.Attach(E);
     LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
+    // A source added to the folder outside the IDE joins the tree when opened.
+    if InPythonFolder(Path) and PythonFile(Path) and
+       (FPythonFiles.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), Path)) < 0) then
+      ScanPythonFolder;
     RefreshTree;
   except
     E.Free;
@@ -1021,7 +1049,7 @@ begin
 end;
 
 procedure TMainForm.RefreshTree;
-var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>;
+var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNode;
   // Virtual folders as in TProject.RebuildNodes: 'A/B' is B under A, created on demand.
   function FolderNode(const Folder: String): TTreeNode;
   var I, Slash: Integer; Parent: TTreeNode;
@@ -1053,9 +1081,20 @@ begin
             ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)));
       ProjectView.FullExpand;
     end;
+    FPythonNodes.Clear;
+    if FPython.Root <> '' then begin
+      Py := ProjectView.Items.AddChild(nil, 'Python: ' + ExtractFileName(FPython.Root));
+      for Path in FPythonFiles do
+        if SameFileName(IncludeTrailingPathDelimiter(FPython.Root) + Path, FPython.Entry) then
+          FPythonNodes.Add(ProjectView.Items.AddChild(Py, Path + '  (entry point)'))
+        else FPythonNodes.Add(ProjectView.Items.AddChild(Py, Path));
+      Py.Expand(False);
+    end;
     for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
       E := TEditor(EditorPageControlLeft.Pages[I]);
-      if not Assigned(FProject) or not FProject.HasFile(E.FileName) then
+      if (not Assigned(FProject) or not FProject.HasFile(E.FileName)) and
+         not (InPythonFolder(E.FileName) and (FPythonFiles.IndexOf(ExtractRelativePath(
+           IncludeTrailingPathDelimiter(FPython.Root), E.FileName)) >= 0)) then
         ProjectView.Items.AddObject(nil, E.Caption, E);
     end;
   finally ProjectView.Items.EndUpdate end;
@@ -1064,6 +1103,10 @@ end;
 procedure TMainForm.ProjectViewDblClick(Sender: TObject);
 begin
   if ProjectView.Selected = nil then Exit;
+  if FPythonNodes.IndexOf(ProjectView.Selected) >= 0 then begin
+    OpenFile(IncludeTrailingPathDelimiter(FPython.Root) + FPythonFiles[FPythonNodes.IndexOf(ProjectView.Selected)]);
+    Exit;
+  end;
   if FUnitNodes.IndexOf(ProjectView.Selected) >= 0 then begin
     OpenFile(FProject.UnitFiles[FUnitNodes.IndexOf(ProjectView.Selected)]);
     Exit;
@@ -1107,6 +1150,9 @@ begin
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
   FLanguage.DocumentSaved(E.FileName);
+  if InPythonFolder(E.FileName) and PythonFile(E.FileName) and
+     (FPythonFiles.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), E.FileName)) < 0) then
+    ScanPythonFolder;
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -2075,7 +2121,10 @@ var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
-  if Assigned(Editor) and Editor.IsPython then begin RunPython(Id); Exit end;
+  if (Assigned(Editor) and Editor.IsPython) or (Id = 9) or ((Editor = nil) and (FPython.Root <> '')) then begin
+    RunPython(Id);
+    Exit;
+  end;
   if Id = 6 then Id := Ord(baDebug) + 1
   else if Id = 7 then Id := Ord(baSyntax) + 1
   else if Id = 8 then Id := Ord(baClean) + 1;
@@ -2112,7 +2161,7 @@ end;
 
 // Python runs directly. Compile-only commands explain that instead of reaching a compiler.
 procedure TMainForm.RunPython(Id: Integer);
-var E, Other: TEditor; Settings: TPythonSettings; J: Integer;
+var E, Other: TEditor; Settings: TPythonSettings; J: Integer; Script: String;
 begin
   if FBuild.Stage <> bsIdle then begin
     Statusbar.SimpleText := 'A program or build is running. Stop it with Execute > Abort first.';
@@ -2123,12 +2172,34 @@ begin
     6: begin Statusbar.SimpleText := 'Python debugging is not available yet. Use Execute > Run (F10).'; Exit end;
   end;
   E := Editor;
-  if ((E.FileName = '') or E.Text.Modified) and not SaveEditor(E, False) then Exit;
-  if not E.IsPython then begin
-    Statusbar.SimpleText := 'Saved as a non-Python file. Run again to use its own tools.';
+  if Assigned(E) and (E.IsPython or (Id = 9)) then begin
+    if not E.IsPython then begin
+      Statusbar.SimpleText := 'Run Current Python File needs a Python file.';
+      Exit;
+    end;
+    if ((E.FileName = '') or E.Text.Modified) and not SaveEditor(E, False) then Exit;
+    if not E.IsPython then begin
+      Statusbar.SimpleText := 'Saved as a non-Python file. Run again to use its own tools.';
+      Exit;
+    end;
+  end else if Id = 9 then begin
+    Statusbar.SimpleText := 'Run Current Python File needs a Python file.';
     Exit;
   end;
-  Settings.Load(ExtractFileDir(FSettings), PythonRoot(E.FileName));
+  // The folder's entry point, unless the user asked for the current file or it lies elsewhere.
+  if (Id <> 9) and (FPython.Root <> '') and (FPython.Entry <> '') and
+     ((E = nil) or InPythonFolder(E.FileName)) then Script := FPython.Entry
+  else if Assigned(E) then Script := E.FileName
+  else begin
+    Statusbar.SimpleText := 'This folder has no entry point. Open a Python file or use Execute > Set Python Entry Point.';
+    Exit;
+  end;
+  if not FileExists(Script) then begin
+    Statusbar.SimpleText := 'The entry point is missing: ' + Script + '. Set another with Execute > Set Python Entry Point.';
+    LogLine(Statusbar.SimpleText);
+    Exit;
+  end;
+  Settings.Load(ExtractFileDir(FSettings), PythonRoot(Script));
   // Imported modules of the same root run from disk: save them too, as a project build would.
   for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
     Other := TEditor(EditorPageControlLeft.Pages[J]);
@@ -2140,8 +2211,8 @@ begin
   FMessages.Clear;
   LogOutput.Clear;
   try
-    FBuild.RunPython(Settings.Executable, E.FileName, Settings.Args, PythonWorkDir(Settings), Settings.Env);
-    Statusbar.SimpleText := 'Running ' + ExtractFileName(E.FileName) + '...';
+    FBuild.RunPython(Settings.Executable, Script, Settings.Args, PythonWorkDir(Settings), Settings.Env);
+    Statusbar.SimpleText := 'Running ' + ExtractFileName(Script) + '...';
   except
     on Err: Exception do begin
       LogLine(Err.Message);
@@ -2153,6 +2224,83 @@ end;
 // Program output arrives in batches. Build output is parsed line by line as before; run
 // output goes into the log with one edit-control call per batch, and the log keeps only
 // its most recent part so a program that prints without end cannot exhaust memory.
+function TMainForm.InPythonFolder(const Path: String): Boolean;
+begin
+  Result := (FPython.Root <> '') and (Path <> '') and StartsText(IncludeTrailingPathDelimiter(FPython.Root), Path);
+end;
+
+procedure TMainForm.ScanPythonFolder;
+begin
+  FPythonFiles.Clear;
+  if FPython.Root <> '' then PythonFolderFiles(FPython.Root, FPythonFiles);
+end;
+
+// Opening a folder starts no language server: Pyright starts with the first Python
+// editor, clangd with the first C or C++ one.
+procedure TMainForm.OpenPythonFolder(const Folder: String);
+var P: TPythonProject;
+begin
+  if not DirectoryExists(Folder) then raise Exception.Create('Cannot find the folder ' + Folder);
+  P.Load(Folder);
+  FPython := P;
+  ScanPythonFolder;
+  if FileExists(IncludeTrailingPathDelimiter(P.Root) + PythonProjectFile) then
+    RememberFile(IncludeTrailingPathDelimiter(P.Root) + PythonProjectFile, False);
+  if (P.Entry <> '') and FileExists(P.Entry) then OpenFile(P.Entry);
+  RefreshTree;
+  LeftPageControl.ActivePage := LeftProjectSheet;
+  if P.Problem <> '' then Statusbar.SimpleText := P.Problem
+  else if (P.Entry <> '') and not FileExists(P.Entry) then
+    Statusbar.SimpleText := 'The entry point is missing: ' + P.Entry
+  else if P.Entry = '' then
+    Statusbar.SimpleText := 'Opened ' + P.Root + '. No entry point: Run uses the active Python file.'
+  else Statusbar.SimpleText := 'Opened ' + P.Root + '. Run starts ' + ExtractRelativePath(IncludeTrailingPathDelimiter(P.Root), P.Entry) + '.';
+end;
+
+// File > New Python Project (0), Open Folder (1), Close Folder (2); Execute > Set Python Entry Point (3).
+procedure TMainForm.PythonProjectAction(Sender: TObject);
+var D: TSelectDirectoryDialog; Main: String;
+begin
+  try
+    case TComponent(Sender).Tag of
+      0, 1: begin
+        D := TSelectDirectoryDialog.Create(Self);
+        try
+          if TComponent(Sender).Tag = 0 then D.Title := 'Folder for the new Python project'
+          else D.Title := 'Open a Python folder';
+          if not D.Execute then Exit;
+          if TComponent(Sender).Tag = 0 then begin
+            Main := CreatePythonProject(D.FileName);
+            OpenPythonFolder(ExtractFileDir(Main));
+            Statusbar.SimpleText := 'Created ' + ExtractFileDir(Main) + '. Choose an interpreter or create a .venv in Tools > Python Interpreter.';
+          end else OpenPythonFolder(D.FileName);
+        finally D.Free end;
+      end;
+      2: begin
+        FPython := Default(TPythonProject);
+        FPythonFiles.Clear;
+        RefreshTree;
+        Statusbar.SimpleText := 'Folder closed. Open files stay open.';
+      end;
+      3: begin
+        if (Editor = nil) or not Editor.IsPython or (Editor.FileName = '') or not InPythonFolder(Editor.FileName) then begin
+          Statusbar.SimpleText := 'Open a saved Python file inside the open Python folder first.';
+          Exit;
+        end;
+        FPython.SaveEntry(Editor.FileName);
+        RefreshTree;
+        Statusbar.SimpleText := 'Entry point: ' + ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), FPython.Entry) +
+          ' (saved in ' + PythonProjectFile + ')';
+      end;
+    end;
+  except
+    on E: Exception do begin
+      Statusbar.SimpleText := E.Message;
+      MessageDlg(E.Message, mtWarning, [mbOK], 0);
+    end;
+  end;
+end;
+
 procedure TMainForm.LogLines(Lines: TStrings);
 const Limit = 2000000; // UTF-16 code units, about 4 MB in the control
 var S: String; W: UnicodeString; Len, Cut: PtrInt;

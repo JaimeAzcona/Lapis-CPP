@@ -4,7 +4,9 @@ unit LclPythonOptions;
 interface
 uses Classes, SysUtils, Forms, Controls, StdCtrls, Dialogs, PythonEnvironment;
 
-function ChooseInterpreter(var Settings: TPythonSettings; out Version: String): Boolean;
+// Hint: the project file's suggestion, offered only when nothing is chosen yet. It runs
+// only when the user presses Check version or Use interpreter.
+function ChooseInterpreter(var Settings: TPythonSettings; out Version: String; const Hint: String = ''): Boolean;
 // Execute > Parameters for Python: arguments, working directory and child-only variables.
 // Saves the per-root settings on OK.
 function EditPythonRun(var Settings: TPythonSettings): Boolean;
@@ -24,10 +26,10 @@ type
     procedure ActionClick(Sender: TObject);
     procedure CloseCheck(Sender: TObject; var CanClose: Boolean);
     function CreateVenv(const Base: String): String;
-    procedure Build(const Settings: TPythonSettings);
+    procedure Build(const Settings: TPythonSettings; const Hint: String);
   end;
 
-procedure TInterpreterDialog.Build(const Settings: TPythonSettings);
+procedure TInterpreterDialog.Build(const Settings: TPythonSettings; const Hint: String);
   procedure Button(const Title: String; X, Y, W, Id: Integer);
   var B: TButton;
   begin
@@ -70,6 +72,11 @@ begin
   Info.Caption := 'Select a trusted Python 3 executable. Check version runs it. Creating a virtual environment ' +
     'uses the selected interpreter, includes pip from its bundled copy (no network) and requires confirmation.';
   OnCloseQuery := CloseCheck;
+  if (Settings.Interpreter = '') and (Hint <> '') then begin
+    Choice.Text := Hint;
+    Info.Caption := 'The project suggests this interpreter. It has not been run. Check version or ' +
+      'Use interpreter runs it; only do so if you trust this folder.';
+  end;
   Button('Check version',16,196,125,3);
   Button('Create .venv...',150,196,140,4);
   Button('Use interpreter',365,196,132,1);
@@ -133,12 +140,12 @@ begin
   end;
 end;
 
-function ChooseInterpreter(var Settings: TPythonSettings; out Version: String): Boolean;
+function ChooseInterpreter(var Settings: TPythonSettings; out Version: String; const Hint: String): Boolean;
 var D: TInterpreterDialog;
 begin
   D := TInterpreterDialog.CreateNew(Application.MainForm);
   try
-    D.Build(Settings);
+    D.Build(Settings, Hint);
     Result := D.ShowModal = mrOK;
     if Result then begin
       Settings.Interpreter := Trim(D.Choice.Text);

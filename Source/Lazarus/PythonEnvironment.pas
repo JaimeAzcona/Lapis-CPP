@@ -48,7 +48,8 @@ begin
   Result := ExtractFileDir(ExpandFileName(Path));
   Folder := Result;
   repeat
-    if FileExists(IncludeTrailingPathDelimiter(Folder) + 'pyproject.toml') or
+    if FileExists(IncludeTrailingPathDelimiter(Folder) + 'lapis-project.json') or
+       FileExists(IncludeTrailingPathDelimiter(Folder) + 'pyproject.toml') or
        FileExists(IncludeTrailingPathDelimiter(Folder) + 'pyrightconfig.json') or
        FileExists(IncludeTrailingPathDelimiter(Folder) + 'setup.cfg') or
        DirectoryExists(IncludeTrailingPathDelimiter(Folder) + '.venv') or

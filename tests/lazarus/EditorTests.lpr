@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Windows, Process, PyrightSupport, PythonEnvironment, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, Windows, JwaTlHelp32, Process, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -2768,6 +2768,199 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
+// Direct children of this process with the given executable name.
+function ChildCount(const ExeName: String): Integer;
+var Snap: THandle; Entry: TProcessEntry32;
+begin
+  Result := 0;
+  Snap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if Snap = INVALID_HANDLE_VALUE then Exit;
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32First(Snap, Entry) then
+      repeat
+        if (Entry.th32ParentProcessID = GetCurrentProcessId) and SameText(StrPas(Entry.szExeFile), ExeName) then Inc(Result);
+      until not Process32Next(Snap, Entry);
+  finally CloseHandle(Snap) end;
+end;
+
+function TreeText: String;
+var I: Integer;
+begin
+  Result := '';
+  for I := 0 to MainForm.ProjectView.Items.Count - 1 do Result := Result + MainForm.ProjectView.Items[I].Text + '|';
+end;
+
+procedure PythonProjects;
+var Base, App, Bad, Other, Node, Script, Cpp, ToolDir, Json: String; P: TPythonProject; S: TPythonSettings;
+  Rejected: Boolean; Py, Py2, Clang: TLspSession; Deadline: QWord;
+  procedure WaitRun;
+  begin
+    Deadline := GetTickCount64 + 20000;
+    while (Deadline > GetTickCount64) and not ((MainForm.LogOutput.Lines.Count > 0) and
+      (StartsStr('Exit code', MainForm.LogOutput.Lines[MainForm.LogOutput.Lines.Count - 1]) or
+       (MainForm.LogOutput.Lines.Count > 0) and ContainsText(MainForm.Statusbar.SimpleText, 'missing'))) do Pump;
+  end;
+  procedure RunMenu(const Item: String);
+  begin
+    MainForm.LogOutput.Clear;
+    MenuPath(Item).Click;
+    WaitRun;
+  end;
+  function Logged(const Line: String): Boolean;
+  begin Result := MainForm.LogOutput.Lines.IndexOf(Line) >= 0 end;
+  procedure StartForm;
+  begin
+    Application.CreateForm(TMainForm, MainForm);
+    MainForm.Show;
+    MainForm.Language.ConfigurePython(True, Node, Script);
+  end;
+  // Servers retire asynchronously (shutdown, then forced after two seconds).
+  function ServersGone: Boolean;
+  begin
+    Deadline := GetTickCount64 + 6000;
+    while (Deadline > GetTickCount64) and (ChildCount('node.exe') + ChildCount('clangd.exe') > 0) do Pump;
+    Result := ChildCount('node.exe') + ChildCount('clangd.exe') = 0;
+  end;
+  procedure WaitSession(const Path: String);
+  begin
+    Deadline := GetTickCount64 + 20000;
+    while (Deadline > GetTickCount64) and not (Assigned(MainForm.Language.SessionFor(Path)) and
+      (MainForm.Language.SessionFor(Path).State = csReady)) do Pump;
+  end;
+begin
+  if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then raise Exception.Create('Pass -c and an isolated test config folder');
+  ToolDir := IncludeTrailingPathDelimiter(GetEnvironmentVariable('LAPIS_TEST_PYTHON_TOOLS'));
+  Node := ToolDir + 'node.exe';
+  Script := ToolDir + 'package\langserver.index.js';
+  if not FileExists(Script) or not FileExists(Node) then raise Exception.Create('Set LAPIS_TEST_PYTHON_TOOLS to the staged kit');
+  Base := ExpandFileName(ParamStr(3)) + '\projects with spaces';
+  // Creation and the shareable file.
+  App := ExtractFileDir(CreatePythonProject(Base + '\new app'));
+  P.Load(App);
+  Json := TFile.ReadAllText(App + '\' + PythonProjectFile);
+  Check(FileExists(App + '\main.py') and SameFileName(P.Entry, App + '\main.py') and (P.Hint = '') and
+    (P.Problem = '') and ContainsText(Json, '"entry" : "main.py"') and not ContainsText(Json, ':\\'),
+    'create a basic Python project with a relative entry point ' + Json);
+  Rejected := False;
+  try CreatePythonProject(App) except on E: Exception do Rejected := True end;
+  Check(Rejected and (TFile.ReadAllText(App + '\' + PythonProjectFile) = Json), 'never overwrite a project file');
+  Bad := Base + '\bad project';
+  ForceDirectories(Bad);
+  TFile.WriteAllText(Bad + '\' + PythonProjectFile, '{ "python": { "entry": "main.py", ');
+  P.Load(Bad);
+  Check(ContainsText(P.Problem, 'not valid JSON') and (P.Entry = ''), 'malformed project file reported and ignored');
+  TFile.WriteAllText(Bad + '\' + PythonProjectFile, '{ "python": { "entry": "..\\outside.py", "interpreter": "C:\\Python\\python.exe" } }');
+  P.Load(Bad);
+  Check((P.Entry = '') and (P.Hint = '') and (P.Problem <> ''), 'entry outside the folder and absolute interpreter rejected ' + P.Problem);
+  Check(SameFileName(PythonRoot(App + '\main.py'), App), 'project file marks the Python root');
+  // A mixed folder: Python sources, a C++ file, an environment and caches that the tree skips,
+  // and an interpreter hint that points at a stand-in which must never run.
+  App := Base + '\mixed app';
+  ForceDirectories(App + '\sub');
+  ForceDirectories(App + '\__pycache__');
+  FakePython(App + '\.venv\Scripts');
+  TFile.WriteAllText(App + '\' + PythonProjectFile,
+    '{ "format": 1, "custom": "kept", "python": { "entry": "main.py", "interpreter": ".venv/Scripts/python.exe" } }');
+  TFile.WriteAllText(App + '\main.py', 'import sys'#10'import helper'#10'print(helper.greet(), sys.argv[1:])'#10);
+  TFile.WriteAllText(App + '\helper.py', 'def greet() -> str:'#10'    return "hi"'#10#10 +
+    'if __name__ == "__main__":'#10'    print("helper direct")'#10);
+  TFile.WriteAllText(App + '\sub\tool.py', 'import sys'#10'print("tool", sys.argv[1:])'#10);
+  TFile.WriteAllText(App + '\__pycache__\cached.py', '');
+  TFile.WriteAllText(App + '\native.cpp', 'int main() { return 0; }'#10);
+  TFile.WriteAllText(ExpandFileName(ParamStr(3)) + '\devcpp.ini', '[Options]'#13#10'CaptureOutput=1'#13#10);
+  StartForm;
+  try
+    MainForm.OpenFile(App + '\' + PythonProjectFile);
+    Check(SameFileName(MainForm.PythonFolder.Root, App) and Assigned(MainForm.Editor) and
+      SameFileName(MainForm.Editor.FileName, App + '\main.py'), 'open the folder through its project file opens the entry point');
+    Check(ContainsText(TreeText, 'main.py  (entry point)|') and ContainsText(TreeText, '|helper.py|') and
+      ContainsText(TreeText, 'sub\tool.py') and not ContainsText(TreeText, 'cached') and not ContainsText(TreeText, 'Scripts'),
+      'folder tree lists sources and skips environments and caches ' + TreeText);
+    WaitSession(App + '\main.py');
+    Check((ChildCount('node.exe') = 1) and (ChildCount('clangd.exe') = 0), 'Python-only use starts Pyright and not clangd');
+    S.Load(ParamStr(3), App);
+    Check(not SameFileName(S.Executable, App + '\.venv\Scripts\python.exe') and SameFileName(MainForm.PythonFolder.Hint,
+      App + '\.venv\Scripts\python.exe'), 'interpreter hint is read but not selected');
+    MainForm.OpenFile(App + '\helper.py');
+    RunMenu('Execute|Run');
+    Check(Logged('hi []'), 'Run starts the entry point from another module ' + MainForm.LogOutput.Lines.Text);
+    RunMenu('Execute|Run Current Python File');
+    Check(Logged('helper direct'), 'Run Current Python File runs the active module');
+    MainForm.OpenFile(App + '\sub\tool.py');
+    MenuPath('Execute|Set Python Entry Point').Click;
+    Json := TFile.ReadAllText(App + '\' + PythonProjectFile);
+    Check(ContainsText(Json, '"sub/tool.py"') and ContainsText(Json, '"kept"') and ContainsText(Json, '.venv/Scripts/python.exe'),
+      'choose the entry point, keeping other keys ' + Json);
+    S.Load(ParamStr(3), App);
+    S.Args := 'first "second arg"';
+    S.Save;
+    MainForm.OpenFile(App + '\main.py');
+    RunMenu('Execute|Run');
+    Check(Logged('tool [''first'', ''second arg'']'), 'new entry point runs with saved arguments ' + MainForm.LogOutput.Lines.Text);
+    // A file added outside the IDE joins the tree when opened.
+    TFile.WriteAllText(App + '\sub\added later.py', 'print("added")'#10);
+    MainForm.OpenFile(App + '\sub\added later.py');
+    Check(ContainsText(TreeText, 'sub\added later.py'), 'added file appears in the folder tree');
+    // Mixed routing, started lazily.
+    Cpp := App + '\native.cpp';
+    MainForm.OpenFile(Cpp);
+    Clang := MainForm.Language.SessionFor(Cpp);
+    Py := MainForm.Language.SessionFor(App + '\main.py');
+    Deadline := GetTickCount64 + 15000;
+    while (Deadline > GetTickCount64) and (ChildCount('clangd.exe') = 0) do Pump;
+    Check((Clang is TClangd) and (Py is TPyright) and (ChildCount('clangd.exe') = 1) and (ChildCount('node.exe') = 1),
+      'mixed folder routes C++ to clangd and Python to Pyright, each started on first use');
+    // A second, independent root with a broken interpreter choice does not affect the first.
+    Other := Base + '\other root';
+    ForceDirectories(Other);
+    TFile.WriteAllText(Other + '\pyproject.toml', '');
+    TFile.WriteAllText(Other + '\solo.py', 'print("solo")'#10);
+    S.Load(ParamStr(3), Other);
+    S.Interpreter := Other + '\moved env\Scripts\python.exe';
+    S.Save;
+    MainForm.OpenFile(Other + '\solo.py');
+    WaitSession(Other + '\solo.py');
+    Py2 := MainForm.Language.SessionFor(Other + '\solo.py');
+    Check((Py2 <> Py) and (Py2 is TPyright) and (ChildCount('node.exe') = 2), 'two roots, two Pyright sessions at once');
+    RunMenu('Execute|Run');
+    Check(ContainsText(MainForm.LogOutput.Lines.Text, 'interpreter is missing') and not ContainsText(MainForm.LogOutput.Lines.Text, 'tool [') and not Logged('solo'),
+      'a file outside the open folder runs with its own root settings');
+    MainForm.OpenFile(App + '\main.py');
+    RunMenu('Execute|Run');
+    Check(Logged('tool [''first'', ''second arg'']'), 'the first root still runs with its own interpreter');
+    Check(not FileExists(App + '\.venv\Scripts\ran.txt'), 'the project interpreter hint was never executed');
+  finally MainForm.Free; MainForm := nil end;
+  Check(ServersGone, 'closing the IDE leaves no language server');
+  // Reopen with settings intact.
+  StartForm;
+  try
+    MainForm.OpenFile(App + '\' + PythonProjectFile);
+    Check(SameFileName(MainForm.PythonFolder.Entry, App + '\sub\tool.py') and SameFileName(MainForm.Editor.FileName, App + '\sub\tool.py'),
+      'reopen keeps the entry point');
+    S.Load(ParamStr(3), App);
+    Check(S.Args = 'first "second arg"', 'reopen keeps personal run arguments');
+    Check(ChildCount('clangd.exe') = 0, 'reopening a Python folder starts no clangd');
+    MenuPath('File|Close Folder').Click;
+    Check((MainForm.PythonFolder.Root = '') and not ContainsText(TreeText, 'Python:'), 'close the folder');
+  finally MainForm.Free; MainForm := nil end;
+  Check(ServersGone, 'second close leaves no language server');
+  // An existing C/C++ project never needs Node or Pyright.
+  App := Base + '\cpp only';
+  ForceDirectories(App);
+  TFile.WriteAllText(App + '\cpp.dev', '[Project]'#13#10'FileName=cpp.dev'#13#10'Name=Cpp'#13#10'UnitCount=1'#13#10 +
+    'Type=1'#13#10'IsCpp=1'#13#10'[Unit1]'#13#10'FileName=main.cpp'#13#10);
+  TFile.WriteAllText(App + '\main.cpp', 'int main() { return 0; }'#10);
+  StartForm;
+  try
+    MainForm.OpenFile(App + '\cpp.dev');
+    Deadline := GetTickCount64 + 15000;
+    while (Deadline > GetTickCount64) and (ChildCount('clangd.exe') = 0) do Pump;
+    Check(Assigned(MainForm.Project) and (ChildCount('clangd.exe') = 1) and (ChildCount('node.exe') = 0),
+      'a C/C++ project starts clangd and never Node');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure TestPythonEnvironment(Live: Boolean);
 var A, B: TPythonSettings; Root, Config, Base, Venv, Version, Output, Fake: String;
   Items: TStringList; Rejected: Boolean; Job: TEnvironmentJob;
@@ -2842,6 +3035,7 @@ begin
     Exit;
   end;
   if ParamStr(1) = '--python-environment' then begin TestPythonEnvironment(True); Exit end;
+  if ParamStr(1) = '--python-projects' then begin PythonProjects; Exit end;
   if ParamStr(1) = '--python-run' then begin
     with TPythonRun.Create do try Execute finally Free end;
     Exit;

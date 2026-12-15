@@ -13,7 +13,7 @@ if (!$Tools) {
 $env:LAPIS_TEST_PYTHON_TOOLS = $Tools
 $exe = Join-Path $root 'third_party\out\EditorTests\EditorTests.exe'
 $failed = @()
-foreach ($mode in 'python-editor','python-environment','python-run','pyright') {
+foreach ($mode in 'python-editor','python-environment','python-run','pyright','python-projects') {
     $cfg = Join-Path $root ('third_party\out\check-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($cfg)
     Write-Host "== $mode ($cfg)"
