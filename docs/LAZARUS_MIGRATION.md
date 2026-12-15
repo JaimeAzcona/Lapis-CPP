@@ -2297,3 +2297,5 @@ Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and re
 ### M4.2 Quick Open File — Verified
 
 File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python folder and open-editor paths. Results show full parent paths, cap at 500 and report deleted files on selection. EditorTests passed the filter and menu checks; test-python.ps1 -ProjectsOnly passed, including a mixed C++ and two-root Python snapshot. No filesystem index was added.
+
+### M4.3 Language snippets — In progress
