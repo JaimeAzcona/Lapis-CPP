@@ -138,6 +138,8 @@ type
     procedure SettingsChanged;
     procedure Shutdown;
     function Diagnostics(const FileName: String): TLspDiagnostics;
+    // FPC drops callbacks after cancellation, disconnect or invalidation of
+    // the source buffer. Callers clear their pending UI state on these events.
     // Asks the server where the symbol at Line/Char (1-based buffer coordinates) of an open file is
     // defined (or, with Declaration, declared). False if the server cannot answer for this file now;
     // otherwise OnResult is called later, on the UI thread.
@@ -177,18 +179,41 @@ uses Windows, StrUtils
 type
   TJSONBool = TJSONBoolean;
   TJSONNumber = TJSONIntegerNumber;
+  // Owned by the client only while the request is pending. Disconnect
+  // removes all receivers before the document set can be released.
   TLspReply = class
+  private
+    FDocuments: TLspDocuments;
+    FPath: String;
+    FRevision, FWorkspaceRevision: Int64;
+    function Current: Boolean;
+  public
     Location: TLspLocationProc;
     Completion: TLspCompletionProc;
     Signatures: TLspSignaturesProc;
     Locations: TLspLocationsProc;
     Rename: TLspRenameProc;
+    constructor Create(Documents: TLspDocuments; const Path: String);
     procedure DefinitionResult(Res: TJSONValue; const Error: String);
     procedure CompletionResult(Res: TJSONValue; const Error: String);
     procedure SignatureResult(Res: TJSONValue; const Error: String);
     procedure ReferencesResult(Res: TJSONValue; const Error: String);
     procedure RenameResult(Res: TJSONValue; const Error: String);
   end;
+
+constructor TLspReply.Create(Documents: TLspDocuments; const Path: String);
+begin
+  inherited Create;
+  FDocuments := Documents;
+  FPath := Path;
+  FRevision := Documents.RevisionOf(Path);
+  FWorkspaceRevision := Documents.Revision;
+end;
+
+function TLspReply.Current: Boolean;
+begin
+  Result := (FRevision <> 0) and (FDocuments.RevisionOf(FPath) = FRevision);
+end;
 {$ENDIF}
 
 constructor TLspSession.Create;
@@ -577,7 +602,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.DefinitionResult(Res: TJSONValue; const Error: String);
 begin
-  ReadDefinitionReply(Res, Error, Location);
+  if Current then ReadDefinitionReply(Res, Error, Location);
 end;
 {$ENDIF}
 
@@ -601,7 +626,7 @@ begin
     Method := 'textDocument/definition';
 
   {$IFDEF FPC}
-  Reply := TLspReply.Create;
+  Reply := TLspReply.Create(fDocuments, FileName);
   Reply.Location := OnResult;
   Id := fClient.Request(Method, Params, Reply.DefinitionResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
@@ -689,7 +714,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.CompletionResult(Res: TJSONValue; const Error: String);
 begin
-  ReadCompletionReply(Res, Error, Completion);
+  if Current then ReadCompletionReply(Res, Error, Completion);
 end;
 {$ENDIF}
 
@@ -707,7 +732,7 @@ begin
   if not Assigned(Params) then Exit(False);
 
   {$IFDEF FPC}
-  Reply := TLspReply.Create;
+  Reply := TLspReply.Create(fDocuments, FileName);
   Reply.Completion := OnResult;
   Id := fClient.Request('textDocument/completion', Params, Reply.CompletionResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
@@ -775,7 +800,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.SignatureResult(Res: TJSONValue; const Error: String);
 begin
-  ReadSignatureReply(Res, Error, Signatures);
+  if Current then ReadSignatureReply(Res, Error, Signatures);
 end;
 {$ENDIF}
 
@@ -794,7 +819,7 @@ begin
   if not Result then
     Exit;
   {$IFDEF FPC}
-  Reply := TLspReply.Create;
+  Reply := TLspReply.Create(fDocuments, FileName);
   Reply.Signatures := OnResult;
   Id := fClient.Request('textDocument/signatureHelp', Params, Reply.SignatureResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
@@ -845,7 +870,7 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
 begin
-  ReadReferencesReply(Res, Error, Locations);
+  if Current then ReadReferencesReply(Res, Error, Locations);
 end;
 {$ENDIF}
 
@@ -864,7 +889,7 @@ begin
     Exit;
   Params.AddPair('context', TJSONObject.Create.AddPair('includeDeclaration', TJSONBool.Create(True)));
   {$IFDEF FPC}
-  Reply := TLspReply.Create;
+  Reply := TLspReply.Create(fDocuments, FileName);
   Reply.Locations := OnResult;
   Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;
@@ -935,7 +960,13 @@ end;
 {$IFDEF FPC}
 procedure TLspReply.RenameResult(Res: TJSONValue; const Error: String);
 begin
-  ReadRenameReply(Res, Error, Rename);
+  if not Current then Exit;
+  // The server can target other open files. Reject the entire edit when
+  // the session changed, and release the caller's pending rename state.
+  if FWorkspaceRevision <> FDocuments.Revision then
+    Rename(nil, 'Workspace changed during rename. No edits applied.')
+  else
+    ReadRenameReply(Res, Error, Rename);
 end;
 {$ENDIF}
 
@@ -955,7 +986,7 @@ begin
     Exit;
   Params.AddPair('newName', NewName);
   {$IFDEF FPC}
-  Reply := TLspReply.Create;
+  Reply := TLspReply.Create(fDocuments, FileName);
   Reply.Rename := OnResult;
   Id := fClient.Request('textDocument/rename', Params, Reply.RenameResult, Reply);
   if Assigned(RequestId) then RequestId^ := Id;

@@ -6,12 +6,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress** M1.8 stale reply rejection across document changes, session recovery and rebinds.
-
-**Checkpoint 2026-12-14. M1.7 lifecycle verified.** Next, test stale
-replies after edits, close/reopen, root changes and restart. Run the full
+**Checkpoint 2026-12-14. M1.8 stale replies verified.** Run the full
 development suite and repeat M0 measurements before closing M1. The
-intermittent .layout assertion passed again. Keep it under observation.
+intermittent .layout assertion passed again. Investigate if it returns.
 Use the linked lazarus-migration worktree. No new dependencies or M2 work.
 
 ## Product roadmap
@@ -19,7 +16,7 @@ Use the linked lazarus-migration worktree. No new dependencies or M2 work.
 | Milestone | Status and scope |
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
-| M1 | Partial. [M1.1 through M1.7](#m1-shared-language-server-work) verified. Stale responses and M1 exit checks pending. |
+| M1 | Partial. [M1.1 through M1.8](#m1-shared-language-server-work) verified. M1 exit checks pending. |
 | M2 | Outstanding. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
 | M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
@@ -377,6 +374,23 @@ Five failing peer checks reproduced the previous behavior. With the fix,
 Core -Toolchains passed 262 checks and EditorTests -Toolchains passed
 352 assertions, including unsaved replay, retirement during launch and
 eventual cleanup of a hung process. The .layout assertion passed.
+
+### M1.8 stale responses (2026-12-14)
+
+A buffer's local revision advances independently of the wire version.
+TLspReply captures it after the source flush. Definition/declaration,
+completion, signature help, references and rename ignore replies for a
+changed or closed source, even after a new didOpen at version 1. Rename
+also rejects the whole edit if any buffer in the session changed while
+waiting. Other requests remain usable across unrelated edits. Cancel and
+EOF remove pending receivers. The UI still checks the active file, caret
+and change stamp.
+
+Local peer tests reproduced stale delivery after editing, reopening,
+settings refresh and rebinding, plus a rename against a changed target.
+The current response on the same stream is the ordering check. Verified
+377 widget PASS lines with toolchains, including a live second root, a
+retired session, a crash with a pending request and valid rename delivery.
 
 ## M0 baseline (2026-12-13 to 2026-12-14)
 

@@ -56,7 +56,7 @@ var
         Exit;
     end;
     Sync := TJSONObject.Create(['openClose',True]);
-    Caps := TJSONObject.Create(['definitionProvider',True,'textDocumentSync',Sync]);
+    Caps := TJSONObject.Create(['definitionProvider',True,'renameProvider',True,'textDocumentSync',Sync]);
     if Incremental then begin
       Caps.Add('positionEncoding','utf-8');
       Sync.Add('change',2);
@@ -95,7 +95,15 @@ var
     end else if Method = 'textDocument/didSave' then begin
       if Incremental then Text := TJSONObject(Msg.GetPath('params')).Get('text', 'missing');
       Publish(Version, Format('save v%d %s', [Version, Text]));
+    end else if Method = 'textDocument/rename' then begin
+      Change := TJSONObject.Create(['newText',Msg.GetPath('params.newName').AsString,
+        'range',TJSONObject.Create(['start',TJSONObject.Create(['line',0,'character',0]),
+          'end',TJSONObject.Create(['line',0,'character',1])])]);
+      Send(TJSONObject.Create(['jsonrpc','2.0','id',Msg.Get('id', 0),'result',
+        TJSONObject.Create(['changes',TJSONObject.Create([ChangeFileExt(Uri, '.h'),
+          TJSONArray.Create([Change])])])]));
     end else if Method = 'textDocument/definition' then begin
+      if Text = 'before crash' then Exit;
       Publish(Version - 1, 'obsolete');
       Publish(Version + 1, 'future');
       // Responses and notifications share the same FIFO. This reply is a barrier.

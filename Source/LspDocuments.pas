@@ -21,15 +21,18 @@ type
       {$IFDEF FPC}SentText: UTF8String; // retained only for incremental sync
       {$ENDIF}
       Version: Integer; // zero while disconnected
+      Revision: Int64; // local, never reused when a path is reopened
       Dirty: Boolean;
     end;
   private
     FItems: TObjectDictionary<String, TDocument>;
     FTimer: TTimer;
+    FRevision: Int64;
     FClient: TLspClient; // borrowed only between Connect and Disconnect
     {$IFDEF FPC}FSync: TLspSync;{$ENDIF}
     FRead: TLspBufferReader;
     FPrepare: TLspPrepareOpen;
+    procedure Touch(D: TDocument);
     procedure SendOpen(D: TDocument);
     procedure SendClose(D: TDocument);
     function Flush(D: TDocument): Boolean;
@@ -41,6 +44,8 @@ type
     procedure Connect(Client: TLspClient{$IFDEF FPC}; const Sync: TLspSync{$ENDIF});
     procedure Disconnect;
     function HasDocuments: Boolean;
+    function RevisionOf(const Path: String): Int64;
+    property Revision: Int64 read FRevision;
     procedure Reopen;
     procedure Open(const Path, Language: String);
     procedure Edit(const Path: String);
@@ -101,11 +106,25 @@ begin
   end;
 end;
 
+procedure TLspDocuments.Touch(D: TDocument);
+begin
+  Inc(FRevision);
+  D.Revision := FRevision;
+end;
+
+function TLspDocuments.RevisionOf(const Path: String): Int64;
+var D: TDocument;
+begin
+  if FItems.TryGetValue(Key(Path), D) then Result := D.Revision
+  else Result := 0;
+end;
+
 procedure TLspDocuments.SendOpen(D: TDocument);
 var Text: String; Doc: TJSONObject;
 begin
   if not Assigned(FClient) or (D.Version <> 0) or not FRead(D.Path, Text) then Exit;
   if Assigned(FPrepare) then FPrepare(D.Path);
+  Touch(D);
   D.Version := 1;
   D.Dirty := False;
   {$IFDEF FPC}
@@ -162,6 +181,7 @@ begin
   K := Key(Path);
   if not FItems.TryGetValue(K, D) then Exit;
   SendClose(D);
+  Inc(FRevision);
   FItems.Remove(K);
 end;
 
@@ -170,6 +190,7 @@ var D: TDocument;
 begin
   // During startup didOpen will read the latest contents itself.
   if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
+  Touch(D);
   D.Dirty := True;
   FTimer.Enabled := False;
   FTimer.Enabled := True;

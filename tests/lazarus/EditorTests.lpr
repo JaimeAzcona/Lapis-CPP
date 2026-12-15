@@ -586,6 +586,8 @@ begin
     Buffer := 'before crash';
     StartPeer('lapis-slow');
     Expect('open 1/0 v1 before crash');
+    Answers := 0;
+    Check(Server.FindDefinition(Name, 1, 1, False, SeePosition), 'pending request at crash');
     Buffer := 'crash-on-change';
     Server.DocumentChanged(Name);
     Server.DocumentSaved(Name);
@@ -596,6 +598,7 @@ begin
     WaitForState(csReady);
     Check(Server.State = csReady, 'automatic restart without opening another editor');
     if Server.State = csReady then Expect('open 1/0 v1 unsaved during recovery');
+    Check(Answers = 0, 'crash drops unanswered request before new connection');
     Deadline := GetTickCount64;
     FreeAndNil(Server);
     Check(GetTickCount64 - Deadline < 750, 'slow shutdown stays off the UI thread');
@@ -651,6 +654,10 @@ type
   end;
 
   TRouteTests = class
+    Late, Barriers, ChangesSeen, RenameErrors: Integer;
+    procedure Stale(const Path: String; Line, Col: Integer);
+    procedure Barrier(const Path: String; Line, Col: Integer);
+    procedure Edits(const Changes: TLspWorkspaceEdit; const Error: String);
     function Snapshot(const FileName: String; out Text: String): Boolean;
     procedure Setup(Session: TLspSession);
     procedure Run;
@@ -688,11 +695,41 @@ begin
   Session.ReadBuffer := Snapshot;
 end;
 
+procedure TRouteTests.Stale(const Path: String; Line, Col: Integer);
+begin
+  Inc(Late);
+end;
+
+procedure TRouteTests.Barrier(const Path: String; Line, Col: Integer);
+begin
+  if Path <> '' then Inc(Barriers);
+end;
+
+procedure TRouteTests.Edits(const Changes: TLspWorkspaceEdit; const Error: String);
+begin
+  Inc(ChangesSeen, Length(Changes));
+  if Error <> '' then Inc(RenameErrors);
+end;
+
 procedure TRouteTests.Run;
 var
   Manager: TLspManager;
   Root, A, B, C, Header: String;
   Deadline: QWord;
+  procedure QueueOldRequest(const Path: String);
+  begin
+    Late := 0;
+    Check(Manager.Find(Path).FindDefinition(Path, 1, 1, False, Stale), 'queue definition before mutation');
+  end;
+  procedure CheckBarrier(const Scenario: String);
+  begin
+    Barriers := 0;
+    Check(Manager.Find(A).FindDefinition(A, 1, 1, False, Barrier), 'queue current definition');
+    Deadline := GetTickCount64 + 4000;
+    while ((Barriers = 0) or (PendingLspShutdowns <> 0)) and (GetTickCount64 < Deadline) do Pump;
+    Check((Barriers = 1) and (Late = 0) and (PendingLspShutdowns = 0), Scenario);
+    Late := 0;
+  end;
   function Received(const FileName: String): Boolean;
   var D: TLspDiagnostics;
   begin
@@ -722,7 +759,36 @@ begin
       (GetTickCount64 < Deadline) do Pump;
     Check(Received(A) and Received(B) and Received(C) and Received(Header),
       'three simultaneous servers return only their bound document snapshots');
+    // Do not pump until after each mutation. A second, valid reply on the
+    // same stream proves that the old response has already been dispatched.
+    QueueOldRequest(A);
+    Manager.Find(A).DocumentChanged(A);
+    CheckBarrier('drop response after edit and flush');
+    QueueOldRequest(A);
+    Manager.Close(A);
+    Manager.Bind(A, Root, TClangd);
+    CheckBarrier('drop response after close and reopen at the same path');
+    QueueOldRequest(A);
+    Manager.SettingsChanged;
+    CheckBarrier('drop response after settings reopen');
+    QueueOldRequest(A);
+    Manager.Bind(A, ExtractFileDir(B), TClangd);
+    Manager.Bind(A, Root, TClangd);
+    CheckBarrier('drop response across rebind while original session stays alive');
+    Check(Manager.Find(A).Rename(A, 1, 1, 'valid', Edits), 'queue valid rename');
+    CheckBarrier('current response after rename');
+    Check((ChangesSeen = 1) and (RenameErrors = 0), 'unchanged target permits workspace edits');
+    Check(Manager.Find(A).Rename(A, 1, 1, 'stale', Edits), 'queue rename before target edit');
+    Barriers := 0;
+    Check(Manager.Find(A).FindDefinition(A, 1, 1, False, Barrier), 'definition before unrelated edit');
+    Manager.Find(Header).DocumentChanged(Header);
+    Deadline := GetTickCount64 + 4000;
+    while (Barriers = 0) and (GetTickCount64 < Deadline) do Pump;
+    Check(Barriers = 1, 'source response survives unrelated edit');
+    Check((ChangesSeen = 1) and (RenameErrors = 1), 'reject rename after another target changes');
+    QueueOldRequest(B);
     Manager.Bind(B, Root, TClangd);
+    CheckBarrier('no delivery from retired session');
     Check((Manager.Count = 2) and (Manager.Find(B) = Manager.Find(A)),
       'changing roots releases the old session and reuses the target');
     Manager.Close(A);
