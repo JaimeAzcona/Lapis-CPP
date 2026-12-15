@@ -6,9 +6,24 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M3.7 (partial)** Full suite over the completed M3
-subsections. M3.3, M3.2, M3.6 and M3.5 are **deferred** for lack of usage
-budget in this session. M3 is not complete.
+**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1. **Deferred**, not
+started, for lack of usage budget in this session: M3.3 navigation
+history, M3.2 document and workspace symbols (with the opt-in clangd
+indexing setting and verification of its cache), M3.6 integration and
+usability pass, M3.5 code actions. M3.7 final verification was run only
+for the completed parts: see [M3 interim verification](#m3-interim-verification).
+Resume with M3.3, then M3.2, M3.6 and M3.5, then a full M3.7.
+
+## M3 interim verification
+
+At `da3cd8d`, `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython`
+exited 0: **21/21 scenarios**, 262 core checks, 461 widget PASS lines
+(with toolchains, real clangd), 122 Python live PASS lines over six modes
+(real Pyright 1.1.414, Node 24.24.0, installed Python 3.14), 4 Python
+console checks. Both GDB groups, Git and both vcpkg groups passed. Logs in
+`third_party/out/regression-89291f97ba2c498d9a82273eb207fdb6`. One run, no
+reruns. Not yet verified, because the features are deferred: symbols,
+navigation history, code actions, indexing.
 
 **Done · M3.1** Definitions and references. See [M3.1](#m31-definitions-and-references).
 
