@@ -19,6 +19,13 @@ edits. Before resuming an item, commit a one-line In progress entry under
 Resume here. After verification, refresh both documents, commit the relevant
 files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
+## M2.1 decision
+
+The user approved optional Pyright 1.1.414 and Node.js 24.24.0 for isolated
+development and a separate kit. See migration notes for sizes, checksums
+in scripts/make-python-tools.ps1 and notice inventory. The base IDE must
+remain independent. No production adapter at this checkpoint.
+
 ## M2.0 amendments
 
 Use the M2.0 section of the migration notes over the historical M1

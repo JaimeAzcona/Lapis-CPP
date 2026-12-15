@@ -6,7 +6,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**M2.0 verified. M2.1 optional kit approved.** Finish the distribution record, then M2.2.
+**M2.0 and M2.1 verified.** Optional kit approved. Next is M2.2.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -74,7 +74,29 @@ indexing. This is neither full IDE memory nor a server performance result.
 No evidence here warrants changing the threading model. Repeat with native
 highlighting and measure actual language processes separately in M2.8.
 
-## M2.1 dependency proposal
+## M2.1 distribution decision
+
+Approved optional pinned development copies and a separate offline kit.
+No base bundle changes. scripts/make-python-tools.ps1 is a manual maintainer
+command only. It checks the Node ZIP against the upstream SHA-256 and the
+npm package against its SHA-512 before extracting to a fresh staging folder.
+Both version commands returned the expected versions. Keep the kit separate
+or unpack Tools/Python next to the IDE. No npm, global install, first-run
+download, system PATH modification or Python interpreter in the ZIP.
+
+Measured optional ZIP **41,911,236 bytes** (39.97 MiB), extracted files
+**110,742,316 bytes** (105.61 MiB) excluding allocation overhead. The
+unmodified Node executable is 91,081,032 bytes. Keep the full Node LICENSE,
+Microsoft MIT and typeshed Apache-2.0/MIT texts. vendor.js.map identified
+37 packages. The notice manifest pins the 35 individual license files
+(MIT, ISC, BSD-3-Clause, 0BSD), the shared [Yarn BSD-2-Clause notice](https://github.com/yarnpkg/berry/blob/master/LICENSE.md)
+for fslib and libzip, and underlying libzip and zlib notices. Preserve all
+copyrights, terms, disclaimers and attribution, avoid implied endorsement
+and identify any modified files. The script checks every module has a
+notice. Recheck upstream terms and nested code on updates. License inventory
+covers this optional kit, not release clearance for the full portable IDE.
+
+### Original M2.1 proposal
 
 Recommend optional external tools with isolated development copies under
 ignored third_party. No installer, global PATH edits, npm, runtime downloads
@@ -110,7 +132,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | --- | --- |
 | M0 | Complete. [Baseline and performance](#m0-baseline-2026-12-13-to-2026-12-14), [architecture notes](#architecture-notes). |
 | M1 | Complete. [M1.1 through M1.8](#m1-shared-language-server-work) and [exit checks](#m1-exit-verification-2026-12-14) verified. |
-| M2 | In progress. Python editor, environments, running, projects and mixed workspaces. Pyright and Node.js approval required before adding them. |
+| M2 | In progress. Python editor, environments, running, projects and mixed workspaces. Optional Pyright and Node.js kit approved. |
 | M3 | Outstanding. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Outstanding. Native Spiderweb dependency and function graphs with interactive navigation. |
 | M5 | Outstanding. Configurable shortcuts, quick open, snippets and selected legacy commands. |
