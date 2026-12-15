@@ -46,8 +46,13 @@ exited 0: **21/21 scenarios**, 262 core checks, 461 widget PASS lines
 (real Pyright 1.1.414, Node 24.24.0, installed Python 3.14), 4 Python
 console checks. Both GDB groups, Git and both vcpkg groups passed. Logs in
 `third_party/out/regression-89291f97ba2c498d9a82273eb207fdb6`. One run, no
-reruns. Not yet verified, because the features are deferred: symbols,
-navigation history, code actions, indexing.
+reruns.
+
+Rerun after M3.3 at `116891a`: same command, exit 0, **21/21**, 262 core,
+461 widget PASS lines, 131 Python live PASS lines (no FAIL), 4 Python
+console. Logs in `third_party/out/regression-b42eba5932884df09ba21ca101c3be18`.
+Not yet verified, because the features are deferred: symbols, workspace
+symbol search, code actions, clangd indexing.
 
 **Done · M3.1** Definitions and references. See [M3.1](#m31-definitions-and-references).
 
