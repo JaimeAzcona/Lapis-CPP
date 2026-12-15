@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, CMakeSupport, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
+uses Interfaces, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -652,6 +652,7 @@ type
     procedure EnterName(Data: PtrInt);
     procedure Run(const D: String);
     procedure Indexing(const D: String);
+    procedure LapisBuild(const D: String);
   end;
 
 procedure TLanguageUI.EnterName(Data: PtrInt);
@@ -1153,7 +1154,95 @@ begin
       'opt-in background index finds far_away in the unopened b.cpp (picker cancelled)');
     Check(FileExists(D + '.cache\clangd\index\.gitignore') and IndexedB,
       'the index of the unopened b.cpp is kept under <root>\.cache\clangd\index:' + Where);
+    A.Text.Modified := False;
+    if Editor = A then MenuPath('File|Close').Click;
+    LapisBuild(ExcludeTrailingPathDelimiter(D) + '-lapis\');
     Language.Configure(True, True, False, '');
+  end;
+end;
+
+// The index also covers a Lapis CMake build (<root>\build\lapis-<profile>), passed as
+// --compile-commands-dir, and a profile change restarts clangd on that profile's database.
+// Profile 0's database lists b.cpp (far_away), profile 1's lists c.cpp (only_second);
+// neither file is opened.
+procedure TLanguageUI.LapisBuild(const D: String);
+var Cxx, Dir0, Dir1, Where: String; A: TEditor; Deadline, Wait: QWord; Symbols: TSymbolDriver;
+  Found, Other, Indexed: Boolean; SR: TSearchRec; Profile0: Integer; Session: TLspSession;
+  function Entry(const Name: String): String;
+  begin
+    Result := Format('{"directory":"%s","file":"%s","arguments":["%s","-c","%s"]}',
+      [StringReplace(ExcludeTrailingPathDelimiter(D), '\', '/', [rfReplaceAll]),
+       StringReplace(D + Name, '\', '/', [rfReplaceAll]), StringReplace(Cxx, '\', '/', [rfReplaceAll]),
+       StringReplace(D + Name, '\', '/', [rfReplaceAll])]);
+  end;
+  function Query(const Name: String): Boolean;
+  begin
+    Symbols := TSymbolDriver.Create(Name, '!');
+    try
+      MainForm.Statusbar.SimpleText := '';
+      MenuPath('Search|Go to Symbol in Workspace').Click;
+      Wait := GetTickCount64 + 6000;
+      while (Symbols.Shown = 0) and not ContainsText(MainForm.Statusbar.SimpleText, 'symbol') and (GetTickCount64 < Wait) do Pump;
+      Pump;
+      Result := (Symbols.Shown = 1) and ContainsText(Symbols.Seen, Name);
+    finally Symbols.Free end;
+  end;
+  function Poll(const Name: String): Boolean;
+  begin
+    Deadline := GetTickCount64 + 90000;
+    Result := False;
+    while not Result and (GetTickCount64 < Deadline) do begin
+      if MainForm.Editor <> A then MainForm.OpenFile(A.FileName);
+      Result := Query(Name);
+      if not Result then Sleep(500);
+    end;
+  end;
+  function IndexDb: String;
+  begin
+    Session := MainForm.Language.SessionFor(A.FileName);
+    if Session is TClangd then Result := TClangd(Session).IndexDatabase else Result := '?';
+  end;
+begin
+  ForceDirectories(D);
+  with MainForm do begin
+    Language.Configure(True, True, True, '');
+    Profile0 := cmbCompilers.ItemIndex;
+    cmbCompilers.ItemIndex := 0;
+    cmbCompilers.OnChange(cmbCompilers);
+    Cxx := Language.Profile.CXX;
+    Dir0 := CMakeBuildDir(D, TdevCompilerSet(cmbCompilers.Items.Objects[0]));
+    Dir1 := CMakeBuildDir(D, TdevCompilerSet(cmbCompilers.Items.Objects[1]));
+    Check(not SameFileName(Dir0, Dir1), 'two profiles have separate Lapis build folders ' + Dir0 + ' ' + Dir1);
+    ForceDirectories(Dir0);
+    ForceDirectories(Dir1);
+    TFile.WriteAllText(D + 'CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)'#10'project(lapisbuild CXX)'#10'add_executable(lapisbuild a.cpp b.cpp)'#10);
+    TFile.WriteAllText(D + 'a.cpp', 'int main() { return 0; }'#10);
+    TFile.WriteAllText(D + 'b.cpp', 'int far_away() { return 4; }'#10);
+    TFile.WriteAllText(D + 'c.cpp', 'int only_second() { return 5; }'#10);
+    TFile.WriteAllText(Dir0 + '\compile_commands.json', '[' + Entry('a.cpp') + ',' + Entry('b.cpp') + ']');
+    TFile.WriteAllText(Dir1 + '\compile_commands.json', '[' + Entry('a.cpp') + ',' + Entry('c.cpp') + ']');
+    OpenFile(D + 'a.cpp');
+    A := Editor;
+    Check(SameFileName(IndexDb, Dir0), 'index on: clangd uses the Lapis build of profile 0 ' + IndexDb);
+    Found := Poll('far_away');
+    Indexed := FindFirst(Dir0 + '\.cache\clangd\index\b.cpp.*.idx', faAnyFile, SR) = 0;
+    if Indexed then FindClose(SR);
+    Where := '';
+    if DirectoryExists(D + '.cache') then Where := Where + ' <root>\.cache';
+    if DirectoryExists(Dir1 + '\.cache') then Where := Where + ' ' + Dir1 + '\.cache';
+    Check(Found, 'Lapis CMake build: the index finds far_away in the unopened b.cpp');
+    Check(Indexed and (Where = ''), 'its index is kept in build\lapis-<profile 0>\.cache\clangd only' + Where);
+    cmbCompilers.ItemIndex := 1;
+    cmbCompilers.OnChange(cmbCompilers);
+    Check(SameFileName(IndexDb, Dir1), 'profile change rebinds clangd to the profile 1 database ' + IndexDb);
+    Found := Poll('only_second');
+    Other := Query('far_away');
+    Check(Found and not Other, 'after the profile change only_second (c.cpp) is found and far_away (b.cpp) is not ' +
+      BoolToStr(Found, True) + ' ' + BoolToStr(Other, True));
+    Language.Configure(True, True, False, '');
+    Check(IndexDb = '', 'index off: no database argument');
+    cmbCompilers.ItemIndex := Profile0;
+    cmbCompilers.OnChange(cmbCompilers);
     A.Text.Modified := False;
     if Editor = A then MenuPath('File|Close').Click;
   end;

@@ -28,6 +28,7 @@ type
     procedure Clear;
     procedure SettingsChanged(Kind: TLspSessionClass; const Root: String = '');
     procedure Retire(Kind: TLspSessionClass; const Root: String = '');
+    function Sessions(Kind: TLspSessionClass; const Root: String = ''): TArray<TLspSession>;
     class function Matches(Session: TLspSession; Kind: TLspSessionClass; const Root: String): Boolean; static;
     property Count: Integer read GetCount;
   end;
@@ -111,6 +112,14 @@ begin
   Result := Assigned(Session) and (Session.ClassType = Kind) and
     ((Root = '') or SameFileName(IncludeTrailingPathDelimiter(ExpandFileName(Root)),
       IncludeTrailingPathDelimiter(Session.WorkspaceRoot)));
+end;
+
+function TLspManager.Sessions(Kind: TLspSessionClass; const Root: String): TArray<TLspSession>;
+var Session: TLspSession;
+begin
+  Result := nil;
+  for Session in FSessions do
+    if Matches(Session, Kind, Root) then Result := Result + [Session];
 end;
 
 procedure TLspManager.Retire(Kind: TLspSessionClass; const Root: String);

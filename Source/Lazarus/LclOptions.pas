@@ -306,7 +306,8 @@ begin
   ClangdIndexBox.SetBounds(140, 12, 360, 24);
   ClangdIndexBox.ShowHint := True;
   ClangdIndexBox.Hint := 'Off by default. clangd then indexes every file in compile_commands.json' + LineEnding +
-    'and keeps the index in .cache\clangd inside the project folder. Uses more CPU, memory and disk.';
+    '(the root''s own, else the Lapis CMake build of the current profile) and keeps the index in' + LineEnding +
+    '.cache\clangd beside it, inside the project folder. Uses more CPU, memory and disk.';
   ClangdExe := Field(Tools, 'clangd executable', 42);
   CMake := Toggle(Tools, 'Build the files of a CMake project with CMake', 83);
   CMakeExe := Field(Tools, 'CMake executable', 114);

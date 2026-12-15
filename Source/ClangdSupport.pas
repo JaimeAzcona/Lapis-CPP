@@ -43,6 +43,8 @@ type
 
   TClangd = class(TLspSession)
   private
+    {$IFDEF FPC}FLaunched: Boolean; FLaunchedIndex: String;
+    function OwnDatabase: Boolean;{$ENDIF}
     function QueryDriverArg: String;
   protected
     function FindServer: String; override;
@@ -56,6 +58,13 @@ type
     // Opt-in (Options > Tools): clangd indexes compile_commands.json in the background
     // and persists it under .cache/clangd. Off by default to keep sessions light.
     BackgroundIndex: Boolean;
+    // With the index on: the Lapis CMake build of this root for Profile
+    // (<root>\build\lapis-<profile>) when it has compile_commands.json and the root has no
+    // database of its own; '' otherwise.
+    function IndexDatabase: String;
+    // True once launched with another index database than IndexDatabase gives now
+    // (profile changed, build configured or removed): the session must restart.
+    function IndexMoved: Boolean;
     {$ENDIF}
     class function ServerName: String; override;
     class function LanguageId(const FileName: String): String; override;
@@ -123,16 +132,45 @@ function TClangd.Arguments: String;
 begin
   Result := '--background-index=false';
   {$IFDEF FPC}
-  // The index covers a database clangd finds itself (compile_commands.json in a parent folder
-  // or its build\ child) and is kept in .cache\clangd beside it. Verified on clangd 23: a
-  // --compile-commands-dir outside the sources indexes only the open files, so none is passed.
+  // The index covers a database clangd finds itself (compile_commands.json in the root or its
+  // build\ child) and is kept in .cache\clangd beside it. A Lapis CMake build
+  // (<root>\build\lapis-<profile>) is passed as --compile-commands-dir: verified on clangd 23.1.7,
+  // that in-root build folder is indexed, unopened files included, with the cache in
+  // build\lapis-<profile>\.cache\clangd. (A --compile-commands-dir outside the root indexed only
+  // the open files.)
   if BackgroundIndex then Result := '--background-index --background-index-priority=low';
+  FLaunched := True;
+  FLaunchedIndex := IndexDatabase;
+  if FLaunchedIndex <> '' then
+    Result := Result + ' "--compile-commands-dir=' + FLaunchedIndex + '"';
   {$ENDIF}
   Result := Result + ' --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
     QueryDriverArg;
 end;
 
 {$IFDEF FPC}
+function TClangd.OwnDatabase: Boolean;
+var Root: String;
+begin
+  Root := IncludeTrailingPathDelimiter(WorkspaceRoot);
+  Result := (WorkspaceRoot <> '') and (FileExists(Root + 'compile_commands.json') or
+    FileExists(Root + 'build\compile_commands.json'));
+end;
+
+function TClangd.IndexDatabase: String;
+begin
+  Result := '';
+  if not BackgroundIndex or IgnoreCMake or (WorkspaceRoot = '') or OwnDatabase or
+     not FileExists(IncludeTrailingPathDelimiter(WorkspaceRoot) + 'CMakeLists.txt') then Exit;
+  Result := CMakeBuildDir(WorkspaceRoot, Profile);
+  if not FileExists(IncludeTrailingPathDelimiter(Result) + 'compile_commands.json') then Result := '';
+end;
+
+function TClangd.IndexMoved: Boolean;
+begin
+  Result := FLaunched and not SameFileName(FLaunchedIndex, IndexDatabase);
+end;
+
 function LocateClangd(const Configured: String): String;
 begin
   if FileExists(Configured) then Result := Configured else Result := '';
@@ -226,11 +264,9 @@ var
   {$IFNDEF FPC}Proj: TProject; E: TEditor;{$ENDIF}
 begin
   {$IFDEF FPC}
-  // With the background index on, a database clangd finds itself must stay in charge:
+  // With the background index on, the database clangd indexes must stay in charge:
   // a pushed command answers for the file, so clangd would never load (and index) it.
-  if BackgroundIndex and (WorkspaceRoot <> '') and
-     (FileExists(IncludeTrailingPathDelimiter(WorkspaceRoot) + 'compile_commands.json') or
-      FileExists(IncludeTrailingPathDelimiter(WorkspaceRoot) + 'build\compile_commands.json')) then Exit;
+  if BackgroundIndex and (OwnDatabase or (FLaunchedIndex <> '')) then Exit;
   if IgnoreCMake then Root := '' else Root := FindCMakeRoot(FileName);
   Args := nil;
   if ProjectDir <> '' then CMakeCompileCommandFor(ProjectDir, FileName, Dir, Args);

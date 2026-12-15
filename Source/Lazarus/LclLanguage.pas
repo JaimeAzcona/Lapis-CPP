@@ -252,11 +252,22 @@ begin
 end;
 
 procedure TLanguageActions.SettingsChanged(const Root: String);
+var Session: TLspSession; Moved: TStringList; Path: String;
 begin
   if TLspManager.Matches(FManager.Find(FRequested), TClangd, Root) then begin
     CancelPending;
     Dismiss(nil);
   end;
+  // A clangd indexing a Lapis CMake build restarts on the database of the new profile (or
+  // of a build configured since): the database is a launch argument.
+  Moved := TStringList.Create;
+  try
+    for Session in FManager.Sessions(TClangd, Root) do begin
+      Setup(Session);
+      if TClangd(Session).IndexMoved then Moved.Add(Session.WorkspaceRoot);
+    end;
+    for Path in Moved do FManager.Retire(TClangd, Path);
+  finally Moved.Free end;
   BindEditors;
   FManager.SettingsChanged(TClangd, Root);
   Refresh;

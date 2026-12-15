@@ -6,9 +6,9 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**M3 complete.** Done: M3.P, M3.4, M3.1, M3.3,
+**M3 is complete.** Done: M3.P, M3.4, M3.1, M3.3,
 M3.2 (symbols and opt-in clangd background index), M3.6 (integration and
-usability), M3.5 (edit-only code actions). **M3 is complete.** M3.7
+usability), M3.5 (edit-only code actions). M3.7
 final verification at 5f00de8: `tests\lazarus\test-migration.ps1
 -IncludeVcpkg -IncludePython` exited 0 with **21/21 scenarios**. That is
 262 core checks, 475 widget PASS lines with real clangd (0 FAIL), 133
@@ -18,9 +18,14 @@ vcpkg, debug and project scenarios. Logs are in
 committed).
 Still deferred and not part of M3 acceptance: M3.P P4 (several Python
 folders) and P5 (packaging checks). The next milestone is M4; it is not
-started. M3.7 final verification was run only for the completed
-parts: see [M3 interim verification](#m3-interim-verification). Resume
-with M3.2, then M3.6 and M3.5, then a full M3.7.
+started.
+
+**After M3 (2026-12-15):** the opt-in index now covers Lapis CMake builds
+(`build\lapis-<profile>`), see the M3.2 section. Several Python folders
+(P4): see M3.P.
+
+The [M3 interim verification](#m3-interim-verification) section
+below is history, superseded by the full run above.
 
 ## M3.5 Code actions (edits only)
 
@@ -127,18 +132,41 @@ assumptions:
   push per-file `compilationDatabaseChanges`. A pushed command answers for
   the file, so clangd would never load the database and would index only
   the open files. This was observed directly.
-* `--compile-commands-dir` pointing at `build\lapis-<set>` (Lapis's own
-  CMake configure) was tried and rejected. clangd took that folder as the
-  project root and indexed only the open file. So Lapis's own CMake build
-  folder, .dev projects and loose files are not background-indexed; they
-  keep the open-file index. Copy or link `compile_commands.json` to the
-  root or `build\` to index them.
+* **Lapis CMake builds (M3 follow-up).** The earlier note that a
+  `--compile-commands-dir` at `build\lapis-<set>` indexed only the open
+  file did not hold when re-tested. A raw LSP probe against clangd 23.1.7
+  (root with `CMakeLists.txt`, `a.cpp` open, `b.cpp` never opened, the
+  database only in `<root>\build\lapis-LLVM-MinGW`, no command pushed):
+  without the flag `workspace/symbol far_away` stayed empty for 40 s; with
+  `--compile-commands-dir=<root>\build\lapis-LLVM-MinGW` it was found
+  after 1.1 s, and both shards were written to
+  `build\lapis-LLVM-MinGW\.cache\clangd\index`. The likeliest cause of the
+  earlier result is the per-file push, which was still active then; the
+  probe did not test that.
+  Now, with the option on, `TClangd.IndexDatabase` picks the root's own
+  database first (clangd finds it, no flag). Otherwise, for a CMake root
+  with `CMakeBuildDir(root, profile)\compile_commands.json`, it passes
+  that folder as `--compile-commands-dir` and pushes no per-file commands.
+  The database is a launch argument, so `TLanguageActions.SettingsChanged`
+  (profile change, build or configure finished) retires and rebinds any
+  clangd session whose `IndexMoved` is true. The index cache is clangd's
+  own `.cache\clangd` inside Lapis's build folder; nothing else is
+  written. With CMake integration off, nothing changes.
+* .dev projects and loose files have no compilation database in the
+  Lazarus IDE. They keep the open-file index; generating a database for
+  them is not done.
 
-Tests (`-Toolchains`, 469 PASS, exit 0):
+Tests (`-Toolchains`, 482 PASS, exit 0):
 * Default: a symbol defined only in an unopened file is not found, and no
   `.cache` is written.
 * Opt-in: Workspace Symbols finds it, and the `b.cpp` shard exists under
   `<root>\.cache\clangd\index`.
+* Lapis build (`LapisBuild`, 7 checks): two profiles with separate
+  `build\lapis-<profile>` databases, profile 0 lists unopened `b.cpp`,
+  profile 1 unopened `c.cpp`. With profile 0, `far_away` is found and its
+  shard is only in profile 0's `.cache`. After switching to profile 1, the
+  session uses profile 1's database, `only_second` is found and
+  `far_away` is not. Index off clears the argument.
 
 ## M3.3 Navigation history
 
