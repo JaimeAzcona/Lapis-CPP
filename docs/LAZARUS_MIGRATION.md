@@ -2293,3 +2293,7 @@ Each subsection will record its progress, focused tests and limitations. M5 rema
 Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.
 
 ### M4.2 Quick Open File — In progress
+
+### M4.2 Quick Open File — Verified
+
+File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python folder and open-editor paths. Results show full parent paths, cap at 500 and report deleted files on selection. EditorTests passed the filter and menu checks; test-python.ps1 -ProjectsOnly passed, including a mixed C++ and two-root Python snapshot. No filesystem index was added.

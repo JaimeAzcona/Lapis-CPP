@@ -412,3 +412,5 @@ earlier request.
 M4 is in progress on lazarus-migration. The source audit and implementation sequence are in LAZARUS_MIGRATION.md. Preserve existing menu handlers, SynEdit undo, project snapshots, process cleanup and LSP navigation. Work only in the linked worktree and push HEAD:refs/heads/lazarus-migration after each verified checkpoint.
 
 M4.1 Configurable shortcuts is verified. Tools > Keyboard Shortcuts edits existing menu bindings, checks conflicts and reserves native text keys. Personal overrides live in shortcuts.ini and defaults can be restored. The IDE build and EditorTests passed, including 7 new menu, conflict, persistence and default checks. The editor keeps its native editing keys.
+
+M4.2 Quick Open File is verified. File > Quick Open File (Ctrl+P) filters normalized, deduplicated project, Python folder and open-editor paths. Results show full parent paths, cap at 500 and report deleted files on selection. EditorTests passed the filter and menu checks; test-python.ps1 -ProjectsOnly passed, including a mixed C++ and two-root Python snapshot. No filesystem index was added.

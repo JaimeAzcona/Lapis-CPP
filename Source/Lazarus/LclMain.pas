@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts;
+  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -132,6 +132,7 @@ type
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
+    procedure QuickOpenAction(Sender: TObject);
     procedure ShortcutsAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
@@ -183,6 +184,7 @@ type
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
+    procedure WorkspaceFiles(Files, OpenFiles: TStrings);
     procedure SaveAssemblySyntax(UseATT: Boolean);
   end;
 
@@ -263,6 +265,7 @@ begin
   Item('New Python Project...', '', 0, PythonProjectAction);
   Item('New &Project...', '', 6, FileAction);
   Item('&Open...', 'Ctrl+O', 1, FileAction);
+  Item('Quick Open File...', 'Ctrl+P', 0, QuickOpenAction);
   Item('Open Folder...', '', 1, PythonProjectAction);
   FReopen := TMenuItem.Create(MainMenu);
   FReopen.Caption := '&Reopen';
@@ -884,6 +887,52 @@ begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
+end;
+
+procedure TMainForm.WorkspaceFiles(Files, OpenFiles: TStrings);
+var Unique: TStringList; I: Integer; P: TPythonFolder; Path: String; E: TEditor;
+  procedure Add(const Name: String);
+  begin
+    if Name <> '' then Unique.Add(ExpandFileName(Name));
+  end;
+begin
+  Unique := TStringList.Create;
+  try
+    Unique.Sorted := True;
+    Unique.CaseSensitive := False;
+    Unique.Duplicates := dupIgnore;
+    OpenFiles.Clear;
+    if Assigned(FProject) then
+      for Path in FProject.UnitFiles do Add(Path);
+    for I := 0 to FPythonFolders.Count - 1 do begin
+      P := TPythonFolder(FPythonFolders[I]);
+      for Path in P.Files do Add(IncludeTrailingPathDelimiter(P.Project.Root) + Path);
+    end;
+    for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if E.FileName = '' then Continue;
+      Path := ExpandFileName(E.FileName);
+      OpenFiles.Add(Path);
+      Add(Path);
+    end;
+    Files.Assign(Unique);
+  finally Unique.Free end;
+end;
+
+procedure TMainForm.QuickOpenAction(Sender: TObject);
+var Files, OpenFiles: TStringList; D: TFilePicker;
+begin
+  Files := TStringList.Create;
+  OpenFiles := TStringList.Create;
+  try
+    WorkspaceFiles(Files, OpenFiles);
+    D := TFilePicker.CreateFor(Files, OpenFiles);
+    try
+      if D.ShowModal = mrOk then
+        try OpenFile(D.SelectedFile)
+        except on E: Exception do MessageDlg('Could not open the file. ' + E.Message, mtError, [mbOK], 0) end;
+    finally D.Free end;
+  finally OpenFiles.Free; Files.Free end;
 end;
 
 procedure TMainForm.ShortcutsAction(Sender: TObject);

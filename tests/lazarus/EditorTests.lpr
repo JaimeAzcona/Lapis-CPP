@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -2426,6 +2426,28 @@ end;
 procedure Folding(const D: String); forward;
 procedure EditorLayout(const D: String); forward;
 
+procedure TestFilePicker;
+var Files, OpenFiles, Hits: TStringList;
+begin
+  Files := TStringList.Create;
+  OpenFiles := TStringList.Create;
+  Hits := TStringList.Create;
+  try
+    MainForm.WorkspaceFiles(Files, OpenFiles);
+    Check(Files.Count > 0, 'workspace supplies file snapshots');
+    Hits.Add('stale');
+    Check(FilterWorkspaceFiles(Files, '', Hits, 1) and (Hits.Count = 1), 'picker indicates truncation');
+    Files.Clear;
+    Files.Add('C:\one\same.cpp');
+    Files.Add('C:\two\same.cpp');
+    Files.Add('C:\two\other.py');
+    Check(not FilterWorkspaceFiles(Files, 'SAME.CPP', Hits) and (Hits.Count = 2) and
+      (Hits[0] <> Hits[1]), 'picker filters case-insensitively and keeps distinct paths');
+    Check(not FilterWorkspaceFiles(Files, 'other.py', Hits) and (Hits.Count = 1), 'picker narrows incrementally');
+    Check(MenuPath('File|Quick Open File').ShortCut = ShortCut(VK_P, [ssCtrl]), 'Quick Open shortcut');
+  finally Hits.Free; OpenFiles.Free; Files.Free end;
+end;
+
 procedure TestShortcutSettings(const Dir: String);
 var M, Restart: TShortcutManager; Keys, Original: TArray<TShortCut>; I, NewId, OpenId: Integer; FileName: String;
 begin
@@ -2492,6 +2514,7 @@ begin
       MenuPath('File|Close').Click;
     end;
     MainForm.OpenFile(D + 'LegacyProject.dev');
+    TestFilePicker;
     Check((MainForm.ProjectView.Items.Count = 4) and
       (MainForm.ProjectView.Items[2].Text = 'geometry.h'), 'all four project units including header');
     MainForm.ProjectView.Selected := MainForm.ProjectView.Items[3];
@@ -3466,7 +3489,7 @@ begin Result := mrCancel end;
 procedure PythonProjects;
 var Base, App, Bad, Other, Node, Script, Cpp, ToolDir, Json: String; P: TPythonProject; S: TPythonSettings;
   Rejected: Boolean; Py, Py2, Clang: TLspSession; Deadline: QWord; TreeNode: TTreeNode; OldPrompt: TSavePrompt;
-  Driver: TManagementInterpreterDriver; I: Integer; LockHandle: THandle; Watch: TPythonFolderWatch; WatchFiles: TStringList; RootA, RootB, OldRoot, NewRoot, OldFile, Args, WorkDir, Problem, Trusted: String; ActiveNode: TTreeNode;
+  Driver: TManagementInterpreterDriver; I: Integer; LockHandle: THandle; Watch: TPythonFolderWatch; WatchFiles, OpenFiles: TStringList; RootA, RootB, OldRoot, NewRoot, OldFile, Args, WorkDir, Problem, Trusted: String; ActiveNode: TTreeNode;
   function WaitTree(const Present, Absent: String): Boolean;
   begin
     Deadline := GetTickCount64 + 12000;
@@ -3708,6 +3731,14 @@ begin
     TFile.WriteAllText(Cpp + '\main.cpp', 'int main() { return 0; }'#10);
     MainForm.OpenFile(Cpp + '\cpp.dev');
     Check(Assigned(MainForm.Project) and (MainForm.PythonFolders.Count = 2), 'C++ project opens alongside both Python folders');
+    WatchFiles := TStringList.Create;
+    OpenFiles := TStringList.Create;
+    try
+      MainForm.WorkspaceFiles(WatchFiles, OpenFiles);
+      Check((WatchFiles.IndexOf(Cpp + '\main.cpp') >= 0) and
+        (WatchFiles.IndexOf(Other + '\entry.py') >= 0) and
+        (WatchFiles.IndexOf(App + '\sub\tool.py') >= 0), 'picker includes C++ and both Python roots');
+    finally OpenFiles.Free; WatchFiles.Free end;
     RunMenu('Execute|Compile  Run');
     Check(Logged('Exit code 0'), 'C++ project compiles and runs alongside Python folders ' + MainForm.LogOutput.Lines.Text);
     MenuPath('File|Close All').Click;
