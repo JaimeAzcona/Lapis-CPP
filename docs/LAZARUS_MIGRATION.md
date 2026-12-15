@@ -6,13 +6,51 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3. **Deferred**,
-not started, for lack of usage budget in this session: M3.2 document and
-workspace symbols (with the opt-in clangd indexing setting and
-verification of its cache), M3.6 integration and usability pass, M3.5
-code actions. M3.7 final verification was run only for the completed
+**Paused · M3 (not complete).** Done: M3.P, M3.4, M3.1, M3.3, and M3.2
+symbols. **Open:** the M3.2 opt-in clangd indexing setting (needs its
+cache verified first), M3.6 integration and usability pass, M3.5 code
+actions. Next session: the indexing option, then M3.6, then M3.5 if
+budget allows, then the full suite. M3.7 final verification was run only for the completed
 parts: see [M3 interim verification](#m3-interim-verification). Resume
 with M3.2, then M3.6 and M3.5, then a full M3.7.
+
+## M3.2 Symbol navigation (symbols done; indexing option open)
+
+* Capabilities `documentSymbolProvider` and `workspaceSymbolProvider`.
+  `TLspSession.DocumentSymbols` and `WorkspaceSymbols` (FPC) share one
+  reader for hierarchical DocumentSymbol[] (flattened with depth and a
+  `A::B` container) and flat SymbolInformation[] or WorkspaceSymbol (a
+  missing range opens the file start). Workspace queries flush pending
+  buffers first.
+* Search > Go to Symbol in File... (Ctrl+F12) and Go to Symbol in
+  Workspace... (Ctrl+T). The workspace query defaults to the word at the
+  caret and goes to the server of the active file: clangd for C/C++, the
+  root's Pyright for Python. One server is asked per query, so a mixed
+  folder searches the active language.
+* The picker ("Go to Symbol") is queued, not shown inside a callback. It
+  has a filter box (name or container, case-insensitive). Up, Down, Page
+  Up and Page Down move, Enter or double-click opens, Escape cancels. Rows
+  show indentation by depth, kind, detail and file:line. It shows at most
+  500 rows and says "Showing the first 500 of N". The choice opens through
+  `GoTo1`, so navigation history records it.
+* Messages: no symbols, server does not offer symbol search, out-of-date
+  result, cancelled.
+
+Tests: with real clangd (`-Toolchains`, 465 PASS), file symbols are listed
+and filtered and `main` opens at line 3. Back returns from the symbol
+jump. A workspace symbol `Shape` opens shapes.h:2 (clangd reports the
+struct as kind class). An unknown name is explained. `--pyright` (39
+PASS): a workspace symbol opens helper.scale, and file symbols Cancel
+without moving.
+
+**Still open in M3.2: opt-in clangd background indexing.**
+`--background-index=false` stays the default (`ClangdSupport.Arguments`).
+Without it, clangd workspace symbols and references cover what its
+dynamic index holds: open files and their includes. A setting must first
+be checked on the pinned clangd: where `.cache/clangd/index` is written
+for CMake, .dev and folder roots, and whether fallback flags without
+compile_commands.json index at all. Only then can it be offered, with a
+CPU, memory and disk warning, restarting only clangd sessions.
 
 ## M3.3 Navigation history
 

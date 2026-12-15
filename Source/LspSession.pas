@@ -79,6 +79,13 @@ type
   TBufferReader = TLspBufferReader;
   TLspOutcome = (loDisconnected, loRetired, loCancelled, loStale, loError, loSuccess);
   TLspHoverProc = procedure(const Text: String) of object;
+  // A document or workspace symbol, flattened; Depth > 0 inside a hierarchical parent.
+  TLspSymbol = record
+    Name, Detail, Container, FileName: String;
+    Kind, Line, Char, Depth: Integer; // 1-based position of the name (selection range)
+  end;
+  TLspSymbols = TArray<TLspSymbol>;
+  TLspSymbolsProc = procedure(const Symbols: TLspSymbols; const Error: String) of object;
   TLspFinished = procedure(Sender: TObject; Id: Integer; Outcome: TLspOutcome) of object;
   {$ENDIF}
 
@@ -135,6 +142,12 @@ type
     function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
       RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
+    // textDocument/documentSymbol: hierarchical DocumentSymbol[] or flat SymbolInformation[].
+    function DocumentSymbols(const FileName: String; const OnResult: TLspSymbolsProc;
+      RequestId: System.PInteger = nil): Boolean;
+    // workspace/symbol for Query; FileName is the open document whose revision the reply follows.
+    function WorkspaceSymbols(const FileName, Query: String; const OnResult: TLspSymbolsProc;
+      RequestId: System.PInteger = nil): Boolean;
     // Like FindDefinition, with every target the server returns (none: an empty list).
     function FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
       const OnResult: TLspLocationsProc; RequestId: System.PInteger = nil): Boolean;
@@ -219,6 +232,8 @@ type
     Locations: TLspLocationsProc;
     Rename: TLspRenameProc;
     HoverText: TLspHoverProc;
+    Symbols: TLspSymbolsProc;
+    procedure SymbolsResult(Res: TJSONValue; const Error: String);
     procedure HoverResult(Res: TJSONValue; const Error: String);
     destructor Destroy; override;
     constructor Create(Session: TLspSession; const Path: String);
@@ -734,6 +749,83 @@ begin
       if not Seen then Locs := Locs + [Loc];
   end;
   Locations(Locs, Error);
+end;
+
+procedure TLspReply.SymbolsResult(Res: TJSONValue; const Error: String);
+var List: TLspSymbols;
+  procedure Walk(Arr: TJSONData; const Container: String; Depth: Integer);
+  var I: Integer; V, Kids: TJSONValue; S: TLspSymbol; Uri: String; Found: Boolean;
+  begin
+    if not (Arr is TJSONArray) then Exit;
+    for I := 0 to Arr.Count - 1 do begin
+      V := Arr.Items[I];
+      S := Default(TLspSymbol);
+      if not (V.TryGetValue<String>('name', S.Name)) then Continue;
+      S.Detail := (V.GetValue<String>('detail', ''));
+      S.Kind := (V.GetValue<Integer>('kind', 0));
+      S.Depth := Depth;
+      S.Container := (V.GetValue<String>('containerName', Container));
+      // DocumentSymbol: selectionRange in this document; SymbolInformation: location.
+      Found := (V.TryGetValue<Integer>('selectionRange.start.line', S.Line)) and
+        (V.TryGetValue<Integer>('selectionRange.start.character', S.Char));
+      if Found then S.FileName := FPath
+      else if (V.TryGetValue<String>('location.uri', Uri)) then begin
+        S.FileName := UriToPath(Uri);
+        // A WorkspaceSymbol may omit the range: its file start.
+        if not ((V.TryGetValue<Integer>('location.range.start.line', S.Line)) and
+                (V.TryGetValue<Integer>('location.range.start.character', S.Char))) then begin
+          S.Line := 0; S.Char := 0;
+        end;
+        Found := True;
+      end;
+      if not Found then Continue;
+      Inc(S.Line);
+      Inc(S.Char);
+      List := List + [S];
+      if (V.TryGetValue<TJSONValue>('children', Kids)) then
+        if Container = '' then Walk(Kids, S.Name, Depth + 1) else Walk(Kids, Container + '::' + S.Name, Depth + 1);
+    end;
+  end;
+begin
+  if not Current(Error) then Exit;
+  List := nil;
+  if Error = '' then Walk(Res, '', 0);
+  Symbols(List, Error);
+end;
+
+function TLspSession.DocumentSymbols(const FileName: String; const OnResult: TLspSymbolsProc;
+  RequestId: System.PInteger): Boolean;
+var Reply: TLspReply; Id: Integer; Params: TJSONObject;
+begin
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfDocumentSymbol in fFeatures) or (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit(False);
+  Params := TJSONObject.Create;
+  Params.AddPair('textDocument', TJSONObject.Create.AddPair('uri', PathToUri(FileName)));
+  Reply := TLspReply.Create(Self, FileName);
+  Reply.Symbols := OnResult;
+  Id := fClient.Request('textDocument/documentSymbol', Params, Reply.SymbolsResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False);
+  Reply.Id := Id;
+  Result := True;
+end;
+
+function TLspSession.WorkspaceSymbols(const FileName, Query: String; const OnResult: TLspSymbolsProc;
+  RequestId: System.PInteger): Boolean;
+var Reply: TLspReply; Id: Integer; Params: TJSONObject;
+begin
+  if Assigned(RequestId) then RequestId^ := 0;
+  if not (lfWorkspaceSymbol in fFeatures) or (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit(False);
+  fDocuments.FlushAll;
+  Params := TJSONObject.Create;
+  Params.AddPair('query', Query);
+  Reply := TLspReply.Create(Self, FileName);
+  Reply.Symbols := OnResult;
+  Id := fClient.Request('workspace/symbol', Params, Reply.SymbolsResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False);
+  Reply.Id := Id;
+  Result := True;
 end;
 
 function TLspSession.FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;

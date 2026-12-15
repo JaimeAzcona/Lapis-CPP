@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, fpjson, jsonparser, EditorPositions;
+uses Interfaces, Windows, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -598,6 +598,55 @@ begin
 end;
 
 type
+  // Answers Workspace Symbols' query box with Query, then the picker: records it, types
+  // Filter and opens the first match (or cancels when Filter is '!').
+  TSymbolDriver = class
+    Timer: TTimer;
+    Query, Filter, Seen: String;
+    Shown: Integer;
+    constructor Create(const AQuery, AFilter: String);
+    destructor Destroy; override;
+    procedure Tick(Sender: TObject);
+  end;
+
+constructor TSymbolDriver.Create(const AQuery, AFilter: String);
+begin
+  Query := AQuery;
+  Filter := AFilter;
+  Timer := TTimer.Create(nil);
+  Timer.Interval := 50;
+  Timer.OnTimer := Tick;
+end;
+
+destructor TSymbolDriver.Destroy;
+begin
+  Timer.Free;
+  inherited;
+end;
+
+procedure TSymbolDriver.Tick(Sender: TObject);
+var F: TCustomForm; K: Integer; L: TListBox;
+begin
+  F := Screen.ActiveCustomForm;
+  if not Assigned(F) or not (fsModal in F.FormState) or (F.ModalResult <> mrNone) then Exit;
+  if F.Caption = 'Workspace Symbols' then begin
+    for K := 0 to F.ComponentCount - 1 do
+      if F.Components[K] is TEdit then TEdit(F.Components[K]).Text := Query;
+    F.ModalResult := mrOK;
+  end else if F.Caption = SymbolPickerCaption then begin
+    L := nil;
+    for K := 0 to F.ComponentCount - 1 do
+      if F.Components[K] is TListBox then L := TListBox(F.Components[K]);
+    Seen := L.Items.Text;
+    for K := 0 to F.ComponentCount - 1 do
+      if (F.Components[K] is TEdit) and (Filter <> '!') then TEdit(F.Components[K]).Text := Filter;
+    Seen := Seen + '>>' + L.Items.Text;
+    Inc(Shown);
+    if Filter = '!' then F.ModalResult := mrCancel else F.ModalResult := mrOK;
+  end;
+end;
+
+type
   TLanguageUI = class
     Asked: Boolean;
     procedure EnterName(Data: PtrInt);
@@ -1054,6 +1103,7 @@ const
     'int main() {'#10'    std::vector<Shape> shapes(1);'#10'    int total = 0;'#10 +
     '    total += shapes.front()'#10'    return total;'#10'}'#10;
 var Src, Hdr, Ed: TEditor; Deadline: QWord; I: Integer; Key: Word; Caret: TPoint; Seen: String; Preview: TPreviewDriver;
+  Symbols: TSymbolDriver;
 begin
   ForceDirectories(D);
   TFile.WriteAllText(D + 'shapes.h', Header);
@@ -1159,6 +1209,38 @@ begin
     Src.Text.Undo;
     Src.Text.Modified := False;
     Check(Src.BufferText = Body, 'stale-rename fixture restored');
+    // M3.2: symbols in the file, filtered and opened through the history.
+    Symbols := TSymbolDriver.Create('', 'main');
+    try
+      Src.Text.LogicalCaretXY := Point(20, 5);
+      MenuPath('Search|Go to Symbol in File').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Symbols.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check((Symbols.Shown = 1) and ContainsText(Symbols.Seen, 'scale   function') and ContainsText(Symbols.Seen, 'main   function') and
+        (Editor = Src) and (Src.Text.CaretY = 3), 'clangd document symbols listed and opened ' + Symbols.Seen);
+    finally Symbols.Free end;
+    MenuPath('Search|Navigate Back').Click;
+    Check((Editor = Src) and (Src.Text.CaretY = 5), 'Back returns from a symbol jump');
+    Symbols := TSymbolDriver.Create('Shape', '');
+    try
+      MenuPath('Search|Go to Symbol in Workspace').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Symbols.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check((Symbols.Shown = 1) and ContainsText(Symbols.Seen, 'Shape   class') and Assigned(Editor) and
+        SameFileName(Editor.FileName, D + 'shapes.h') and (Editor.Text.CaretY = 2),
+        'clangd workspace symbol opens the header ' + Symbols.Seen + Statusbar.SimpleText);
+    finally Symbols.Free end;
+    OpenFile(Src.FileName);
+    Symbols := TSymbolDriver.Create('NoSuchSymbolAnywhere', '');
+    try
+      MenuPath('Search|Go to Symbol in Workspace').Click;
+      Deadline := GetTickCount64 + 6000;
+      while not ContainsText(Statusbar.SimpleText, 'No symbols') and (GetTickCount64 < Deadline) do Pump;
+      Check((Symbols.Shown = 0) and (Statusbar.SimpleText = 'No symbols found for NoSuchSymbolAnywhere.'),
+        'empty workspace symbol result explained ' + Statusbar.SimpleText);
+    finally Symbols.Free end;
     Src.Text.LogicalCaretXY := Point(Length(Src.Text.Lines[5]) + 1, 6);
     TypeText(Src, ' scale(');
     Deadline := GetTickCount64 + 10000;
@@ -2582,7 +2664,7 @@ const
   Source = 'import helper'#10'import only_in_env'#10'answer: str = helper.scale(2)'#10'print(helper.scale(3))'#10;
 var Root, Entry, Lib, Cpp, Node, Script, ToolDir, Root2, Other, Root3, Third: String;
   Settings, Second: TPythonSettings; Py, Py2, Py3, Clang: TLspSession; Deadline: QWord; Ed, Lib2: TEditor;
-  Pid, Pid2: DWORD; OldPath: String; Preview: TPreviewDriver;
+  Pid, Pid2: DWORD; OldPath: String; Preview: TPreviewDriver; Symbols: TSymbolDriver;
   procedure WaitTip;
   begin
     Deadline := GetTickCount64 + 7000;
@@ -2737,6 +2819,28 @@ begin
       'Forward skips locations in a deleted file ' + MainForm.Statusbar.SimpleText);
     MenuPath('Search|Navigate Back').Click;
     Check((MainForm.Editor = Ed) and (Ed.Text.CaretY = 3), 'history still reaches main.py after dropping entries');
+    // M3.2 with Pyright: workspace symbols from the Python root, then file symbols.
+    Symbols := TSymbolDriver.Create('scale', '');
+    try
+      MenuPath('Search|Go to Symbol in Workspace').Click;
+      Deadline := GetTickCount64 + 10000;
+      while (Symbols.Shown = 0) and not ContainsText(MainForm.Statusbar.SimpleText, 'No symbols') and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check((Symbols.Shown = 1) and ContainsText(Symbols.Seen, 'scale   function') and
+        SameFileName(MainForm.Editor.FileName, Lib) and (MainForm.Editor.Text.CaretY = 1),
+        'Pyright workspace symbol opens helper.scale ' + Symbols.Seen + MainForm.Statusbar.SimpleText);
+    finally Symbols.Free end;
+    Symbols := TSymbolDriver.Create('', '!');
+    try
+      MenuPath('Search|Go to Symbol in File').Click;
+      Deadline := GetTickCount64 + 8000;
+      while (Symbols.Shown = 0) and (GetTickCount64 < Deadline) do Pump;
+      Pump;
+      Check((Symbols.Shown = 1) and ContainsText(Symbols.Seen, 'scale   function') and
+        (MainForm.Statusbar.SimpleText = 'Go to Symbol cancelled.') and SameFileName(MainForm.Editor.FileName, Lib),
+        'Pyright document symbols, cancel keeps the position ' + Symbols.Seen);
+    finally Symbols.Free end;
+    MainForm.OpenFile(Entry);
     MainForm.OpenFile(Entry);
     Ed.Text.BlockBegin := Point(9,3);
     Ed.Text.BlockEnd := Point(12,3);

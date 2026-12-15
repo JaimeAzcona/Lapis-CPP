@@ -10,6 +10,9 @@ uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, Std
   SynEditKeyCmds, LCLType,
   LclEditor, ClangdSupport, LspManager, LspSession, CompilerProfile, LspEditPlan;
 
+const
+  SymbolPickerCaption = 'Go to Symbol';
+
 type
   TLanguageActions = class
   private
@@ -53,6 +56,10 @@ type
     // Source locations visited by navigation commands (editor coordinates), FPlace current.
     FPlaces: array of record FileName: String; Line, X: Integer end;
     FPlace: Integer;
+    FSymbols: TLspSymbols;
+    FSymbolsQueued: Boolean;
+    procedure SymbolsArrived(const Symbols: TLspSymbols; const Error: String);
+    procedure ShowSymbols(Data: PtrInt);
     procedure Remember(E: TEditor);
     procedure Travel(Delta: Integer);
     function EditSource(const FileName: String): TEditSource;
@@ -420,6 +427,11 @@ begin
     MainForm.Statusbar.SimpleText := 'Hover is unavailable for this server.';
     Exit;
   end;
+  if (Server.State = csReady) and (((Action = 10) and not (lfDocumentSymbol in Server.Features)) or
+     ((Action = 11) and not (lfWorkspaceSymbol in Server.Features))) then begin
+    MainForm.Statusbar.SimpleText := Server.ServerName + ' does not offer symbol search.';
+    Exit;
+  end;
   if (Server.State = csReady) and (Action in [Low(Required)..High(Required)]) and
      not (Required[Action] in Server.Features) then begin
     MainForm.Statusbar.SimpleText := 'The language server does not support this command.';
@@ -431,6 +443,18 @@ begin
   FCaret := E.Text.LogicalCaretXY;
   case Action of
     7: FBusy := Server.Hover(FRequested, L, C, HoverText, @FRequestId);
+    10: begin
+      FOld := 'this file';
+      FBusy := Server.DocumentSymbols(FRequested, SymbolsArrived, @FRequestId);
+    end;
+    // Workspace symbols come from the server of the active file (clangd or Pyright for its root).
+    11: begin
+      FOld := E.Text.GetWordAtRowCol(FCaret);
+      if not InputQuery('Workspace Symbols', 'Name or part of a name (' + Server.ServerName + ')', FOld) or
+         (Trim(FOld) = '') then Exit;
+      if not Current or (FManager.Find(FRequested) <> Server) then Exit;
+      FBusy := Server.WorkspaceSymbols(FRequested, Trim(FOld), SymbolsArrived, @FRequestId);
+    end;
     0, 1: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
       FBusy := Server.FindDefinitions(FRequested, L, C, Action = 1, Definitions, @FRequestId);
@@ -470,6 +494,138 @@ begin
   end;
   if FBusy then FRequestSession := Server
   else MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
+end;
+
+procedure TLanguageActions.SymbolsArrived(const Symbols: TLspSymbols; const Error: String);
+begin
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'The symbol result is out of date (the editor changed or the caret moved).';
+    Exit;
+  end;
+  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  if Length(Symbols) = 0 then begin
+    MainForm.Statusbar.SimpleText := Format('No symbols found for %s.', [FOld]);
+    Exit;
+  end;
+  FSymbols := Symbols;
+  if not FSymbolsQueued then Application.QueueAsyncCall(ShowSymbols, 0);
+  FSymbolsQueued := True;
+end;
+
+const
+  SymbolLimit = 500;
+  KindNames: array[1..26] of String = ('file', 'module', 'namespace', 'package', 'class', 'method',
+    'property', 'field', 'constructor', 'enum', 'interface', 'function', 'variable', 'constant',
+    'string', 'number', 'boolean', 'array', 'object', 'key', 'null', 'enum member', 'struct',
+    'event', 'operator', 'type parameter');
+
+type
+  // Go to Symbol: a filter box over the list. Up/Down move, Enter opens, Escape closes.
+  TSymbolPicker = class(TForm)
+  public
+    Filter: TEdit;
+    List: TListBox;
+    Info: TLabel;
+    Symbols: TLspSymbols;
+    Shown: array of Integer;
+    procedure Refill(Sender: TObject);
+    procedure FilterKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure Pick(Sender: TObject);
+  end;
+
+procedure TSymbolPicker.Refill(Sender: TObject);
+var I, Total: Integer; S: TLspSymbol; Text, Where: String;
+begin
+  Shown := nil;
+  Total := 0;
+  List.Items.BeginUpdate;
+  try
+    List.Clear;
+    for I := 0 to High(Symbols) do begin
+      S := Symbols[I];
+      if (Filter.Text <> '') and not ContainsText(S.Name, Filter.Text) and not ContainsText(S.Container, Filter.Text) then Continue;
+      Inc(Total);
+      if Length(Shown) >= SymbolLimit then Continue;
+      Shown := Shown + [I];
+      Text := StringOfChar(' ', 3 * S.Depth) + S.Name;
+      if (S.Kind >= 1) and (S.Kind <= 26) then Text := Text + '   ' + KindNames[S.Kind];
+      if S.Detail <> '' then Text := Text + '   ' + Copy(S.Detail, 1, 80);
+      Where := Format('%s:%d', [ExtractFileName(S.FileName), S.Line]);
+      if (S.Container <> '') and (S.Depth = 0) then Where := S.Container + '   ' + Where;
+      List.Items.Add(Text + '      ' + Where);
+    end;
+  finally List.Items.EndUpdate end;
+  if List.Count > 0 then List.ItemIndex := 0;
+  if Total > Length(Shown) then Info.Caption := Format('Showing the first %d of %d symbols. Type to narrow the list.', [Length(Shown), Total])
+  else Info.Caption := Format('%d symbol(s). Type to filter, Enter to open.', [Total]);
+end;
+
+procedure TSymbolPicker.FilterKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  case Key of
+    VK_DOWN: if List.ItemIndex < List.Count - 1 then List.ItemIndex := List.ItemIndex + 1;
+    VK_UP: if List.ItemIndex > 0 then List.ItemIndex := List.ItemIndex - 1;
+    VK_NEXT: List.ItemIndex := Min(List.Count - 1, List.ItemIndex + 10);
+    VK_PRIOR: List.ItemIndex := Max(0, List.ItemIndex - 10);
+    else Exit;
+  end;
+  Key := 0;
+end;
+
+procedure TSymbolPicker.Pick(Sender: TObject);
+begin
+  if List.ItemIndex >= 0 then ModalResult := mrOK;
+end;
+
+procedure TLanguageActions.ShowSymbols(Data: PtrInt);
+var F: TSymbolPicker; Ok: TButton; Chosen: Integer;
+begin
+  FSymbolsQueued := False;
+  if Length(FSymbols) = 0 then Exit;
+  F := TSymbolPicker.CreateNew(MainForm);
+  try
+    F.Caption := SymbolPickerCaption;
+    F.Position := poOwnerFormCenter;
+    F.ClientWidth := 700;
+    F.ClientHeight := 460;
+    F.Symbols := FSymbols;
+    F.Filter := TEdit.Create(F);
+    F.Filter.Parent := F;
+    F.Filter.SetBounds(8, 8, 684, 26);
+    F.Filter.Anchors := [akLeft, akTop, akRight];
+    F.Filter.OnChange := F.Refill;
+    F.Filter.OnKeyDown := F.FilterKey;
+    F.Info := TLabel.Create(F);
+    F.Info.Parent := F;
+    F.Info.SetBounds(8, 40, 684, 20);
+    F.Info.ShowAccelChar := False;
+    F.List := TListBox.Create(F);
+    F.List.Parent := F;
+    F.List.SetBounds(8, 64, 684, 388);
+    F.List.Anchors := [akLeft, akTop, akRight, akBottom];
+    F.List.OnDblClick := F.Pick;
+    Ok := TButton.Create(F);
+    Ok.Parent := F;
+    Ok.Default := True;
+    Ok.OnClick := F.Pick;
+    Ok.SetBounds(-100, -100, 10, 10); // Enter in the filter box opens the selection
+    with TButton.Create(F) do begin Parent := F; Cancel := True; ModalResult := mrCancel; SetBounds(-100, -100, 10, 10) end;
+    F.Refill(nil);
+    F.ActiveControl := F.Filter;
+    if (F.ShowModal <> mrOK) or (F.List.ItemIndex < 0) then begin
+      MainForm.Statusbar.SimpleText := 'Go to Symbol cancelled.';
+      Exit;
+    end;
+    Chosen := F.Shown[F.List.ItemIndex];
+  finally F.Free end;
+  SetLength(FLocations, 1);
+  FLocations[0] := Default(TLspLocation);
+  FLocations[0].FileName := FSymbols[Chosen].FileName;
+  FLocations[0].Line := FSymbols[Chosen].Line;
+  FLocations[0].Char := FSymbols[Chosen].Char;
+  FLocationsEncoding := FRequestEncoding;
+  FSymbols := nil;
+  GoTo1(0);
 end;
 
 // One target opens at once (as before); several fill the results list to choose from.
