@@ -2,12 +2,14 @@
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**
 M3.P (carryover), M3.4 (rename preview and safety), M3.1 (definitions
-and references) and M3.3 (navigation history) are done. M3.2, M3.6 and
-M3.5 are deferred and not started, so **M3 is not complete**. See the
-interim verification in the migration notes. Next: M3.2 symbols. Open
-results through `GoTo1` so history records them. Keep clangd indexing
-opt-in only, and verify the pinned clangd's `.cache/clangd` behaviour
-before documenting it. For
+and references), M3.3 (navigation history) and M3.2 symbols (05dda5a)
+are done. Still open, so **M3 is not complete**: the opt-in clangd
+background-index setting (verify the pinned clangd's `.cache/clangd`
+behaviour first), M3.6 integration and usability, M3.5 code actions
+(through PrepareEdits only, never server commands), and a full suite
+run. Search menu tags in TLanguageActions.Request: 0–7 LSP, 8/9 Back and
+Forward, 10/11 file and workspace symbols. All result jumps go through
+GoTo1. For
 current M3 status, see Resume here in the migration notes. Every server
 WorkspaceEdit must go through TLanguageActions.PrepareEdits:
 ParseWorkspaceEdit, then LspEditPlan, then the preview, then
