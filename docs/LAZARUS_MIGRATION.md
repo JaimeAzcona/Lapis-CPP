@@ -2334,3 +2334,5 @@ Search > TODO and FIXME scans the existing workspace snapshots and open buffers 
 ### M4.8 Usability and integration — Verified
 
 The integration review retained fixed Insert actions across template rebuilds, displayed native editor bindings read-only, and reserved typing and AltGr keys. Code Actions now uses Ctrl+Shift+period to avoid the existing Comment binding. EditorTests passed dialog, conflict, dispatch and unique-default checks. test-productivity.ps1 passed restart and default restoration; test-tools.ps1 passed editing and ordering; test-theme.ps1 passed dark and light checks for all five new dialogs.
+
+### M4.9 Final verification — In progress
