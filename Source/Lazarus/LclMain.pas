@@ -1741,7 +1741,7 @@ end;
 // Edit > Insert, as Delphi's InsertItem: Date/Time, Comment Header, then the templates of
 // codeinsertion.ini with a separator before each new section, and the template editor.
 procedure TMainForm.RebuildInsert;
-var I, Sep: Integer;
+var I, Sep: Integer; Python, M: TMenuItem;
   procedure Add(const S: String; Id: Integer);
   var M: TMenuItem;
   begin
@@ -1757,13 +1757,30 @@ begin
   Add('&Comment Header', 1);
   Sep := -1;
   for I := 0 to FTemplates.Count - 1 do begin
-    if (I = 0) or (FTemplates[I].Sep > Sep) then begin
+    if SameText(FTemplates[I].Language, 'Python') then Continue;
+    if (Sep < 0) or (FTemplates[I].Sep > Sep) then begin
       Add('-', -1);
       Sep := FTemplates[I].Sep;
     end;
     Add(StringReplace(FTemplates[I].Caption, '&', '&&', [rfReplaceAll]), 1000 + I);
     FInsert.Items[FInsert.Count - 1].Hint := FTemplates[I].Desc;
   end;
+  Python := nil;
+  for I := 0 to FTemplates.Count - 1 do
+    if SameText(FTemplates[I].Language, 'Python') then begin
+      if Python = nil then begin
+        Add('-', -1);
+        Python := TMenuItem.Create(FInsert);
+        Python.Caption := '&Python Snippets';
+        FInsert.Add(Python);
+      end;
+      M := TMenuItem.Create(Python);
+      M.Caption := StringReplace(FTemplates[I].Caption, '&', '&&', [rfReplaceAll]);
+      M.Tag := 1000 + I;
+      M.Hint := FTemplates[I].Desc;
+      M.OnClick := InsertAction;
+      Python.Add(M);
+    end;
   Add('-', -1);
   Add('Code &Templates...', 2);
 end;

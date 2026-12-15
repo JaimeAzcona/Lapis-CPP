@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Editor of the Edit > Insert templates, as the Snippets page of Delphi's Editor Options:
 // the list (menu text, section, description) and the code of the selected template.
 unit LclCodeInsDlg;
@@ -14,6 +14,7 @@ type
   private
     List: TListView;
     NameEdit, DescEdit, SepEdit: TEdit;
+    LanguageEdit: TComboBox;
     Code: TMemo;
     FTemplates: TCodeTemplates;
     FUpdating: Boolean;
@@ -73,13 +74,25 @@ begin
   List.HideSelection := False;
   with List.Columns.Add do begin Caption := 'Menu text'; Width := 190 end;
   with List.Columns.Add do begin Caption := 'Section'; Width := 70 end;
-  with List.Columns.Add do begin Caption := 'Description'; Width := 240 end;
+  with List.Columns.Add do begin Caption := 'Language'; Width := 90 end;
+  with List.Columns.Add do begin Caption := 'Description'; Width := 150 end;
   List.OnSelectItem := Select;
   Btn('&Add', 538, 8, AddClick);
   Btn('&Remove', 538, 44, RemoveClick);
   NameEdit := Field('Menu text', 8, 198, 250);
   SepEdit := Field('Section', 360, 198, 60);
-  DescEdit := Field('Description', 8, 232, 420);
+  DescEdit := Field('Description', 8, 232, 240);
+  with TLabel.Create(Self) do begin
+    Parent := Self;
+    SetBounds(350, 236, 90, 22);
+    Caption := 'Language';
+  end;
+  LanguageEdit := TComboBox.Create(Self);
+  LanguageEdit.Parent := Self;
+  LanguageEdit.SetBounds(442, 232, 180, 26);
+  LanguageEdit.Items.Add('C++');
+  LanguageEdit.Items.Add('Python');
+  LanguageEdit.OnChange := Changed;
   with TLabel.Create(Self) do begin
     Parent := Self;
     SetBounds(8, 266, 600, 22);
@@ -120,6 +133,7 @@ begin
         with List.Items.Add do begin
           Caption := FTemplates[I].Caption;
           SubItems.Add(IntToStr(FTemplates[I].Sep));
+          SubItems.Add(FTemplates[I].Language);
           SubItems.Add(FTemplates[I].Desc);
         end;
     finally List.Items.EndUpdate end;
@@ -141,10 +155,12 @@ begin
     DescEdit.Enabled := I >= 0;
     SepEdit.Enabled := I >= 0;
     Code.Enabled := I >= 0;
+    LanguageEdit.Enabled := I >= 0;
     if I < 0 then begin
       NameEdit.Text := '';
       DescEdit.Text := '';
       SepEdit.Text := '';
+      LanguageEdit.Text := '';
       Code.Text := '';
       Exit;
     end;
@@ -152,6 +168,7 @@ begin
     DescEdit.Text := FTemplates[I].Desc;
     SepEdit.Text := IntToStr(FTemplates[I].Sep);
     Code.Text := FTemplates[I].Code;
+    LanguageEdit.Text := FTemplates[I].Language;
   finally FUpdating := False end;
 end;
 
@@ -164,12 +181,14 @@ begin
   T.Desc := DescEdit.Text;
   T.Sep := StrToIntDef(Trim(SepEdit.Text), 0);
   T.Code := AdjustLineBreaks(Code.Text, tlbsCRLF);
+  T.Language := Trim(LanguageEdit.Text);
   FTemplates.Change(I, T);
   FUpdating := True;
   try
     List.Items[I].Caption := T.Caption;
     List.Items[I].SubItems[0] := IntToStr(T.Sep);
-    List.Items[I].SubItems[1] := T.Desc;
+    List.Items[I].SubItems[1] := T.Language;
+    List.Items[I].SubItems[2] := T.Desc;
   finally FUpdating := False end;
 end;
 
@@ -213,6 +232,10 @@ begin
       MessageDlg('Give each template a menu text without "_", "[" or "]".', mtError, [mbOK], 0);
       Exit;
     end;
+    if SameText(Name, 'LapisSnippets') then begin
+      MessageDlg('This menu text is reserved for snippet settings.', mtError, [mbOK], 0);
+      Exit;
+    end;
     for J := 0 to I - 1 do
       if SameText(Trim(FTemplates[J].Caption), Name) then begin
         List.ItemIndex := I;
@@ -229,13 +252,13 @@ var I: Integer;
 begin
   FTemplates.Clear;
   for I := 0 to Templates.Count - 1 do
-    with Templates[I] do FTemplates.Add(Caption, Desc, Code, Sep);
+    with Templates[I] do FTemplates.Add(Caption, Desc, Code, Sep, Language);
   Fill;
   Result := ShowModal = mrOK;
   if Result then begin
     Templates.Clear;
     for I := 0 to FTemplates.Count - 1 do
-      with FTemplates[I] do Templates.Add(Trim(Caption), Desc, Code, Sep);
+      with FTemplates[I] do Templates.Add(Trim(Caption), Desc, Code, Sep, Language);
   end;
 end;
 

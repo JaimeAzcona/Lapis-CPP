@@ -1893,8 +1893,8 @@ begin
   Saved := TStringList.Create;
   try
     T.Load(Ini);
-    Check((T.Count = 15) and (T[0].Caption = 'MessageBox') and (T[4].Caption = 'for()') and (T[4].Sep = 2) and
-      (T[14].Caption = '#ifndef/else'), 'Delphi''s fifteen default templates ' + IntToStr(T.Count));
+    Check((T.Count = 19) and (T[0].Caption = 'MessageBox') and (T[4].Caption = 'for()') and (T[4].Sep = 2) and
+      (T[14].Caption = '#ifndef/else') and (T[15].Language = 'Python'), 'Delphi''s fifteen defaults and Python examples ' + IntToStr(T.Count));
     Saved.LoadFromFile(Ini);
     Check((Saved.IndexOf('[Main_Window_Proc]') >= 0) and (Saved.IndexOf('Line=for(*|*;;) {$_}') >= 0),
       'Delphi''s file format: spaces as _, lines joined with $_');
@@ -1927,15 +1927,28 @@ begin
         ' ' + IntToStr(LogicalCaretXY.X) + ',' + IntToStr(LogicalCaretXY.Y));
       Undo;
     end;
+    TFile.WriteAllText(D + 'legacy-snippets.ini', '[My_template]'#13#10'Desc=custom'#13#10'Line=custom *|*code'#13#10);
+    T.Load(D + 'legacy-snippets.ini');
+    Check((T[0].Caption = 'My template') and (T[0].Code = 'custom *|*code') and (T.Count = 5),
+      'legacy custom templates retained with Python examples');
     // Templates come from the file: an edited file shows its templates after a restart.
     T.Clear;
     T.Add('Hello & Bye', 'greeting', 'puts("*|*");', 1);
-    T.Add('Second', '', 'a'#13#10'b', 2);
+    T.Add('Second', '', 'a'#13#10'b', 2, 'Python');
     T.Save(Ini);
     T.Load(Ini);
-    Check((T.Count = 2) and (T[0].Caption = 'Hello & Bye') and (T[1].Code = 'a'#13#10'b') and (T[0].Code = 'puts("*|*");'),
+    Check((T.Count = 2) and (T[0].Caption = 'Hello & Bye') and (T[1].Code = 'a'#13#10'b') and (T[0].Code = 'puts("*|*");') and (T[1].Language = 'Python'),
       'templates round-trip through codeinsertion.ini');
     Check(Assigned(MenuPath('Edit|Insert|Code Templates')), 'Code Templates editor in the menu');
+    with MainForm.Editor.Text do begin
+      LogicalCaretXY := Classes.Point(1, 1);
+      BlockBegin := LogicalCaretXY;
+      BlockEnd := LogicalCaretXY;
+    end;
+    MenuPath('Edit|Insert|Python Snippets|Python function').Click;
+    Check(Pos('def name():', MainForm.Editor.Text.Lines[0]) = 1, 'Python snippet inserts in buffer');
+    MainForm.Editor.Text.Undo;
+    Check(MainForm.Editor.Text.Lines[0] = 'int main() {', 'one undo removes Python snippet');
   finally
     T.Free;
     Saved.Free;

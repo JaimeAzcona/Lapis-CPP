@@ -12,7 +12,7 @@ uses Classes, SysUtils;
 
 type
   TCodeTemplate = record
-    Caption, Desc, Code: String;
+    Caption, Desc, Code, Language: String;
     Sep: Integer;
   end;
 
@@ -21,9 +21,10 @@ type
     FItems: TArray<TCodeTemplate>;
     function GetCount: Integer;
     function GetItem(I: Integer): TCodeTemplate;
+    procedure AddPythonDefaults;
   public
     procedure Clear;
-    procedure Add(const Caption, Desc, Code: String; Sep: Integer);
+    procedure Add(const Caption, Desc, Code: String; Sep: Integer; const Language: String = '');
     procedure Delete(I: Integer);
     procedure Change(I: Integer; const Value: TCodeTemplate);
     // Delphi's first-run list.
@@ -58,13 +59,14 @@ begin
   FItems := nil;
 end;
 
-procedure TCodeTemplates.Add(const Caption, Desc, Code: String; Sep: Integer);
+procedure TCodeTemplates.Add(const Caption, Desc, Code: String; Sep: Integer; const Language: String);
 var T: TCodeTemplate;
 begin
   T.Caption := Caption;
   T.Desc := Desc;
   T.Code := Code;
   T.Sep := Sep;
+  T.Language := Language;
   FItems := FItems + [T];
 end;
 
@@ -78,7 +80,22 @@ begin
   FItems[I] := Value;
 end;
 
+procedure TCodeTemplates.AddPythonDefaults;
+  procedure AddExample(const Name, Desc, Code: String);
+  var J: Integer;
+  begin
+    for J := 0 to Count - 1 do if SameText(FItems[J].Caption, Name) then Exit;
+    Add(Name, Desc, Code, 4, 'Python');
+  end;
+begin
+  AddExample('Python function', 'Function definition', 'def *|*name():'#13#10'    pass');
+  AddExample('Python for', 'For loop', 'for *|*item in items:'#13#10'    pass');
+  AddExample('Python if', 'If statement', 'if *|*condition:'#13#10'    pass');
+  AddExample('Python try', 'Exception handler', 'try:'#13#10'    *|*pass'#13#10'except Exception:'#13#10'    raise');
+end;
+
 procedure TCodeTemplates.Defaults;
+var I: Integer;
   procedure AddItemByValues(const Caption, Desc, Code: String; Sep: Integer);
   begin
     Add(Caption, Desc, Code, Sep);
@@ -193,10 +210,12 @@ begin
   AddItemByValues('#ifndef/else', 'Preprocessor !if-else', '#ifndef *|*' + #13#10#13#10 + '#elif' + #13#10#13#10 +
     '#endif', 3);
 
+  for I := 0 to High(FItems) do FItems[I].Language := 'C++';
+  AddPythonDefaults;
 end;
 
 procedure TCodeTemplates.Load(const FileName: String);
-var Ini: TMemIniFile; Sections: TStringList; S: String;
+var Ini: TMemIniFile; Sections: TStringList; S: String; HasLanguageFormat: Boolean;
 begin
   if not FileExists(FileName) then begin
     Defaults;
@@ -207,10 +226,16 @@ begin
   Ini := TMemIniFile.Create(FileName);
   Sections := TStringList.Create;
   try
+    HasLanguageFormat := Ini.ReadInteger('LapisSnippets', 'Version', 0) = 1;
     Ini.ReadSections(Sections);
-    for S in Sections do
+    for S in Sections do begin
+      if SameText(S, 'LapisSnippets') then Continue;
       Add(StringReplace(S, '_', ' ', [rfReplaceAll]), Ini.ReadString(S, 'Desc', ''),
-        StringReplace(Ini.ReadString(S, 'Line', ''), '$_', #13#10, [rfReplaceAll]), Ini.ReadInteger(S, 'Sep', 0));
+        StringReplace(Ini.ReadString(S, 'Line', ''), '$_', #13#10, [rfReplaceAll]), Ini.ReadInteger(S, 'Sep', 0),
+        Ini.ReadString(S, 'Language', ''));
+    end;
+    // Legacy entries stay intact. Examples are persisted only when the user saves.
+    if not HasLanguageFormat then AddPythonDefaults;
   finally
     Sections.Free;
     Ini.Free;
@@ -226,9 +251,11 @@ begin
   try
     Ini := TMemIniFile.Create(Tmp);
     try
+      Ini.WriteInteger('LapisSnippets', 'Version', 1);
       for T in FItems do begin
         Section := StringReplace(T.Caption, ' ', '_', [rfReplaceAll]);
         Ini.WriteString(Section, 'Desc', T.Desc);
+        Ini.WriteString(Section, 'Language', T.Language);
         Ini.WriteString(Section, 'Line', StringReplace(T.Code, #13#10, '$_', [rfReplaceAll]));
         Ini.WriteInteger(Section, 'Sep', T.Sep);
       end;
