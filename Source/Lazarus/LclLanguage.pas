@@ -72,7 +72,10 @@ type
     function ReadBuffer(const Path: String; out Buffer: String): Boolean;
     function Current: Boolean;
     procedure OnChange(Sender: TObject);
-    procedure Definition(const Path: String; Line, Col: Integer);
+    procedure Definitions(const Locations: TLspLocations; const Error: String);
+    function LineText(const FileName: String; Line: Integer; Cache: TStringList): String;
+    procedure ShowLocations(const Locations: TLspLocations);
+    procedure GoTo1(I: Integer);
     procedure Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
     procedure Choose(Sender: TObject);
     procedure Signatures(const Labels: TArray<String>);
@@ -416,7 +419,10 @@ begin
   FCaret := E.Text.LogicalCaretXY;
   case Action of
     7: FBusy := Server.Hover(FRequested, L, C, HoverText, @FRequestId);
-    0, 1: FBusy := Server.FindDefinition(FRequested, L, C, Action = 1, Definition, @FRequestId);
+    0, 1: begin
+      FOld := E.Text.GetWordAtRowCol(FCaret);
+      FBusy := Server.FindDefinitions(FRequested, L, C, Action = 1, Definitions, @FRequestId);
+    end;
     2: FBusy := Server.Complete(FRequested, L, C, Completions, @FRequestId);
     3: FBusy := Server.SignatureHelp(FRequested, L, C, Signatures, @FRequestId);
     4: begin
@@ -454,12 +460,91 @@ begin
   else MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
 end;
 
-procedure TLanguageActions.Definition(const Path: String; Line, Col: Integer);
+// One target opens at once (as before); several fill the results list to choose from.
+procedure TLanguageActions.Definitions(const Locations: TLspLocations; const Error: String);
+var What: String;
 begin
-  if not Current then Exit;
-  if Path = '' then begin MainForm.Statusbar.SimpleText := 'No definition found.'; Exit end;
-  MainForm.OpenFile(Path);
-  MainForm.Editor.SetLspCaret(Line - 1, Col - 1, FRequestEncoding);
+  if FAction = 1 then What := 'declaration' else What := 'definition';
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'The ' + What + ' result is out of date (the editor changed or the caret moved).';
+    Exit;
+  end;
+  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  if Length(Locations) = 0 then begin
+    MainForm.Statusbar.SimpleText := Format('No %s found for %s.', [What, FOld]);
+    Exit;
+  end;
+  if Length(Locations) = 1 then begin
+    FLocations := Locations;
+    FLocationsEncoding := FRequestEncoding;
+    GoTo1(0);
+    Exit;
+  end;
+  ShowLocations(Locations);
+  MainForm.Statusbar.SimpleText := Format('%d %ss of %s. Double-click one in the results list.',
+    [Length(Locations), What, FOld]);
+end;
+
+// The line a location points at, from its open buffer or from disk; '' if unavailable.
+function TLanguageActions.LineText(const FileName: String; Line: Integer; Cache: TStringList): String;
+var E: TEditor; I: Integer; Lines: TStringList;
+begin
+  Result := '';
+  E := MainForm.FindEditor(FileName);
+  if Assigned(E) then begin
+    if (Line >= 1) and (Line <= E.Text.Lines.Count) then Result := Trim(E.Text.Lines[Line - 1]);
+    Exit;
+  end;
+  I := Cache.IndexOf(FileName);
+  if I < 0 then begin
+    Lines := TStringList.Create;
+    try if FileExists(FileName) then Lines.LoadFromFile(FileName) except Lines.Clear end;
+    I := Cache.AddObject(FileName, Lines);
+  end;
+  Lines := TStringList(Cache.Objects[I]);
+  if (Line >= 1) and (Line <= Lines.Count) then Result := Trim(Lines[Line - 1]);
+end;
+
+procedure TLanguageActions.ShowLocations(const Locations: TLspLocations);
+var Loc: TLspLocation; Cache: TStringList; I: Integer; Name: String;
+begin
+  CancelFolderSearch;
+  FLocationsEncoding := FRequestEncoding;
+  FLocations := Locations;
+  MainForm.FindOutput.Clear;
+  Cache := TStringList.Create;
+  try
+    for Loc in Locations do begin
+      Name := Loc.FileName;
+      if (ProjectDir <> '') and StartsText(IncludeTrailingPathDelimiter(ProjectDir), Name) then
+        Name := ExtractRelativePath(IncludeTrailingPathDelimiter(ProjectDir), Name);
+      MainForm.FindOutput.Items.Add(Format('%s  %d:%d   %s', [Name, Loc.Line, Loc.Char,
+        Copy(LineText(Loc.FileName, Loc.Line, Cache), 1, 200)]));
+    end;
+  finally
+    for I := 0 to Cache.Count - 1 do Cache.Objects[I].Free;
+    Cache.Free;
+  end;
+  MainForm.FindOutput.OnDblClick := Follow;
+  MainForm.MessageControl.ActivePage := MainForm.FindSheet;
+end;
+
+procedure TLanguageActions.GoTo1(I: Integer);
+begin
+  with FLocations[I] do begin
+    if not FileExists(FileName) and (MainForm.FindEditor(FileName) = nil) then begin
+      MainForm.Statusbar.SimpleText := 'The file no longer exists: ' + FileName;
+      Exit;
+    end;
+    MainForm.OpenFile(FileName);
+    if not Assigned(MainForm.Editor) or not SameFileName(MainForm.Editor.FileName, ExpandFileName(FileName)) then begin
+      MainForm.Statusbar.SimpleText := 'Cannot open ' + FileName;
+      Exit;
+    end;
+    if not MainForm.Editor.SetLspCaret(Line - 1, Char - 1, FLocationsEncoding) then
+      MainForm.Statusbar.SimpleText := Format('%s changed: line %d, column %d is no longer there.',
+        [ExtractFileName(FileName), Line, Char]);
+  end;
 end;
 
 procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
@@ -675,19 +760,18 @@ begin
 end;
 
 procedure TLanguageActions.References(const Locations: TLspLocations; const Error: String);
-var Loc: TLspLocation;
 begin
-  if not Current then Exit;
-  CancelFolderSearch;
-  FLocationsEncoding := FRequestEncoding;
-  FLocations := Locations;
-  MainForm.FindOutput.Clear;
-  for Loc in Locations do
-    MainForm.FindOutput.Items.Add(Format('%s  %d:%d', [Loc.FileName, Loc.Line, Loc.Char]));
-  MainForm.FindOutput.OnDblClick := Follow;
-  MainForm.MessageControl.ActivePage := MainForm.FindSheet;
-  if Error <> '' then MainForm.Statusbar.SimpleText := Error
-  else MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]);
+  if not Current then begin
+    MainForm.Statusbar.SimpleText := 'The references result is out of date (the editor changed or the caret moved).';
+    Exit;
+  end;
+  if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  if Length(Locations) = 0 then begin
+    MainForm.Statusbar.SimpleText := Format('No references found for %s.', [FOld]);
+    Exit;
+  end;
+  ShowLocations(Locations);
+  MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]);
 end;
 
 procedure TLanguageActions.Follow(Sender: TObject);
@@ -695,10 +779,7 @@ var I: Integer;
 begin
   I := MainForm.FindOutput.ItemIndex;
   if (I < 0) or (I >= Length(FLocations)) then Exit;
-  with FLocations[I] do begin
-    MainForm.OpenFile(FileName);
-    MainForm.Editor.SetLspCaret(Line - 1, Char - 1, FLocationsEncoding);
-  end;
+  GoTo1(I);
 end;
 
 // The text an edit will apply to: the open buffer, or the file on disk for an unopened one.

@@ -135,6 +135,9 @@ type
     function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
       RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
+    // Like FindDefinition, with every target the server returns (none: an empty list).
+    function FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
+      const OnResult: TLspLocationsProc; RequestId: System.PInteger = nil): Boolean;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
@@ -703,8 +706,53 @@ begin
 end;
 
 procedure TLspReply.DefinitionResult(Res: TJSONValue; const Error: String);
+var Locs: TLspLocations; Loc: TLspLocation; V: TJSONValue; I, J, N: Integer; Uri: String; Seen, Found: Boolean;
 begin
-  if Current(Error) then ReadDefinitionReply(Res, Error, Location);
+  if not Current(Error) then Exit;
+  if not Assigned(Locations) then begin ReadDefinitionReply(Res, Error, Location); Exit end;
+  // Every target of Location, Location[] or LocationLink[], duplicates removed, in server order.
+  Locs := nil;
+  N := 0;
+  if (Error = '') and (Res is TJSONArray) then N := Res.Count
+  else if (Error = '') and (Res is TJSONObject) then N := 1;
+  for I := 0 to N - 1 do begin
+      if Res is TJSONArray then V := Res.Items[I] else V := Res;
+      Loc := Default(TLspLocation);
+      if not (V.TryGetValue<String>('targetUri', Uri)) and not (V.TryGetValue<String>('uri', Uri)) then Continue;
+      Found := (V.TryGetValue<Integer>('targetSelectionRange.start.line', Loc.Line)) and
+        (V.TryGetValue<Integer>('targetSelectionRange.start.character', Loc.Char));
+      if not Found then
+        Found := (V.TryGetValue<Integer>('range.start.line', Loc.Line)) and
+          (V.TryGetValue<Integer>('range.start.character', Loc.Char));
+      if not Found then Continue;
+      Inc(Loc.Line);
+      Inc(Loc.Char);
+      Loc.FileName := UriToPath(Uri);
+      Seen := False;
+      for J := 0 to High(Locs) do
+        Seen := Seen or (SameFileName(Locs[J].FileName, Loc.FileName) and (Locs[J].Line = Loc.Line) and (Locs[J].Char = Loc.Char));
+      if not Seen then Locs := Locs + [Loc];
+  end;
+  Locations(Locs, Error);
+end;
+
+function TLspSession.FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
+  const OnResult: TLspLocationsProc; RequestId: System.PInteger): Boolean;
+var Reply: TLspReply; Id: Integer; Params: TJSONObject; Method: String;
+begin
+  if Assigned(RequestId) then RequestId^ := 0;
+  if (Declaration and not (lfDeclaration in fFeatures)) or
+     (not Declaration and not (lfDefinition in fFeatures)) then Exit(False);
+  Params := PositionParams(FileName, Line, Char);
+  if not Assigned(Params) then Exit(False);
+  if Declaration then Method := 'textDocument/declaration' else Method := 'textDocument/definition';
+  Reply := TLspReply.Create(Self, FileName);
+  Reply.Locations := OnResult;
+  Id := fClient.Request(Method, Params, Reply.DefinitionResult, Reply);
+  if Assigned(RequestId) then RequestId^ := Id;
+  if Id = 0 then Exit(False);
+  Reply.Id := Id;
+  Result := True;
 end;
 {$ENDIF}
 

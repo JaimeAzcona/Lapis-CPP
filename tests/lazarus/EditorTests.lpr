@@ -2683,6 +2683,29 @@ begin
     Deadline := GetTickCount64 + 7000;
     while (MainForm.Editor = Ed) and (GetTickCount64 < Deadline) do Pump;
     Check(SameFileName(MainForm.Editor.FileName,Lib) and (MainForm.Editor.Text.CaretY = 1), 'Pyright definition opens helper');
+    // M3.1: several definition targets go to the results list; a double-click opens one.
+    TFile.WriteAllText(Root + '\multi.py', 'import sys'#10'if len(sys.argv) > 1:'#10'    def pick() -> int:'#10 +
+      '        return 1'#10'else:'#10'    def pick() -> int:'#10'        return 2'#10'print(pick())'#10);
+    MainForm.OpenFile(Root + '\multi.py');
+    MainForm.FindOutput.Clear;
+    MainForm.Editor.Text.LogicalCaretXY := Point(8,8);
+    MenuPath('Search|Goto Implementation').Click;
+    Deadline := GetTickCount64 + 10000;
+    while (MainForm.FindOutput.Count < 2) and (GetTickCount64 < Deadline) do Pump;
+    Check((MainForm.FindOutput.Count = 2) and ContainsText(MainForm.FindOutput.Items[0], 'multi.py  3:9   def pick() -> int:') and
+      ContainsText(MainForm.FindOutput.Items[1], 'multi.py  6:9') and (MainForm.Editor.Text.CaretY = 8) and
+      (MainForm.Statusbar.SimpleText = '2 definitions of pick. Double-click one in the results list.'),
+      'Pyright: two definition targets listed ' + MainForm.Statusbar.SimpleText + ' ' + MainForm.FindOutput.Items.Text);
+    MainForm.FindOutput.ItemIndex := 1;
+    MainForm.FindOutput.OnDblClick(MainForm.FindOutput);
+    Check(SameFileName(MainForm.Editor.FileName, Root + '\multi.py') and (MainForm.Editor.Text.CaretY = 6) and
+      (MainForm.Editor.Text.LogicalCaretXY.X = 9), 'results list opens the second definition at 6:9');
+    MainForm.Editor.Text.LogicalCaretXY := Point(1,5);
+    MenuPath('Search|Find References').Click;
+    Deadline := GetTickCount64 + 7000;
+    while not ContainsText(MainForm.Statusbar.SimpleText, 'No references') and (GetTickCount64 < Deadline) do Pump;
+    Check(MainForm.Statusbar.SimpleText = 'No references found for else.', 'empty references explained ' + MainForm.Statusbar.SimpleText);
+    MenuPath('File|Close').Click;
     MainForm.OpenFile(Entry);
     Ed.Text.BlockBegin := Point(9,3);
     Ed.Text.BlockEnd := Point(12,3);

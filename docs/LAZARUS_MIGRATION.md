@@ -6,7 +6,11 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-**In progress · M3.1** Definitions and references.
+**In progress · M3.7 (partial)** Full suite over the completed M3
+subsections. M3.3, M3.2, M3.6 and M3.5 are **deferred** for lack of usage
+budget in this session. M3 is not complete.
+
+**Done · M3.1** Definitions and references. See [M3.1](#m31-definitions-and-references).
 
 **Done · M3.4** Rename preview and safety. See [M3.4](#m34-rename-preview-and-safety).
 
@@ -44,6 +48,37 @@ distribution stays independent of Python, Node, npm and the network. Obtain
 approval for any additional dependency. To resume, start in the existing
 linked lazarus-migration worktree, check status, recent commits and a
 fetch, then commit an In progress entry before each new subsection.
+
+## M3.1 Definitions and references
+
+* `TLspSession.FindDefinitions` reuses the definition and declaration
+  request. It returns every target of Location, Location[] or
+  LocationLink[] (targetSelectionRange, else range), with duplicates
+  removed. `FindDefinition` (single target) stays for existing callers.
+* One target opens directly, as before. Several fill the results list:
+  "N definitions of X. Double-click one in the results list."
+* Definitions, references and diagnostics share `ShowLocations` and
+  `GoTo1`. Each row is path, line:column and the trimmed line text, read
+  from the open buffer or from disk for unopened files. Paths are relative
+  inside the project. Opening a result opens unopened files and converts
+  the column with the encoding of the request. It says so when the file no
+  longer exists, cannot be opened, or the position is gone.
+* Empty results say "No definition/declaration/references found for X".
+  A result that arrives after an edit or caret move says it is out of
+  date. Undelivered requests (stale, cancelled, server stopped) say why.
+  Routing to clangd or Pyright is unchanged (TLspManager by language and
+  root). Requests stay asynchronous.
+
+Not done in M3.1: an Escape cancel for a pending definition or references
+request (a new command or an edit already cancels it). Opening a result
+whose file was deleted is implemented but not exercised by a test.
+Cross-file results without clangd indexing are limited to what clangd
+knows from open files. That is expected with background indexing off.
+
+Tests: `--pyright` 28 PASS (new: two `pick` definitions listed with line
+text, the second opened at 6:9, an empty references message). With real
+clangd, the single-target jump and the ordered references (now with line
+text) still pass: `-Toolchains` 461 PASS.
 
 ## M3.4 Rename preview and safety
 
