@@ -2323,3 +2323,5 @@ Tools > External Tools configures, orders and removes personal entries in extern
 ### M4.6 File Properties — Verified
 
 File > File Properties shows path, extension, disk size, timestamps, read-only status, encoding, line endings and buffer state. Untitled and removed files are handled. EditorTests passed checks for untitled, Unicode, BOM, LF, read-only, unsaved and missing files. The dialog is read-only.
+
+### M4.7 TODO navigation — In progress
