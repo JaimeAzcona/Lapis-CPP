@@ -2309,3 +2309,5 @@ The existing Code Templates editor now stores a language in codeinsertion.ini. P
 ### M4.4 Full Screen — Verified
 
 View > Full Screen (Shift+F11) hides the compiler, project and output panels while keeping the menu and editor accessible. Native window placement restores normal or maximized state and original panel visibility. Closing in full screen restores the saved layout first. test-window.ps1 passed six checks, including restart and full-screen exit.
+
+### M4.5 External tools — In progress
