@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M2.3** Interpreter and virtual environment selection
+
 **In progress · M2.2** Native Python editing
 
 **M2.0 and M2.1 verified.** Optional kit approved. Next is M2.2.
