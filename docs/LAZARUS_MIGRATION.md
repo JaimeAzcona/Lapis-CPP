@@ -6,6 +6,8 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
+**In progress · M2.R** Independent review of M2.0–M2.4 before M2.5.
+
 **In progress · M2.5** Native Python execution and console. Paused at
 the documentation marker `59d7998`. No Python execution code has been
 written. The last implementation commit is `599a0a0`. **M2 is incomplete.**
