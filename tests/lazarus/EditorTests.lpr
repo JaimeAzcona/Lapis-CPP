@@ -3398,9 +3398,12 @@ begin
   for I := 0 to MainForm.ProjectView.Items.Count - 1 do Result := Result + MainForm.ProjectView.Items[I].Text + '|';
 end;
 
+function CancelFolderClose(const Caption: String): TModalResult;
+begin Result := mrCancel end;
+
 procedure PythonProjects;
 var Base, App, Bad, Other, Node, Script, Cpp, ToolDir, Json: String; P: TPythonProject; S: TPythonSettings;
-  Rejected: Boolean; Py, Py2, Clang: TLspSession; Deadline: QWord;
+  Rejected: Boolean; Py, Py2, Clang: TLspSession; Deadline: QWord; TreeNode: TTreeNode; OldPrompt: TSavePrompt;
   procedure WaitRun;
   begin
     Deadline := GetTickCount64 + 20000;
@@ -3531,7 +3534,7 @@ begin
     Check((Clang is TClangd) and (Py is TPyright) and (ChildCount('clangd.exe') = 1) and (ChildCount('node.exe') = 1),
       'mixed folder routes C++ to clangd and Python to Pyright, each started on first use');
     // A second, independent root with a broken interpreter choice does not affect the first.
-    Other := Base + '\other root';
+    Other := Base + '\other root é';
     ForceDirectories(Other);
     TFile.WriteAllText(Other + '\pyproject.toml', '');
     TFile.WriteAllText(Other + '\solo.py', 'print("solo")'#10);
@@ -3549,6 +3552,85 @@ begin
     RunMenu('Execute|Run');
     Check(Logged('tool [''first'', ''second arg'']'), 'the first root still runs with its own interpreter');
     Check(not FileExists(App + '\.venv\Scripts\ran.txt'), 'the project interpreter hint was never executed');
+    // Open two projects and exercise selection, execution and closing.
+    TFile.WriteAllText(Other + '\entry.py', 'import sys'#10'print("B", sys.argv[1:])'#10);
+    TFile.WriteAllText(Other + '\' + PythonProjectFile,
+      '{ "format": 1, "python": { "entry": "entry.py" } }');
+    S.Load(ParamStr(3), App);
+    Json := S.Executable;
+    S.Load(ParamStr(3), Other);
+    S.Interpreter := Json;
+    S.Args := '"B arg"';
+    S.Save;
+    MainForm.OpenPythonFolder(Other);
+    Check((MainForm.PythonFolders.Count = 2) and ContainsText(TreeText, 'Python: ' + ExtractFileName(App)) and
+      ContainsText(TreeText, 'Python: ' + ExtractFileName(Other)), 'both Python folders appear');
+    MainForm.OpenPythonFolder(Other + '\.');
+    Check(MainForm.PythonFolders.Count = 2, 'duplicate folder is not added');
+    Check(SameFileName(MainForm.PythonFolder.Entry, Other + '\entry.py'), 'B retains its entry');
+    RunMenu('Execute|Run');
+    Check(Logged('B [''B arg'']'), 'B uses its own arguments ' + MainForm.LogOutput.Lines.Text);
+    MainForm.OpenFile(App + '\main.py');
+    Check(SameFileName(MainForm.PythonFolder.Entry, App + '\sub\tool.py'), 'switch selects A');
+    RunMenu('Execute|Run');
+    Check(Logged('tool [''first'', ''second arg'']'), 'A uses its own entry and arguments');
+    MainForm.OpenFile(App + '\helper.py');
+    RunMenu('Execute|Run Current Python File');
+    Check(Logged('helper direct'), 'current file runs A helper');
+    MainForm.OpenFile(Other + '\solo.py');
+    MenuPath('Execute|Set Python Entry Point').Click;
+    Check(SameFileName(MainForm.PythonFolder.Entry, Other + '\solo.py') and
+      ContainsText(TFile.ReadAllText(App + '\' + PythonProjectFile), 'sub/tool.py'), 'entry change affects B only');
+    TFile.WriteAllText(Other + '\new file.py', 'pass'#10);
+    Check(MainForm.RefreshPythonFolder and ContainsText(TreeText, 'new file.py'), 'B refresh adds file');
+    RenameFile(Other + '\new file.py', Other + '\renamed.py');
+    Check(MainForm.RefreshPythonFolder and ContainsText(TreeText, 'renamed.py'), 'B refresh follows rename');
+    DeleteFile(Other + '\renamed.py');
+    Check(MainForm.RefreshPythonFolder and not ContainsText(TreeText, 'renamed.py'), 'B refresh follows deletion');
+    MainForm.OpenFile(App + '\main.py');
+    MainForm.Editor.Text.Modified := True;
+    OldPrompt := SavePrompt;
+    SavePrompt := CancelFolderClose;
+    try
+      MenuPath('File|Close Folder').Click;
+      Check((MainForm.PythonFolders.Count = 2) and MainForm.Editor.Text.Modified,
+        'cancel closing preserves the project and unsaved buffer');
+    finally
+      SavePrompt := OldPrompt;
+      MainForm.Editor.Text.Modified := False;
+    end;
+    MenuPath('File|Close Folder').Click;
+    Check((MainForm.PythonFolders.Count = 1) and not ContainsText(TreeText, 'Python: ' + ExtractFileName(App)) and
+      ContainsText(TreeText, 'Python: ' + ExtractFileName(Other)), 'closing A keeps B');
+    MainForm.OpenFile(Other + '\entry.py');
+    RunMenu('Execute|Run');
+    Check(Logged('solo'), 'B remains executable after closing A');
+    Check(MainForm.Language.SessionFor(Other + '\entry.py') = Py2, 'B retains its language session');
+    MainForm.OpenPythonFolder(App);
+    Check(SameFileName(MainForm.PythonFolder.Entry, App + '\sub\tool.py'), 'reopening A retains its entry');
+    Cpp := Base + '\native project';
+    ForceDirectories(Cpp);
+    TFile.WriteAllText(Cpp + '\cpp.dev', '[Project]'#13#10'FileName=cpp.dev'#13#10'Name=Cpp'#13#10'UnitCount=1'#13#10 +
+      'Type=1'#13#10'IsCpp=1'#13#10'[Unit1]'#13#10'FileName=main.cpp'#13#10);
+    TFile.WriteAllText(Cpp + '\main.cpp', 'int main() { return 0; }'#10);
+    MainForm.OpenFile(Cpp + '\cpp.dev');
+    Check(Assigned(MainForm.Project) and (MainForm.PythonFolders.Count = 2), 'C++ project opens alongside both Python folders');
+    RunMenu('Execute|Compile  Run');
+    Check(Logged('Exit code 0'), 'C++ project compiles and runs alongside Python folders ' + MainForm.LogOutput.Lines.Text);
+    MenuPath('File|Close All').Click;
+    MainForm.ProjectView.Selected := nil;
+    MenuPath('File|Close Folder').Click;
+    Check(MainForm.PythonFolders.Count = 2, 'ambiguous close leaves both folders open');
+    TreeNode := MainForm.ProjectView.Items.GetFirstNode;
+    while (TreeNode <> nil) and (TreeNode.Text <> 'Python: ' + ExtractFileName(Other)) do TreeNode := TreeNode.GetNext;
+    Check(TreeNode <> nil, 'B root is available for selection');
+    MainForm.ProjectView.Selected := TreeNode;
+    RunMenu('Execute|Run');
+    Check(Logged('solo'), 'selected B runs without an active editor');
+    MenuPath('File|Close Folder').Click;
+    Check(MainForm.PythonFolders.Count = 1, 'selected B closes without an active editor');
+
+
   finally MainForm.Free; MainForm := nil end;
   Check(ServersGone, 'closing the IDE leaves no language server');
   // Reopen with settings intact.

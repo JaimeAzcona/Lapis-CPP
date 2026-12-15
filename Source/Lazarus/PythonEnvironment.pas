@@ -16,6 +16,8 @@ type
   end;
 
 function PythonRoot(const Path: String): String;
+procedure RegisterPythonRoot(const Root: String);
+procedure UnregisterPythonRoot(const Root: String);
 procedure PythonInterpreters(const Root: String; Items: TStrings);
 function PythonVersion(const Exe: String): String;
 // Creates Root\.venv with pip from the interpreter's bundled wheel (ensurepip, no network).
@@ -44,12 +46,27 @@ implementation
 
 uses Windows, Registry, MD5, Process, UTF8Process, StrUtils, FileUtil, LclDebugState;
 
+var OpenPythonRoots: TStringList;
+
+procedure RegisterPythonRoot(const Root: String);
+begin
+  if OpenPythonRoots.IndexOf(Root) < 0 then OpenPythonRoots.Add(Root);
+end;
+
+procedure UnregisterPythonRoot(const Root: String);
+var I: Integer;
+begin
+  I := OpenPythonRoots.IndexOf(Root);
+  if I >= 0 then OpenPythonRoots.Delete(I);
+end;
+
 function PythonRoot(const Path: String): String;
 var Folder, Parent: String;
 begin
   Result := ExtractFileDir(ExpandFileName(Path));
   Folder := Result;
   repeat
+    if OpenPythonRoots.IndexOf(Folder) >= 0 then Exit(Folder);
     if FileExists(IncludeTrailingPathDelimiter(Folder) + 'lapis-project.json') or
        FileExists(IncludeTrailingPathDelimiter(Folder) + 'pyproject.toml') or
        FileExists(IncludeTrailingPathDelimiter(Folder) + 'pyrightconfig.json') or
@@ -281,4 +298,9 @@ begin
   except on E: Exception do Error := E.Message end;
   Done := True;
 end;
+initialization
+  OpenPythonRoots := TStringList.Create;
+  OpenPythonRoots.CaseSensitive := False;
+finalization
+  OpenPythonRoots.Free;
 end.

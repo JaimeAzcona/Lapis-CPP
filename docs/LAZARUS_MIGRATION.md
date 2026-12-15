@@ -16,8 +16,8 @@ Python live PASS lines with real Pyright (0 FAIL), and the console, CMake,
 vcpkg, debug and project scenarios. Logs are in
 `third_party\out\regression-53b1351653c74c8c924b37d224aa879c` (not
 committed).
-Still deferred and not part of M3 acceptance: M3.P P4 (several Python
-folders) and P5 (packaging checks). The next milestone is M4 (productivity
+M3.P P4 (several Python folders) is now resolved. P5 (packaging checks)
+remains deferred. The next milestone is M4 (productivity
 features and legacy functionality); it is not started. The roadmap was
 reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
 
@@ -27,8 +27,8 @@ reordered on 2026-12-15, see [Product roadmap](#product-roadmap).
 **21/21**, 262 core, 482 widget PASS lines (0 FAIL), 133 Python live PASS
 lines (0 FAIL), Python console passed. Logs in
 `third_party\out\regression-80e11d202f934890986c4f87cc7e9457` (not
-committed). Several Python folders (P4): assessed, not implemented, see
-M3.P. P5 stays deferred to packaging.
+committed). P4 was subsequently implemented and verified, as recorded
+below. P5 stays deferred to packaging.
 
 The [M3 interim verification](#m3-interim-verification) section
 below is history, superseded by the full run above.
@@ -218,8 +218,8 @@ symbol search, code actions, clangd indexing.
 
 **Done · M3.4** Rename preview and safety. See [M3.4](#m34-rename-preview-and-safety).
 
-**Done · M3.P** M2 carryover. See [M3.P](#m3p-m2-carryover). P4 (several
-Python folders) and P5 (packaging checks) are deferred with reasons.
+**Done · M3.P** M2 carryover. See [M3.P](#m3p-m2-carryover). P4 is
+resolved. P5 (packaging checks) remains deferred.
 
 **M3 plan (2026-12-15).** Order: M3.P, M3.4 rename preview and safety,
 M3.1 definitions and references, M3.3 navigation history, M3.2 symbols
@@ -362,29 +362,9 @@ Python modes 119 PASS, exit 0; the IDE target builds.
   reported in the status bar. Activation-only refresh means a change made
   while the IDE stays in front, such as a script it runs, appears after
   the next activation or save.
-* **P4 deferred.** Several open Python folders would need a list in place
-  of the single `TMainForm.FPython`. The tree, Run and Set Python Entry
-  Point (which folder's entry point applies), Close Folder, recent files
-  and the activation rescan all assume one folder. That is a project-system
-  change, not a small extension, so it is deferred. The language layer
-  already handles several roots: each Python root gets its own Pyright
-  session with its own interpreter. The existing `--pyright` live test
-  covers two roots at once, crash recovery of one, and closing one while
-  the other keeps running. The `--python-projects` test covers two roots
-  with separate run settings.
-  Reassessed after M3 (2026-12-15): this needs no redesign. The language
-  layer is already per root (`TLspManager` binds by `PythonRoot`, one
-  Pyright per root, and `Setup` loads that root's `TPythonSettings`), and
-  `RunPython` already loads the settings of `PythonRoot(Script)`. The
-  remaining work is confined to `TMainForm` in `LclMain.pas`: about 29
-  uses of `FPython`/`FPythonFiles`/`FPythonNodes` become a list of folders,
-  each with its own file list. The tree gets one "Python: <name>" node
-  per folder. `InPythonFolder` returns the owning folder, Run with no
-  editor and Close Folder or Set Entry Point act on the active editor's
-  folder, else on the selected tree node's, and the activation rescan
-  covers every folder. Then extend `--python-projects` with two open folders,
-  Run from each and Close of one. It was not implemented in this session
-  because the usage allowance was nearly exhausted (89% weekly used).
+* **P4 resolved.** Multiple Python folders share the existing project tree.
+  See [Multiple Python folders](#multiple-python-folders) for behavior and
+  verification. The existing language manager continues to bind by root.
 * **P5 deferred to packaging (not M3):** rebuild the portable package with
   and without the optional Python kit; test on a clean VM without Python;
   check interpreter reselection after moving a project folder (personal
@@ -2184,7 +2164,37 @@ State on 2026-12-13, not further investigated by decision:
   longer a release gate). Review redistribution licenses before release. This is
   a development checkpoint with incomplete feature parity.
 
-## Multiple Python folders (In progress)
+## Multiple Python folders
 
-Implement and verify M3.P P4 on lazarus-migration. M4 remains unstarted.
+File > Open Folder adds a folder to the existing tree. New Python Project
+and opening a recent lapis-project.json also add a folder. Opening an
+already open folder selects its entry editor without adding another node.
+Each folder retains its own project configuration, source list and tree
+nodes. C++ .dev projects remain available alongside them.
 
+The active Python editor's open folder takes priority. If the editor does
+not belong to an open Python folder, the selected Python tree node supplies
+the folder. Commands requiring a folder explain when none is selected.
+Run starts the selected project's configured entry point with that root's
+personal interpreter and arguments. Run Current Python File uses the active
+editor. Set Python Entry Point saves the active file's path to its own
+project file. Close Folder prompts for modified Python files belonging to
+that folder, closes those editors and retires only that root's server.
+Cancellation leaves the folder open.
+
+Activation rescans every open folder and rebuilds the tree only when a
+source list changes. There is no filesystem watcher. Personal interpreter
+and execution settings remain in per-root user configuration. The shareable
+project file contains only the entry and an optional relative interpreter
+hint. Moving a folder still requires selecting its personal interpreter again.
+
+Verification on 2026-12-15 used disposable paths with spaces and Unicode.
+`tests\lazarus\test-python.ps1 -ProjectsOnly` passed with 91 PASS
+lines and no failures, covering project selection, independent execution,
+close cancellation, refresh, reopening, mixed C++ compilation and Pyright
+session isolation. The full
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` exited 0
+with 21/21 scenarios, 262 core checks, 482 widget PASS lines and 155 Python
+live PASS lines, with no failures. Logs are in
+`third_party\out\regression-e316f9546b7a48a5835ae8fa7bd7c1eb` and remain
+uncommitted. M4 has not started.

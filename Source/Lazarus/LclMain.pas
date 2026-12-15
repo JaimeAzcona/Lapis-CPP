@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject;
+  Graphics, Dialogs, Contnrs, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -22,6 +22,15 @@ type
   // The path of a new project unit, from Suggested (a free name in the project folder);
   // '' cancels. Replaceable for tests.
   TNewUnitFile = function(const Suggested: String): String;
+
+  TPythonFolder = class
+    Project: TPythonProject;
+    Files: TStringList;
+    Nodes: TFPList;
+    RootNode: TTreeNode;
+    constructor Create(const Folder: String);
+    destructor Destroy; override;
+  end;
 
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
@@ -68,10 +77,11 @@ type
     FDebugNotes: String;          // breakpoint messages of the current reload
     FUnitNodes: TFPList;          // project tree nodes in UnitFiles order
     FFolderNodes: TStringList;    // folder path -> tree node
-    FPython: TPythonProject;      // the open Python folder, Root = '' when none
-    FPythonFiles: TStringList;    // its sources, relative, as last scanned
-    FPythonNodes: TFPList;        // tree nodes in FPythonFiles order
+    FPythonFolders: TObjectList;
     FCppOnly, FPythonOnly: TArray<TMenuItem>; // enabled by the active editor's language
+    function PythonOwner(const Path: String): TPythonFolder;
+    function ActivePython: TPythonFolder;
+    function PythonFolderValue: TPythonProject;
     procedure UpdateLanguageCommands;
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
@@ -118,8 +128,7 @@ type
     procedure ParametersAction(Sender: TObject);
     procedure InterpreterAction(Sender: TObject);
     procedure PythonProjectAction(Sender: TObject);
-    procedure ScanPythonFolder;
-    function InPythonFolder(const Path: String): Boolean;
+    procedure ScanPythonFolder(Folder: TPythonFolder);
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
@@ -154,7 +163,8 @@ type
     procedure OpenPythonFolder(const Folder: String);
     // Rescans the open Python folder; True when its file list changed (tree rebuilt).
     function RefreshPythonFolder: Boolean;
-    property PythonFolder: TPythonProject read FPython;
+    property PythonFolder: TPythonProject read PythonFolderValue;
+    property PythonFolders: TObjectList read FPythonFolders;
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     // Find/Replace settings of this session (Search Again uses them).
@@ -441,8 +451,7 @@ begin
   FDiskTimer.OnTimer := DiskTimer;
   Application.AddOnActivateHandler(DiskTimer);
   FFolderNodes := TStringList.Create;
-  FPythonFiles := TStringList.Create;
-  FPythonNodes := TFPList.Create;
+  FPythonFolders := TObjectList.Create(True);
   ProjectView.PopupMenu := TPopupMenu.Create(Self);
   for I := 0 to 6 do begin
     ProjectView.PopupMenu.Items.Add(TMenuItem.Create(ProjectView.PopupMenu));
@@ -849,16 +858,17 @@ begin
   Statusbar.SimpleText := 'Parameters saved.';
 end;
 procedure TMainForm.InterpreterAction(Sender: TObject);
-var Settings: TPythonSettings; Version, Hint: String;
+var Settings: TPythonSettings; Version, Hint: String; P: TPythonFolder;
 begin
   if Assigned(Editor) and Editor.IsPython and (Editor.FileName <> '') then
     Settings.Load(ExtractFileDir(FSettings), PythonRoot(Editor.FileName))
-  else if FPython.Root <> '' then Settings.Load(ExtractFileDir(FSettings), FPython.Root)
+  else if ActivePython <> nil then Settings.Load(ExtractFileDir(FSettings), ActivePython.Project.Root)
   else begin
     Statusbar.SimpleText := 'Open a Python folder or save a Python file first.';
     Exit;
   end;
-  if SameFileName(Settings.Root, FPython.Root) then Hint := FPython.Hint else Hint := '';
+  P := PythonOwner(Settings.Root);
+  if (P <> nil) and SameFileName(P.Project.Root, Settings.Root) then Hint := P.Project.Hint else Hint := '';
   if ChooseInterpreter(Settings, Version, Hint) then begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
@@ -929,6 +939,8 @@ begin
   Screen.RemoveHandlerFormVisibleChanged(FormVisible);
   Application.RemoveOnActivateHandler(DiskTimer);
   FDiskTimer.Enabled := False;
+  for I := 0 to FPythonFolders.Count - 1 do UnregisterPythonRoot(TPythonFolder(FPythonFolders[I]).Project.Root);
+  FreeAndNil(FPythonFolders);
   FreeAndNil(FUnitNodes);
   FreeAndNil(FFolderNodes);
   FreeAndNil(EditorRecovery);
@@ -1032,9 +1044,7 @@ begin
     LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
     // A source added to the folder outside the IDE joins the tree when opened.
-    if InPythonFolder(Path) and PythonFile(Path) and
-       (FPythonFiles.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), Path)) < 0) then
-      ScanPythonFolder;
+    if PythonFile(Path) and (PythonOwner(Path) <> nil) then ScanPythonFolder(PythonOwner(Path));
     RefreshTree;
   except
     E.Free;
@@ -1082,7 +1092,7 @@ begin
 end;
 
 procedure TMainForm.RefreshTree;
-var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNode;
+var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNode; P: TPythonFolder;
   // Virtual folders as in TProject.RebuildNodes: 'A/B' is B under A, created on demand.
   function FolderNode(const Folder: String): TTreeNode;
   var I, Slash: Integer; Parent: TTreeNode;
@@ -1114,31 +1124,38 @@ begin
             ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)));
       ProjectView.FullExpand;
     end;
-    FPythonNodes.Clear;
-    if FPython.Root <> '' then begin
-      Py := ProjectView.Items.AddChild(nil, 'Python: ' + ExtractFileName(FPython.Root));
-      for Path in FPythonFiles do
-        if SameFileName(IncludeTrailingPathDelimiter(FPython.Root) + Path, FPython.Entry) then
-          FPythonNodes.Add(ProjectView.Items.AddChild(Py, Path + '  (entry point)'))
-        else FPythonNodes.Add(ProjectView.Items.AddChild(Py, Path));
+    for I := 0 to FPythonFolders.Count - 1 do begin
+      P := TPythonFolder(FPythonFolders[I]);
+      P.Nodes.Clear;
+      Py := ProjectView.Items.AddChild(nil, 'Python: ' + ExtractFileName(P.Project.Root));
+      P.RootNode := Py;
+      for Path in P.Files do
+        if SameFileName(IncludeTrailingPathDelimiter(P.Project.Root) + Path, P.Project.Entry) then
+          P.Nodes.Add(ProjectView.Items.AddChild(Py, Path + '  (entry point)'))
+        else P.Nodes.Add(ProjectView.Items.AddChild(Py, Path));
       Py.Expand(False);
     end;
     for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
       E := TEditor(EditorPageControlLeft.Pages[I]);
+      P := PythonOwner(E.FileName);
       if (not Assigned(FProject) or not FProject.HasFile(E.FileName)) and
-         not (InPythonFolder(E.FileName) and (FPythonFiles.IndexOf(ExtractRelativePath(
-           IncludeTrailingPathDelimiter(FPython.Root), E.FileName)) >= 0)) then
+         ((P = nil) or (P.Files.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(P.Project.Root), E.FileName)) < 0)) then
         ProjectView.Items.AddObject(nil, E.Caption, E);
     end;
   finally ProjectView.Items.EndUpdate end;
 end;
 
 procedure TMainForm.ProjectViewDblClick(Sender: TObject);
+var P: TPythonFolder; I, N: Integer;
 begin
   if ProjectView.Selected = nil then Exit;
-  if FPythonNodes.IndexOf(ProjectView.Selected) >= 0 then begin
-    OpenFile(IncludeTrailingPathDelimiter(FPython.Root) + FPythonFiles[FPythonNodes.IndexOf(ProjectView.Selected)]);
-    Exit;
+  for I := 0 to FPythonFolders.Count - 1 do begin
+    P := TPythonFolder(FPythonFolders[I]);
+    N := P.Nodes.IndexOf(ProjectView.Selected);
+    if N >= 0 then begin
+      OpenFile(IncludeTrailingPathDelimiter(P.Project.Root) + P.Files[N]);
+      Exit;
+    end;
   end;
   if FUnitNodes.IndexOf(ProjectView.Selected) >= 0 then begin
     OpenFile(FProject.UnitFiles[FUnitNodes.IndexOf(ProjectView.Selected)]);
@@ -1183,9 +1200,7 @@ begin
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
   FLanguage.DocumentSaved(E.FileName);
-  if InPythonFolder(E.FileName) and PythonFile(E.FileName) and
-     (FPythonFiles.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), E.FileName)) < 0) then
-    ScanPythonFolder;
+  if PythonFile(E.FileName) and (PythonOwner(E.FileName) <> nil) then ScanPythonFolder(PythonOwner(E.FileName));
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -1217,19 +1232,21 @@ begin
 end;
 
 function TMainForm.RefreshPythonFolder: Boolean;
-var Old: TStringList;
+var Old: TStringList; P: TPythonFolder; I: Integer;
 begin
   Result := False;
-  if FPython.Root = '' then Exit;
-  if not DirectoryExists(FPython.Root) then begin
-    Statusbar.SimpleText := 'The open Python folder no longer exists: ' + FPython.Root;
-    Exit;
-  end;
   Old := TStringList.Create;
   try
-    Old.Assign(FPythonFiles);
-    ScanPythonFolder;
-    Result := Old.Text <> FPythonFiles.Text;
+    for I := 0 to FPythonFolders.Count - 1 do begin
+      P := TPythonFolder(FPythonFolders[I]);
+      if not DirectoryExists(P.Project.Root) then begin
+        Statusbar.SimpleText := 'The open Python folder no longer exists: ' + P.Project.Root;
+        Continue;
+      end;
+      Old.Assign(P.Files);
+      ScanPythonFolder(P);
+      if Old.Text <> P.Files.Text then Result := True;
+    end;
   finally Old.Free end;
   if Result then RefreshTree;
 end;
@@ -2175,7 +2192,7 @@ var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
-  if (Assigned(Editor) and Editor.IsPython) or (Id = 9) or ((Editor = nil) and (FPython.Root <> '')) then begin
+  if (Assigned(Editor) and Editor.IsPython) or (Id = 9) or ((Id = 2) and (ActivePython <> nil)) then begin
     RunPython(Id);
     Exit;
   end;
@@ -2215,7 +2232,7 @@ end;
 
 // Python runs directly. Compile-only commands explain that instead of reaching a compiler.
 procedure TMainForm.RunPython(Id: Integer);
-var E, Other: TEditor; Settings: TPythonSettings; J: Integer; Script: String;
+var E, Other: TEditor; Settings: TPythonSettings; J: Integer; Script: String; P: TPythonFolder;
 begin
   if FBuild.Stage <> bsIdle then begin
     Statusbar.SimpleText := 'A program or build is running. Stop it with Execute > Abort first.';
@@ -2240,12 +2257,15 @@ begin
     Statusbar.SimpleText := 'Run Current Python File needs a Python file.';
     Exit;
   end;
-  // The folder's entry point, unless the user asked for the current file or it lies elsewhere.
-  if (Id <> 9) and (FPython.Root <> '') and (FPython.Entry <> '') and
-     ((E = nil) or InPythonFolder(E.FileName)) then Script := FPython.Entry
-  else if Assigned(E) then Script := E.FileName
+  P := ActivePython;
+  if (Id <> 9) and (P <> nil) then Script := P.Project.Entry
+  else if Assigned(E) and E.IsPython and (E.FileName <> '') then Script := E.FileName
   else begin
-    Statusbar.SimpleText := 'This folder has no entry point. Open a Python file or use Execute > Set Python Entry Point.';
+    Statusbar.SimpleText := 'Select a Python project or open a Python file first.';
+    Exit;
+  end;
+  if Script = '' then begin
+    Statusbar.SimpleText := 'Set a Python entry point before running this project.';
     Exit;
   end;
   if not FileExists(Script) then begin
@@ -2253,7 +2273,8 @@ begin
     LogLine(Statusbar.SimpleText);
     Exit;
   end;
-  Settings.Load(ExtractFileDir(FSettings), PythonRoot(Script));
+  if (Id <> 9) and (P <> nil) then Settings.Load(ExtractFileDir(FSettings), P.Project.Root)
+  else Settings.Load(ExtractFileDir(FSettings), PythonRoot(Script));
   // Imported modules of the same root run from disk: save them too, as a project build would.
   for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
     Other := TEditor(EditorPageControlLeft.Pages[J]);
@@ -2278,42 +2299,92 @@ end;
 // Program output arrives in batches. Build output is parsed line by line as before; run
 // output goes into the log with one edit-control call per batch, and the log keeps only
 // its most recent part so a program that prints without end cannot exhaust memory.
-function TMainForm.InPythonFolder(const Path: String): Boolean;
+constructor TPythonFolder.Create(const Folder: String);
 begin
-  Result := (FPython.Root <> '') and (Path <> '') and StartsText(IncludeTrailingPathDelimiter(FPython.Root), Path);
+  inherited Create;
+  Files := TStringList.Create;
+  Nodes := TFPList.Create;
+  Project.Load(Folder);
+  PythonFolderFiles(Project.Root, Files);
 end;
 
-procedure TMainForm.ScanPythonFolder;
+destructor TPythonFolder.Destroy;
 begin
-  FPythonFiles.Clear;
-  if FPython.Root <> '' then PythonFolderFiles(FPython.Root, FPythonFiles);
+  Nodes.Free;
+  Files.Free;
+  inherited Destroy;
 end;
 
-// Opening a folder starts no language server: Pyright starts with the first Python
-// editor, clangd with the first C or C++ one.
+function TMainForm.PythonOwner(const Path: String): TPythonFolder;
+var I, L: Integer; P: TPythonFolder; Full: String;
+begin
+  Result := nil;
+  if Path = '' then Exit;
+  Full := ExpandFileName(Path);
+  L := 0;
+  for I := 0 to FPythonFolders.Count - 1 do begin
+    P := TPythonFolder(FPythonFolders[I]);
+    if (SameFileName(Full, P.Project.Root) or StartsText(IncludeTrailingPathDelimiter(P.Project.Root), Full)) and
+       (Length(P.Project.Root) > L) then begin
+      Result := P;
+      L := Length(P.Project.Root);
+    end;
+  end;
+end;
+
+function TMainForm.ActivePython: TPythonFolder;
+var I: Integer; P: TPythonFolder;
+begin
+  Result := nil;
+  if Assigned(Editor) and Editor.IsPython then Result := PythonOwner(Editor.FileName);
+  if Result <> nil then Exit;
+  if ProjectView.Selected = nil then Exit;
+  for I := 0 to FPythonFolders.Count - 1 do begin
+    P := TPythonFolder(FPythonFolders[I]);
+    if (P.RootNode = ProjectView.Selected) or (P.Nodes.IndexOf(ProjectView.Selected) >= 0) then Exit(P);
+  end;
+end;
+
+function TMainForm.PythonFolderValue: TPythonProject;
+var P: TPythonFolder;
+begin
+  Result := Default(TPythonProject);
+  P := ActivePython;
+  if P <> nil then Result := P.Project;
+end;
+
+procedure TMainForm.ScanPythonFolder(Folder: TPythonFolder);
+begin
+  if Folder <> nil then PythonFolderFiles(Folder.Project.Root, Folder.Files);
+end;
+
 procedure TMainForm.OpenPythonFolder(const Folder: String);
-var P: TPythonProject;
+var P: TPythonFolder; Root: String;
 begin
   if not DirectoryExists(Folder) then raise Exception.Create('Cannot find the folder ' + Folder);
-  P.Load(Folder);
-  FPython := P;
-  ScanPythonFolder;
-  if FileExists(IncludeTrailingPathDelimiter(P.Root) + PythonProjectFile) then
-    RememberFile(IncludeTrailingPathDelimiter(P.Root) + PythonProjectFile, False);
-  if (P.Entry <> '') and FileExists(P.Entry) then OpenFile(P.Entry);
+  Root := ExcludeTrailingPathDelimiter(ExpandFileName(Folder));
+  P := PythonOwner(Root);
+  if (P <> nil) and SameFileName(P.Project.Root, Root) then begin
+    if (P.Project.Entry <> '') and FileExists(P.Project.Entry) then OpenFile(P.Project.Entry);
+    LeftPageControl.ActivePage := LeftProjectSheet;
+    Statusbar.SimpleText := 'Python folder already open: ' + Root;
+    Exit;
+  end;
+  P := TPythonFolder.Create(Root);
+  FPythonFolders.Add(P);
+  RegisterPythonRoot(P.Project.Root);
+  if FileExists(IncludeTrailingPathDelimiter(Root) + PythonProjectFile) then
+    RememberFile(IncludeTrailingPathDelimiter(Root) + PythonProjectFile, False);
+  if (P.Project.Entry <> '') and FileExists(P.Project.Entry) then OpenFile(P.Project.Entry);
   RefreshTree;
   LeftPageControl.ActivePage := LeftProjectSheet;
-  if P.Problem <> '' then Statusbar.SimpleText := P.Problem
-  else if (P.Entry <> '') and not FileExists(P.Entry) then
-    Statusbar.SimpleText := 'The entry point is missing: ' + P.Entry
-  else if P.Entry = '' then
-    Statusbar.SimpleText := 'Opened ' + P.Root + '. No entry point: Run uses the active Python file.'
-  else Statusbar.SimpleText := 'Opened ' + P.Root + '. Run starts ' + ExtractRelativePath(IncludeTrailingPathDelimiter(P.Root), P.Entry) + '.';
+  if P.Project.Problem <> '' then Statusbar.SimpleText := P.Project.Problem
+  else Statusbar.SimpleText := 'Opened ' + Root;
 end;
 
 // File > New Python Project (0), Open Folder (1), Close Folder (2); Execute > Set Python Entry Point (3).
 procedure TMainForm.PythonProjectAction(Sender: TObject);
-var D: TSelectDirectoryDialog; Main: String;
+var D: TSelectDirectoryDialog; Main: String; P: TPythonFolder; I: Integer; E: TEditor;
 begin
   try
     case TComponent(Sender).Tag of
@@ -2331,19 +2402,36 @@ begin
         finally D.Free end;
       end;
       2: begin
-        FPython := Default(TPythonProject);
-        FPythonFiles.Clear;
-        RefreshTree;
-        Statusbar.SimpleText := 'Folder closed. Open files stay open.';
-      end;
-      3: begin
-        if (Editor = nil) or not Editor.IsPython or (Editor.FileName = '') or not InPythonFolder(Editor.FileName) then begin
-          Statusbar.SimpleText := 'Open a saved Python file inside the open Python folder first.';
+        P := ActivePython;
+        if P = nil then begin
+          Statusbar.SimpleText := 'Select a Python project to close.';
           Exit;
         end;
-        FPython.SaveEntry(Editor.FileName);
+        Main := P.Project.Root;
+        for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+          E := TEditor(EditorPageControlLeft.Pages[I]);
+          if E.IsPython and (PythonOwner(E.FileName) = P) and not ConfirmClose(E) then Exit;
+        end;
+        for I := EditorPageControlLeft.PageCount - 1 downto 0 do begin
+          E := TEditor(EditorPageControlLeft.Pages[I]);
+          if E.IsPython and (PythonOwner(E.FileName) = P) then CloseEditor(E);
+        end;
+        UnregisterPythonRoot(Main);
+        FLanguage.PythonChanged(Main);
+        FPythonFolders.Remove(P);
         RefreshTree;
-        Statusbar.SimpleText := 'Entry point: ' + ExtractRelativePath(IncludeTrailingPathDelimiter(FPython.Root), FPython.Entry) +
+        EditorPageChanged(Self);
+        Statusbar.SimpleText := 'Folder closed: ' + Main;
+      end;
+      3: begin
+        P := ActivePython;
+        if (P = nil) or (Editor = nil) or not Editor.IsPython or (PythonOwner(Editor.FileName) <> P) then begin
+          Statusbar.SimpleText := 'Open a saved Python file inside the project first.';
+          Exit;
+        end;
+        P.Project.SaveEntry(Editor.FileName);
+        RefreshTree;
+        Statusbar.SimpleText := 'Entry point: ' + ExtractRelativePath(IncludeTrailingPathDelimiter(P.Project.Root), P.Project.Entry) +
           ' (saved in ' + PythonProjectFile + ')';
       end;
     end;

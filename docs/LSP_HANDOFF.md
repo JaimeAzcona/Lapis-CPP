@@ -12,7 +12,7 @@ are done. **M3 is complete**: the full `test-migration.ps1 -IncludeVcpkg
 -IncludePython` run at 5f00de8 passed 21/21 (262 core, 475 widgets, 133
 Python live, 0 FAIL). After M3 the opt-in index also covers Lapis CMake
 builds (`--compile-commands-dir` at `build\lapis-<profile>`, rebound on a
-profile change). P4 is assessed as fitting without redesign but not done;
+profile change). M3.P P4 is resolved with multiple Python project folders;
 P5 stays deferred. Next is M4 (productivity features and legacy functionality, formerly
 M5), not started; the roadmap order is in the migration notes. Search menu tags in
 TLanguageActions.Request: 0–7 LSP, 8/9 Back and Forward, 10/11 file and
@@ -33,6 +33,26 @@ unexpected edits. Commit an In progress entry under Resume here before each
 new subsection. After verification, refresh both documents, commit the
 relevant files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 
+## Multiple Python folders
+
+File > Open Folder adds each normalized root to the project tree. The active
+Python editor's folder takes priority, followed by the selected Python
+tree node. Without either, folder commands report that a selection is
+needed. Run uses the folder's entry and personal settings. Run Current
+Python File uses the active editor. Close Folder prompts for modified
+Python buffers, closes only that folder's Python editors and retires its
+Pyright session. Other roots remain bound. The project file stays shareable
+and personal interpreter and run settings remain per root.
+
+The focused `test-python.ps1 -ProjectsOnly` passed with 91 PASS lines
+and no failures. The full `test-migration.ps1 -IncludeVcpkg -IncludePython`
+passed 21/21 with 262 core checks, 482 widget PASS lines and 155 Python
+live PASS lines, with no failures. The run includes Unicode paths, close
+cancellation and C++ compilation alongside Python folders. Logs are in
+`third_party\out\regression-e316f9546b7a48a5835ae8fa7bd7c1eb`. There is
+no folder watcher. Moved roots require interpreter reselection. M4 remains
+unstarted.
+
 ## Verified scope and evidence
 
 | Item | Checkpoint | Implemented and checked | Still to verify |
@@ -44,7 +64,7 @@ relevant files explicitly and push only `HEAD:refs/heads/lazarus-migration`.
 | M2.4 | 599a0a0 | Real clangd and Pyright in one native form. 18 checks including diagnostics, unsaved changes, completion, signature, hover, references, definition, two-file rename response, scoped settings, close and a venv-only import. | Closed by M2.R. |
 | M2.R | see Resume here | Review fixes: pip in new venvs, background creation with own-folder cleanup, output draining, Pyright without an interpreter. UI rename and undo, two real roots, real crash recovery. 15 environment and 24 Pyright checks. | None for these items. |
 | M2.5 | see Resume here | Python Run through TBuild.RunPython, StartProcess, ProcessRun and ConsolePauser. Parameters per root. Output batching fix. 20 captured-run checks and 4 real-IDE console checks. | Project entry point (M2.6). |
-| M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Folder watcher, several Python folders. |
+| M2.6 | see Resume here | Folder projects with lapis-project.json (entry, untrusted relative hint), New Python Project, Open/Close Folder, folder tree, entry point Run, lazy servers in mixed folders. 26 checks. | Folder watcher. Multiple folders are now supported. |
 | M2.7 | see Resume here | Language-aware commands, broken-environment refusal, runner timeouts and exit codes. Save As across languages, server start failure, interpreter dialog with background venv. 16 checks. | Machine without any Python. |
 | M2.8 | see Resume here | Full suite with vcpkg and Python 21/21 (262 core, 432 widgets, 112 Python live, 4 Python console). C/C++, 2 MiB, Python, mixed and package performance; sync benchmark; kit rebuild and drop-in discovery. | Portable rebuild deferred. Machine without any Python not tested. |
 
@@ -117,11 +137,9 @@ longest pump median 5.46 ms, max 8.81 ms; all within the M2.0 baseline.
 
 Known limits carried into M3:
 
-* No folder watcher. Since M3.P the open Python folder is rescanned when
-  the IDE is activated.
-* One open Python folder at a time (M3.P P4 deferred, reasons in the
-  migration notes). Personal interpreter INIs are keyed by absolute root,
-  so a moved folder needs reselection.
+* No folder watcher. All open Python folders are rescanned when the IDE
+  is activated. Personal interpreter INIs are keyed by absolute root, so a
+  moved folder needs reselection.
 * Since M3.P, version checks run on a worker thread (3 s limit).
 * Python debugging, an integrated terminal and pip/package UI are absent
   (planned M7, M5, M6 since the 2026-12-15 reordering). Execute > Debug on Python says so.
