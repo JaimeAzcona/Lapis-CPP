@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
+uses Interfaces, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp;
 
 var
   Host: TForm;
@@ -1981,6 +1981,10 @@ begin
     WindowCommands(D);
     InsertCommands(D);
     ContextMenus(D);
+    MenuPath('File|New Python File').Click;
+    Check(MainForm.Editor.IsPython and (MainForm.Editor.Caption = 'Untitled.py') and
+      (eoTabsToSpaces in MainForm.Editor.Text.Options), 'new Python file in native editor');
+    MenuPath('File|Close').Click;
   finally MainForm.Free; MainForm := nil end;
 end;
 
@@ -2063,6 +2067,52 @@ begin
     for J := 0 to H.FoldBlockOpeningCount(I) - 1 do
       Result := Result + Format(' %d:%d', [I, H.FoldEndLine(I, J)]);
   Result := Trim(Result);
+end;
+
+procedure PythonEditing;
+var Ed: TEditor; FileName: String;
+begin
+  FileName := ChangeFileExt(Path, '.PY');
+  Check(PythonFile(FileName) and PythonFile('types.pyi') and PythonFile('app.pyw') and
+    not PythonFile('lib.cpp'), 'Python extensions');
+  TFile.WriteAllText(FileName, 'def f(x): # block'#10'    if x:'#10'        return x'#10 +
+    '    return 0'#10'print("text:")'#10'# ignored:'#10);
+  Ed := TEditor.Create(Tabs);
+  try
+    Ed.PageControl := Tabs;
+    Tabs.ActivePage := Ed;
+    Ed.OpenFile(FileName);
+    Check(Ed.IsPython and (Ed.Text.Highlighter is TSynLapisPython), 'Python highlighting on open');
+    Ed.SetTheme(True);
+    Check(FoldList(Ed) = '0:4 1:3', 'nested suites and comments ' + FoldList(Ed));
+    Ed.Fold(fcCollapseAll);
+    Check(Shown(Ed,1) = 5, 'dedent line remains visible');
+    Ed.Fold(fcExpandAll);
+    Ed.Text.LogicalCaretXY := Point(5, 2);
+    Ed.Comment(ccToggle);
+    Check(Ed.Text.Lines[1] = '#    if x:', 'toggle Python comment');
+    Ed.Comment(ccToggle);
+    Check(Ed.Text.Lines[1] = '    if x:', 'remove Python comment');
+    Ed.Text.Text := 'if True: # ok'#13#10;
+    Ed.Text.TabWidth := 4;
+    Ed.Text.Options := Ed.Text.Options + [eoAutoIndent, eoTabsToSpaces];
+    Ed.Text.LogicalCaretXY := Point(14, 1);
+    Ed.Text.CommandProcessor(ecLineBreak, #0, nil);
+    TypeText(Ed, 'return 1');
+    Check(Ed.Text.Lines[1] = '    return 1', 'Python suite indentation ' + Ed.Text.Lines[1]);
+    Ed.Text.CommandProcessor(ecLineBreak, #0, nil);
+    Ed.CloseBrackets := True;
+    TypeText(Ed, 'f(');
+    Check(Ed.Text.Lines[2] = 'f()', 'Python dedent and pair ' + Ed.Text.Lines[2]);
+    Check((NextPythonIndent('  if ok:',2,True) = '    ') and (NextPythonIndent('class A:',4,False) = #9)
+      and (NextPythonIndent('print("a:") # :',4,True) = ''), 'Python width, tabs, strings and comments');
+    Ed.Text.Text := 'if x:'#13#10'    print(x)'#13#10'    else'#13#10;
+    Ed.Text.LogicalCaretXY := Point(9,3);
+    TypeText(Ed, ':');
+    Check(Ed.Text.Lines[2] = 'else:', 'Python branch dedents at colon');
+    Ed.Save(ChangeFileExt(FileName, '.cc'));
+    Check(not Ed.IsPython and (Ed.Text.Highlighter is TSynLapisCppSyn), 'Save As switches back to C++');
+  finally Ed.Free end;
 end;
 
 procedure Folding(const D: String);
@@ -2204,6 +2254,7 @@ var A, B: TPreferences; Ini: String;
 begin
   Ini := ExtractFilePath(Path) + 'settings folder\devcpp.ini';
   A.Read(Ini);
+  Check((A.PythonTab = 4) and A.PythonSpaces, 'Python defaults');
   Check(A.UseClangd and A.UseCMake and (A.Recovery = 15) and not A.FormatOnSave, 'default tools');
   Check(A.CloseBrackets and not A.FindCase and not A.FindWords and not A.FindPrompt and not A.FindBackward and
     not A.FindEntire, 'new settings: bracket matching on, Find options off');
@@ -2224,6 +2275,8 @@ begin
   A.Recovery := 30;
   A.FormatOnSave := True;
   A.Style := 2;
+  A.PythonTab := 2;
+  A.PythonSpaces := False;
   A.Indent := 6;
   A.Limit := 115;
   A.CloseBrackets := True;
@@ -2232,6 +2285,7 @@ begin
   A.AddLinker := '-static';
   A.Save(Ini);
   B.Read(Ini);
+  Check((B.PythonTab = 2) and not B.PythonSpaces, 'Python indentation settings persist');
   Check((B.ClangdPath = A.ClangdPath) and (B.CMakePath = A.CMakePath) and B.Dark and
     not B.UseCMake and not B.UseClangd and B.FormatOnSave and (B.Profile = 1) and (B.Recovery = 30) and
     B.CloseBrackets and not B.LineNumbers and B.HighlightLine and B.FindCase and B.FindWords and B.FindPrompt and
@@ -2247,6 +2301,16 @@ procedure RunSuite;
 begin
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--python-editor' then begin
+    Path := ExtractFilePath(ParamStr(0)) + 'local-editor-' + IntToHex(GetTickCount64,16) + '.cpp';
+    Host := TForm.CreateNew(nil);
+    try
+      Tabs := TPageControl.Create(Host);
+      Tabs.Parent := Host;
+      PythonEditing;
+    finally Host.Free end;
+    Exit;
+  end;
   if ParamStr(1) = '--measure-sync' then begin MeasureSync; Exit end;
   if ParamStr(1) = '--prepare-recovery' then PrepareRecovery;
   with TDocumentTests.Create do try RunDocuments finally Free end;
@@ -2276,6 +2340,7 @@ begin
     GitParser;
     TestPreferences;
     MatchingBrackets;
+    PythonEditing;
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;

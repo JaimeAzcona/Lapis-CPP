@@ -8,9 +8,7 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 **In progress · M2.3** Interpreter and virtual environment selection
 
-**In progress · M2.2** Native Python editing
-
-**M2.0 and M2.1 verified.** Optional kit approved. Next is M2.2.
+**M2.0 through M2.2 verified.** Native Python editing uses the SDK lexer without external tools.
 
 **M1 complete, 2026-12-14.** Read the
 [M2 handoff](LSP_HANDOFF.md) before the next session. Implementation
@@ -24,6 +22,24 @@ Use the linked `lazarus-migration` worktree. Commit an In progress entry
 before each subsection. Obtain approval
 before adding any new dependency, including Pyright or Node.js. Keep
 Lazarus primary and preserve the existing .dev path.
+
+## M2.2 native Python editor
+
+File > New Python File, Open and Save As recognize .py, .pyw and .pyi.
+The existing TEditor chooses the SynEdit Python lexer and a suite fold
+stack. Dedented lines stay visible. Existing palettes, comments (#),
+bracket matching, pairing, undo and layout infrastructure are shared.
+Enter handles suite headers, opening delimiters and flow terminators.
+A branch colon aligns common else, elif, except and finally clauses.
+Editor Options > Python stores independent width and spaces (default four
+spaces). Clang-format skips Python including format on save.
+
+EditorTests -Toolchains passed 426 checks (third_party/out/m22-widgets.log)
+including native creation, fold boundaries, comments, pairing, indentation,
+theme application, preference round trip and switching back to C++.
+Focused rerun with --python-editor. Indentation is a line-based heuristic,
+not a parser. Multiline expressions and embedded strings can require manual
+alignment. File detection uses extensions. No Python runtime needed.
 
 ## M2.0 shared LSP readiness
 

@@ -225,6 +225,7 @@ begin
   Menu := MainMenu;
   Category('&File');
   Item('&New Source File', 'Ctrl+N', 0, FileAction);
+  Item('New Python File', '', 13, FileAction);
   Item('New &Project...', '', 6, FileAction);
   Item('&Open...', 'Ctrl+O', 1, FileAction);
   FReopen := TMenuItem.Create(MainMenu);
@@ -1051,7 +1052,10 @@ begin
     D := TSaveDialog.Create(Self);
     try
       D.Options := D.Options + [ofOverwritePrompt];
-      D.DefaultExt := 'cpp';
+      if E.IsPython then begin
+        D.DefaultExt := 'py';
+        D.Filter := 'Python (*.py;*.pyw;*.pyi)|*.py;*.pyw;*.pyi|All files (*.*)|*.*';
+      end else D.DefaultExt := 'cpp';
       D.FileName := Path;
       if not D.Execute then Exit;
       Path := D.FileName;
@@ -1063,12 +1067,13 @@ begin
       Path, mtWarning, [mbYes, mbNo], 0, mbNo) <> mrYes) then Exit;
   if Assigned(FindEditor(Path)) and (FindEditor(Path) <> E) then
     raise Exception.Create('This file is already open in another tab.');
-  if FFormatOnSave.Checked and SameText(Path, OldPath) and
+  if not E.IsPython and FFormatOnSave.Checked and SameText(Path, OldPath) and
      not ClangFormatEditor(E, Err) then begin
     MessageDlg(Err, mtWarning, [mbOK], 0);
     Exit;
   end;
   E.Save(Path);
+  if not SameFilePath(OldPath, Path) then StyleEditor(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
   FLanguage.DocumentSaved(E.FileName);
@@ -1724,10 +1729,17 @@ var D: TOpenDialog; E: TEditor; I: Integer;
 begin
   E := Editor;
   case TComponent(Sender).Tag of
+    13: begin
+      OpenFile('');
+      Editor.SetPython(True);
+      StyleEditor(Editor);
+      RefreshTree;
+    end;
     0: if Assigned(FProject) and NewUnitPrompt() then NewProjectUnit else OpenFile('');
     1: begin
       D := TOpenDialog.Create(Self);
       try
+        D.Filter := 'All files (*.*)|*.*|Python (*.py;*.pyw;*.pyi)|*.py;*.pyw;*.pyi|C/C++|*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp|Projects|*.dev';
         D.Options := D.Options + [ofFileMustExist];
         if D.Execute then OpenFile(D.FileName);
       finally D.Free end;
@@ -1963,6 +1975,10 @@ begin
     FFormatOnSave.Checked := FPrefs.FormatOnSave;
     Exit;
   end;
+  if Assigned(Editor) and Editor.IsPython then begin
+    Statusbar.SimpleText := 'Clang-format is for C and C++ sources.';
+    Exit;
+  end;
   if (Editor <> nil) and not ClangFormatEditor(Editor, Err) then
     MessageDlg(Err, mtWarning, [mbOK], 0);
 end;
@@ -1983,11 +1999,12 @@ begin
   E.SetScheme(FPrefs.Scheme, FPrefs.Tokens);
   E.Text.Font.Name := FPrefs.EditorFont;
   E.Text.Font.Size := FPrefs.EditorSize;
-  E.Text.TabWidth := FPrefs.EditorTab;
+  if E.IsPython then E.Text.TabWidth := FPrefs.PythonTab
+  else E.Text.TabWidth := FPrefs.EditorTab;
   E.Text.RightEdge := FPrefs.Ruler;
   if FPrefs.AutoIndent then E.Text.Options := E.Text.Options + [eoAutoIndent]
   else E.Text.Options := E.Text.Options - [eoAutoIndent];
-  if FPrefs.Spaces then E.Text.Options := E.Text.Options + [eoTabsToSpaces]
+  if (E.IsPython and FPrefs.PythonSpaces) or (not E.IsPython and FPrefs.Spaces) then E.Text.Options := E.Text.Options + [eoTabsToSpaces]
   else E.Text.Options := E.Text.Options - [eoTabsToSpaces];
   E.Text.Gutter.LineNumberPart.Visible := FPrefs.LineNumbers;
   E.HighlightLine := FPrefs.HighlightLine;

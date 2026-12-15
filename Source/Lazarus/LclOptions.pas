@@ -16,8 +16,8 @@ type
   TPreferences = record
     UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, FormatOnSave, Dark, BracedLists: Boolean;
     EditorFont: String;
-    EditorSize, EditorTab, Scheme, Ruler: Integer;
-    Spaces, AutoIndent, SystemStyle, DefCpp: Boolean;
+    EditorSize, EditorTab, PythonTab, Scheme, Ruler: Integer;
+    Spaces, PythonSpaces, AutoIndent, SystemStyle, DefCpp: Boolean;
     LineNumbers, HighlightLine, CloseBrackets: Boolean;
     // Find and Replace option defaults ([Find] in devcpp.ini); the scope is not kept.
     FindCase, FindWords, FindPrompt, FindBackward, FindEntire: Boolean;
@@ -40,7 +40,9 @@ type
     Appearance, Scheme, Face: TComboBox;
     SizeEdit, TabEdit, EdgeEdit: TEdit;
     IndentAuto, UseSpaces, Numbers, CurrentLine, AutoClose: TCheckBox;
-    CompilerPage, ColorsPage: TTabSheet;
+    CompilerPage, ColorsPage, PythonPage: TTabSheet;
+    PythonWidth: TEdit;
+    PySpaces: TCheckBox;
     TokenList: TListBox;
     Fore, Back: TColorBox;
     BoldBox, ItalicBox, UnderlineBox: TCheckBox;
@@ -88,6 +90,8 @@ begin
   EditorFont := 'Consolas';
   EditorSize := 11;
   EditorTab := 4;
+  PythonTab := 4;
+  PythonSpaces := True;
   Ruler := 80;
   AutoIndent := True;
   LineNumbers := True;
@@ -124,6 +128,8 @@ begin
     EditorSize := EnsureRange(ReadInteger('Editor', 'FontSize', EditorSize), 6, 72);
     EditorTab := EnsureRange(ReadInteger('Editor', 'TabSize', EditorTab), 1, 32);
     Ruler := EnsureRange(ReadInteger('Editor', 'RightEdge', Ruler), 0, 1000);
+    PythonTab := EnsureRange(ReadInteger('Python', 'TabSize', 4), 1, 32);
+    PythonSpaces := ReadBool('Python', 'TabsToSpaces', True);
     Spaces := ReadBool('Editor', 'TabsToSpaces', False);
     AutoIndent := ReadBool('Editor', 'AutoIndent', True);
     LineNumbers := ReadBool('Editor', 'ShowLineNumbers', True);
@@ -182,6 +188,8 @@ begin
       WriteInteger('Editor', 'FontSize', EditorSize);
       WriteInteger('Editor', 'TabSize', EditorTab);
       WriteInteger('Editor', 'RightEdge', Ruler);
+      WriteInteger('Python', 'TabSize', PythonTab);
+      WriteInteger('Python', 'TabsToSpaces', Ord(PythonSpaces));
       WriteInteger('Editor', 'TabsToSpaces', Ord(Spaces));
       WriteInteger('Editor', 'AutoIndent', Ord(AutoIndent));
       WriteInteger('Editor', 'ShowLineNumbers', Ord(LineNumbers));
@@ -343,6 +351,11 @@ begin
   ColorsPage := TTabSheet.Create(Self);
   ColorsPage.PageControl := Pages;
   ColorsPage.Caption := 'Colors';
+  PythonPage := TTabSheet.Create(Self);
+  PythonPage.PageControl := Pages;
+  PythonPage.Caption := 'Python';
+  PythonWidth := Field(PythonPage, 'Indent width', 12);
+  PySpaces := Toggle(PythonPage, 'Use spaces for tabs in Python', 52);
   TokenList := TListBox.Create(Self);
   TokenList.Parent := ColorsPage;
   TokenList.SetBounds(16, 12, 170, 196);
@@ -438,6 +451,8 @@ begin
   Face.Text := Value.EditorFont;
   SizeEdit.Text := IntToStr(Value.EditorSize);
   TabEdit.Text := IntToStr(Value.EditorTab);
+  PythonWidth.Text := IntToStr(Value.PythonTab);
+  PySpaces.Checked := Value.PythonSpaces;
   EdgeEdit.Text := IntToStr(Value.Ruler);
   IndentAuto.Checked := Value.AutoIndent;
   UseSpaces.Checked := Value.Spaces;
@@ -565,6 +580,9 @@ begin
   FOptions.EditorSize := Number(SizeEdit, 72);
   if FOptions.EditorSize < 6 then Invalid(SizeEdit, 'Use a font size from 6 to 72.');
   FOptions.EditorTab := Number(TabEdit, 32);
+  FOptions.PythonTab := Number(PythonWidth, 32);
+  if FOptions.PythonTab = 0 then Invalid(PythonWidth, 'Use a Python indent width from 1 to 32.');
+  FOptions.PythonSpaces := PySpaces.Checked;
   if FOptions.EditorTab = 0 then Invalid(TabEdit, 'Use a tab width from 1 to 32.');
   if Trim(EdgeEdit.Text) = '0' then FOptions.Ruler := 0 else FOptions.Ruler := Number(EdgeEdit, 1000);
   FOptions.AutoIndent := IndentAuto.Checked;

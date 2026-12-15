@@ -6,7 +6,7 @@ unit LclEditor;
 
 interface
 
-uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold, LclPalette, EditorPositions;
+uses Classes, SysUtils, Controls, ComCtrls, Graphics, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, LclCppFold, LclPythonFold, SynEditHighlighterFoldBase, LclPalette, EditorPositions;
 
 type
   TDiskStatus = (dsSame, dsChanged, dsMissing);
@@ -24,6 +24,8 @@ type
     FBom, FAnsi: Boolean;
     FText: TSynEdit;
     FCpp: TSynLapisCppSyn;
+    FPython: TSynLapisPython;
+    function GetPython: Boolean;
     procedure Stamp;
     procedure Changed(Sender: TObject);
     procedure MatchBrackets(Sender: TObject; AfterProcessing: Boolean; var Handled: Boolean;
@@ -37,6 +39,8 @@ type
     OnEdit: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
+    procedure SetPython(Value: Boolean);
+    property IsPython: Boolean read GetPython;
     function BufferText: String;
     function ChangedOnDisk: Boolean;
     // External change detection: dsChanged and dsMissing are reported once per new disk state.
@@ -81,10 +85,12 @@ type TSynEditAccess = class(TSynEdit); // TextBuffer is protected
 
 // SynEdit scans fold ranges only once the control has its first size (later in an idle
 // handler otherwise), so folds could not be set on a tab that was never shown.
-procedure ScanFolds(Ed: TSynEdit; Cpp: TSynLapisCppSyn);
+procedure ScanFolds(Ed: TSynEdit);
 begin
-  Cpp.CurrentLines := TSynEditAccess(Ed).TextBuffer;
-  Cpp.ScanRanges;
+  with TSynCustomFoldHighlighter(Ed.Highlighter) do begin
+    CurrentLines := TSynEditAccess(Ed).TextBuffer;
+    ScanRanges;
+  end;
 end;
 
 constructor TEditor.Create(AOwner: TComponent);
@@ -107,9 +113,26 @@ begin
   Changed(Self);
 end;
 
+function TEditor.GetPython: Boolean;
+begin
+  Result := Assigned(FPython) and (FText.Highlighter = FPython);
+end;
+
+procedure TEditor.SetPython(Value: Boolean);
+begin
+  if IsPython = Value then Exit;
+  if Value then begin
+    if FPython = nil then FPython := TSynLapisPython.Create(Self);
+    FPython.Palette(FCpp.Cpp);
+    FText.Highlighter := FPython;
+  end else FText.Highlighter := FCpp;
+  Changed(Self);
+end;
+
 procedure TEditor.Changed(Sender: TObject);
 begin
-  if FName = '' then Caption := 'Untitled.cpp' else Caption := ExtractFileName(FName);
+  if (FName = '') and IsPython then Caption := 'Untitled.py'
+  else if FName = '' then Caption := 'Untitled.cpp' else Caption := ExtractFileName(FName);
   if FText.Modified then Caption := Caption + ' *';
   if Assigned(OnEdit) and (FName <> '') then OnEdit(Self);
 end;
@@ -142,6 +165,7 @@ begin
   else if Pos(#10, S) > 0 then FEol := #10
   else if Pos(#13, S) > 0 then FEol := #13;
   FName := ExpandFileName(Path);
+  SetPython(PythonFile(FName));
   Stamp;
   // SynEdit's Text setter consumes a trailing line ending. Supply one
   // terminator per logical line, including the final empty line.
@@ -223,7 +247,7 @@ end;
 procedure TEditor.SetFoldState(const Value: String);
 begin
   if Value = '' then Exit;
-  ScanFolds(FText, FCpp);
+  ScanFolds(FText);
   try
     FText.FoldState := Value;
   except
@@ -235,18 +259,18 @@ procedure TEditor.Comment(Command: TCommentCommand);
 var
   First, Last, Y, X: Integer;
   B, E: TPoint;
-  S: String;
+  S, Prefix: String;
   Had: Boolean;
   function Commented(const Line: String): Boolean;
   begin
-    Result := StartsStr('//', TrimLeft(Line));
+    Result := StartsStr(Prefix, TrimLeft(Line));
   end;
-  // Position of '//' after leading blanks, 0 if none.
-  function Slashes(const Line: String): Integer;
+  // Position of the prefix after leading blanks, 0 if none.
+  function PrefixColumn(const Line: String): Integer;
   begin
     Result := 1;
     while (Result <= Length(Line)) and (Line[Result] <= ' ') do Inc(Result);
-    if Copy(Line, Result, 2) <> '//' then Result := 0;
+    if Copy(Line, Result, Length(Prefix)) <> Prefix then Result := 0;
   end;
   procedure Shift(var P: TPoint; Line, Col, Delta: Integer);
   begin
@@ -257,6 +281,11 @@ begin
   B := FText.BlockBegin;
   E := FText.BlockEnd;
   Had := FText.SelAvail;
+  Prefix := '//';
+  if IsPython then begin
+    Prefix := '#';
+    if Command = ccInline then Command := ccToggle;
+  end;
   if Command = ccInline then begin
     if not Had then Exit;
     S := FText.SelText;
@@ -297,15 +326,15 @@ begin
   try
     for Y := First to Last do
       if Command = ccComment then begin
-        FText.TextBetweenPoints[Classes.Point(1, Y), Classes.Point(1, Y)] := '//';
-        Shift(B, Y, 1, 2);
-        Shift(E, Y, 1, 2);
+        FText.TextBetweenPoints[Classes.Point(1, Y), Classes.Point(1, Y)] := Prefix;
+        Shift(B, Y, 1, Length(Prefix));
+        Shift(E, Y, 1, Length(Prefix));
       end else begin
-        X := Slashes(FText.Lines[Y - 1]);
+        X := PrefixColumn(FText.Lines[Y - 1]);
         if X = 0 then Continue;
-        FText.TextBetweenPoints[Classes.Point(X, Y), Classes.Point(X + 2, Y)] := '';
-        Shift(B, Y, X, -2);
-        Shift(E, Y, X, -2);
+        FText.TextBetweenPoints[Classes.Point(X, Y), Classes.Point(X + Length(Prefix), Y)] := '';
+        Shift(B, Y, X, -Length(Prefix));
+        Shift(E, Y, X, -Length(Prefix));
       end;
   finally FText.EndUndoBlock end;
   if Had then begin FText.BlockBegin := B; FText.BlockEnd := E end
@@ -387,7 +416,7 @@ procedure TEditor.Fold(Command: TFoldCommand);
 const Commands: array[TFoldCommand] of TSynEditorCommand =
   (EcFoldLevel1, EcFoldLevel0, EcFoldCurrent, EcUnFoldCurrent);
 begin
-  ScanFolds(FText, FCpp);
+  ScanFolds(FText);
   FText.CommandProcessor(Commands[Command], #0, nil);
 end;
 
@@ -463,6 +492,7 @@ begin
   FDeclinedHash := '';
   FMissingSeen := False;
   FName := ExpandFileName(Path);
+  SetPython(PythonFile(FName));
   Stamp;
   FText.Modified := False;
   Changed(Self);
@@ -486,6 +516,25 @@ var
   Next, Prev: Char;
   K: Integer;
 begin
+  if IsPython and not AfterProcessing and not Handled and (Command = ecChar) and
+     (AChar = ':') and (eoAutoIndent in FText.Options) and not FText.ReadOnly and not FText.SelAvail then begin
+    Caret := FText.LogicalCaretXY;
+    Line := Copy(FText.Lines[Caret.Y - 1], 1, Caret.X - 1);
+    if PythonClause(FText.Lines, Caret.Y - 1, Line, K) then begin
+      FText.TextBetweenPoints[Classes.Point(1,Caret.Y), Caret] := Copy(Line, 1, K) + TrimLeft(Line) + ':';
+      FText.LogicalCaretXY := Classes.Point(K + Length(TrimLeft(Line)) + 2, Caret.Y);
+      Handled := True;
+      Exit;
+    end;
+  end;
+  if IsPython and not AfterProcessing and not Handled and (Command = ecLineBreak) and
+     (eoAutoIndent in FText.Options) and not FText.ReadOnly and not FText.SelAvail then begin
+    Caret := FText.LogicalCaretXY;
+    Line := Copy(FText.Lines[Caret.Y - 1], 1, Caret.X - 1);
+    FText.SelText := LineEnding + NextPythonIndent(Line, FText.TabWidth, eoTabsToSpaces in FText.Options);
+    Handled := True;
+    Exit;
+  end;
   if not CloseBrackets or (Command <> ecChar) or (Length(AChar) <> 1) or FText.SelAvail then Exit;
   Caret := FText.LogicalCaretXY;
   if (Caret.Y < 1) or (Caret.Y > FText.Lines.Count) then Exit;
@@ -517,12 +566,13 @@ end;
 
 procedure TEditor.SetScheme(Index: Integer);
 begin
-  ApplyPalette(FText, FCpp.Cpp, Index);
+  SetScheme(Index, Default(TTokenStyles));
 end;
 
 procedure TEditor.SetScheme(Index: Integer; const Tokens: TTokenStyles);
 begin
   ApplyPalette(FText, FCpp.Cpp, Index, Tokens);
+  if IsPython then FPython.Palette(FCpp.Cpp);
 end;
 
 function TEditor.LspCaret(out Line, Offset: Integer; Encoding: TLspEncoding = lpeUtf16): Boolean;
