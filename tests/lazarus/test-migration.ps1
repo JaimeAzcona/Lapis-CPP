@@ -47,6 +47,7 @@ if ($Portable) {
     $ide = Join-Path $root 'third_party\out\IDE\devcpp.exe'
 }
 $exe = @('-Exe', (Resolve-Path -LiteralPath $ide).Path)
+Invoke-Scenario 'terminal-ui' 'tests\lazarus\test-terminal.ps1' $exe
 $ui = 'tests\lazarus\test-lcl.ps1'
 Invoke-Scenario 'cmake' $ui $exe
 Invoke-Scenario 'project' $ui ($exe + @('-Fixture','Dev'))

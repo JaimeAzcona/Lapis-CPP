@@ -2301,7 +2301,7 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
 
 ## M5 — Native interactive Windows terminal
 
-**In progress**. M5.0 audit and design.
+**In progress**. M5.0 audit, M5.1 ConPTY backend, M5.2 terminal model and renderer, and M5.3 IDE integration have focused verification. Full regression and final stabilization remain.
 
 * The Lazarus project targets x86_64 Win64 using the Windows API and LCL.
   Preserve its existing Windows baseline. Resolve ConPTY exports at runtime;
@@ -2328,4 +2328,39 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
 ConPtySession owns a coordinator, pipe workers, bounded 256 KiB input and 1 MiB output queues, and a kill-on-close job. It resolves ConPTY and process attribute APIs at runtime. Shutdown keeps the reader draining while closing the pseudoconsole. Explicit stop discards remaining output. The child starts suspended and joins the job before resuming. A failed job assignment aborts startup. Processes that escape through external services are outside the job. Standard handles are cleared at startup to prevent inheritance from a console host.
 
 Focused CoreTests --terminal passed 33 checks on Windows 10.0.26300.10251 with FPC 3.2.2. The streaming flood drained 52,428,990 bytes. Tests covered simulated missing exports and four initialization failures, Unicode, working directory, resize, interrupt, exit code, contained child termination, rapid stop, and CMD and Windows PowerShell. Windows 7 was not tested.
+
+### M5.2 Terminal screen and input — verified
+
+`TerminalScreen.pas` implements a bounded cell grid, primary and alternate
+buffers, 5,000-line scrollback, incremental UTF-8 decoding, common CSI cursor,
+erase, insert/delete and scrolling operations, scroll regions, SGR 16/256/true
+color, cursor visibility/save/restore, bracketed paste, application cursor
+keys, and basic status queries. OSC titles are ignored. Escape buffers are
+bounded and unsupported sequences are discarded safely. Wide characters and
+combining marks are handled at cell level. Grapheme clusters, emoji shaping,
+complex scripts, and complete xterm behavior are not claimed.
+
+`LclTerminal.pas` is a native custom-drawn cell-grid control with monospace
+metrics, explicit ANSI palette rendering, cursor, selection, wheel scroll,
+copy/paste, and batched timer-driven output parsing. `TerminalKeys.pas` keeps
+input encoding and Ctrl+C/copy/interrupt decisions testable without the GUI.
+CoreTests passed 195 checks, including parser, resize, memory-bound, malformed
+sequence, key-routing, clipboard and interrupt cases.
+
+### M5.3 IDE integration — focused verification
+
+LclMain adds View > Toggle Integrated Terminal (Ctrl+backtick), a persistent
+panel session, Tools > Terminal restart/terminate actions, and personal shell
+and Python-environment settings in `devcpp.ini`. Shell choice defaults to
+Windows PowerShell 5.1, accepts a configured executable such as `pwsh.exe`,
+and falls back to `cmd.exe`. The initial directory follows active Python or
+C++ project context, saved-file directory, then the user profile. The session
+directory remains fixed after launch. Terminal input receives focus-first
+routing, with editor shortcuts resuming when focus returns to the editor.
+
+The Windows UI integration script passed opening, typed command execution,
+hide/reopen with persistent shell state, full-screen hide/restore, theme
+switching, explicit termination/restart, and IDE shutdown. The IDE rebuilt for
+the Win64 Win32-widgetset target. These are focused checks; full migration
+regression remains required before M5 can be marked complete.
 

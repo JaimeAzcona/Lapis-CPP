@@ -431,5 +431,5 @@ M4.9 is verified. The full migration regression with vcpkg and Python passed 23/
 
 ## M5 handoff
 
-M4.9 is complete at 771a556. M5 audit and design are recorded in LAZARUS_MIGRATION.md. The terminal must remain independent of existing execution paths. The current Lazarus target is Win64 using the Windows API. ConPTY is optional at runtime.
+M5.0 and M5.1 are committed as 4eda7ab and 11fd087. The uncommitted working tree contains M5.2 parser, screen, key routing and native control, plus M5.3 LclMain integration. `CoreTests.exe` passes 195 checks; `--terminal` passes 33 checks including a 50 MiB streaming flood. IDE build and focused terminal UI test pass. Continue with M5.4 Python environment/lifecycle coverage, expand deterministic tests and run `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython`. Update docs with exact final results, then commit and push checkpoints to `lazarus-migration`. Do not mark M5 complete before full verification. The target remains Win64 with dynamically loaded ConPTY APIs and no Windows 7 test claim.
 

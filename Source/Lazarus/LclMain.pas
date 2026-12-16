@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, ConPtySession, TerminalScreen;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -50,6 +50,7 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+    procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EditorPageChanged(Sender: TObject);
     procedure ProjectViewDblClick(Sender: TObject);
   private
@@ -79,6 +80,12 @@ type
     FExternalTools: TExternalTools;
     FExternalRunner: TExternalRunner;
     FExternalMenu, FExternalStop: TMenuItem;
+    FTerminalSheet: TTabSheet;
+    FTerminal: TTerminalControl;
+    FTerminalPrevious: TTabSheet;
+    FTerminalShell: String;
+    FTerminalUsePython: Boolean;
+    FTerminalMenu: TMenuItem;
     FProjectNumber: Integer;
     FSearch: TSearchSettings;
     FFindHistory, FReplaceHistory: TStringList;
@@ -149,6 +156,11 @@ type
     procedure ExternalDone(Code: DWORD; Cancelled: Boolean);
     procedure RebuildExternalMenu;
     procedure FullScreenAction(Sender: TObject);
+    procedure TerminalAction(Sender: TObject);
+    procedure TerminalState(State: TConPtyState; const Problem: String; Code: DWORD);
+    procedure ConfigureTerminalAction(Sender: TObject);
+    procedure StopTerminal;
+    function TerminalDirectory(out PythonRootDir: String): String;
     procedure QuickOpenAction(Sender: TObject);
     procedure ShortcutsAction(Sender: TObject);
     procedure OptionsAction(Sender: TObject);
@@ -220,7 +232,7 @@ implementation
 
 uses Math, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles;
 
 procedure TMainForm.CreateMenus;
 var
@@ -372,6 +384,9 @@ begin
   Category('&View');
   Item('&Full Screen', 'Shift+F11', 0, FullScreenAction);
   FFullItem := Group.Items[Group.Count - 1];
+  Item('Integrated Terminal', '', 0, TerminalAction);
+  KeyItem('Toggle Integrated Terminal', VK_OEM_3, [ssCtrl], 0, TerminalAction);
+  FTerminalMenu := Group.Items[Group.Count - 1];
   Item('-', '', 0, nil);
   Item('Lapis++ Light', '', 0, ThemeAction);
   Item('Lapis++ Dark', '', 1, ThemeAction);
@@ -393,6 +408,14 @@ begin
   Item('Editor Options...', '', 2, OptionsAction);
   Item('Keyboard Shortcuts...', '', 0, ShortcutsAction);
   Item('Python Interpreter...', '', 0, InterpreterAction);
+  M := TMenuItem.Create(MainMenu);
+  M.Caption := 'Terminal';
+  Group.Add(M);
+  Group := M;
+  Item('Restart Terminal', '', 2, TerminalAction);
+  Item('Terminate Terminal', '', 1, TerminalAction);
+  Item('Configure Shell...', '', 0, ConfigureTerminalAction);
+  Group := MainMenu.Items[MainMenu.Items.Count - 1];
   Item('Compiler Options...', '', 0, CompilerSetsAction);
   FExternalMenu := TMenuItem.Create(MainMenu);
   FExternalMenu.Caption := 'External Tools';
@@ -480,6 +503,7 @@ begin
   Button('Save', 100, 2, FileAction);
   Button('Compile', 194, 1, ExecuteActionClick);
   Button('Run', 288, 2, ExecuteActionClick);
+  Self.Menu := MainMenu;
 end;
 
 const
@@ -489,6 +513,7 @@ const
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Tools: String;
+  Ini: TMemIniFile;
   I: Integer;
   procedure Detect(const SubDir: String; Clang: Boolean);
   var Profile: TdevCompilerSet;
@@ -532,6 +557,23 @@ begin
   FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
   FPrefs.Read(FSettings);
   if not FileExists(FSettings) then FPrefs.Save(FSettings);
+  Ini := TMemIniFile.Create(FSettings);
+  try
+    FTerminalShell := Ini.ReadString('Terminal', 'Shell', '');
+    FTerminalUsePython := Ini.ReadBool('Terminal', 'UsePythonEnvironment', True);
+  finally Ini.Free end;
+  FTerminalSheet := TTabSheet.Create(MessageControl);
+  FTerminalSheet.PageControl := MessageControl;
+  FTerminalSheet.Caption := 'Terminal';
+  FTerminalSheet.TabVisible := False;
+  FTerminal := TTerminalControl.Create(FTerminalSheet);
+  FTerminal.Parent := FTerminalSheet;
+  FTerminal.Align := alClient;
+  FTerminal.OnState := TerminalState;
+  FTerminal.OnToggle := TerminalAction;
+  KeyPreview := True;
+  OnKeyDown := FormKeyDown;
+  FTerminal.SetTheme(RGBToColor(30, 30, 30), RGBToColor(220, 220, 220));
   FSearch.MatchCase := FPrefs.FindCase;
   FSearch.WholeWord := FPrefs.FindWords;
   FSearch.Prompt := FPrefs.FindPrompt;
@@ -1126,6 +1168,164 @@ begin
   FFullItem.Checked := FFullScreen;
 end;
 
+function TMainForm.TerminalDirectory(out PythonRootDir: String): String;
+var E: TEditor; P: TPythonFolder;
+begin
+  PythonRootDir := '';
+  E := Editor;
+  if Assigned(E) and E.IsPython and (E.FileName <> '') then begin
+    PythonRootDir := PythonRoot(E.FileName);
+    if PythonRootDir = '' then begin
+      P := PythonOwner(E.FileName);
+      if P <> nil then PythonRootDir := P.Project.Root;
+    end;
+    if PythonRootDir <> '' then Result := PythonRootDir
+    else Result := ExtractFileDir(E.FileName);
+  end else if Assigned(E) and (E.FileName <> '') and Assigned(FProject) and FProject.HasFile(E.FileName) then
+    Result := FProject.Root
+  else begin
+    P := nil;
+    if (E = nil) or (E.FileName = '') then P := ActivePython;
+    if P <> nil then begin
+      PythonRootDir := P.Project.Root;
+      Result := PythonRootDir;
+    end else if Assigned(FProject) and ((E = nil) or FProject.HasFile(E.FileName)) then
+      Result := FProject.Root
+    else if Assigned(E) and (E.FileName <> '') then
+      Result := ExtractFileDir(E.FileName)
+    else Result := SysUtils.GetEnvironmentVariable('USERPROFILE');
+  end;
+  if not DirectoryExists(Result) then Result := SysUtils.GetEnvironmentVariable('USERPROFILE');
+  if not DirectoryExists(Result) then Result := GetCurrentDir;
+end;
+
+procedure TMainForm.TerminalState(State: TConPtyState; const Problem: String; Code: DWORD);
+begin
+  if State = psFailed then
+    Statusbar.SimpleText := 'Terminal unavailable: ' + Problem
+  else if State = psExited then
+    Statusbar.SimpleText := 'Terminal shell exited with code ' + IntToStr(Code) +
+      '. Use Tools > Terminal > Restart Terminal to start a new session.';
+end;
+
+procedure TMainForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (FTerminal <> nil) and FTerminal.Focused then begin
+    if not (ssCtrl in Shift) and not (ssAlt in Shift) and (Key >= $20) and (Key <= $7E) then Exit;
+    FTerminal.ProcessKeyDown(Key, Shift);
+    Key := 0; // terminal focus owns the key before IDE menu accelerators
+  end;
+end;
+
+procedure TMainForm.StopTerminal;
+var S: TConPtySession;
+begin
+  if (FTerminal = nil) or (FTerminal.Session = nil) then Exit;
+  S := FTerminal.Session;
+  FTerminal.Session := nil;
+  S.Stop;
+  S.Free;
+end;
+
+procedure TMainForm.ConfigureTerminalAction(Sender: TObject);
+var Shell: String; Choice: TModalResult; Ini: TMemIniFile;
+begin
+  Shell := FTerminalShell;
+  if not InputQuery('Terminal shell', 'Executable path (blank uses Windows PowerShell, then cmd.exe)', Shell) then Exit;
+  Shell := Trim(Shell);
+  if (Shell <> '') and ((ExtractFileDrive(Shell) = '') or not FileExists(ExpandFileName(Shell))) then begin
+    MessageDlg('Select an existing absolute shell executable path.', mtError, [mbOK], 0);
+    Exit;
+  end;
+  Choice := MessageDlg('Add the active Python interpreter directory to this terminal child''s PATH when usable?'#13#10 +
+    'A selected virtual environment is enabled by default. Changes apply after restarting the terminal.',
+    mtConfirmation, [mbYes, mbNo, mbCancel], 0);
+  if Choice = mrCancel then Exit;
+  FTerminalShell := Shell;
+  FTerminalUsePython := Choice = mrYes;
+  Ini := TMemIniFile.Create(FSettings);
+  try
+    Ini.WriteString('Terminal', 'Shell', FTerminalShell);
+    Ini.WriteBool('Terminal', 'UsePythonEnvironment', FTerminalUsePython);
+    Ini.UpdateFile;
+  finally Ini.Free end;
+  Statusbar.SimpleText := 'Terminal settings saved. Restart the terminal to apply shell or environment changes.';
+end;
+
+procedure TMainForm.TerminalAction(Sender: TObject);
+var
+  Id: Integer;
+  Dir, PyRoot, Exe, Venv, Scripts, Prefix: String;
+  Extra: TArray<String>;
+  Settings: TPythonSettings;
+  ActiveWasTerminal: Boolean;
+  ExpectedAPI: Boolean;
+begin
+  Id := TComponent(Sender).Tag;
+  ActiveWasTerminal := MessageControl.ActivePage = FTerminalSheet;
+  if Id = 1 then begin
+    StopTerminal;
+    Statusbar.SimpleText := 'Terminal session terminated.';
+    Exit;
+  end;
+  if (Id = 2) or ((Id = 0) and ActiveWasTerminal) then begin
+    if Id = 2 then StopTerminal
+    else begin
+      FTerminalSheet.TabVisible := False;
+      if (FTerminalPrevious <> nil) and (FTerminalPrevious <> FTerminalSheet) then
+        MessageControl.ActivePage := FTerminalPrevious
+      else MessageControl.ActivePage := LogSheet;
+      if Assigned(Editor) then Editor.Text.SetFocus else SetFocus;
+      Exit;
+    end;
+  end;
+  if (not ActiveWasTerminal) and (MessageControl.ActivePage <> nil) then
+    FTerminalPrevious := MessageControl.ActivePage;
+  MessageControl.Visible := True;
+  FTerminalSheet.TabVisible := True;
+  MessageControl.ActivePage := FTerminalSheet;
+  if Assigned(FTerminal.Session) then begin
+    FTerminal.FocusTerminal;
+    Exit;
+  end;
+  Dir := TerminalDirectory(PyRoot);
+  Exe := FTerminalShell;
+  if Exe = '' then begin
+    Exe := SysUtils.GetEnvironmentVariable('SystemRoot') + '\System32\WindowsPowerShell\v1.0\powershell.exe';
+    if not FileExists(Exe) then Exe := SysUtils.GetEnvironmentVariable('SystemRoot') + '\System32\cmd.exe';
+  end else Exe := ExpandFileName(Exe);
+  if not FileExists(Exe) then begin
+    Statusbar.SimpleText := 'Configured terminal shell is missing. Configure a valid executable in Tools > Terminal.';
+    FTerminal.FocusTerminal;
+    Exit;
+  end;
+  Prefix := '';
+  Extra := nil;
+  if FTerminalUsePython and (PyRoot <> '') then begin
+    Settings.Load(ExtractFileDir(FSettings), PyRoot);
+    if Settings.Interpreter <> '' then begin
+      if SelectedPythonUsable(Settings) then begin
+        Scripts := ExtractFileDir(Settings.Executable);
+        if SameText(ExtractFileName(Scripts), 'Scripts') then begin
+          Venv := ExtractFileDir(Scripts);
+          if FileExists(IncludeTrailingPathDelimiter(Venv) + 'pyvenv.cfg') then
+            Extra := Extra + ['VIRTUAL_ENV=' + Venv];
+        end;
+        Prefix := Scripts;
+      end else
+        Statusbar.SimpleText := 'The selected Python interpreter is missing or unusable. Terminal PATH was left unchanged.';
+    end;
+  end;
+  ExpectedAPI := ConPtyAvailable;
+  FTerminal.Screen.Reset;
+  FTerminal.Session := TConPtySession.Create(Exe, Dir, Prefix, nil, Extra,
+    EnsureRange(FTerminal.ClientWidth div Max(1, FTerminal.Canvas.TextWidth('M')), 2, MaxTerminalCols),
+    EnsureRange(FTerminal.ClientHeight div Max(1, FTerminal.Canvas.TextHeight('M')), 1, MaxTerminalRows));
+  if not ExpectedAPI then
+    Statusbar.SimpleText := 'Integrated Terminal requires Windows 10 version 1809 or later.';
+  FTerminal.FocusTerminal;
+end;
+
 procedure TMainForm.FullScreenAction(Sender: TObject);
 begin
   SetFullScreen(not FFullScreen);
@@ -1252,6 +1452,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  StopTerminal;
   Screen.RemoveHandlerFormVisibleChanged(FormVisible);
   Application.RemoveOnActivateHandler(DiskTimer);
   FDiskTimer.Enabled := False;
@@ -1899,6 +2100,7 @@ begin
       if (FileName <> '') and not (Assigned(FProject) and FProject.HasFile(FileName)) then
         FRecent.Add(FileName);
   if Assigned(FProject) then FRecent.Add(FProject.FileName);
+  StopTerminal;
   RememberFile('', True);
   if FFullScreen then SetFullScreen(False);
   SaveWindowState;
@@ -2523,6 +2725,9 @@ begin
   for I := 0 to EditorPageControlLeft.PageCount - 1 do
     StyleEditor(TEditor(EditorPageControlLeft.Pages[I]));
   ThemeControls(Self, FPrefs.InterfaceStyle);
+  if FTerminal <> nil then
+    if FPrefs.Dark then FTerminal.SetTheme(RGBToColor(30, 30, 30), RGBToColor(220, 220, 220))
+    else FTerminal.SetTheme(clWhite, clBlack);
   for I := 0 to Screen.CustomFormCount - 1 do
     if Screen.CustomForms[I] <> Self then FormVisible(Self, Screen.CustomForms[I]);
 end;
