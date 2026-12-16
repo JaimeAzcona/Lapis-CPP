@@ -20,6 +20,11 @@ unavailable. The terminal is a single session and supports common shell VT
 behavior, selection and clipboard input. It does not claim full xterm or
 complex-script rendering compatibility.
 
+The Lazarus IDE also includes a native Python Package Manager. It uses the
+selected interpreter for the active Python project, supports installed
+package inspection and explicit pip operations, and keeps package installs
+out of the integrated terminal. See [Python package management in the IDE](docs/BUILDING.md#python-packages-in-the-lazarus-ide).
+
 Lapis++ is distributed under the GNU GPL v2, like Dev-C++. The original README follows unchanged.
 
 ---

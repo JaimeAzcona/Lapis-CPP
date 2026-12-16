@@ -41,7 +41,7 @@ type
     fEnv: TArray<String>;
     fOnLine: TRunLineEvent;
     fOnDone: TRunDoneEvent;
-    fCancel, fNewConsole: Boolean;
+    fCancel, fNewConsole, fRequireJob: Boolean;
     {$IFDEF FPC}
     fExitCode: DWORD;
     // Lines wait here until the main thread takes them all at once, so a program that
@@ -68,6 +68,8 @@ type
     procedure Cancel;
     // Set before Start. Console applications need their own input and output handles.
     property NewConsole: Boolean read fNewConsole write fNewConsole;
+    // When true, refuse to start unless a Windows job can contain the process tree.
+    property RequireJob: Boolean read fRequireJob write fRequireJob;
     {$IFDEF FPC}
     // Optional, set before Start: receives batches instead of OnLine's single lines.
     property OnLines: TRunLinesEvent read fOnLines write fOnLines;
@@ -242,7 +244,7 @@ var
   Raw: TBytes;
   Avail, Got, Code, CreationFlags: DWORD;
   Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
-  Started, Done, Killed: Boolean;
+  Started, Done, Killed, Contained: Boolean;
   I, Cut: integer;
   Lines: TArray<String>;
   {$IFNDEF FPC}
@@ -275,7 +277,10 @@ begin
     if fJob <> 0 then begin
       FillChar(Info, SizeOf(Info), 0);
       Info.BasicLimitInformation.LimitFlags := JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-      SetInformationJobObject(fJob, JobObjectExtendedLimitInformation, @Info, SizeOf(Info));
+      if not SetInformationJobObject(fJob, JobObjectExtendedLimitInformation, @Info, SizeOf(Info)) then begin
+        CloseHandle(fJob);
+        fJob := 0;
+      end;
     end;
     FillChar(SI, SizeOf(SI), 0);
     SI.cb := SizeOf(SI);
@@ -298,74 +303,81 @@ begin
     WorkDir := fDir;
     {$ENDIF}
     UniqueString(Cmd);
-    Started := not fCancel and CreateProcessW(nil, PWideChar(Cmd), nil, nil, not NewConsole,
-      CreationFlags or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PWideChar(Env), PWideChar(WorkDir), SI, PI);
+    Started := False;
+    if not fCancel and (not fRequireJob or (fJob <> 0)) then
+      Started := CreateProcessW(nil, PWideChar(Cmd), nil, nil, not NewConsole,
+        CreationFlags or CREATE_UNICODE_ENVIRONMENT or CREATE_SUSPENDED, PWideChar(Env), PWideChar(WorkDir), SI, PI);
     if not Started and not fCancel then
       Emit('Could not start: ' + fCommand + ' (' + SysErrorMessage(GetLastError) + ')');
     if WritePipe <> 0 then CloseHandle(WritePipe);
     WritePipe := 0;
     if Started then begin
-      if (fJob <> 0) and not AssignProcessToJobObject(fJob, PI.hProcess) then begin
-        Emit('Could not assign process to job: ' + SysErrorMessage(GetLastError));
-        CloseHandle(fJob);
-        fJob := 0;
+      Contained := False;
+      if fJob <> 0 then Contained := AssignProcessToJobObject(fJob, PI.hProcess);
+      if not Contained and fRequireJob then begin
+        Emit('Could not contain process tree: ' + SysErrorMessage(GetLastError));
+        TerminateProcess(PI.hProcess, 1);
+        WaitForSingleObject(PI.hProcess, 5000);
+        CloseHandle(PI.hThread);
+        CloseHandle(PI.hProcess);
+        Started := False;
+      end else begin
+        if not Contained and (fJob <> 0) then begin
+          Emit('Could not assign process to job: ' + SysErrorMessage(GetLastError));
+          CloseHandle(fJob);
+          fJob := 0;
+        end;
       end;
-      ResumeThread(PI.hThread);
-      CloseHandle(PI.hThread);
-      Done := False;
-      repeat
-        if fCancel and not Killed then begin
-          Killed := True;
-          if fJob <> 0 then
-            TerminateJobObject(fJob, 1)
-          else
-            TerminateProcess(PI.hProcess, 1);
-        end;
-        if NewConsole then begin
-          Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
-          Continue;
-        end;
-        {$IFDEF FPC}
-        // Back-pressure: stop reading while the UI is far behind. The child then
-        // blocks on its full pipe instead of the IDE buffering without limit.
-        if not fCancel and (PendingCount > 50000) then begin
-          Sleep(5);
-          Continue;
-        end;
-        {$ENDIF}
-        Avail := 0;
-        if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
-          Done := True // the writing ends are closed: every process holding one has ended
-        else if Avail > 0 then begin
-          if Windows.ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
-            I := Length(Raw);
-            SetLength(Raw, I + integer(Got));
-            Move(Buf, Raw[I], Got);
-            // whole lines only, so that UTF-8 sequences are never split
-            Cut := -1;
-            for I := High(Raw) downto 0 do
-              if Raw[I] = 10 then begin
-                Cut := I;
-                Break;
-              end;
-            if Cut >= 0 then begin
-              Text := TEncoding.UTF8.GetString(Raw, 0, Cut);
-              Raw := Copy(Raw, Cut + 1, MaxInt);
-              EmitText(Text);
-            end;
+      if Started then begin
+        ResumeThread(PI.hThread);
+        CloseHandle(PI.hThread);
+        Done := False;
+        repeat
+          if fCancel and not Killed then begin
+            Killed := True;
+            if fJob <> 0 then
+              TerminateJobObject(fJob, 1)
+            else
+              TerminateProcess(PI.hProcess, 1);
           end;
-        end else if WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0 then begin
-          // ended; a child that still holds the pipe is ended with the job
-          if Killed or not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) or (Avail = 0) then
-            Done := True;
-        end;
-      until Done;
-      if Length(Raw) > 0 then
-        EmitText(TEncoding.UTF8.GetString(Raw));
-      WaitForSingleObject(PI.hProcess, 5000);
-      if not GetExitCodeProcess(PI.hProcess, Code) then
-        Code := DWORD(-1);
-      CloseHandle(PI.hProcess);
+          if NewConsole then begin
+            Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
+            Continue;
+          end;
+          {$IFDEF FPC}
+          // Back-pressure: stop reading while the UI is far behind. The child then
+          // blocks on its full pipe instead of the IDE buffering without limit.
+          if not fCancel and (PendingCount > 50000) then begin
+            Sleep(5);
+            Continue;
+          end;
+          {$ENDIF}
+          Avail := 0;
+          if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
+            Done := True
+          else if Avail > 0 then begin
+            if Windows.ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
+              I := Length(Raw);
+              SetLength(Raw, I + integer(Got));
+              Move(Buf, Raw[I], Got);
+              Cut := -1;
+              for I := High(Raw) downto 0 do
+                if Raw[I] = 10 then begin Cut := I; Break end;
+              if Cut >= 0 then begin
+                Text := TEncoding.UTF8.GetString(Raw, 0, Cut);
+                Raw := Copy(Raw, Cut + 1, MaxInt);
+                EmitText(Text);
+              end;
+            end;
+          end else if WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0 then begin
+            if Killed or not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) or (Avail = 0) then Done := True;
+          end;
+        until Done;
+        if Length(Raw) > 0 then EmitText(TEncoding.UTF8.GetString(Raw));
+        WaitForSingleObject(PI.hProcess, 5000);
+        if not GetExitCodeProcess(PI.hProcess, Code) then Code := DWORD(-1);
+        CloseHandle(PI.hProcess);
+      end;
     end;
   finally
     if ReadPipe <> 0 then CloseHandle(ReadPipe);

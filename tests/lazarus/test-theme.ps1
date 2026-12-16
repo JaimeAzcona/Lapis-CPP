@@ -58,6 +58,7 @@ function Test-ProductivityDialogs([int]$style) {
         @('^File > Quick Open File', '\|Quick Open File$'),
         @('^Tools > Keyboard Shortcuts', '\|Keyboard Shortcuts$'),
         @('^Tools > External Tools > Configure External Tools', '\|Configure External Tools$'),
+        @('^Tools > Python Package Manager', '\|Python Package Manager$'),
         @('^File > File Properties', '\|File Properties$'),
         @('^Search > TODO and FIXME', '\|TODO and FIXME$')
     )

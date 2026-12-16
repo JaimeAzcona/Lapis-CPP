@@ -6,10 +6,77 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-M0–M5 and the M5 post-completion review fixes are complete. Review evidence,
-test results and remaining input-automation limits are in the M5 section.
-Continue only with an assigned milestone; packaging remains deferred. See the
+M0–M6 and the M5 post-completion review fixes are complete. M6 verification,
+test results and the remaining UI automation limit are recorded below. See the
 milestone sections for architectural history and compatibility limits.
+
+## M6.0 Python package manager audit and design
+
+The M6 implementation reuses `TPythonSettings` per project root, `PythonRoot`
+and the existing `TMainForm.ActivePython` / `PythonOwner` routing. It captures
+the chosen root and `Settings.Executable` when an operation starts; it does not
+consult the active editor again. Missing or unusable selections report the
+existing Tools > Python Interpreter settings path without falling back.
+
+Responsibilities are split into `PythonPackages` (pip argument construction,
+package JSON parsing, safe requirement input and package records),
+`PythonPackageRunner` (one captured interpreter/context, `TProcessRun`
+callbacks, cancellation and bounded displayed output), and
+`LclPythonPackages` (native dialog, selection, confirmations, status and
+refresh). `LclMain` only routes Tools > Python Package Manager to the dialog
+with the active Python folder and refresh notification. `ProcessRun` already
+uses `CreateProcessW`, Unicode paths, continuous stdout/stderr draining and a
+Windows job object for process-tree cancellation. Its single command string
+will be built only from a validated absolute executable plus individually
+quoted fixed or validated arguments; no shell or terminal is involved. Pip
+starts in Python isolated mode so a project-local `pip.py` cannot shadow the
+selected interpreter's pip; standard pip configuration remains in effect.
+
+The dialog identifies project, interpreter, version, environment type and
+pip availability. Configured Python folders are selectable in the dialog;
+each choice resolves its existing per-root settings. Package list and
+outdated-package results use pip's JSON output. Metadata details come from
+`importlib.metadata` serialized as JSON, without importing the package. Mutations require
+explicit actions; shared interpreters require confirmation, uninstall is
+single-package only, requirements files require explicit selection and
+confirmation, and build-code execution is explained before install. Update
+checks are explicit and may contact configured indexes. Dependency checks do
+not repair conflicts. A failed or cancelled mutation triggers a best-effort
+refresh and keeps the partial-change warning visible. Closing the dialog during
+a mutation requests cancellation, waits for the process tree to stop, refreshes
+the package list and then closes.
+
+Focused CoreTests cover parsing, validation, absolute path checks, quoting,
+state transitions and output limits. Live tests use only disposable virtual
+environments and deterministic local wheels/requirements, with no public
+index. Existing ProcessRun cancellation and the full migration suite cover
+process-tree cleanup and retained Run/terminal behavior; GUI integration is
+covered by the existing dialog driver plus focused UI checks. M6.0 reuses the
+existing Python settings and process containment; it adds no runtime package
+dependency and does not route operations through the terminal.
+
+**M6.6 verification (2026-12-16).** The pinned Lazarus/FPC 3.2.2 toolchain
+compiled CoreTests, EditorTests and the IDE. The compiler reported “Illegal
+System DLL Relocation” only when started inside the managed sandbox; running
+the same pinned, signed compiler outside that sandbox restored the normal
+build environment. The installed Python interpreter is
+`%USERPROFILE%\AppData\Local\Python\pythoncore-3.14-64\python.exe`; the
+managed shell had redirected `LOCALAPPDATA`, so the full suite was run with
+the actual user profile path restored for child tests.
+
+The required command, `tests\lazarus\test-migration.ps1 -IncludeVcpkg
+-IncludePython`, passed all 26 scenarios: 343 Core checks, 529 widget PASS
+results, 44 terminal backend checks, 9 terminal UI PASS results and one
+foreground-input skip, 190 live Python PASS results, and 9 offline package
+checks. There were no failed scenarios. The package tests built deterministic
+local wheels and requirements fixtures and used disposable virtual
+environments with no public package index. The focused Core target also
+passed all 343 checks. The package manager UI was opened by the theme
+integration scenario in both light and dark styles.
+
+The one UI skip is synthetic OS keyboard delivery while the test host owns
+the foreground; terminal shortcut routing remains covered by CoreTests. No
+test packages were installed into the developer's Python installation.
 
 
 ## M3.5 Code actions (edits only)
@@ -813,7 +880,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | M3 | Complete. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
 | M5 | Complete. Native interactive Windows ConPTY terminal with a custom Lazarus cell-grid renderer. |
-| M6 | Outstanding (formerly M7). Package management through the selected Python interpreter and offline tests. |
+| M6 | Complete. Native package management through each selected Python interpreter; offline package tests and full regression passed. [M6 verification](#m60-python-package-manager-audit-and-design). |
 | M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
 | M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
 

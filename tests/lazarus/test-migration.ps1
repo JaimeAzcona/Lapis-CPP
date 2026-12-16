@@ -69,6 +69,7 @@ if ($IncludePython) {
     Invoke-Scenario 'python-console' 'tests\lazarus\test-python-console.ps1' $exe
     if ($failed.Contains('widgets')) { $failed.Add('python (needs widget build)') }
     else { Invoke-Scenario 'python' 'tests\lazarus\test-python.ps1' @() }
+    Invoke-Scenario 'python-packages-offline' 'tests\lazarus\test-python-packages.ps1' @()
 }
 if ($failed.Count) { throw "Failed scenarios in $logs. $($failed -join ', ')" }
 Write-Host "All $(@(Get-Content -LiteralPath $results).Count) selected scenarios passed."

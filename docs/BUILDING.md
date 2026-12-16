@@ -220,3 +220,28 @@ set VIRTUAL_ENV. Tools > Terminal > Configure Shell can disable this. The
 change affects new sessions after restart. Shell profiles and environment
 managers such as Conda remain shell-managed. No activation script or package
 installation runs automatically.
+
+## Python packages in the Lazarus IDE
+
+Tools > Python Package Manager displays the active Python project's selected
+interpreter and installed packages. It uses that exact interpreter with
+`-m pip`; it does not use `pip` from PATH or the integrated terminal. Open a
+Python folder to select among its existing per-project interpreter settings.
+If no interpreter is selected or the path is no longer valid, configure it in
+Tools > Python Interpreter; the package manager does not choose a replacement.
+
+Refresh and package detail inspection are local. Check for Updates is explicit
+and may contact package indexes configured for pip. Dependency health runs
+`pip check` and reports conflicts without attempting repairs. Install, upgrade
+and single-package uninstall are explicit actions. Shared installations
+require confirmation. Installing packages or a requirements file can execute
+build code, so install only trusted inputs. Requirements files are selected
+and confirmed by the user; they may contain URLs, local paths, index settings
+and other pip directives. The IDE never installs one just because it exists.
+Uninstall warns about dependents, does not remove dependencies, and cannot
+guarantee that every installed file is removed. Cancelling pip stops its
+process tree, but an interrupted operation may have made partial changes; the
+package list is refreshed afterwards. Missing pip is reported and disables
+pip operations; the IDE does not bootstrap pip or bypass externally managed
+environment protections. The manager does not search PyPI or manage Conda,
+Poetry or uv environments.

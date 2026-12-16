@@ -1,4 +1,4 @@
-# Lapis++ LSP handoff · M5 review fixes · 2026-12-15
+# Lapis++ LSP handoff · M6 package manager · 2026-12-16
 
 M5 completed at `ec32aa8`; a localized post-completion review fixed shortcut
 routing, AltGr handling, selective IDE key forwarding, and redundant ConPTY
@@ -7,8 +7,22 @@ resize calls. See the M5 post-completion source review in
 terminal panel and lifecycle checks, but the managed test host retained the
 foreground input queue, so synthetic OS shortcut delivery could not be
 asserted there. CoreTests covers the application's shortcut decision and
-terminal key routing. Do not claim Windows 7 verification. No later milestone
-is started by this review.
+terminal key routing. Do not claim Windows 7 verification. That M5 review did
+not start a later milestone.
+
+## Resume here — M6 complete
+
+M6 is implemented and verified on `lazarus-migration`. It reuses per-root
+`TPythonSettings`, active Python project routing, `ProcessRun` job containment
+and the existing theme infrastructure. Package service, asynchronous runner
+and native dialog responsibilities are split across `PythonPackages`,
+`PythonPackageRunner` and `LclPythonPackages`.
+
+Full verification passed all 26 scenarios: 343 Core checks, 529 widget
+passes, 44 terminal backend checks, 9 terminal UI passes with one documented
+foreground-input skip, 190 live Python passes, and 9 offline package checks.
+See the M6.0 section in `LAZARUS_MIGRATION.md` for architecture, environment
+restoration details and limitations.
 
 ## Current M5 review checks
 
@@ -472,4 +486,9 @@ M4.9 is verified. The full migration regression with vcpkg and Python passed 23/
 
 ## M5 handoff
 
-M5 is complete and pushed to `lazarus-migration`. The final `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` run passed all 25 scenarios, with 299 core checks, 529 widget PASS lines, 34 terminal backend checks, 9 terminal UI checks and 190 live Python PASS lines. The 50 MiB output test drained 52,428,990 bytes. Logs are in `third_party\out\regression-e7fd4c2cc68d4a66b1bd71974bd98c3a`. The terminal uses dynamically resolved ConPTY APIs on the x86_64 Win64 Win32-widgetset build. Windows 7 was not tested. M6–M8 remain outstanding.
+M5 is complete and pushed to `lazarus-migration`. The final `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` run passed all 25 scenarios, with 299 core checks, 529 widget PASS lines, 34 terminal backend checks, 9 terminal UI checks and 190 live Python PASS lines. The 50 MiB output test drained 52,428,990 bytes. Logs are in `third_party\out\regression-e7fd4c2cc68d4a66b1bd71974bd98c3a`. The terminal uses dynamically resolved ConPTY APIs on the x86_64 Win64 Win32-widgetset build. Windows 7 was not tested. M6–M8 were outstanding at this historical checkpoint.
+
+## M6 handoff
+
+M6 is complete and verified; see “Resume here — M6 complete” above and the
+M6.6 record in `LAZARUS_MIGRATION.md`. No M7 work was started.

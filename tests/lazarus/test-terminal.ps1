@@ -155,6 +155,12 @@ try {
         }
         [IntPtr]::Zero
     }
+    function Get-ActiveTerminalPage([IntPtr]$handle) {
+        $captions = @([LapisIde]::TabCaptions($handle))
+        $index = [LapisTerminalUi]::CurrentTab($handle)
+        if ($index -lt 0 -or $index -ge $captions.Count) { return '' }
+        return $captions[$index]
+    }
     function Wait-TerminalShell([int[]]$Exclude = @()) {
         $deadline = (Get-Date).AddSeconds(8)
         do {
@@ -196,10 +202,14 @@ try {
     Start-Sleep -Milliseconds 100
     if ([LapisTerminalUi]::Foreground() -eq $main) {
         Send-Chord ([UInt16[]]@(0x11, 0xC0))
-        if ([LapisIde]::IsWindowVisible($terminalHandle)) { throw 'Default Ctrl+backtick did not hide terminal-focused panel' }
+        $deadline = (Get-Date).AddSeconds(2)
+        while ((Get-ActiveTerminalPage $terminalHandle) -eq 'Terminal' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 25 }
+        if ((Get-ActiveTerminalPage $terminalHandle) -eq 'Terminal') { throw 'Default Ctrl+backtick did not leave the terminal page' }
         Write-Host '[PASS] default terminal toggle dispatched through the focused application key path'
         Send-Chord ([UInt16[]]@(0x11, 0xC0))
-        if (![LapisIde]::IsWindowVisible($terminalHandle)) { throw 'Default toggle did not reopen the panel from editor focus' }
+        $deadline = (Get-Date).AddSeconds(2)
+        while ((Get-ActiveTerminalPage $terminalHandle) -ne 'Terminal' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 25 }
+        if ((Get-ActiveTerminalPage $terminalHandle) -ne 'Terminal') { throw 'Default toggle did not reopen the terminal page from editor focus' }
         Send-Terminal 'echo focused'
         Send-Chord ([UInt16[]]@(0x78))
         if ((Get-IdeStatusText $main 0) -notmatch 'Python needs no compilation') { throw 'Compile shortcut did not dispatch while terminal-focused' }

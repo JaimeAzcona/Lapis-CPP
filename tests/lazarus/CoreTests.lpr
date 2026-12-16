@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages;
 
 var
   Checks: Integer;
@@ -90,7 +90,7 @@ type
     Done, Aborted, StopAtLine: Boolean;
     procedure Line(const S: String);
     procedure Finish(ExitCode: DWORD; Cancelled: Boolean);
-    procedure Run(const Args: String; Stop: Boolean);
+    procedure Run(const Args: String; Stop, RequireJob: Boolean);
   end;
 
 procedure TRunner.Line(const S: String);
@@ -107,7 +107,7 @@ begin
   Done := True;
 end;
 
-procedure TRunner.Run(const Args: String; Stop: Boolean);
+procedure TRunner.Run(const Args: String; Stop, RequireJob: Boolean);
 var Deadline: QWord;
 begin
   Done := False;
@@ -115,6 +115,7 @@ begin
   StopAtLine := Stop;
   Worker := TProcessRun.Create('"' + ParamStr(0) + '" ' + Args, ExtractFileDir(ParamStr(0)),
     '', ['LAPIS_TEST_VALUE=ok'], Line, Finish);
+  Worker.RequireJob := RequireJob;
   Worker.Start;
   Deadline := GetTickCount64 + 5000;
   while not Done and (GetTickCount64 < Deadline) do CheckSynchronize(20);
@@ -126,11 +127,71 @@ var Sink: TRunner;
 begin
   Sink := TRunner.Create;
   try
-    Sink.Run('--output', False);
+    Sink.Run('--output', False, True);
     Check((Sink.Code = 17) and (Sink.Output = UTF8String('ok|café😀|last|')), 'UTF-8 output ' + Sink.Output);
-    Sink.Run('--wait', True);
+    Sink.Run('--wait', True, False);
     Check((Sink.Code <> 0) and (Sink.Output = 'ready|'), 'cancel worker');
   finally Sink.Free end;
+end;
+
+procedure PythonPackageCore;
+var P: TPythonPackages; Details: TPythonPackageDetails; A: TArray<String>;
+  S, ReqFile, WheelFile, VenvRoot, VenvExe: String; Raised: Boolean;
+begin
+  P := ParsePackageList('[{"name":"Café_Pkg","version":"1.2"},{"name":"demo","version":"2"}]');
+  Check((Length(P) = 2) and (P[0].Name = 'Café_Pkg') and (P[0].Version = '1.2'), 'pip JSON and Unicode package names');
+  Check(Length(ParsePackageList('[]')) = 0, 'empty package list');
+  Check(NormalizePackageName('Foo._BAR') = 'foo-bar', 'PEP package name normalization');
+  Check(AbsolutePackagePath('C:\Python\python.exe') and not AbsolutePackagePath('C:python.exe'), 'interpreter paths must be absolute');
+  Check(ValidPackageSpec('requests') and ValidPackageSpec('foo_bar>=1.2.3'), 'package name and version constraint');
+  Check(not ValidPackageSpec('--index-url=https://example') and not ValidPackageSpec('foo;bar') and
+    not ValidPackageSpec('foo @ https://example') and not ValidPackageSpec('foo=='), 'reject option, marker and URL input');
+  A := PackagePipArguments('upgrade', ['demo']);
+  Check((Length(A) = 8) and (A[0] = '-I') and (A[1] = '-m') and (A[3] = '--no-input') and (A[5] = 'install') and
+    (A[6] = '--upgrade') and (A[7] = 'demo'), 'upgrade argument structure');
+  Check(QuotePackageArgument('C:\path with spaces\') = '"C:\path with spaces\\"', 'Windows quoting preserves trailing slash');
+  ReqFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis m6 requirements ü.txt';
+  WheelFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis m6 fixture ü.whl';
+  VenvRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis m6 venv ü';
+  VenvExe := IncludeTrailingPathDelimiter(VenvRoot) + 'Scripts\python.exe';
+  TFile.WriteAllText(ReqFile, 'demo==1.0'); TFile.WriteAllText(WheelFile, 'fixture');
+  ForceDirectories(IncludeTrailingPathDelimiter(VenvRoot) + 'Scripts');
+  TFile.WriteAllText(IncludeTrailingPathDelimiter(VenvRoot) + 'pyvenv.cfg', 'home = python');
+  Check(PackageEnvironmentType(VenvExe) = 'virtual environment', 'venv detection uses pyvenv.cfg marker');
+  try
+    A := PackagePipArguments('install', ['-r', ReqFile]);
+    Check((A[5] = 'install') and (A[6] = '-r') and (A[7] = ReqFile), 'requirements argument remains a single path');
+    A := PackagePipArguments('install', [WheelFile]);
+    Check(A[6] = WheelFile, 'selected wheel path remains a single argument');
+  finally
+    DeleteFile(PChar(ReqFile)); DeleteFile(PChar(WheelFile));
+    DeleteFile(PChar(IncludeTrailingPathDelimiter(VenvRoot) + 'pyvenv.cfg'));
+    RemoveDir(PChar(IncludeTrailingPathDelimiter(VenvRoot) + 'Scripts'));
+    RemoveDir(PChar(VenvRoot));
+  end;
+  S := AppendBoundedOutput('', StringOfChar('x', 50), 16);
+  Check(Length(S) <= 16, 'bounded operation output');
+  Check(RedactPackageOutput('index https://user:secret@example.test/simple') = 'index https://[redacted]@example.test/simple', 'redact package index credentials');
+  P := ParsePackageList('[{"name":"demo","version":"1.0","latest_version":"2.0"}]');
+  Check((Length(P) = 1) and (P[0].LatestVersion = '2.0'), 'structured outdated package data');
+  Details := ParsePackageDetails('{"name":"Café","version":"1","summary":"Résumé","location":"C:\\site","home_page":"https://example.test","editable":true,"requires":["dep>=1"]}');
+  Check((Details.Name = 'Café') and (Details.Summary = 'Résumé') and Details.Editable and
+    (Details.Requirements = 'dep>=1'), 'structured local package metadata');
+  Details := ParsePackageDetails('{}');
+  Check((Details.Name = '') and not Details.Editable, 'missing optional package metadata is allowed');
+  Check(ContainsText(PackageDetailsScript('not-executed'),'importlib.metadata'), 'package details inspect metadata without import');
+  Check(PackageResultState(0,False,False) = posSucceeded, 'package operation success state');
+  Check(PackageResultState(1,False,False) = posFailed, 'package operation failure state');
+  Check(PackageResultState(1,True,False) = posCancelled, 'package operation cancellation state');
+  Check(PackageResultState(0,True,True) = posFailed, 'package operation timeout state');
+  Raised := False; try ParsePackageList('{bad') except on E: Exception do Raised := True end;
+  Check(Raised, 'malformed package JSON rejected');
+  Raised := False; try PackagePipArguments('all', []) except on E: Exception do Raised := True end;
+  Check(Raised, 'unknown package operation rejected');
+  Raised := False; try PackagePipArguments('install', ['--index-url=https://example']) except on E: Exception do Raised := True end;
+  Check(Raised, 'pip option injection rejected');
+  Raised := False; try PackagePipArguments('upgrade', ['demo==1']) except on E: Exception do Raised := True end;
+  Check(Raised, 'upgrade constraint injection rejected');
 end;
 
 procedure Child;
@@ -1382,6 +1443,7 @@ begin
   FeatureNegotiation;
   Transport;
   Workers;
+  PythonPackageCore;
   Check(SizeOf(Pointer) = 8, 'expected 64-bit');
   Positions;
   MI;

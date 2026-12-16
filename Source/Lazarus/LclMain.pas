@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, ConPtySession, TerminalScreen, TerminalKeys;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -146,6 +146,8 @@ type
     procedure ChangeProjectUnits(Add: Boolean);
     procedure ParametersAction(Sender: TObject);
     procedure InterpreterAction(Sender: TObject);
+    procedure PackageManagerAction(Sender: TObject);
+    procedure PackageChanged(const Root: String);
     procedure PythonProjectAction(Sender: TObject);
     procedure UpdatePythonFiles(Folder: TPythonFolder; Files: TStrings);
     procedure TodoAction(Sender: TObject);
@@ -412,6 +414,7 @@ begin
   Item('Editor Options...', '', 2, OptionsAction);
   Item('Keyboard Shortcuts...', '', 0, ShortcutsAction);
   Item('Python Interpreter...', '', 0, InterpreterAction);
+  Item('Python Package Manager...', '', 0, PackageManagerAction);
   M := TMenuItem.Create(MainMenu);
   M.Caption := 'Terminal';
   Group.Add(M);
@@ -997,6 +1000,31 @@ begin
     FLanguage.PythonChanged(Settings.Root);
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
+end;
+
+procedure TMainForm.PackageChanged(const Root: String);
+begin
+  // Rebind only Pyright sessions belonging to the mutated environment's project.
+  FLanguage.PythonChanged(Root);
+end;
+
+procedure TMainForm.PackageManagerAction(Sender: TObject);
+var Roots: TStringList; I: Integer; P: TPythonFolder; Initial: String; D: TPythonPackageDialog;
+begin
+  Roots := TStringList.Create;
+  try
+    Roots.CaseSensitive := False;
+    for I := 0 to FPythonFolders.Count - 1 do begin
+      P := TPythonFolder(FPythonFolders[I]);
+      if Roots.IndexOf(P.Project.Root) < 0 then Roots.Add(P.Project.Root);
+    end;
+    Initial := '';
+    if Assigned(Editor) and Editor.IsPython and (Editor.FileName <> '') then Initial := PythonRoot(Editor.FileName);
+    if (Initial = '') and (ActivePython <> nil) then Initial := ActivePython.Project.Root;
+    if (Initial <> '') and (Roots.IndexOf(Initial) < 0) then Roots.Add(Initial);
+    D := TPythonPackageDialog.CreateFor(ExtractFileDir(FSettings), Roots, Initial, PackageChanged);
+    try D.ShowModal finally D.Free end;
+  finally Roots.Free end;
 end;
 
 procedure TMainForm.TodoAction(Sender: TObject);
