@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
+uses Interfaces, PythonDebugEditorTests, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -4403,8 +4403,8 @@ begin
     // Commands follow the active language.
     MainForm.OpenFile(Py);
     Check(not MenuPath('Execute|Compile').Enabled and MenuPath('Execute|Run').Enabled and
-      not MenuPath('Debug|Start Debugging').Enabled and not MenuPath('Format|Format Current File').Enabled and
-      MenuPath('Execute|Run Current Python File').Enabled, 'Python editor: compiler, GDB and formatter commands disabled');
+      MenuPath('Debug|Start Debugging').Enabled and not MenuPath('Format|Format Current File').Enabled and
+      MenuPath('Execute|Run Current Python File').Enabled, 'Python editor: native debug enabled, compiler and formatter disabled');
     MainForm.OpenFile(Cpp);
     Check(MenuPath('Execute|Compile').Enabled and MenuPath('Debug|Start Debugging').Enabled and
       not MenuPath('Execute|Run Current Python File').Enabled and not MenuPath('Execute|Set Python Entry Point').Enabled,
@@ -4467,7 +4467,8 @@ begin
     S.Load(ParamStr(3), Root);
     Driver := TInterpreterDriver.Create;
     try
-      Driver.Base := S.Executable;
+      Driver.Base := GetEnvironmentVariable('LAPIS_TEST_PYTHON');
+      if Driver.Base='' then Driver.Base := S.Executable;
       Driver.Timer := TTimer.Create(nil);
       Driver.Timer.Interval := 50;
       Driver.Timer.OnTimer := Driver.Tick;
@@ -4584,6 +4585,13 @@ begin
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--python-debug' then begin
+    if ParamStr(2)<>'-c' then raise Exception.Create('Pass -c and an isolated test directory');
+    TestPythonDebugModel(ExpandFileName(ParamStr(3))+'\model',@Check);
+    TestPythonDebugUI(ExpandFileName(ParamStr(3)),GetEnvironmentVariable('LAPIS_M73_PYTHON_A'),
+      GetEnvironmentVariable('LAPIS_M73_PYTHON_B'),GetEnvironmentVariable('LAPIS_M73_LIVE')='1',@Check);
+    Exit;
+  end;
   if ParamStr(1) = '--pyright' then begin
     with TPythonLive.Create do try Run finally Free end;
     Exit;

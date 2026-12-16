@@ -105,7 +105,7 @@ type
 
 implementation
 
-uses JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain, FpcFiles, LazUTF8, LConvEncoding;
+uses SynGutterBase, JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain, FpcFiles, LazUTF8, LConvEncoding;
 
 type TSynEditAccess = class(TSynEdit);
 
@@ -351,7 +351,10 @@ begin
       Special := True; Markup.Background := $0088E8FF; Markup.Foreground := clBlack;
     end else if MainForm.PythonDebugger.Point(E.FileName,Line)<>nil then begin
       Special := True; Markup.Foreground := clWhite;
-      if MainForm.PythonDebugger.Point(E.FileName,Line).Verified then Markup.Background := $003C329C
+      if MainForm.PythonDebugger.Point(E.FileName,Line).Verified and
+         (MainForm.PythonDebugger.Point(E.FileName,Line).VerifiedLine<>MainForm.PythonDebugger.Point(E.FileName,Line).Line) then
+        Markup.Background := $006C4480
+      else if MainForm.PythonDebugger.Point(E.FileName,Line).Verified then Markup.Background := $003C329C
       else Markup.Background := $00446390;
     end;
     Exit;
@@ -369,7 +372,9 @@ end;
 
 procedure TDebugController.Gutter(Sender: TObject; X, Y, Line: Integer; Mark: TSynEditMark);
 begin
-  if Assigned(MainForm.Editor) then Toggle(MainForm.Editor, Line);
+  if (Sender is TSynGutterBase) and (TSynGutterBase(Sender).SynEdit is TSynEdit) and
+    (TSynEdit(TSynGutterBase(Sender).SynEdit).Parent is TEditor) then
+    Toggle(TEditor(TSynEdit(TSynGutterBase(Sender).SynEdit).Parent), Line);
 end;
 
 procedure TDebugController.Toggle(E: TEditor; Line: Integer);
