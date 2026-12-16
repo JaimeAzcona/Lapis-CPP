@@ -517,7 +517,9 @@ begin
 end;
 
 procedure TDebugController.Stop;
+var WasRunning: Boolean;
 begin
+  WasRunning := Active;
   if Assigned(FCPU) then FCPU.Hide;
   FConsoleText := '';
   CurrentDebugSession := -1;
@@ -535,6 +537,8 @@ begin
   FPending.Clear;
   FMaps.Clear;
   UpdateEditors;
+  if WasRunning and Assigned(MainForm) and (MainForm.Debugger=Self) then
+    MainForm.UpdateLanguageCommands;
 end;
 
 procedure TDebugController.HandleStop(R: TMIRecord);

@@ -2983,6 +2983,7 @@ begin
     FBuild.Start(TdevCompilerSet(cmbCompilers.Items.Objects[I]), E.FileName, TBuildAction(Id - 1), Project);
     // Clean of files finishes at once and has already reported.
     if FBuild.Stage <> bsIdle then Statusbar.SimpleText := 'Running...';
+    UpdateLanguageCommands;
   except
     on Err: Exception do begin
       LogLine(Err.Message);
@@ -3062,6 +3063,7 @@ begin
   LogOutput.Clear;
   try
     FBuild.RunPython(Settings.Executable, Script, Settings.Args, PythonWorkDir(Settings), Settings.Env);
+    UpdateLanguageCommands;
     Statusbar.SimpleText := 'Running ' + ExtractFileName(Script) + '...';
   except
     on Err: Exception do begin
@@ -3242,6 +3244,8 @@ begin
           E := TEditor(EditorPageControlLeft.Pages[I]);
           if E.IsPython and (PythonOwner(E.FileName) = P) and not ConfirmClose(E) then Exit;
         end;
+        if FPythonDebug.Active and (SameFileName(FPythonDebug.Root,Main) or
+          SameFileName(FPythonDebug.BreakpointRoot,Main)) then FPythonDebug.Stop;
         for I := EditorPageControlLeft.PageCount - 1 downto 0 do begin
           E := TEditor(EditorPageControlLeft.Pages[I]);
           if E.IsPython and (PythonOwner(E.FileName) = P) then CloseEditor(E);
@@ -3336,6 +3340,7 @@ begin
       end end;
     end;
   end;
+  UpdateLanguageCommands;
 end;
 
 initialization

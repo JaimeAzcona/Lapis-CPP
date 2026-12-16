@@ -35,6 +35,8 @@ type
     FHandshake, FInitialize, FConfigured, FSupportsDone, FUncaught,
       FExited, FResumePending, FDirty: Boolean;
     FThread: Integer;
+    FPauseDeadline: QWord;
+    procedure PauseFailed(const Text: String);
     procedure ClearInspection;
     procedure InvalidateInspection;
     procedure RequestTimeout(const P: TDapPending);
@@ -69,6 +71,7 @@ type
     procedure UpdateEditors;
     function GetState: TDapState;
     function GetRoot: String;
+    function GetBreakpointRoot: String;
   public
     constructor Create(Bottom: TPageControl; const Config: String);
     destructor Destroy; override;
@@ -95,6 +98,7 @@ type
     property Raised: Boolean read FRaised;
     property State: TDapState read GetState;
     property Root: String read GetRoot;
+    property BreakpointRoot: String read GetBreakpointRoot;
     property Output: String read FOutput;
   end;
 
@@ -181,6 +185,11 @@ end;
 function TPythonDebugger.GetRoot: String;
 begin
   if Active then Result := FRunner.Root else Result := '';
+end;
+
+function TPythonDebugger.GetBreakpointRoot: String;
+begin
+  if Active then Result := FPoints.Root else Result := '';
 end;
 
 procedure TPythonDebugger.Log(const Text: String);
@@ -282,7 +291,7 @@ begin
   FPoints.Reset;
   FHandshake := False; FInitialize := False; FConfigured := False;
   FSupportsDone := False; FUncaught := False; FExited := False;
-  FResumePending := False; FThread := 0; FRequests.Clear;
+  FResumePending := False; FPauseDeadline := 0; FThread := 0; FRequests.Clear;
   FExceptionPending := False; FRaised := False; FClosingLog := ''; FWatchRevision := 0;
   FCapabilities := Default(TPythonCapabilities); FWatchExpressions.Clear;
   ClearInspection;
@@ -336,6 +345,8 @@ begin
       FStatus.Caption := 'Ended';
       MainForm.UpdateLanguageCommands;
     end;
+    if (State=dsRunning) and (FPauseDeadline<>0) and (GetTickCount64>=FPauseDeadline) then
+      PauseFailed('Pause timed out waiting for the program to stop.');
     if FDirty then begin
       FLog.Text := FOutput; FLog.SelStart := Length(FLog.Text); FDirty := False;
     end;
@@ -411,6 +422,8 @@ begin
     end;
   end else if Name='stopped' then begin
     FResumePending := False;
+    FPauseDeadline := 0;
+    FRunner.Session.Discard(drPause);
     ClearInspection;
     FStoppedReason := DapObject(Body).Get('reason','stop');
     FRunner.Session.Transition(dsStopped,GetTickCount64);
@@ -422,6 +435,8 @@ begin
     MainForm.UpdateLanguageCommands;
   end else if Name='continued' then begin
     FResumePending := False;
+    FPauseDeadline := 0;
+    FRunner.Session.Discard(drPause);
     ClearInspection;
     if State<>dsRunning then FRunner.Session.Transition(dsRunning,GetTickCount64);
     FStatus.Caption := 'Running';
@@ -436,18 +451,17 @@ procedure TPythonDebugger.Reply(O: TJSONObject; const P: TDapPending);
 var B: TJSONObject; A: TJSONArray; I,N,Index: Integer; Path,S: String;
 begin
   if P.Tag='pause-thread' then begin
-    if O.Get('success',False) and (State=dsRunning) then begin
+    if O.Get('success',False) then begin
       A := DapArray(DapObject(O.Find('body')).Find('threads'));
-      if A.Count>0 then FRunner.Send('pause',TJSONObject.Create(['threadId',DapObject(A[0]).Get('id',0)]),'pause-result')
-      else begin FResumePending := False; Log('No Python thread to pause.') end;
-    end else begin FResumePending := False; Log('Pause failed. '+O.Get('message','Adapter rejected the request.')) end;
-    MainForm.UpdateLanguageCommands; Exit;
+      if A.Count>0 then FRunner.Send('pause',TJSONObject.Create(['threadId',DapObject(A[0]).Get('id',0)]),
+        'pause-result',drPause)
+      else PauseFailed('No Python thread to pause.');
+    end else PauseFailed('Pause failed. '+O.Get('message','Adapter rejected the request.'));
+    Exit;
   end;
   if P.Tag='pause-result' then begin
-    if not O.Get('success',False) then begin
-      FResumePending := False; Log('Pause failed. '+O.Get('message','Adapter rejected the request.'));
-      MainForm.UpdateLanguageCommands;
-    end;
+    if O.Get('success',False) then FPauseDeadline := GetTickCount64+DapRequestMS
+    else PauseFailed('Pause failed. '+O.Get('message','Adapter rejected the request.'));
     Exit;
   end;
   if P.Tag='raised-toggle' then begin
@@ -516,7 +530,7 @@ end;
 procedure TPythonDebugger.InvalidateInspection;
 begin
   FInspect.Invalidate;
-  if Active then FRunner.Session.DiscardInspection;
+  if Active then FRunner.Session.Discard(drInspection);
 end;
 
 procedure TPythonDebugger.ClearInspection;
@@ -571,7 +585,7 @@ end;
 procedure TPythonDebugger.SelectFrame(Index: Integer);
 begin
   if (State<>dsStopped) or (Index<0) or (Index>=Length(FFrames)) then Exit;
-  FRunner.Session.DiscardInspection;
+  FRunner.Session.Discard(drInspection);
   FInspect.SelectFrame(FFrames[Index].Id,FThread);
   FVariables.Items.Clear; FNodeData.Clear;
   FWatches.Items.BeginUpdate;
@@ -686,9 +700,21 @@ begin
   Result := nil;
 end;
 
+procedure TPythonDebugger.PauseFailed(const Text: String);
+begin
+  FPauseDeadline := 0;
+  FResumePending := False;
+  Log(Text);
+  MainForm.UpdateLanguageCommands;
+end;
+
 procedure TPythonDebugger.RequestTimeout(const P: TDapPending);
 var Ref, Offset: Integer; Node: TTreeNode;
 begin
+  if P.Kind=drPause then begin
+    PauseFailed(P.Command+' timed out while requesting Pause.');
+    Exit;
+  end;
   if (State<>dsStopped) or not StartsStr('inspect:'+IntToStr(FInspect.Generation)+':',P.Tag) then Exit;
   Log(P.Command+' timed out.');
   Ref := StrToIntDef(ExtractWord(4,P.Tag,[':']),0);
@@ -827,7 +853,7 @@ begin
     end;
     15: begin
       FResumePending := True;
-      FRunner.Send('threads',nil,'pause-thread');
+      FRunner.Send('threads',nil,'pause-thread',drPause);
     end;
     16: begin
       A := TJSONArray.Create;

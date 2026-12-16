@@ -206,7 +206,7 @@ begin
     S.Transition(dsStopped,1);
     S.Request('scopes',nil,10,'frame 1',drInspection);
     S.Request('variables',nil,10,'frame 1',drInspection);
-    S.DiscardInspection;
+    S.Discard(drInspection);
     S.Request('evaluate',nil,20,'frame 2',drInspection);
     S.CheckDeadline(10+DapRequestMS);
     O := TJSONObject.Create(['command','scopes','request_seq',1]);

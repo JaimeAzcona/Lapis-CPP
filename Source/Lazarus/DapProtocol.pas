@@ -50,7 +50,7 @@ type
     function Resolve(Message: TJSONObject; out Pending: TDapPending): Boolean;
     procedure Transition(State: TDapState; NowMS: QWord);
     procedure CheckDeadline(NowMS: QWord; OnTimeout: TDapTimeoutEvent = nil);
-    procedure DiscardInspection;
+    procedure Discard(Kind: TDapRequestKind);
     procedure Invalidate;
     property State: TDapState read FState;
     property Epoch: Integer read FEpoch;
@@ -236,11 +236,11 @@ begin
   SetLength(FPending,Length(FPending)-1);
 end;
 
-procedure TDapSession.DiscardInspection;
+procedure TDapSession.Discard(Kind: TDapRequestKind);
 var I: Integer;
 begin
   for I := High(FPending) downto 0 do
-    if FPending[I].Kind=drInspection then RemovePending(I);
+    if FPending[I].Kind=Kind then RemovePending(I);
 end;
 
 procedure TDapSession.Invalidate;
