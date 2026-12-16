@@ -3,32 +3,37 @@
 ## M7 resume point
 
 * Work on `m7-wip` in `.codex\worktrees\lazarus-migration\Lapis-CPP`.
-  M7.2 implementation and focused tests are committed at
-  `ea8fe4c3a8af1788db301bdfd408d7822b8138db`; this handoff follows it.
-  `lazarus-migration` remains at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
-* Section 0 and M7.0–M7.2 are complete. The captured interpreter runner
-  uses separate byte and diagnostic pipes, a suspended process assigned to
-  a kill-on-close job, bounded startup and shutdown, and the pinned stdio
-  bootstrap. The adapter verifies its wheel and import tree, private API,
-  peer ownership and token. The debuggee receives a dedicated console.
-* Rebuilt the kit offline with `powershell.exe -NoProfile -File
-  scripts\make-python-debug.ps1`. All three cached artifacts and the EPL
-  notice passed SHA-256 verification. No downloads were used.
-* `scripts\build-lazarus.ps1 -Target Core -Toolchains` passed **403**
-  checks in the authorized host context with pinned FPC 3.2.2.
-  `tests\lazarus\python-debug-security.py <kit>` passed **21** checks.
-  `tests\lazarus\python-debug-live.py <kit>` passed **62** checks on
-  CPython 3.14.3 with disposable venvs, including both builds. The suite
-  covered Run parity, console input, breakpoints, inspection, exceptions,
-  disconnect, adapter loss and owned-job cleanup. Security checks include
-  controlled token rejection, private API/version mismatch and TCP ownership.
-* Open problems: the native UI routing, breakpoint persistence, inspection
-  integration and GDB coexistence still require M7.3–M7.5. Other Python
-  versions remain unverified. An attached debuggee can survive a disconnect
-  request, so the runner enforces bounded job termination. Full regression
-  remains reserved for M7.6.
-* **Next step** — Begin M7.3 native session routing and source breakpoint
-  integration on `m7-wip`.
+  M7.3 implementation and tests are committed at
+  `6d4a127bc1b3341da9affe563e210d26aaa737d0`; this handoff follows it.
+  `lazarus-migration` remains at
+  `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+* Section 0 and M7.0–M7.3 are complete. Native Python session routing,
+  launch trust and save prompts, captured Run settings, source breakpoint
+  synchronization and per-root persistence, bounded output and exit reporting
+  are integrated. Python controls follow the live session across tabs and
+  roots. GDB retains its own state. Python inspection and stepping remain
+  reserved for M7.4. The approved adapter, debuggee and runner security
+  behavior were unchanged.
+* Authorized host verification with pinned FPC 3.2.2 built the IDE.
+  CoreTests with `-Toolchains` passed **403** checks. EditorTests passed
+  **457** checks on retry after one timing-sensitive language-server
+  assertion failed on the preceding run. Focused `--python-debug` passed
+  **36** checks with two disposable venvs, including live breakpoint,
+  continue, stop, exit, independent roots, edit/reload, simulated gutter
+  callback, missing entry and moved interpreter. The GDB
+  `test-debug.ps1` standalone and CMake runs each passed **16** checks.
+* Offline Python debug security passed **21** checks and the live suite
+  passed **62** checks. Python usability passed **18** checks with an
+  explicit host interpreter, including Save As across languages. An earlier
+  run failed interpreter discovery in the test driver; the explicit
+  interpreter resolved it.
+* Open limits: physical keyboard and gutter delivery were not verified;
+  menu/action routing and the gutter callback were tested directly.
+  Stopping a paused session can produce a bounded debugpy
+  `NoMoreMessages` diagnostic during disconnect. The session ended and
+  the owned job was retired in the test. Other Python versions and Windows 7
+  remain unverified. Full migration regression remains reserved for M7.6.
+* **Next step** — Begin M7.4 run control and inspection on `m7-wip`.
 
 ## M7.0 preflight record (approval since granted)
 
