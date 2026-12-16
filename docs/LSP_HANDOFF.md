@@ -1,3 +1,270 @@
+# Lapis++ handoff · M7.0 Python debugging · 2026-12-16
+
+**Awaiting approval.** Section 0 is complete and pushed. M7.1–M7.6 have
+not started. No adapter package, source archive or new dependency was
+acquired, installed or added to the Python tools kit. The design below
+requires approval for both the distribution and one authenticated local
+connection inside debugpy. No remote or user-directed attach is proposed.
+
+## Verified M6 baseline
+
+* Origin `https://github.com/JaimeAzcona/Lapis-CPP.git`, upstream
+  `https://github.com/Embarcadero/Dev-Cpp.git`. Under `C:\Users\jazco`,
+  `Projects\Lapis-CPP` was clean and detached at
+  `b3427effedccbd0f45a8e913b2066faeebca3904`. The clean branch worktree
+  `.codex\worktrees\lazarus-migration\Lapis-CPP` started there too. Only
+  that worktree was fast-forwarded to the prompt-only remote update
+  `bc885a176cb811ba1caec0d2b8bd5dfa5e88161b`. The reviewed
+  `19b69446a38249cc652b4a82e28ca0a7dce14325` is an ancestor. The detached
+  `Projects\Lapis-CPP-upstream` at `882c23760e3b66be75b877a8d1e33aee9f52e44f`
+  retained 8 modified and 11 untracked Delphi files. No changes there.
+* The new offline runner fixture reproduced pip treating the venv's
+  `Scripts` folder as the project. Section 0 runs only requirements installs
+  from the selected file's directory. The selected Python uses `-E -c`
+  with a fixed script removing the implicit cwd entry before loading pip
+  via `runpy`. No interpolation of user arguments. Live tests installed
+  `-e .` and a relative wheel in separate disposable environments despite
+  local `pip.py` and `pip/` shadows. Focused Core with `-Toolchains` passed
+  353 checks and `tests\lazarus\test-python-packages.ps1` passed 13 after
+  rebuilding CoreTests. Normal push verified clean local and remote
+  `lazarus-migration` at **`152db3b54d9046bce775caec7d08512c0d0cdc17`**.
+* Ran `powershell.exe -NoProfile -NonInteractive -File tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython`
+  twice in the branch worktree. Each rebuilt CoreTests, EditorTests and
+  the IDE via `scripts/build-lazarus.ps1`. The second run tested the exact
+  section 0 tree before commit. Log names below are under `third_party\out\`.
+
+| Tree | Scenarios | Core | Widgets | Terminal backend / UI | Live Python / offline packages | Log directory |
+|---|---:|---:|---:|---:|---:|---|
+| bc885a1 | 26/26 | 351 | 529 | 44 / 9 | 190 / 11 | `regression-fab7ce6868cd44d68f8fa276dbab2b29` |
+| 152db3b | 26/26 | 353 | 529 | 44 / 9 | 190 / 13 | `regression-ba1fb8f6b8b54557a69f3eb35f6540e6` |
+
+Zero failed scenarios. Each terminal UI run skipped OS keyboard delivery
+because the test host retained foreground focus. Routing and menu tests
+passed. Physical key delivery and Windows 7 remain unverified.
+
+### Build and dependency inventory
+
+* Windows PowerShell 5.1.26100.10248, Git 2.56.0.windows.3. Lazarus 4.6
+  at `third_party\lazarus\sdk\{app}\lazbuild.exe`, Win64 x86_64, Win32
+  LCL, local `third_party\lazarus\config`. Under that SDK,
+  `fpc\3.2.2\bin\x86_64-win64\` contains FPC, ppcx64, windres, cpp and
+  `fpc.cfg` pointing to branch units. All six file hashes matched across
+  the two Lapis checkouts. Sandbox FPC and lazbuild both failed with
+  “Illegal System DLL Relocation”. The same binaries reported 3.2.2 and
+  4.6 and built successfully in the authorized host context. SHA-256
+  for FPC `8ba500bbb84bd7100c169f151082b1461e9241e4491e0f6f38f2376bec49c319`,
+  lazbuild `9554983fff43cfe5b5cef9a8374a37ff8a152e2de9c40c5750e723501f6edfd1`.
+  Installer and innounp 2.72 hashes matched `scripts/fetch-lazarus.ps1`.
+  SDK includes GPL/LGPL and modified LGPL texts.
+* Under `third_party\toolchains`, `winlibs-gcc\bin` GCC 16.2.0 r3 and
+  GDB 18.1, `llvm-mingw\bin` Clang/clangd 23.1.7 (20261202),
+  `cmake\bin` 4.5.1 and `ninja` 1.13.2 matched the other checkout's
+  executable hashes. Its four cached archives matched `fetch-toolchains.ps1`.
+  See [tool licenses](../third_party/README.md) and `make-portable.ps1`
+  for notices. MIT vcpkg 2026.10.16, `third_party\vcpkg\vcpkg.exe`
+  2026-09-26 matched `fetch-vcpkg.ps1` SHA-256 and signature. Branch
+  staging lacks nested Git metadata. All 14,349 expected file sizes
+  matched the local checkout at `9eec002df1cd109f8f104cd966a763daf9751489`.
+  Existing binary cache and both vcpkg test fixtures worked.
+* Host `LOCALAPPDATA=C:\Users\jazco\AppData\Local`, `APPDATA=C:\Users\jazco\AppData\Roaming`.
+  Sandbox LOCALAPPDATA pointed inside the Codex package. Host tests
+  inherited correct values without overrides. PATH puts WindowsApps
+  aliases before `%LOCALAPPDATA%\Python\bin`. Actual interpreter
+  `C:\Users\jazco\AppData\Local\Python\pythoncore-3.14-64\python.exe`
+  is CPython 3.14.3, win-amd64, GIL enabled, pip 26.2.2. No global changes.
+* `scripts/make-python-tools.ps1` pins Node 24.24.0 and Pyright 1.1.414
+  (MIT with bundled notices). Verified archive SHA-256 / SHA-512 and
+  all 38 hashes in `scripts/python-notices.sha256` under
+  `third_party\out\python-tools-1.1.414-24.24.0\stage-be4dacbea5df41d18c80cadc6ad12702\Tools\Python`.
+  Existing assets include LSP peers, console input fixtures and local wheel
+  builders. LLVM's `lldb-dap.exe` targets native debugging. No debugpy
+  in selected Python, PATH, staged kit or repository test assets.
+
+## Approval request and distribution
+
+Recommend **debugpy 1.8.22 as a separate optional offline bundle** under
+`Tools\PythonDebug\1.8.22\cp314-win_amd64`. Keep the IDE, Python tools
+kit and user environments unchanged. Initial target is standard x64
+CPython 3.14 including the installed 3.14.3. [PyPI](https://pypi.org/project/debugpy/1.8.22/)
+and [tagged setup](https://github.com/microsoft/debugpy/blob/v1.8.22/setup.py)
+require Python >=3.10, classify 3.10–3.15 and publish a specific cp314
+Win64 wheel. This establishes upstream compatibility, pending live tests.
+Reject mismatched ABI, architecture or free-threaded builds with guidance.
+Other minors need separately verified matching artifacts before support.
+
+| [PyPI release metadata](https://pypi.org/pypi/debugpy/1.8.22/json) | Bytes | Published SHA-256 |
+|---|---:|---|
+| `debugpy-1.8.22-cp314-cp314-win_amd64.whl` | 5,397,429 | `d593a330297332ec435f3965c448b6d500e03f33675cf2063178bc76377a788e` |
+| `debugpy-1.8.22.tar.gz` for corresponding source review only | 1,710,877 | `e489c7268e1c7b41e13b438d9c533d2a7af73fb59bf8cd30fead8286c1c39c4e` |
+
+* [Microsoft tag v1.8.22](https://github.com/microsoft/debugpy/tree/e2208059db34fa1055c809ff0b303ae1cf1868d7).
+  No declared `Requires-Dist`, extra or external transitive install.
+  Includes vendored pydevd 3.5.0 and native support. Two Python processes
+  during debugging, one extracted copy per ABI, no bundled interpreter or
+  resident service. Measure extracted size, native imports and RSS after
+  approval. Stop for review on any extra runtime or test prerequisite.
+  Existing FPC/LCL, Windows APIs, PowerShell, CPython stdlib and disposable
+  venvs suffice for the proposed tests. No pytest, compiler for extensions,
+  separate pydevd install or online pip resolution.
+* **Bundle.** After approval only, a maintainer may acquire these exact
+  artifacts from PyPI outside tests, verify hashes, inspect contents and
+  publish the checked kit, manifest, notices and source. Users explicitly
+  unpack it beside the IDE. Verify the manifest and version before use.
+  One offline copy serves multiple venvs. Lapis++ maintainers own advisory
+  monitoring, pin changes, security updates, retesting and redistribution.
+* **Per environment.** Less IDE packaging. Each selected environment
+  needs a compatible wheel, writable site and explicit user setup, even
+  offline. Verify origin/version each time. Copies multiply, project
+  dependencies can drift and users must patch each environment. No shared
+  environment changes, automatic setup or externally managed overrides.
+  Upstream notices still apply. Supplying wheels ourselves entails
+  redistribution review here too.
+* Retain [Microsoft MIT](https://github.com/microsoft/debugpy/blob/v1.8.22/LICENSE),
+  complete [ThirdPartyNotices.txt](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/ThirdPartyNotices.txt)
+  and [pydevd LICENSE-EPL](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/_vendored/pydevd/LICENSE-EPL).
+  Include all embedded Python, Apache, BSD and MIT notices, including
+  IPython, Spyder, six, WinAppDbg, XML-RPC and bytecode. Keep the adapter
+  separate from GPL IDE code. Before redistribution verify corresponding
+  source coverage for all [EPL-1.0](https://www.eclipse.org/legal/epl-v10.html)
+  components including binaries, provide source and instructions, preserve
+  attribution and review distribution terms. Block release on gaps.
+
+## Proposed launch and trust boundary
+
+**Why a bootstrap is needed.** Upstream's [entry point](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/adapter/__main__.py)
+calls `clients.serve` even for stdio. Its [launch path](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/adapter/launchers.py)
+also opens a launcher socket, and the [launcher](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/launcher/handlers.py)
+adds `-X frozen_modules=off` on 3.11+. A plain module invocation would
+leave a second DAP listener and change Run flags. An output event cannot
+answer `input()`.
+
+Propose two small version-locked, first-party entry scripts, no upstream
+edits. Keep IDE↔adapter DAP **stdio only**. Start the captured executable
+in isolated mode for the adapter only, importing from the verified kit.
+Initialize [Client("stdio")](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/adapter/clients.py)
+directly, without the TCP client or launcher listeners. Set a fresh
+256-bit adapter token before serving. Use internal DAP `attach` in
+connect mode solely for the child we launch. Validate the
+`debugpyWaitingForServer` endpoint as an ephemeral numeric loopback
+endpoint owned by this adapter. Never use `attach.listen` (clears the
+token), PID injection, shell commands, reverse `runInTerminal` or remote
+addresses. Reject unsupported reverse requests.
+
+**Separate approval needed** for debugpy's single internal loopback
+connection between the adapter and pydevd. The debuggee calls
+[`debugpy.connect`](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/server/api.py)
+with that token, subprocess tracing off, then waits for configuration.
+[Server authentication](https://github.com/microsoft/debugpy/blob/v1.8.22/src/debugpy/adapter/servers.py)
+must succeed before accepting the child. Use private inherited pipes for
+secrets, never arguments, environment, files or logs. Check the child
+PID and close the listener after connection. These private APIs require
+a focused proof after approval. Fail closed if isolation, authentication,
+Run parity or containment cannot be demonstrated. No fallback to a stock
+listening adapter.
+
+### Target, console and environment
+
+* Use `LclMain.ExecuteActionClick` and `RunPython` routing. Python F5
+  uses `ActivePython` (deepest `PythonOwner`, then selected Python node)
+  and `TPythonProject.Entry`, otherwise the standalone editor. Add Debug
+  Current Python File mirroring Run Current (id 9, `PythonRoot(script)`).
+  Show the resolved target, especially with a selected tree node. Keep
+  existing missing target/entry messages and no-editor C++ defaults.
+  Require a saved target and explicit consent for untrusted code before
+  running. Offer to save modified same-root buffers. Cancel does nothing.
+* Load personal `TPythonSettings` once per launch. Check nonempty
+  `Interpreter` and `SelectedPythonUsable` **before** using `Executable`
+  (empty selection permits discovery). Validate absolute path, venv
+  config/home, Python version and ABI asynchronously. Reject aliases and
+  relocation, guide to Tools > Python Interpreter. Never run project
+  hints, search PATH, or call `CreateEnvironment`. Freeze root, executable,
+  target, args, cwd and child environment. `LclLanguage.PythonChanged`
+  retires only matching `TPyright` via `TLspManager`. Keep DAP independent
+  of that lifecycle and of Pyright's missing-interpreter sentinel.
+* Match `TBuild.RunPython` and `PythonWorkDir`. Reuse `BuildEnvironment`
+  with interpreter directory first on child PATH, root-relative or
+  absolute cwd, validated NAME=value overrides and captured-mode encoding
+  defaults when applicable. Preserve Windows argv including empty, quoted
+  and Unicode arguments. No interpreter flags on the debuggee. The child
+  bootstrap loads only the pinned adapter, restores script argv, normal
+  script import path (respect safe-path), and Run environment including
+  undoing debugger-only overrides before executing as `__main__`.
+  Compare sibling imports and effective settings against Run. Report any
+  unavoidable difference before proceeding.
+* Always open a dedicated `CREATE_NEW_CONSOLE` for the debuggee, even
+  when Run output capture is enabled. Users type directly there and read
+  program stdout/stderr there. Request focus on launch, navigate to the
+  editor on stop, allow Alt+Tab back for input. Close the console on exit
+  or Stop, display exit code in the IDE. No ConsolePauser, shell, ConPTY
+  session changes or protocol handles in the console. Closing its window
+  ends that session. Keep DAP output and adapter errors in a bounded panel.
+
+## Lazarus integration and verification plan
+
+* **Routing.** `Source/Debugger.pas` is Delphi/VCL. Lazarus uses
+  `LclDebug.TDebugController`, shared `DebugReader` MI records and
+  `LclCPU`. Preserve `baDebug`, profile lookup, WinLibs fallback, MI2,
+  CPU/instruction actions, Run to Cursor and GDB Command. F5/F4 are
+  currently marked C++ only. Other Debug actions call GDB directly and
+  `FDebug.Bind` installs gutter, markup and edit callbacks on every editor.
+  Route menu, popup, shortcuts, CompilerBar and gutter consistently,
+  including Save As. Start and breakpoints follow source language.
+  Control follows the sole live session even after switching tabs.
+  Block conflicting builds or another debugger. Keep Python Stop available.
+* **Native UI and state.** `LclPythonDebug` owns themed native panes using
+  `LclTheme.ThemeControls`, `LapisTheme` and `LclDarkPaint`. Share action
+  meanings for Shift+F5 Stop, F6 Continue, F7 Next, F8 Step Into,
+  Shift+F8 Step Out and Ctrl+F5 Evaluate. Add Pause. Gate on state and
+  capabilities. Inspect threads, frames, scopes and lazy paged variables.
+  Warn that evaluation executes code. Evaluate/watch only on explicit
+  request, never refresh expressions automatically. Invalidate references
+  on resume or frame/session change. Borrow edit tracking and line mapping
+  patterns. Store Python breakpoints by root and relative path in separate
+  personal `config\python-debug\<root-hash>.ini` files using generic
+  `LclDebugState` section helpers. Keep watches session-local. Never pass
+  Python data to `SetDebugOwner`, GDB history, `[Debugger]`, .dev or .layout.
+* **Transport.** `DapProtocol` handles byte framing and strict UTF-8 JSON.
+  `DapTransport` owns independent queued stdin writes and continuous
+  stdout/stderr readers. `ProcessRun` merges and splits lines. `LspClient`
+  resynchronizes malformed headers and discards stderr. Neither is a
+  suitable DAP transport. Reuse lifecycle patterns from `LspLifecycle`
+  and generation guards from `DebugReader`, with independent IDs. Limit
+  headers to 8 KiB, bodies to 8 MiB, displayed logs to 256 KiB and
+  displayed values to 16 KiB. Bound queues, batch UI events, redact
+  secrets, never log raw traffic. Fail on invalid lengths, malformed
+  payloads, partial EOF or protocol queue overflow.
+* **Session.** `PythonDebugRunner` owns the snapshot, Windows quoting,
+  explicit `CreateProcessW`, Unicode environment and handle allowlists.
+  Start both processes suspended, require kill-on-close job assignment
+  before resume. `DapSession` tracks sequence, pending requests and
+  starting/configuring/running/stopped/closing states. Initialize, attach,
+  wait for `initialized`, replace breakpoints per file (including empty
+  sets), reconcile verified/moved lines, set advertised `uncaught` by
+  default, opt in to `raised` only if offered, then `configurationDone`.
+  Allow deferred attach response. Report unsupported filters. Map
+  events through `PythonDebugModel`, navigate to the raising frame, guard
+  stale replies and validate source ownership. Handle continued, exited
+  and terminated separately. Use the owned process for actual exit code.
+* **Shutdown.** 10 s startup, 5 s ordinary requests, 2 s graceful close.
+  Never wait on the UI thread. On Stop, owner close, IDE close, timeout,
+  malformed data or crash, retire callbacks, request disconnect with
+  termination where possible, close protocol stdin and force remaining
+  owned job members at deadline. Verify exit, surface unresolved PIDs,
+  never kill by name or promise cleanup of service escapes. Integrate
+  with `FormCloseQuery` and `FormDestroy`. No automatic relaunch.
+
+| Phase | Required evidence after approval |
+|---|---|
+| M7.1 | CoreTests and local fake peer, fragmented/coalesced frames, CRLF and Unicode byte lengths, duplicates, invalid/oversized input, out-of-order and stale replies, unknown messages, capability gaps, floods, EOF, cancellation and deadlines. No adapter required. |
+| M7.2 | Offline, hash-verified local kit only. Prove stdio isolation, token rejection, loopback ownership, no client listener, no secret logging, Unicode/space paths, two disposable venvs, missing/moved/wrong interpreter or kit, quoting, job failure, crash and orphan checks with PID/creation evidence. |
+| M7.3–4 | EditorTests and live IDE, independent roots, nested and standalone files, mixed/no editor, missing entry, explicit trust, Save As, edits/reload/reopen, owner switching, breakpoints before and after console input, entered value, stepping, pause, frame selection, large/stale values, explicit evaluate, handled vs uncaught and optional raised exceptions. |
+| M7.5–6 | Compare multifile Run and Debug imports, argv, flags, cwd, environment, output and exit. Test both themes, console close, Stop, IDE shutdown and crash. Preserve existing disabled-GDB assertions and add Python routing checks. Verify GDB state round trips and both `test-debug.ps1` modes, Run, Pyright/clangd, terminal and all prior migration scenarios. Record any foreground-input skip separately. |
+
+No live adapter or M7 implementation results yet. Keep live tests blocked
+without an approved offline artifact. Do not advance to M8.
+
+---
+
 # Lapis++ LSP handoff · M6 package manager · 2026-12-16
 
 M5 completed at `ec32aa8`; a localized post-completion review fixed shortcut
