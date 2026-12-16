@@ -26,6 +26,8 @@ type
     function Problem(const Keys: TArray<TShortCut>): String;
     function Current: TArray<TShortCut>;
     function Defaults: TArray<TShortCut>;
+    function DefaultFor(Menu: TMenuItem): TShortCut;
+    function IsDefault(Menu: TMenuItem): Boolean;
     procedure Apply(const Keys: TArray<TShortCut>);
     procedure Load(const FileName: String);
     procedure Save(const FileName: String);
@@ -53,7 +55,7 @@ type
 
 implementation
 
-uses Dialogs, IniFiles, LCLProc;
+uses Dialogs, IniFiles, LCLProc, TerminalKeys;
 
 function PlainCaption(const S: String): String;
 begin
@@ -92,6 +94,19 @@ function TShortcutManager.GetCount: Integer;
 begin Result := Length(FEntries) end;
 function TShortcutManager.GetEntry(I: Integer): TShortcutEntry;
 begin Result := FEntries[I] end;
+
+function TShortcutManager.DefaultFor(Menu: TMenuItem): TShortCut;
+var I: Integer;
+begin
+  for I := 0 to Count - 1 do
+    if FEntries[I].Menu = Menu then Exit(FEntries[I].DefaultKey);
+  Result := 0;
+end;
+
+function TShortcutManager.IsDefault(Menu: TMenuItem): Boolean;
+begin
+  Result := (Menu <> nil) and (Menu.ShortCut = DefaultFor(Menu));
+end;
 
 function TShortcutManager.Defaults: TArray<TShortCut>;
 var I: Integer;
@@ -135,7 +150,7 @@ begin
 end;
 
 function TShortcutManager.Problem(const Keys: TArray<TShortCut>): String;
-var I, J: Integer;
+var I, J: Integer; VK: Word; Shift: TShiftState;
 begin
   Result := '';
   if Length(Keys) <> Count then Exit('The shortcut list has changed.');
@@ -143,6 +158,11 @@ begin
     if (FEntries[I].EditorKey <> 0) and (Keys[I] <> 0) then
       Exit('This shortcut belongs to the editor: ' + FEntries[I].Path + '.');
     if Keys[I] = 0 then Continue;
+    if FEntries[I].Path = 'View > Toggle Integrated Terminal' then begin
+      ShortCutToKey(Keys[I], VK, Shift);
+      if not SafeTerminalToggleBinding(VK, ssCtrl in Shift, ssShift in Shift, ssAlt in Shift) then
+        Exit('Choose a Ctrl shortcut that leaves terminal input available.');
+    end;
     if NativeKey(Keys[I]) and (Keys[I] <> FEntries[I].DefaultKey) then
       Exit('This key is reserved for text editing or navigation: ' + ShortCutToText(Keys[I]));
     for J := 0 to I - 1 do

@@ -9,13 +9,19 @@ using System;
 using System.Runtime.InteropServices;
 public static class LapisTerminalUi {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr h);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
     public static long Area(IntPtr h) { Rect r; GetWindowRect(h,out r); return (long)(r.right-r.left)*(r.bottom-r.top); }
     [StructLayout(LayoutKind.Sequential)] struct GuiInfo { public uint size, flags; public IntPtr active, focus, capture, menu, move, caret; public int left, top, right, bottom; }
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
     public static IntPtr Focus(IntPtr h) { uint pid; uint t=GetWindowThreadProcessId(h,out pid); var i=new GuiInfo(); i.size=(uint)Marshal.SizeOf(typeof(GuiInfo)); GetGUIThreadInfo(t,ref i); return i.focus; }
+    public static IntPtr Foreground() { return GetForegroundWindow(); }
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     public static void TypeText(IntPtr main, string text) {
         IntPtr h=Focus(main);
@@ -23,8 +29,8 @@ public static class LapisTerminalUi {
         PostMessage(h,0x0100,(IntPtr)13,IntPtr.Zero);
         PostMessage(h,0x0101,(IntPtr)13,IntPtr.Zero);
     }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Input { public uint type; public Key input; }
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    struct Input { [FieldOffset(0)] public uint type; [FieldOffset(8)] public Key input; }
     [StructLayout(LayoutKind.Explicit)]
     struct Key {
         [FieldOffset(0)] public KeyData data;
@@ -35,6 +41,24 @@ public static class LapisTerminalUi {
     [StructLayout(LayoutKind.Sequential)]
     struct MouseData { public int dx, dy; public uint data, flags, time; public UIntPtr extra; }
     [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+    public static void KeyChord(params ushort[] keys) {
+        var inputs = new Input[keys.Length * 2];
+        for (int i=0; i<keys.Length; i++)
+            inputs[i] = new Input { type=1, input=new Key { data=new KeyData { vk=keys[i] } } };
+        for (int i=0; i<keys.Length; i++)
+            inputs[keys.Length+i] = new Input { type=1, input=new Key { data=new KeyData { vk=keys[keys.Length-i-1], flags=2 } } };
+        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) != inputs.Length)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    public static void Activate(IntPtr h) {
+        uint pid; uint target=GetWindowThreadProcessId(h,out pid); uint current=GetCurrentThreadId();
+        AttachThreadInput(current,target,true); ShowWindow(h,9); SetForegroundWindow(h); SetFocus(Focus(h));
+        AttachThreadInput(current,target,false);
+    }
+    [DllImport("user32.dll", EntryPoint="SendMessageW")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    public static string ClassName(IntPtr h) { var s=new System.Text.StringBuilder(256); GetClassName(h,s,s.Capacity); return s.ToString(); }
+    public static int CurrentTab(IntPtr tab) { return (int)SendMessage(tab,0x130B,IntPtr.Zero,IntPtr.Zero); }
     public static void Type(string text) {
         foreach (char c in text) {
             var down = new Input { type=1, input=new Key { data=new KeyData { scan=c, flags=4 } } };
@@ -112,10 +136,24 @@ try {
     if (!$terminalTab) { throw 'Integrated Terminal tab is not visible' }
     Write-Host '[PASS] terminal menu opens the integrated panel'
     function Send-Terminal([string]$text) {
-        [void][LapisTerminalUi]::SetForegroundWindow($main)
+        [LapisTerminalUi]::Activate($main)
         Start-Sleep -Milliseconds 100
         [LapisTerminalUi]::TypeText($main, $text)
         Start-Sleep -Milliseconds 350
+    }
+    function Send-Chord([UInt16[]]$keys) {
+        [LapisTerminalUi]::Activate($main)
+        Start-Sleep -Milliseconds 100
+        [LapisTerminalUi]::KeyChord($keys)
+        Start-Sleep -Milliseconds 300
+    }
+    function Get-TerminalTabHandle {
+        foreach ($child in [LapisIde]::Children($main)) {
+            $handle = [IntPtr][long]($child -split '\|')[0]
+            if ([LapisIde]::Cls($handle) -eq 'SysTabControl32' -and
+                [LapisIde]::TabCaptions($handle) -contains 'Terminal') { return $handle }
+        }
+        [IntPtr]::Zero
     }
     function Wait-TerminalShell([int[]]$Exclude = @()) {
         $deadline = (Get-Date).AddSeconds(8)
@@ -150,6 +188,24 @@ try {
         }
         if ($env:PATH -cne $originalPath) { throw 'Terminal setup changed the IDE process PATH' }
         Write-Host '[PASS] selected Python venv is child-only in the terminal environment'
+    }
+
+    $terminalHandle = Get-TerminalTabHandle
+    if ($terminalHandle -eq [IntPtr]::Zero) { throw 'Terminal tab handle unavailable before shortcut tests' }
+    [LapisTerminalUi]::Activate($main)
+    Start-Sleep -Milliseconds 100
+    if ([LapisTerminalUi]::Foreground() -eq $main) {
+        Send-Chord ([UInt16[]]@(0x11, 0xC0))
+        if ([LapisIde]::IsWindowVisible($terminalHandle)) { throw 'Default Ctrl+backtick did not hide terminal-focused panel' }
+        Write-Host '[PASS] default terminal toggle dispatched through the focused application key path'
+        Send-Chord ([UInt16[]]@(0x11, 0xC0))
+        if (![LapisIde]::IsWindowVisible($terminalHandle)) { throw 'Default toggle did not reopen the panel from editor focus' }
+        Send-Terminal 'echo focused'
+        Send-Chord ([UInt16[]]@(0x78))
+        if ((Get-IdeStatusText $main 0) -notmatch 'Python needs no compilation') { throw 'Compile shortcut did not dispatch while terminal-focused' }
+        Write-Host '[PASS] default Compile shortcut dispatches with terminal focus'
+    } else {
+        Write-Host '[SKIP] OS keyboard delivery is unavailable because the test host retains the foreground; routing is covered by TerminalKeys/CoreTests'
     }
 
     Invoke-IdeMenu $main '^View > Toggle Integrated Terminal$' | Out-Null

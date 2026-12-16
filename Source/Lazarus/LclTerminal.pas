@@ -10,6 +10,7 @@ type
   TTerminalInputEvent = procedure(const Data: RawByteString) of object;
   TTerminalStateEvent = procedure(State: TConPtyState; const Problem: String; Code: DWORD) of object;
   TTerminalInputRejectedEvent = procedure(const MessageText: String) of object;
+  TTerminalResizeRejectedEvent = procedure(const MessageText: String) of object;
   TTerminalControl = class(TCustomControl)
   private
     FScreen: TTerminalScreen;
@@ -21,8 +22,8 @@ type
     FBack, FFore: TColor;
     FOnInput: TTerminalInputEvent;
     FOnState: TTerminalStateEvent;
-    FOnToggle: TNotifyEvent;
     FOnInputRejected: TTerminalInputRejectedEvent;
+    FOnResizeRejected: TTerminalResizeRejectedEvent;
     FReportedState: TConPtyState;
     procedure Poll(Sender: TObject);
     procedure TerminalReply(const Data: RawByteString);
@@ -58,8 +59,8 @@ type
     property Session: TConPtySession read FSession write SetSession;
     property OnInput: TTerminalInputEvent read FOnInput write FOnInput;
     property OnState: TTerminalStateEvent read FOnState write FOnState;
-    property OnToggle: TNotifyEvent read FOnToggle write FOnToggle;
     property OnInputRejected: TTerminalInputRejectedEvent read FOnInputRejected write FOnInputRejected;
+    property OnResizeRejected: TTerminalResizeRejectedEvent read FOnResizeRejected write FOnResizeRejected;
   end;
 
 implementation
@@ -129,10 +130,15 @@ begin
     FReportedState := State;
     FOnState(State, Problem, Code);
   end;
+  if (FSession.Cols <> FScreen.Cols) or (FSession.Rows <> FScreen.Rows) then
+    if not FSession.Resize(FScreen.Cols, FScreen.Rows) then begin
+      FScreen.Resize(FSession.Cols, FSession.Rows);
+      if Assigned(FOnResizeRejected) then
+        FOnResizeRejected('Terminal size could not be applied. The display returned to the shell size.');
+      Changed := True;
+    end;
   if Changed then begin
     if FScrollOffset = 0 then Invalidate;
-    if Assigned(FSession) then FSession.Resize(Max(2, ClientWidth div FCellWidth),
-      Max(1, ClientHeight div FCellHeight));
   end;
 end;
 
@@ -148,7 +154,11 @@ begin
   FCellHeight := Max(1, Canvas.TextHeight('M'));
   FScreen.Resize(EnsureRange(ClientWidth div FCellWidth, 2, MaxTerminalCols),
     EnsureRange(ClientHeight div FCellHeight, 1, MaxTerminalRows));
-  if FSession <> nil then FSession.Resize(FScreen.Cols, FScreen.Rows);
+  if (FSession <> nil) and not FSession.Resize(FScreen.Cols, FScreen.Rows) then begin
+    FScreen.Resize(FSession.Cols, FSession.Rows);
+    if Assigned(FOnResizeRejected) then
+      FOnResizeRejected('Terminal size could not be applied. The display returned to the shell size.');
+  end;
   Invalidate;
 end;
 
@@ -298,13 +308,16 @@ end;
 procedure TTerminalControl.KeyDown(var Key: Word; Shift: TShiftState);
 var M: TTerminalKeyResult;
 begin
+  if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then begin
+    Key := 0;
+    Exit;
+  end;
   M := RouteTerminalKey(Key, ssCtrl in Shift, ssShift in Shift, ssAlt in Shift,
     FSelect, FScreen.ApplicationCursor);
   case M.Route of
     trInput, trInterrupt: begin Send(M.Data); FSelect := False; Invalidate; Key := 0 end;
     trCopy: begin CopySelection; Key := 0 end;
     trPaste: begin Paste; Key := 0 end;
-    trToggle: begin if Assigned(FOnToggle) then FOnToggle(Self); Key := 0 end;
   end;
   if Key <> 0 then inherited KeyDown(Key, Shift);
 end;

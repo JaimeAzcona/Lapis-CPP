@@ -1,3 +1,44 @@
+# Lapis++ LSP handoff · M5 review fixes · 2026-12-15
+
+M5 completed at `ec32aa8`; a localized post-completion review fixed shortcut
+routing, AltGr handling, selective IDE key forwarding, and redundant ConPTY
+resize calls. See the M5 post-completion source review in
+`LAZARUS_MIGRATION.md` for scope, tests, and limits. The UI harness reached the
+terminal panel and lifecycle checks, but the managed test host retained the
+foreground input queue, so synthetic OS shortcut delivery could not be
+asserted there. CoreTests covers the application's shortcut decision and
+terminal key routing. Do not claim Windows 7 verification. No later milestone
+is started by this review.
+
+## Current M5 review checks
+
+* Terminal toggle uses its loaded configurable menu shortcut in terminal or
+  editor focus; unsafe conflicting toggle bindings are rejected.
+* Terminal focus allows only Toggle, Run, Compile, Compile and Run, and Full
+  Screen through the IDE dispatch path. Customized IDE shortcuts that collide
+  with shell input are left with the terminal.
+* Ctrl+Alt text input follows the Unicode path; ordinary Ctrl+letter controls
+  remain supported.
+* The renderer and ConPTY share the bounded screen dimensions. Repeated output
+  polling does not resize ConPTY; actual size changes are applied once and
+  failed requests do not update recorded dimensions.
+
+Verification: `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython`
+passed all 25 selected scenarios. CoreTests: 318 checks; terminal backend: 44
+checks and 52,428,939 streamed bytes; widgets: 529 PASS; live Python: 190
+PASS; terminal UI lifecycle: 9 PASS and 1 foreground-input SKIP. The focused
+terminal backend run also passed 44 checks. Physical keyboard shortcut delivery
+was not verified because this managed test host kept its terminal as foreground.
+
+Current review worktree: `C:\Users\jazco\Projects\Lapis-CPP` (detached at
+the requested base because another linked worktree holds the branch). Preserve
+that other worktree; publish this worktree's verified commit with
+`git push origin HEAD:refs/heads/lazarus-migration`.
+
+---
+
+Historical M3 handoff notes follow.
+
 # Lapis++ LSP handoff · M3 complete · 2026-12-15
 
 **M2 is complete (M2.R and M2.5–M2.8). M3 started from d0dd9a5.**

@@ -1085,7 +1085,7 @@ var
   Part, Seen: RawByteString;
   Total: Int64;
   Child: THandle;
-  Pid, I: Integer;
+  Pid, I, ResizeCount: Integer;
   Failed: Boolean;
   Shell: String;
   procedure WaitForText(const Wanted: RawByteString);
@@ -1142,7 +1142,7 @@ begin
       Check(State = psFailed, 'injected startup failure');
     finally Session.Free end;
   end;
-  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25);
+  Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25, pfResizeOnceFailure);
   try
     Seen := ''; Total := 0;
     WaitForText('PEER-READY');
@@ -1150,9 +1150,23 @@ begin
     WaitForText('DIR=' + UTF8String(GetCurrentDir));
     Check(Session.Send(UTF8String('hello '#$E4#$B8#$AD#$F0#$9F#$98#$80#13)), 'send Unicode');
     WaitForText('ECHO=hello '#$E4#$B8#$AD#$F0#$9F#$98#$80);
-    Session.Resize(100, 35);
+    Check(not Session.Resize(90, 30), 'failed resize is reported');
+    Check((Session.Cols = 80) and (Session.Rows = 25), 'failed resize keeps the actual dimensions');
+    Check(Session.Resize(90, 30) and (Session.Cols = 90) and (Session.Rows = 30), 'failed resize can be retried');
+    ResizeCount := Session.ResizeCallCount;
+    Check(Session.Resize(90, 30) and (Session.ResizeCallCount = ResizeCount), 'unchanged dimensions skip ConPTY resize');
+    Check(Session.Resize(100, 35), 'genuine terminal resize accepted');
+    ResizeCount := Session.ResizeCallCount;
     Check(Session.Send('size'#13), 'send size');
     WaitForText('SIZE=100x35');
+    Check(Session.ResizeCallCount = ResizeCount, 'output processing adds no redundant resize');
+    Check(Session.Resize(MaxTerminalCols + 500, MaxTerminalRows + 500), 'maximum terminal size accepted');
+    Check((Session.Cols = MaxTerminalCols) and (Session.Rows = MaxTerminalRows), 'backend clamps maximum dimensions');
+    ResizeCount := Session.ResizeCallCount;
+    Check(Session.Resize(MaxTerminalCols, MaxTerminalRows) and (Session.ResizeCallCount = ResizeCount),
+      'maximum dimensions remain unchanged without another resize');
+    Check(Session.Send('size'#13), 'send maximum size query');
+    WaitForText('SIZE=400x200');
     Check(Session.Send('exit'#13), 'send exit');
     WaitForEnd;
     Check((State = psExited) and (Code = 37), 'terminal exit code');
@@ -1275,6 +1289,8 @@ begin
     S.Feed(#27'[?25h'#27'[?2004l'#27'[?1l');
     S.Feed(#27'[999;999H');
     Check((S.CursorX = 3) and (S.CursorY = 3), 'terminal cursor clamps to resized screen');
+    S.Resize(MaxTerminalCols + 500, MaxTerminalRows + 500);
+    Check((S.Cols = MaxTerminalCols) and (S.Rows = MaxTerminalRows), 'terminal model clamps maximum dimensions');
   finally S.Free end;
   S := TTerminalScreen.Create(4, 2);
   try
@@ -1319,6 +1335,34 @@ begin
   Check(M.Data = #27'OA', 'application cursor key');
   M := RouteTerminalKey(Ord('A'), True, False, False, False, False);
   Check(M.Data = #1, 'Ctrl+A');
+  Check(IsAltGrCombination(Ord('E'), True, True), 'Ctrl+Alt letter identified as AltGr');
+  M := RouteTerminalKey(Ord('E'), True, False, True, False, False);
+  Check((M.Route = trNone) and (M.Data = ''), 'AltGr does not generate a terminal control byte');
+  Check(TerminalBindingConflicts(Ord('E'), True, False, True), 'AltGr binding is reserved for text');
+  Check(not TerminalBindingConflicts(VK_OEM_3, True, False, False), 'default terminal toggle leaves shell input available');
+  Check(SafeTerminalToggleBinding(VK_OEM_3, True, False, False), 'default terminal toggle binding is safe');
+  Check(SafeTerminalToggleBinding(VK_OEM_3, True, True, False), 'custom terminal toggle binding is safe');
+  Check(TerminalShortcutDispatchAllowed(VK_OEM_3, True, False, False,
+    VK_OEM_3, True, False, False, True, True), 'default terminal toggle dispatch allowed');
+  Check(TerminalShortcutDispatchAllowed(VK_OEM_3, True, True, False,
+    VK_OEM_3, True, True, False, True, False), 'custom terminal toggle dispatch allowed');
+  Check(not TerminalShortcutDispatchAllowed(VK_OEM_3, True, False, False,
+    VK_OEM_3, True, True, False, True, False), 'customized toggle uses current binding');
+  Check(TerminalShortcutDispatchAllowed(VK_F10, False, False, False,
+    VK_F10, False, False, False, False, True), 'default Compile reaches IDE from terminal focus');
+  Check(TerminalShortcutDispatchAllowed(VK_F9, False, False, False,
+    VK_F9, False, False, False, False, True), 'default Run reaches IDE from terminal focus');
+  Check(TerminalShortcutDispatchAllowed(VK_F11, False, False, False,
+    VK_F11, False, False, False, False, True), 'default Compile and Run reaches IDE from terminal focus');
+  Check(TerminalShortcutDispatchAllowed(VK_F11, False, True, False,
+    VK_F11, False, True, False, False, True), 'default Full Screen reaches IDE from terminal focus');
+  Check(not TerminalShortcutDispatchAllowed(Ord('C'), True, False, False,
+    Ord('C'), True, False, False, False, False), 'custom IDE binding yields conflicting Ctrl+C to shell');
+  Check(TerminalShortcutDispatchAllowed(VK_OEM_3, True, True, False,
+    VK_OEM_3, True, True, False, False, False), 'custom nonconflicting IDE binding reaches IDE');
+  Check(not SafeTerminalToggleBinding(Ord('C'), True, False, False), 'terminal toggle cannot replace Ctrl+C');
+  Check(not SafeTerminalToggleBinding(Ord('E'), True, False, True), 'terminal toggle cannot replace AltGr');
+  Check(TerminalBindingConflicts(VK_F10, False, False, False), 'terminal function key remains an input conflict');
   M := TerminalCharacter(#$E4#$B8#$AD, False);
   Check(M.Data = #$E4#$B8#$AD, 'Unicode key input');
   Check(TerminalPaste('a'#13#10'b', True) = #27'[200~a'#10'b'#27'[201~', 'bracketed paste framing');

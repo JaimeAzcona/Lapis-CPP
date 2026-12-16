@@ -6,11 +6,10 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-M0–M5 are complete. M5 final verification passed all 25 selected scenarios,
-with 299 core checks, 529 widget PASS lines, 190 live Python PASS lines, 34
-terminal backend checks and 9 terminal UI checks. Next work is M6–M8. Packaging
-checks remain deferred to M8. See the milestone sections for evidence and
-limitations.
+M0–M5 and the M5 post-completion review fixes are complete. Review evidence,
+test results and remaining input-automation limits are in the M5 section.
+Continue only with an assigned milestone; packaging remains deferred. See the
+milestone sections for architectural history and compatibility limits.
 
 
 ## M3.5 Code actions (edits only)
@@ -2396,3 +2395,40 @@ to the documented parser coverage and is not complete xterm compatibility.
 Complex-script shaping, grapheme clusters and some emoji presentation remain
 limited. Job containment applies to ordinary child processes. A child that
 escapes through an external service may outlive the IDE.
+
+### M5 post-completion source review — fixes
+
+The follow-up review confirmed four defects and corrected them:
+
+* Focused terminal routing now dispatches the terminal toggle from its current
+  `TMenuItem.ShortCut`, so both default and configured bindings use M4's
+  shortcut manager. The toggle binding is validated against terminal input
+  conflicts. Run, Compile, Compile and Run, and Full Screen are the only other
+  IDE commands allowed through terminal focus. A customized conflicting IDE
+  binding yields to shell input. Terminal navigation, Ctrl+C interrupt/copy,
+  clipboard and ordinary shell keys stay terminal-owned. Editor routing resumes
+  when focus returns to the editor.
+* Ctrl+Alt printable key combinations are treated as AltGr candidates, not
+  terminal control bytes. Their Unicode character remains on the UTF-8 keypress
+  path; genuine Ctrl+letter input remains a terminal control byte.
+* Output polling no longer resizes ConPTY. Resize calls occur only for a
+  changed bounded grid. Actual pseudoconsole dimensions update only after a
+  successful API call; failed resizes retain the prior dimensions and can be
+  retried. Tests cover repeated dimensions, real changes and maximum rows and
+  columns.
+
+CoreTests now verifies default and customized shortcut decisions, conflict
+ownership, AltGr/Ctrl input and ConPTY resize call counts. The UI harness
+exercises the Win32 SendInput path when the test process can make the IDE the
+foreground window. In this managed test host the terminal host retains
+foreground ownership, so those physical shortcut assertions are explicitly
+skipped; menu-driven panel/lifecycle coverage still passes. Exact follow-up
+test results: the full required regression command passed all 25 scenarios;
+CoreTests reported 318 checks, the terminal backend 44 checks (draining
+52,428,939 streamed bytes), widgets 529 PASS results, Python live tests 190
+PASS results, and the terminal UI lifecycle script 9 PASS results with 1
+foreground-input SKIP. The focused `--terminal` run independently passed 44
+checks. Physical keyboard dispatch remains unverified in this host; the pure
+dispatch policy is covered by CoreTests and the application key handler uses
+that same policy helper. This limitation does not represent a Windows 7 or
+full-xterm compatibility claim.

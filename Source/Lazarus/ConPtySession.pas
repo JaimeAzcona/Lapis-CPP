@@ -3,7 +3,7 @@
 unit ConPtySession;
 {$mode delphi}{$H+}
 interface
-uses Windows, Classes, SysUtils;
+uses Windows, Classes, SysUtils, TerminalScreen;
 
 const
   TerminalOutputCapacity = 1024 * 1024;
@@ -11,7 +11,8 @@ const
 
 type
   TConPtyFault = (pfNone, pfMissingCreate, pfMissingResize, pfMissingClose,
-    pfAfterPipes, pfAfterConsole, pfAfterAttributes, pfAfterProcess, pfEventCreation);
+    pfAfterPipes, pfAfterConsole, pfAfterAttributes, pfAfterProcess, pfEventCreation,
+    pfResizeOnceFailure);
   TConPtyState = (psStarting, psRunning, psExited, psFailed);
   TConPtySession = class;
 
@@ -29,7 +30,9 @@ type
     FExe, FDir: String;
     FArgs, FEnv: TArray<String>;
     FPrefix: String;
-    FCols, FRows: SmallInt;
+    FRequestedCols, FRequestedRows, FActualCols, FActualRows: SmallInt;
+    FResizeCallCount: Integer;
+    FResizeFailureUsed: Boolean;
     FFault: TConPtyFault;
     FConsole: Pointer;
     FResize: Pointer;
@@ -38,6 +41,9 @@ type
     function Stopping: Boolean;
     function WriterStopped: Boolean;
     procedure Publish(State: TConPtyState; const Problem: String; Code: DWORD);
+    function GetCols: SmallInt;
+    function GetRows: SmallInt;
+    function GetResizeCallCount: Integer;
   protected
     procedure Execute; override;
   public
@@ -48,9 +54,12 @@ type
     procedure Stop;
     function Send(const Data: RawByteString): Boolean;
     function ReadOutput(MaxCount: Integer): RawByteString;
-    procedure Resize(Cols, Rows: SmallInt);
+    function Resize(Cols, Rows: SmallInt): Boolean;
     procedure Status(out State: TConPtyState; out Problem: String; out Code: DWORD);
     function QueuedOutput: Integer;
+    property Cols: SmallInt read GetCols;
+    property Rows: SmallInt read GetRows;
+    property ResizeCallCount: Integer read GetResizeCallCount;
   end;
 
 function QuoteTerminalArgument(const S: String): String;
@@ -60,9 +69,9 @@ implementation
 uses ProcessRun, JwaWinNT, JwaWinBase, Math;
 
 type
+  TResizeConsole = function(Console: Pointer; Size: TCoord): HRESULT; stdcall;
   TCreateConsole = function(Size: TCoord; Input, Output: THandle; Flags: DWORD;
     out Console: Pointer): HRESULT; stdcall;
-  TResizeConsole = function(Console: Pointer; Size: TCoord): HRESULT; stdcall;
   TCloseConsole = procedure(Console: Pointer); stdcall;
   TInitAttributes = function(List: Pointer; Count, Flags: DWORD; var Bytes: SizeUInt): BOOL; stdcall;
   TUpdateAttributes = function(List: Pointer; Flags: DWORD; Attribute: SizeUInt;
@@ -173,7 +182,9 @@ begin
   SetLength(FOutput, TerminalOutputCapacity);
   FExe := Exe; FDir := Dir; FPrefix := PathPrefix;
   FArgs := Copy(Args); FEnv := Copy(Env);
-  FCols := Cols; FRows := Rows;
+  FRequestedCols := EnsureRange(Cols, 2, MaxTerminalCols);
+  FRequestedRows := EnsureRange(Rows, 1, MaxTerminalRows);
+  FActualCols := FRequestedCols; FActualRows := FRequestedRows;
   FState := psStarting;
   Start;
   FThreadStarted := True;
@@ -304,18 +315,48 @@ begin
   finally System.LeaveCriticalSection(FLock) end;
 end;
 
-procedure TConPtySession.Resize(Cols, Rows: SmallInt);
-var Size: TCoord; R: TResizeConsole;
+function TConPtySession.GetCols: SmallInt;
 begin
-  if (Cols < 1) or (Rows < 1) then Exit;
+  System.EnterCriticalSection(FLock);
+  try Result := FActualCols finally System.LeaveCriticalSection(FLock) end;
+end;
+
+function TConPtySession.GetRows: SmallInt;
+begin
+  System.EnterCriticalSection(FLock);
+  try Result := FActualRows finally System.LeaveCriticalSection(FLock) end;
+end;
+
+function TConPtySession.GetResizeCallCount: Integer;
+begin
+  System.EnterCriticalSection(FLock);
+  try Result := FResizeCallCount finally System.LeaveCriticalSection(FLock) end;
+end;
+
+function TConPtySession.Resize(Cols, Rows: SmallInt): Boolean;
+var Size: TCoord; R: TResizeConsole; HR: HRESULT;
+begin
+  Cols := EnsureRange(Cols, 2, MaxTerminalCols);
+  Rows := EnsureRange(Rows, 1, MaxTerminalRows);
   System.EnterCriticalSection(FLock);
   try
-    FCols := Cols; FRows := Rows;
-    if (FConsole <> nil) and (FResize <> nil) then begin
-      Size.X := Cols; Size.Y := Rows;
-      R := TResizeConsole(FResize);
-      R(FConsole, Size);
+    Result := False;
+    if FStopRequested or (FState in [psExited, psFailed]) then Exit;
+    FRequestedCols := Cols; FRequestedRows := Rows;
+    if FConsole = nil then Exit(True);
+    if (Cols = FActualCols) and (Rows = FActualRows) then Exit(True);
+    if FResize = nil then Exit;
+    Inc(FResizeCallCount);
+    if (FFault = pfResizeOnceFailure) and not FResizeFailureUsed then begin
+      FResizeFailureUsed := True;
+      Exit;
     end;
+    Size.X := Cols; Size.Y := Rows;
+    R := TResizeConsole(FResize);
+    HR := R(FConsole, Size);
+    if HR < 0 then Exit;
+    FActualCols := Cols; FActualRows := Rows;
+    Result := True;
   finally System.LeaveCriticalSection(FLock) end;
 end;
 
@@ -378,9 +419,16 @@ begin
       Inject(pfAfterPipes);
       // Start the reader before creating the console, including on failure paths.
       Reader := TPipeWorker.Create(Self, OutputRead, False);
-      Size.X := Max(1, FCols); Size.Y := Max(1, FRows);
+      System.EnterCriticalSection(FLock);
+      try
+        Size.X := FRequestedCols; Size.Y := FRequestedRows;
+      finally System.LeaveCriticalSection(FLock) end;
       if CreateFn(Size, InputRead, OutputWrite, 0, Console) < 0 then
         raise Exception.Create('CreatePseudoConsole failed.');
+      System.EnterCriticalSection(FLock);
+      try
+        FActualCols := Size.X; FActualRows := Size.Y;
+      finally System.LeaveCriticalSection(FLock) end;
       CloseOwned(InputRead);
       CloseOwned(OutputWrite);
       Inject(pfAfterConsole);
@@ -424,9 +472,14 @@ begin
       System.EnterCriticalSection(FLock);
       try
         FConsole := Console;
-        FResize := GetProcAddress(K, 'ResizePseudoConsole');
-        Size.X := Max(1, FCols); Size.Y := Max(1, FRows);
-        ResizeFn(Console, Size);
+        Move(ResizeFn, FResize, SizeOf(FResize));
+        if (FRequestedCols <> FActualCols) or (FRequestedRows <> FActualRows) then begin
+          Size.X := FRequestedCols; Size.Y := FRequestedRows;
+          Inc(FResizeCallCount);
+          if ResizeFn(Console, Size) >= 0 then begin
+            FActualCols := Size.X; FActualRows := Size.Y;
+          end;
+        end;
       finally System.LeaveCriticalSection(FLock) end;
       Publish(psRunning, '', 0);
       while not Stopping do begin

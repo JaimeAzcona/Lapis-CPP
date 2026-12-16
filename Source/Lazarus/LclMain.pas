@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, ConPtySession, TerminalScreen;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, ConPtySession, TerminalScreen, TerminalKeys;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -80,6 +80,7 @@ type
     FExternalTools: TExternalTools;
     FExternalRunner: TExternalRunner;
     FExternalMenu, FExternalStop: TMenuItem;
+    FCompileItem, FRunItem, FCompileRunItem: TMenuItem;
     FTerminalSheet: TTabSheet;
     FTerminal: TTerminalControl;
     FTerminalPrevious: TTabSheet;
@@ -159,6 +160,8 @@ type
     procedure TerminalAction(Sender: TObject);
     procedure TerminalState(State: TConPtyState; const Problem: String; Code: DWORD);
     procedure TerminalInputRejected(const MessageText: String);
+    procedure TerminalResizeRejected(const MessageText: String);
+    function DispatchTerminalShortcut(Item: TMenuItem; var Key: Word; Shift: TShiftState): Boolean;
     procedure ConfigureTerminalAction(Sender: TObject);
     procedure StopTerminal;
     function TerminalDirectory(out PythonRootDir: String): String;
@@ -435,9 +438,12 @@ begin
   FExternalMenu.Add(M);
   Category('E&xecute');
   Item('&Compile', 'F9', 1, ExecuteActionClick);
+  FCompileItem := Group.Items[Group.Count - 1];
   Track(FCppOnly);
   Item('&Run', 'F10', 2, ExecuteActionClick);
+  FRunItem := Group.Items[Group.Count - 1];
   Item('Compile && Run', 'F11', 3, ExecuteActionClick);
+  FCompileRunItem := Group.Items[Group.Count - 1];
   Item('R&ebuild All', 'F12', 4, ExecuteActionClick);
   Track(FCppOnly);
   Item('&Syntax Check Current File', 'Ctrl+F9', 7, ExecuteActionClick);
@@ -572,7 +578,7 @@ begin
   FTerminal.Align := alClient;
   FTerminal.OnState := TerminalState;
   FTerminal.OnInputRejected := TerminalInputRejected;
-  FTerminal.OnToggle := TerminalAction;
+  FTerminal.OnResizeRejected := TerminalResizeRejected;
   KeyPreview := True;
   OnKeyDown := FormKeyDown;
   FTerminal.SetTheme(RGBToColor(30, 30, 30), RGBToColor(220, 220, 220));
@@ -1215,10 +1221,35 @@ begin
   Statusbar.SimpleText := MessageText;
 end;
 
+procedure TMainForm.TerminalResizeRejected(const MessageText: String);
+begin
+  Statusbar.SimpleText := MessageText;
+end;
+
+function TMainForm.DispatchTerminalShortcut(Item: TMenuItem; var Key: Word;
+  Shift: TShiftState): Boolean;
+var BoundKey: Word; BoundShift: TShiftState;
+begin
+  Result := False;
+  if (Item = nil) or not Item.Enabled or (Item.ShortCut = 0) then Exit;
+  ShortCutToKey(Item.ShortCut, BoundKey, BoundShift);
+  if not TerminalShortcutDispatchAllowed(Key, ssCtrl in Shift, ssShift in Shift,
+    ssAlt in Shift, BoundKey, ssCtrl in BoundShift, ssShift in BoundShift,
+    ssAlt in BoundShift, Item = FTerminalMenu, FShortcuts.IsDefault(Item)) then Exit;
+  Item.Click;
+  Key := 0;
+  Result := True;
+end;
+
 procedure TMainForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
   if (FTerminal <> nil) and FTerminal.Focused then begin
-    if not (ssCtrl in Shift) and not (ssAlt in Shift) and (Key >= $20) and (Key <= $7E) then Exit;
+    if DispatchTerminalShortcut(FTerminalMenu, Key, Shift) then Exit;
+    if DispatchTerminalShortcut(FRunItem, Key, Shift) then Exit;
+    if DispatchTerminalShortcut(FCompileItem, Key, Shift) then Exit;
+    if DispatchTerminalShortcut(FCompileRunItem, Key, Shift) then Exit;
+    if DispatchTerminalShortcut(FFullItem, Key, Shift) then Exit;
+    if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then Exit;
     FTerminal.ProcessKeyDown(Key, Shift);
     Key := 0; // terminal focus owns the key before IDE menu accelerators
   end;
@@ -1326,8 +1357,7 @@ begin
   ExpectedAPI := ConPtyAvailable;
   FTerminal.Screen.Reset;
   FTerminal.Session := TConPtySession.Create(Exe, Dir, Prefix, nil, Extra,
-    EnsureRange(FTerminal.ClientWidth div Max(1, FTerminal.Canvas.TextWidth('M')), 2, MaxTerminalCols),
-    EnsureRange(FTerminal.ClientHeight div Max(1, FTerminal.Canvas.TextHeight('M')), 1, MaxTerminalRows));
+    FTerminal.Screen.Cols, FTerminal.Screen.Rows);
   if not ExpectedAPI then
     Statusbar.SimpleText := 'Integrated Terminal requires Windows 10 version 1809 or later.';
   FTerminal.FocusTerminal;

@@ -6,7 +6,7 @@ interface
 uses Windows, SysUtils;
 
 type
-  TTerminalRoute = (trNone, trInput, trCopy, trPaste, trInterrupt, trToggle);
+  TTerminalRoute = (trNone, trInput, trCopy, trPaste, trInterrupt);
   TTerminalKeyResult = record
     Route: TTerminalRoute;
     Data: RawByteString;
@@ -15,6 +15,11 @@ type
 function RouteTerminalKey(VK: Word; Ctrl, Shift, Alt, Selected, AppCursor: Boolean): TTerminalKeyResult;
 function TerminalCharacter(const UTF8: RawByteString; Alt: Boolean): TTerminalKeyResult;
 function TerminalPaste(const UTF8: RawByteString; Bracketed: Boolean): RawByteString;
+function IsAltGrCombination(VK: Word; Ctrl, Alt: Boolean): Boolean;
+function TerminalBindingConflicts(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
+function SafeTerminalToggleBinding(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
+function TerminalShortcutDispatchAllowed(VK: Word; Ctrl, Shift, Alt: Boolean;
+  BoundVK: Word; BoundCtrl, BoundShift, BoundAlt, IsToggle, IsDefault: Boolean): Boolean;
 
 implementation
 
@@ -23,7 +28,7 @@ var Prefix: AnsiString; F: Integer;
 begin
   Result.Route := trNone;
   Result.Data := '';
-  if Ctrl and Shift and (VK = VK_OEM_3) then begin Result.Route := trToggle; Exit end;
+  if IsAltGrCombination(VK, Ctrl, Alt) then Exit;
   if Ctrl and Shift and (VK = Ord('C')) then begin Result.Route := trCopy; Exit end;
   if Ctrl and Shift and (VK = Ord('V')) then begin Result.Route := trPaste; Exit end;
   if (Ctrl and (VK = Ord('C'))) and Selected then begin
@@ -74,6 +79,35 @@ begin
     Result.Route := trNone;
   end;
   if (Result.Data <> '') and Alt then Result.Data := #27 + Result.Data;
+end;
+
+function IsAltGrCombination(VK: Word; Ctrl, Alt: Boolean): Boolean;
+begin
+  Result := Ctrl and Alt and (((VK >= $20) and (VK <= $5A)) or
+    ((VK >= $60) and (VK <= $6F)) or ((VK >= $BA) and (VK <= $E2)));
+end;
+
+function TerminalBindingConflicts(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
+begin
+  Result := IsAltGrCombination(VK, Ctrl, Alt) or
+    (RouteTerminalKey(VK, Ctrl, Shift, Alt, False, False).Route <> trNone);
+end;
+
+function SafeTerminalToggleBinding(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
+begin
+  Result := Ctrl and not Alt and not TerminalBindingConflicts(VK, Ctrl, Shift, Alt);
+end;
+
+function TerminalShortcutDispatchAllowed(VK: Word; Ctrl, Shift, Alt: Boolean;
+  BoundVK: Word; BoundCtrl, BoundShift, BoundAlt, IsToggle, IsDefault: Boolean): Boolean;
+begin
+  Result := (VK = BoundVK) and (Ctrl = BoundCtrl) and (Shift = BoundShift) and
+    (Alt = BoundAlt);
+  if not Result then Exit;
+  if IsToggle then
+    Result := SafeTerminalToggleBinding(VK, Ctrl, Shift, Alt)
+  else if not IsDefault then
+    Result := not TerminalBindingConflicts(VK, Ctrl, Shift, Alt);
 end;
 
 function TerminalCharacter(const UTF8: RawByteString; Alt: Boolean): TTerminalKeyResult;
