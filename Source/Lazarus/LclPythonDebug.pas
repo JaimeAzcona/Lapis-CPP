@@ -72,7 +72,8 @@ type
   public
     constructor Create(Bottom: TPageControl; const Config: String);
     destructor Destroy; override;
-    procedure Start(const Settings: TPythonSettings; const Script, Dir, Kit: String; Capture: Boolean);
+    procedure Start(const Settings: TPythonSettings; const Script, Dir, Kit: String; Capture: Boolean;
+      const BreakpointRoot: String);
     procedure Stop;
     procedure ReportError(const Text: String);
     procedure Action(Id: Integer);
@@ -273,10 +274,11 @@ begin
   if Assigned(Points) then begin Points.ReloadFile(Path); UpdateEditors end;
 end;
 
-procedure TPythonDebugger.Start(const Settings: TPythonSettings; const Script, Dir, Kit: String; Capture: Boolean);
+procedure TPythonDebugger.Start(const Settings: TPythonSettings; const Script, Dir, Kit: String; Capture: Boolean;
+      const BreakpointRoot: String);
 begin
   if Active then Exit;
-  FPoints := Store(Settings.Root);
+  FPoints := Store(BreakpointRoot);
   FPoints.Reset;
   FHandshake := False; FInitialize := False; FConfigured := False;
   FSupportsDone := False; FUncaught := False; FExited := False;
@@ -352,6 +354,7 @@ end;
 procedure TPythonDebugger.SendPoints(const Path: String);
 var I: Integer;
 begin
+  if not InDebugRoot(Root,Path) then Exit;
   I := FRequests.IndexOf(Path);
   if I<0 then I := FRequests.Add(Path);
   FRequests.Objects[I] := TObject(PtrInt(FPoints.Revision+1));

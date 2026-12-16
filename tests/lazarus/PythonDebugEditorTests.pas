@@ -128,6 +128,34 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       SameFileName(MainForm.Editor.FileName,Path) and (MainForm.Editor.Text.CaretY=Line),
       'navigate to '+IntToStr(Line)+' '+MainForm.PythonDebugger.Output);
   end;
+  procedure NestedCurrentFile;
+  var Path, Folder: String;
+  begin
+    Folder := A+'\nested';
+    ForceDirectories(Folder);
+    TFile.WriteAllText(Folder+'\pyproject.toml','[project]'#10'name = "nested"'#10);
+    Path := Folder+'\current.py';
+    TFile.WriteAllText(Path,'value = 1'#10'print(value)'#10'print("done")'#10);
+    S.Load(Base,Folder); S.Interpreter := InterpreterB; S.Save;
+    MainForm.OpenFile(Path);
+    MainForm.Editor.Text.CaretY := 2;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    MainForm.Editor.Text.CaretY := 3;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Path,2);
+    Check((MainForm.PythonDebugger.Root=Folder) and
+      (Pos(InterpreterB,MainForm.PythonDebugger.Output)>0),'nested current file uses its Run settings');
+    MainForm.Editor.Text.CaretY := 3;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    MenuItem('Debug|Continue').Click;
+    WaitState(dsEnded);
+    MenuItem('File|Close').Click;
+    MainForm.OpenFile(Path);
+    Check(Assigned(MainForm.PythonDebugger.Point(Path,2)) and
+      not Assigned(MainForm.PythonDebugger.Point(Path,3)),'nested breakpoint changes survive reopening');
+  end;
+
   procedure InspectionLive;
   var Path: String; Node: TTreeNode; Count: Integer;
   begin
@@ -348,6 +376,7 @@ begin
       StartDebug('Debug|Debug Current Python File');
       WaitState(dsEnded);
       Check(Pos('Program exited with code 0',MainForm.PythonDebugger.Output)>0,'standalone file exits normally');
+      NestedCurrentFile;
       InspectionLive;
     end;
     C := Base+'\missing entry'; ForceDirectories(C);

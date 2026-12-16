@@ -105,6 +105,7 @@ type
     function ActivePython: TPythonFolder;
     function PythonFolderValue: TPythonProject;
     procedure DebugAction(Sender: TObject);
+    function PythonBreakpointRoot(const Path: String): String;
     procedure StartPythonDebug(CurrentFile: Boolean);
   public
     procedure UpdateLanguageCommands;
@@ -1641,7 +1642,7 @@ begin
     E.PageControl := EditorPageControlLeft;
     EditorPageControlLeft.ActivePage := E;
     FDebug.Bind(E);
-    if E.IsPython then FPythonDebug.Bind(E.FileName,PythonRoot(E.FileName));
+    if E.IsPython then FPythonDebug.Bind(E.FileName,PythonBreakpointRoot(E.FileName));
     FLanguage.Attach(E);
     if not E.IsPython then LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
@@ -1694,10 +1695,8 @@ begin
     FDebugItems[0].Enabled := not Live and not FDebug.Running and (FBuild.Stage=bsIdle);
     FDebugItems[1].Enabled := Editor.FileName<>'';
     if Editor.FileName<>'' then begin
+      FPythonDebug.Bind(Editor.FileName,PythonBreakpointRoot(Editor.FileName));
       Root := PythonRoot(Editor.FileName);
-      P := PythonOwner(Editor.FileName);
-      if Assigned(P) then Root := P.Project.Root;
-      FPythonDebug.Bind(Editor.FileName,Root);
       P := ActivePython;
       if Assigned(P) then Root := P.Project.Root;
       Settings.Load(ExtractFileDir(FSettings),Root);
@@ -1828,7 +1827,7 @@ begin
   E.Save(Path);
   if (OldPath<>'') and not SameFilePath(OldPath,Path) and PythonFile(OldPath) then FPythonDebug.Reloaded(OldPath);
   if E.IsPython then begin
-    FPythonDebug.Bind(Path,PythonRoot(Path));
+    FPythonDebug.Bind(Path,PythonBreakpointRoot(Path));
     FPythonDebug.Saved(Path);
   end;
   if not SameFilePath(OldPath, Path) then StyleEditor(E);
@@ -2880,7 +2879,7 @@ begin
 end;
 
 procedure TMainForm.StartPythonDebug(CurrentFile: Boolean);
-var E, Other: TEditor; P: TPythonFolder; Script, Root, Exe, Dir: String;
+var E, Other: TEditor; P: TPythonFolder; Script, Root, BreakpointRoot, Exe, Dir: String;
   Settings: TPythonSettings; I, J: Integer;
 begin
   if (FBuild.Stage<>bsIdle) or FDebug.Running or FPythonDebug.Active then begin
@@ -2903,9 +2902,11 @@ begin
     if CurrentFile or (P=nil) then begin
       Script := E.FileName;
       Root := PythonRoot(Script);
+      BreakpointRoot := PythonBreakpointRoot(Script);
     end else begin
       Script := P.Project.Entry;
       Root := P.Project.Root;
+      BreakpointRoot := Root;
     end;
     if Script='' then raise Exception.Create('Set a Python entry point before running this project.');
     if not FileExists(Script) then raise Exception.Create('The entry point is missing: '+Script+'. Set another with Execute > Set Python Entry Point.');
@@ -2934,7 +2935,7 @@ begin
         end;
       end;
     end;
-    FPythonDebug.Start(Settings,Script,Dir,PythonDebugKit,FPrefs.CaptureOutput);
+    FPythonDebug.Start(Settings,Script,Dir,PythonDebugKit,FPrefs.CaptureOutput,BreakpointRoot);
   except
     on Err: Exception do begin
       Statusbar.SimpleText := Err.Message;
@@ -3107,6 +3108,15 @@ begin
       L := Length(P.Project.Root);
     end;
   end;
+end;
+
+function TMainForm.PythonBreakpointRoot(const Path: String): String;
+var P: TPythonFolder;
+begin
+  if Path='' then Exit('');
+  P := PythonOwner(Path);
+  if Assigned(P) then Result := P.Project.Root
+  else Result := PythonRoot(Path);
 end;
 
 function TMainForm.ActivePython: TPythonFolder;
