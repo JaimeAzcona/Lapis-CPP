@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys;
 
 var
   Checks: Integer;
@@ -1209,12 +1209,120 @@ begin
   finally Session.Free end;
 end;
 
+procedure TerminalModel;
+var
+  S: TTerminalScreen;
+  C: TTerminalCell;
+  T: UTF8String;
+  I: Integer;
+begin
+  S := TTerminalScreen.Create(8, 3);
+  try
+    S.Feed('abc'#13#10'de');
+    Check(S.DisplayText(0, 0, 7, 1) = 'abc'#13#10'de', 'terminal printable, CR and LF');
+    S.Feed(#8'Z'#9'Q');
+    Check(S.Cell(1, 1).Text = 'Z', 'terminal backspace');
+    Check(S.Cell(7, 1).Text = 'Q', 'terminal tab stop');
+    S.Feed(#27'[2;3H@');
+    Check((S.CursorX = 3) and (S.CursorY = 1) and (S.Cell(2, 1).Text = '@'), 'terminal absolute cursor');
+    S.Feed(#27'[1A'#27'[2C');
+    Check((S.CursorX = 5) and (S.CursorY = 0), 'terminal relative cursor');
+    S.Feed(#27'[1;31;44mX');
+    C := S.Cell(5, 0);
+    Check((C.Fore = 1) and (C.Back = 4), 'terminal SGR 16 colors');
+    S.Feed(#27'[0;38;5;201;48;2;1;2;3mY');
+    C := S.Cell(6, 0);
+    Check((C.Fore = 201) and (C.Back = TrueColorFlag or $010203), 'terminal indexed and RGB colors');
+    S.Feed(#27'[1;4;7mZ');
+    C := S.Cell(7, 0);
+    Check((C.Attr and (AttrBold or AttrUnderline or AttrInverse)) =
+      (AttrBold or AttrUnderline or AttrInverse), 'terminal text attributes');
+    S.Feed(#27'[?25l');
+    Check(not S.CursorVisible, 'terminal cursor visibility');
+    S.Feed(#27'[?1h');
+    Check(S.ApplicationCursor, 'terminal application cursor mode');
+    S.Feed(#27'[?2004h');
+    Check(S.BracketedPaste, 'terminal bracketed paste mode');
+    S.Feed(#27'[?1049hALT'#27'[?1049l');
+    Check(not S.Alternate and (S.Cell(0, 0).Text = 'a'), 'terminal alternate buffer restores primary');
+    S.Feed(#27'[2J');
+    Check(S.Cell(0, 0).Text = ' ', 'terminal erase display');
+    S.Feed('12'#27'[1K');
+    Check((S.Cell(0, 0).Text = ' ') and (S.Cell(2, 0).Text = ' '), 'terminal erase line');
+    S.Feed(#27'[2;3r'#27'[3;1H'#13#10'R');
+    Check(S.Cell(0, 2).Text = 'R', 'terminal scroll region');
+    S.Feed(#27'[?7l');
+    S.Resize(4, 4);
+    Check((S.Cols = 4) and (S.Rows = 4), 'terminal resize bounds');
+    S.Feed(#27'[?7h'#27'[2J'#27'[H');
+    T := #$E4#$B8#$AD#$CC#$81#$F0#$9F#$98#$80;
+    for I := 1 to Length(T) do S.Feed(T[I]);
+    Check((S.Cell(0, 0).Text = #$E4#$B8#$AD#$CC#$81) and
+      (S.Cell(0, 0).Width = 2) and (S.Cell(1, 0).Width = 0), 'terminal incremental Unicode, wide and combining');
+    S.Feed(#27'[?1049h');
+    Check(S.Cell(0, 0).Text = ' ', 'terminal alternate buffer starts blank');
+    S.Feed(#27'[?1049l');
+    Check(S.Cell(0, 0).Text = #$E4#$B8#$AD#$CC#$81, 'terminal alternate buffer retains primary');
+    S.Feed(#27'[?25h'#27'[?2004l'#27'[?1l');
+    S.Feed(#27'[999;999H');
+    Check((S.CursorX = 3) and (S.CursorY = 3), 'terminal cursor clamps to resized screen');
+  finally S.Free end;
+  S := TTerminalScreen.Create(4, 2);
+  try
+    S.Feed('abcdE');
+    Check((S.Cell(0, 1).Text = 'E') and (S.CursorX = 1), 'terminal delayed wrap');
+    S.Feed(#27'[?7l'#27'[1;4HXY');
+    Check(S.Cell(3, 0).Text = 'Y', 'terminal no-wrap edge behavior');
+  finally S.Free end;
+  S := TTerminalScreen.Create(5, 2);
+  try
+    for I := 1 to 30 do S.Feed('L'#13#10);
+    Check((S.HistoryCount <= 5000) and (S.DisplayCell(0, S.HistoryCount).Text = 'L'),
+      'terminal bounded scrollback');
+    S.Resize(2, 2);
+    Check(S.HistoryCount <= MaxHistoryCells div 2, 'terminal scrollback memory bound after resize');
+    S.Feed(#27'[?1049h'#27'[?1049l'#27'[2J'#27'[H'#27'[?');
+    S.Feed(StringOfChar('9', 180) + 'mOK');
+    Check(S.Cell(0, 0).Text = 'O', 'terminal malformed and oversized CSI recovers without garbage');
+    S.Feed(#27']0;ignored title'#7'Z');
+    Check(S.Cell(1, 0).Text = 'K', 'terminal OSC ignored safely');
+  finally S.Free end;
+end;
+
+procedure TerminalKeyRouting;
+var M: TTerminalKeyResult;
+begin
+  M := RouteTerminalKey(Ord('C'), True, False, False, True, False);
+  Check((M.Route = trCopy) and (M.Data = ''), 'selected Ctrl+C copies');
+  M := RouteTerminalKey(Ord('C'), True, False, False, False, False);
+  Check((M.Route = trInterrupt) and (M.Data = #3), 'unselected Ctrl+C interrupts');
+  M := RouteTerminalKey(Ord('C'), True, True, False, False, False);
+  Check(M.Route = trCopy, 'Ctrl+Shift+C copies');
+  M := RouteTerminalKey(Ord('V'), True, True, False, False, False);
+  Check(M.Route = trPaste, 'Ctrl+Shift+V pastes');
+  M := RouteTerminalKey(VK_INSERT, False, True, False, False, False);
+  Check(M.Route = trPaste, 'Shift+Insert pastes');
+  M := RouteTerminalKey(VK_INSERT, False, False, False, False, False);
+  Check((M.Route = trInput) and (M.Data = #27'[2~'), 'Insert key sequence');
+  M := RouteTerminalKey(VK_UP, False, False, False, False, False);
+  Check(M.Data = #27'[A', 'normal cursor key');
+  M := RouteTerminalKey(VK_UP, False, False, False, False, True);
+  Check(M.Data = #27'OA', 'application cursor key');
+  M := RouteTerminalKey(Ord('A'), True, False, False, False, False);
+  Check(M.Data = #1, 'Ctrl+A');
+  M := TerminalCharacter(#$E4#$B8#$AD, False);
+  Check(M.Data = #$E4#$B8#$AD, 'Unicode key input');
+  Check(TerminalPaste('a'#13#10'b', True) = #27'[200~a'#10'b'#27'[201~', 'bracketed paste framing');
+end;
+
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if ParamStr(1) = '--terminal-peer' then TerminalPeer;
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
+  TerminalModel;
+  TerminalKeyRouting;
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
   SyncOptions;
