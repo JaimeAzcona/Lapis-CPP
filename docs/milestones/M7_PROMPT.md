@@ -1,3 +1,7 @@
+### 0. Pre-M7.0 fix — requirements-file working directory
+
+Before M7.0, fix one M6 regression from 19b6944: package commands now run with the interpreter directory as cwd, so relative paths inside a requirements file (e.g. "-e ." or "./libs/pkg") resolve against the interpreter directory instead of the requirements file's project. Run requirements installs from the requirements file's directory while still preventing a local pip.py/pip package from shadowing pip (e.g. -P on Python 3.11+, or refuse with a clear message if a shadowing pip module exists there). Add a live test with a requirements file containing "-e ." in a disposable project. Commit separately, then proceed with M7.0.
+
 # M7 — Native Python Debugging: Execution Prompt
 
 ## Assignment
