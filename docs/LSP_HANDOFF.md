@@ -2,31 +2,33 @@
 
 ## M7 resume point
 
-* `lazarus-migration` stays verified at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`
-  (M7.0 docs only). Its code baseline `152db3b54d9046bce775caec7d08512c0d0cdc17`
-  passed 26/26 scenarios with one foreground keyboard skip.
-* Resume on `m7-wip` in the linked `.codex\worktrees\lazarus-migration\Lapis-CPP`
-  checkout. Implementation `51d7c399316320418c0cb0577e880ef8ab80d662` is
-  followed by this handoff-only commit. The default project checkout is detached.
-* Section 0, M7.0 and M7.1 are complete. CoreTests with `-Toolchains`
-  passed 387 checks including fake peers on the final rebuild. Earlier live
-  tests passed 34 checks across both builds on CPython 3.14.3. No focused
-  failures or skips remain. The IDE compiled. No full regression on WIP.
-* M7.2–M7.4 are partial. Runner failure paths, private API mismatch,
-  native UI routing, breakpoint persistence, inspection, exceptions, shutdown
-  and GDB coexistence still need integration coverage. Other Python versions
-  remain unverified. M7.5 and M7.6 have not started.
-* Approved debugpy 1.8.22 with SHA-256 verified cp314-win_amd64 and
-  py2.py3-none-any fallback for regular CPython 3.10+. Report the selected
-  build and reject free-threaded builds with guidance. Use a stdio-only
-  adapter, no client listener or runInTerminal, one token-authenticated
-  internal loopback connection with peer ownership checks and immediate
-  listener closure, and a dedicated debuggee console. Lock version and
-  private entry points. Repeat isolation proofs on every upgrade.
-* **Next step** — Rebuild the stale local kit ZIP offline with
-  `powershell.exe -NoProfile -File scripts\make-python-debug.ps1` so
-  M7.2 tests use the committed bootstrap. Cached artifacts are under
-  `third_party\out\python-debug-1.8.22` and excluded from Git.
+* Work on `m7-wip` in `.codex\worktrees\lazarus-migration\Lapis-CPP`.
+  M7.2 implementation and focused tests are committed at
+  `ea8fe4c3a8af1788db301bdfd408d7822b8138db`; this handoff follows it.
+  `lazarus-migration` remains at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+* Section 0 and M7.0–M7.2 are complete. The captured interpreter runner
+  uses separate byte and diagnostic pipes, a suspended process assigned to
+  a kill-on-close job, bounded startup and shutdown, and the pinned stdio
+  bootstrap. The adapter verifies its wheel and import tree, private API,
+  peer ownership and token. The debuggee receives a dedicated console.
+* Rebuilt the kit offline with `powershell.exe -NoProfile -File
+  scripts\make-python-debug.ps1`. All three cached artifacts and the EPL
+  notice passed SHA-256 verification. No downloads were used.
+* `scripts\build-lazarus.ps1 -Target Core -Toolchains` passed **403**
+  checks in the authorized host context with pinned FPC 3.2.2.
+  `tests\lazarus\python-debug-security.py <kit>` passed **21** checks.
+  `tests\lazarus\python-debug-live.py <kit>` passed **62** checks on
+  CPython 3.14.3 with disposable venvs, including both builds. The suite
+  covered Run parity, console input, breakpoints, inspection, exceptions,
+  disconnect, adapter loss and owned-job cleanup. Security checks include
+  controlled token rejection, private API/version mismatch and TCP ownership.
+* Open problems: the native UI routing, breakpoint persistence, inspection
+  integration and GDB coexistence still require M7.3–M7.5. Other Python
+  versions remain unverified. An attached debuggee can survive a disconnect
+  request, so the runner enforces bounded job termination. Full regression
+  remains reserved for M7.6.
+* **Next step** — Begin M7.3 native session routing and source breakpoint
+  integration on `m7-wip`.
 
 ## M7.0 preflight record (approval since granted)
 
