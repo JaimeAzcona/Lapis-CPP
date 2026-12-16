@@ -7,7 +7,7 @@ uses Classes, SysUtils, fpjson, Contnrs;
 type
   TPythonPoint = class
     Path: String;
-    Line, DiskLine, SavedLine, VerifiedLine: Integer;
+    Line, DiskLine, SavedLine, VerifiedLine, AdapterId, AdapterLine: Integer;
     Verified: Boolean;
   end;
   TSourceEdit = record
@@ -21,6 +21,7 @@ type
     FEdits, FSavedEdits, FDirtyEdits: array of TSourceEdit;
     FRevision: Integer;
     function Point(I: Integer): TPythonPoint;
+    procedure ApplyVerification(B: TPythonPoint; Value: TJSONObject);
   public
     constructor Create(const Config, Root: String);
     destructor Destroy; override;
@@ -32,7 +33,8 @@ type
     procedure Edit(const Path: String; Line, Column, Delta: Integer);
     function CurrentLine(const Path: String; Line: Integer): Integer;
     procedure Reset;
-    procedure ClearVerification;
+    procedure ClearVerification(const Path: String = '');
+    function ChangeVerification(const Path: String; Value: TJSONObject): Boolean;
     procedure Paths(List: TStrings);
     function Request(const Path: String): TJSONObject;
     function Verify(const Path: String; Values: TJSONArray): Integer;
@@ -80,7 +82,7 @@ begin
       Path := ExpandFileName(IncludeTrailingPathDelimiter(Root)+Copy(S,I+1,MaxInt));
       if not InDebugRoot(Root,Path) or not FileExists(Path) or Assigned(Find(Path,Line)) then Continue;
       B := TPythonPoint.Create;
-      B.Path := Path; B.Line := Line; B.DiskLine := Line; B.SavedLine := Line;
+      B.Path := Path; B.Line := Line; B.DiskLine := Line; B.SavedLine := Line; B.AdapterId := -1;
       FList.Add(B);
       if FList.Count>=4096 then Break;
     end;
@@ -105,27 +107,40 @@ begin
 end;
 
 procedure TPythonPoints.Save;
-var L: TStringList; I: Integer;
+var L, Seen: TStringList; I: Integer; Entry: String;
 begin
   L := TStringList.Create;
+  Seen := TStringList.Create;
   try
-    for I := 0 to FList.Count-1 do
-      L.Add('Point'+IntToStr(I)+'='+IntToStr(Point(I).SavedLine)+','+
-        ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot),Point(I).Path));
+    Seen.Sorted := True;
+    for I := 0 to FList.Count-1 do begin
+      Entry := IntToStr(Point(I).SavedLine)+','+
+        ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot),Point(I).Path);
+      if Seen.IndexOf(Entry)>=0 then Continue;
+      Seen.Add(Entry);
+      L.Add('Point'+IntToStr(L.Count)+'='+Entry);
+    end;
     WriteStateSection(FStore,'PythonDebug',['Point'],L);
-  finally L.Free end;
+  finally Seen.Free; L.Free end;
 end;
 
 procedure TPythonPoints.Toggle(const Path: String; Line: Integer);
-var B: TPythonPoint; I: Integer; E: TSourceEdit;
+var B: TPythonPoint; I: Integer; E: TSourceEdit; Removed: Boolean;
 begin
   if (Line<=0) or not InDebugRoot(FRoot,Path) then Exit;
-  B := Find(Path,Line);
-  if Assigned(B) then FList.Remove(B)
-  else begin
+  Removed := False;
+  for I := FList.Count-1 downto 0 do begin
+    B := Point(I);
+    if SameFileName(B.Path,Path) and ((B.Line=Line) or (B.Verified and (B.VerifiedLine=Line))) then begin
+      FList.Delete(I);
+      Removed := True;
+    end;
+  end;
+  if not Removed then begin
     if FList.Count>=4096 then raise EDapError.Create('Python breakpoint limit reached.');
     B := TPythonPoint.Create;
     B.Path := Path;
+    B.AdapterId := -1;
     B.Line := Line;
     B.DiskLine := Line;
     B.SavedLine := Line;
@@ -179,19 +194,30 @@ begin
 end;
 
 procedure TPythonPoints.Reset;
-var I: Integer;
+var I: Integer; Seen: TStringList; Key: String;
 begin
   FEdits := Copy(FDirtyEdits); FSavedEdits := nil;
-  for I := 0 to FList.Count-1 do begin
-    Point(I).DiskLine := Point(I).SavedLine;
-    Point(I).Verified := False;
-  end;
+  ClearVerification;
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    for I := FList.Count-1 downto 0 do begin
+      Point(I).DiskLine := Point(I).SavedLine;
+      Key := IntToStr(Point(I).DiskLine)+','+IntToStr(Point(I).Line)+','+Point(I).Path;
+      if Seen.IndexOf(Key)>=0 then FList.Delete(I)
+      else Seen.Add(Key);
+    end;
+  finally Seen.Free end;
 end;
 
-procedure TPythonPoints.ClearVerification;
+procedure TPythonPoints.ClearVerification(const Path: String);
 var I: Integer;
 begin
-  for I := 0 to FList.Count-1 do Point(I).Verified := False;
+  for I := 0 to FList.Count-1 do
+    if (Path='') or SameFileName(Point(I).Path,Path) then begin
+      Point(I).Verified := False;
+      Point(I).AdapterId := -1;
+    end;
 end;
 
 procedure FilterEdits(var Edits: TArray<TSourceEdit>; const Path: String);
@@ -230,7 +256,7 @@ begin
   FilterEdits(FDirtyEdits,Path);
   for I := 0 to FList.Count-1 do if SameFileName(Point(I).Path,Path) then begin
     Point(I).Line := Point(I).SavedLine;
-    Point(I).Verified := False;
+    if Point(I).Verified then Point(I).VerifiedLine := CurrentLine(Path,Point(I).AdapterLine);
   end;
 end;
 
@@ -250,22 +276,41 @@ begin
     A.Add(TJSONObject.Create(['line',Point(I).DiskLine]));
 end;
 
+procedure TPythonPoints.ApplyVerification(B: TPythonPoint; Value: TJSONObject);
+begin
+  B.AdapterLine := Value.Get('line',B.DiskLine);
+  B.Verified := Value.Get('verified',False) and (B.AdapterLine>0) and (B.AdapterLine<10000000);
+  if B.Verified then B.VerifiedLine := CurrentLine(B.Path,B.AdapterLine);
+end;
+
+function TPythonPoints.ChangeVerification(const Path: String; Value: TJSONObject): Boolean;
+var I, Id: Integer; B: TPythonPoint;
+begin
+  Id := Value.Get('id',-1);
+  if Id>=0 then
+    for I := 0 to FList.Count-1 do begin
+      B := Point(I);
+      if (B.AdapterId=Id) and SameFileName(B.Path,Path) then begin
+        ApplyVerification(B,Value);
+        Exit(True);
+      end;
+    end;
+  Result := False;
+end;
+
 function TPythonPoints.Verify(const Path: String; Values: TJSONArray): Integer;
-var B: TPythonPoint; I,J,N: Integer; V: TJSONObject;
+var B: TPythonPoint; I,J: Integer; V: TJSONObject;
 begin
   Result := 0; J := 0;
   for I := 0 to FList.Count-1 do begin
     B := Point(I);
     if not SameFileName(B.Path,Path) then Continue;
     B.Verified := False;
+    B.AdapterId := -1;
     if J<Values.Count then begin
       V := DapObject(Values[J]);
-      B.Verified := V.Get('verified',False);
-      N := V.Get('line',B.DiskLine);
-      if (N<=0) or (N>=10000000) then B.Verified := False;
-      if B.Verified then begin
-        B.VerifiedLine := CurrentLine(Path,N);
-      end;
+      B.AdapterId := V.Get('id',-1);
+      ApplyVerification(B,V);
     end;
     if not B.Verified then Inc(Result);
     Inc(J);

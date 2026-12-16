@@ -355,6 +355,7 @@ procedure TPythonDebugger.SendPoints(const Path: String);
 var I: Integer;
 begin
   if not InDebugRoot(Root,Path) then Exit;
+  FPoints.ClearVerification(Path);
   I := FRequests.IndexOf(Path);
   if I<0 then I := FRequests.Add(Path);
   FRequests.Objects[I] := TObject(PtrInt(FPoints.Revision+1));
@@ -389,7 +390,7 @@ begin
 end;
 
 procedure TPythonDebugger.Event(const Name: String; Body: TJSONObject);
-var S: String;
+var S: String; Point: TJSONObject;
 begin
   if Name='initialized' then Configure
   else if Name='lapisAdapter' then begin
@@ -399,6 +400,15 @@ begin
     FHandshake := True; Attach;
   end else if Name='output' then begin
     if Assigned(Body) and (Body.Get('category','')<>'telemetry') then Log(Body.Get('output',''));
+  end else if Name='breakpoint' then begin
+    if Assigned(Body) and (Body.Get('reason','')='changed') and
+      (Body.Find('breakpoint') is TJSONObject) then begin
+      Point := Body.Objects['breakpoint'];
+      if Point.Find('source') is TJSONObject then begin
+        S := Point.Objects['source'].Get('path','');
+        if InDebugRoot(Root,S) and FPoints.ChangeVerification(S,Point) then UpdateEditors;
+      end;
+    end;
   end else if Name='stopped' then begin
     FResumePending := False;
     ClearInspection;

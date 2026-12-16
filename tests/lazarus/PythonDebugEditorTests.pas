@@ -11,7 +11,7 @@ uses Windows, Classes, SysUtils, FpcFiles, Forms, Dialogs, Controls, StdCtrls, C
 
 procedure TestPythonDebugModel(const Base: String; Check: TDebugCheck);
 var A,B,Config,Path,Other: String; P,Q: TPythonPoints; V: TJSONArray;
-  R: TJSONObject; Point: TPythonPoint;
+  R, Changed: TJSONObject; Point: TPythonPoint;
 begin
   A := Base+'\root A'; B := Base+'\root B'; Config := Base+'\config';
   ForceDirectories(A); ForceDirectories(B);
@@ -57,6 +57,45 @@ begin
   try
     Check(Assigned(P.Find(Path,3)) and Assigned(Q.Find(Other,1)),'breakpoints survive restart independently');
     Check(not InDebugRoot(A,Other) and not InDebugRoot(A,A+'\native.cpp'),'reject other roots and C++');
+    P.Toggle(Path,3);
+    P.Toggle(Path,1);
+    V := TJSONArray.Create;
+    Changed := TJSONObject.Create(['id',0,'verified',True,'line',3]);
+    try
+      V.Add(TJSONObject.Create(['id',0,'verified',False,'line',1]));
+      Check(P.Verify(Path,V)=1,'adapter id retained for pending breakpoint');
+      Check(not P.ChangeVerification(Other,Changed),'breakpoint event cannot update a different source');
+      Check(P.ChangeVerification(Path,Changed) and Assigned(P.Find(Path,3)),
+        'delayed breakpoint event verifies and relocates request');
+      P.Edit(Path,1,1,1);
+      P.ReloadFile(Path);
+      Check(Assigned(P.Find(Path,3)),'reopening restores live verification without discarded line edits');
+      P.Toggle(Path,1);
+      R := P.Request(Path);
+      try Check(R.Arrays['breakpoints'].Count=0,'toggle requested line removes moved breakpoint') finally R.Free end;
+      Check(not P.ChangeVerification(Path,Changed),'event for removed breakpoint ignored');
+      P.Toggle(Path,1);
+      P.Toggle(Path,2);
+      V.Clear;
+      V.Add(TJSONObject.Create(['id',1,'verified',True,'line',3]));
+      V.Add(TJSONObject.Create(['id',2,'verified',True,'line',3]));
+      P.Verify(Path,V);
+      P.Toggle(Path,3);
+      R := P.Request(Path);
+      try Check(R.Arrays['breakpoints'].Count=0,'toggle resolved line clears colliding requests') finally R.Free end;
+      P.Toggle(Path,1);
+      P.Toggle(Path,2);
+      P.Edit(Path,1,2,-1);
+      P.SaveFile(Path);
+      P.Reset;
+      R := P.Request(Path);
+      try Check(R.Arrays['breakpoints'].Count=1,'new session coalesces breakpoints on joined lines') finally R.Free end;
+    finally Changed.Free; V.Free end;
+    FreeAndNil(P);
+    P := TPythonPoints.Create(Config,A);
+    R := P.Request(Path);
+    try Check((R.Arrays['breakpoints'].Count=1) and (R.Arrays['breakpoints'].Objects[0].Get('line',0)=1),
+      'joined breakpoint persists once after reopening') finally R.Free end;
   finally P.Free; Q.Free end;
 end;
 
