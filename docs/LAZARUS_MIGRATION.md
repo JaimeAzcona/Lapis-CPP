@@ -6,11 +6,11 @@ The Delphi project is the behavioral reference. This is an incremental port. The
 
 ## Resume here
 
-M0–M4 are complete on `lazarus-migration`. M4.9 passed 23/23 scenarios,
-262 core checks, 529 widget PASS lines and 190 live Python PASS lines.
-See the milestone sections for evidence and limitations. M5 adds the native
-interactive terminal. M6–M8 remain outstanding. Continue with the M5
-architecture and checkpoints below. Packaging checks remain deferred to M8.
+M0–M5 are complete. M5 final verification passed all 25 selected scenarios,
+with 299 core checks, 529 widget PASS lines, 190 live Python PASS lines, 34
+terminal backend checks and 9 terminal UI checks. Next work is M6–M8. Packaging
+checks remain deferred to M8. See the milestone sections for evidence and
+limitations.
 
 
 ## M3.5 Code actions (edits only)
@@ -813,7 +813,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | M2 | Complete. Python editor, environments, running, projects and mixed workspaces. Optional Pyright and Node.js kit approved. |
 | M3 | Complete. Language-aware navigation, symbols, code actions and safe refactoring previews. |
 | M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
-| M5 | Outstanding (formerly M6). Native interactive Windows ConPTY terminal. |
+| M5 | Complete. Native interactive Windows ConPTY terminal with a custom Lazarus cell-grid renderer. |
 | M6 | Outstanding (formerly M7). Package management through the selected Python interpreter and offline tests. |
 | M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
 | M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
@@ -2301,7 +2301,7 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
 
 ## M5 — Native interactive Windows terminal
 
-**In progress**. M5.0–M5.4 have focused verification. M5.5 stabilization and M5.6 full regression remain.
+**Complete**. M5.0–M5.6 are implemented and verified. The terminal remains independent of existing build, Run, Debug, ConsolePauser and Git workflows.
 
 * The Lazarus project targets x86_64 Win64 using the Windows API and LCL.
   Preserve its existing Windows baseline. Resolve ConPTY exports at runtime;
@@ -2327,7 +2327,7 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
 
 ConPtySession owns a coordinator, pipe workers, bounded 256 KiB input and 1 MiB output queues, and a kill-on-close job. It resolves ConPTY and process attribute APIs at runtime. Shutdown keeps the reader draining while closing the pseudoconsole. Explicit stop discards remaining output. The child starts suspended and joins the job before resuming. A failed job assignment aborts startup. Processes that escape through external services are outside the job. Standard handles are cleared at startup to prevent inheritance from a console host.
 
-Focused CoreTests --terminal passed 33 checks on Windows 10.0.26300.10251 with FPC 3.2.2. The streaming flood drained 52,428,990 bytes. Tests covered simulated missing exports and four initialization failures, Unicode, working directory, resize, interrupt, exit code, contained child termination, rapid stop, and CMD and Windows PowerShell. Windows 7 was not tested.
+Focused CoreTests --terminal passed 34 checks on Windows 10.0.26300.10251 with FPC 3.2.2. The streaming flood drained 52,428,990 bytes. Tests covered simulated missing exports and startup failures including synchronization-event initialization, Unicode, working directory, resize, interrupt, exit code, contained child termination, rapid stop, and CMD and Windows PowerShell. Windows 7 was not tested.
 
 ### M5.2 Terminal screen and input — verified
 
@@ -2361,8 +2361,7 @@ routing, with editor shortcuts resuming when focus returns to the editor.
 The Windows UI integration script passed opening, typed command execution,
 hide/reopen with persistent shell state, full-screen hide/restore, theme
 switching, explicit termination/restart, and IDE shutdown. The IDE rebuilt for
-the Win64 Win32-widgetset target. These are focused checks; full migration
-regression remains required before M5 can be marked complete.
+the Win64 Win32-widgetset target.
 
 ### M5.4 Python environment and lifecycle — focused verification
 
@@ -2377,4 +2376,24 @@ shells retain their startup environment and directory; restart applies current
 settings. Missing or relocated selections leave PATH unchanged. Profiles,
 Conda activation, aliases, and other shell-managed environments remain the
 shell's responsibility. No activation script or package installation runs.
+
+### M5.5–M5.6 Stabilization and final verification — complete
+
+The final command `tests\lazarus\test-migration.ps1 -IncludeVcpkg
+-IncludePython` passed all 25 selected scenarios. CoreTests reported 299
+checks, the widget suite reported 529 PASS lines, the terminal backend reported
+34 checks and drained 52,428,990 streamed bytes, the terminal UI scenario
+reported 9 PASS checks, and the live Python suite reported 190 PASS lines.
+The run included the existing C++ build/run, CMake/vcpkg, debugging, Git,
+Python, LSP and editor regressions. Logs are in the ignored directory
+`third_party\out\regression-e7fd4c2cc68d4a66b1bd71974bd98c3a`.
+
+Compatibility was tested on Windows 10.0.26300.10251 with FPC 3.2.2. ConPTY
+availability failure was simulated by withholding dynamic API resolution. No
+Windows 7 machine was tested. The UI targets x86_64 Win64 with the Win32
+widgetset, and no ConPTY API is statically imported. ANSI behavior is scoped
+to the documented parser coverage and is not complete xterm compatibility.
+Complex-script shaping, grapheme clusters and some emoji presentation remain
+limited. Job containment applies to ordinary child processes. A child that
+escapes through an external service may outlive the IDE.
 

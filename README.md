@@ -5,11 +5,20 @@ Dev-C++). The aim is a lightweight, native, offline C/C++ IDE for beginners and 
 developers, with current GCC and Clang toolchains, clangd, CMake and better debugging. It keeps
 Dev-C++'s simple workflow: open one file, write code, compile, run.
 
-Work in progress on the `modernization` branch. Start with:
+The original Delphi VCL project remains in the repository. The active Lazarus
+modernization is developed on the `lazarus-migration` branch. Start with:
 
 - [docs/PROGRESS.md](docs/PROGRESS.md): what is done, unverified, blocked
-- [docs/BUILDING.md](docs/BUILDING.md): building the IDE (Delphi) and running the toolchain tests
+- [docs/BUILDING.md](docs/BUILDING.md): building the Delphi reference and Lazarus IDE
+- [docs/LAZARUS_MIGRATION.md](docs/LAZARUS_MIGRATION.md): migration milestones, tests and limitations
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MODERNIZATION_PLAN.md](docs/MODERNIZATION_PLAN.md)
+
+The Lazarus IDE includes a native interactive Windows Terminal panel. ConPTY
+is loaded dynamically and is available on Windows 10 version 1809 or later.
+On older systems the IDE remains usable and reports that the terminal is
+unavailable. The terminal is a single session and supports common shell VT
+behavior, selection and clipboard input. It does not claim full xterm or
+complex-script rendering compatibility.
 
 Lapis++ is distributed under the GNU GPL v2, like Dev-C++. The original README follows unchanged.
 
