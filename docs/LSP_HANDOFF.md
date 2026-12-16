@@ -1,10 +1,34 @@
-# Lapis++ handoff · M7.0 Python debugging · 2026-12-16
+# Lapis++ handoff · Native Python debugging
 
-**Awaiting approval.** Section 0 is complete and pushed. M7.1–M7.6 have
-not started. No adapter package, source archive or new dependency was
-acquired, installed or added to the Python tools kit. The design below
-requires approval for both the distribution and one authenticated local
-connection inside debugpy. No remote or user-directed attach is proposed.
+## M7 resume point
+
+* `lazarus-migration` stays verified at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`
+  (M7.0 docs only). Its code baseline `152db3b54d9046bce775caec7d08512c0d0cdc17`
+  passed 26/26 scenarios with one foreground keyboard skip.
+* Resume on `m7-wip` in the linked `.codex\worktrees\lazarus-migration\Lapis-CPP`
+  checkout. Implementation `51d7c399316320418c0cb0577e880ef8ab80d662` is
+  followed by this handoff-only commit. The default project checkout is detached.
+* Section 0, M7.0 and M7.1 are complete. CoreTests with `-Toolchains`
+  passed 387 checks including fake peers on the final rebuild. Earlier live
+  tests passed 34 checks across both builds on CPython 3.14.3. No focused
+  failures or skips remain. The IDE compiled. No full regression on WIP.
+* M7.2–M7.4 are partial. Runner failure paths, private API mismatch,
+  native UI routing, breakpoint persistence, inspection, exceptions, shutdown
+  and GDB coexistence still need integration coverage. Other Python versions
+  remain unverified. M7.5 and M7.6 have not started.
+* Approved debugpy 1.8.22 with SHA-256 verified cp314-win_amd64 and
+  py2.py3-none-any fallback for regular CPython 3.10+. Report the selected
+  build and reject free-threaded builds with guidance. Use a stdio-only
+  adapter, no client listener or runInTerminal, one token-authenticated
+  internal loopback connection with peer ownership checks and immediate
+  listener closure, and a dedicated debuggee console. Lock version and
+  private entry points. Repeat isolation proofs on every upgrade.
+* **Next step** — Rebuild the stale local kit ZIP offline with
+  `powershell.exe -NoProfile -File scripts\make-python-debug.ps1` so
+  M7.2 tests use the committed bootstrap. Cached artifacts are under
+  `third_party\out\python-debug-1.8.22` and excluded from Git.
+
+## M7.0 preflight record (approval since granted)
 
 ## Verified M6 baseline
 
