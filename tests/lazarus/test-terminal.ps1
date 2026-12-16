@@ -56,16 +56,32 @@ $dir = Join-Path $root ('third_party\out\terminal-' + [guid]::NewGuid().ToString
 [void][IO.Directory]::CreateDirectory($dir)
 $shell = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $marker = Join-Path $dir 'session.txt'
+$originalPath = $env:PATH
+$pythonRoot = Join-Path $dir 'python-root'
+$pythonState = $null
+    $scripts = Join-Path $pythonRoot '.venv\Scripts'
+    [void][IO.Directory]::CreateDirectory($scripts)
+    [IO.File]::WriteAllText((Join-Path $pythonRoot 'pyproject.toml'), '[project]' + "`n")
+    [IO.File]::WriteAllBytes((Join-Path $scripts 'python.exe'), [byte[]]@())
+    [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $scripts) 'pyvenv.cfg'),
+        'home = ' + $env:SystemRoot + "`n")
+    $hash = [Security.Cryptography.MD5]::HashData([Text.Encoding]::ASCII.GetBytes($pythonRoot.ToLowerInvariant()))
+    $hashText = -join ($hash | ForEach-Object { $_.ToString('x2') })
+    $stateDir = Join-Path $dir 'python'
+    [void][IO.Directory]::CreateDirectory($stateDir)
+    $pythonState = Join-Path $stateDir ($hashText + '.ini')
+    [IO.File]::WriteAllText($pythonState, "[Python]`r`nFolder=$pythonRoot`r`nInterpreter=$((Join-Path $scripts 'python.exe'))`r`n")
+[IO.File]::WriteAllText((Join-Path $pythonRoot 'main.py'), "# terminal environment routing test`n")
 [IO.File]::WriteAllText((Join-Path $dir 'devcpp.ini'), @"
 [Options]
 UseClangd=0
 [Terminal]
 Shell=$shell
-UsePythonEnvironment=0
+UsePythonEnvironment=1
 "@)
 $p = $null
 try {
-    $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '"') -WorkingDirectory $dir -PassThru
+    $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + (Join-Path $pythonRoot 'main.py') + '"') -WorkingDirectory $dir -PassThru
     $main = Wait-LclWindow $p 'Lapis\+\+'
     function Refresh-Main {
         $best = [IntPtr]::Zero
@@ -116,6 +132,23 @@ try {
     while (!(Test-Path -LiteralPath $marker) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
     if (!(Test-Path -LiteralPath $marker)) { throw 'Terminal did not execute typed input' }
     Write-Host '[PASS] terminal accepts keyboard input and executes commands'
+    if ($pythonState) {
+        $envMarker = Join-Path $dir 'python-env.txt'
+        Send-Terminal ('where python>' + $envMarker)
+        Send-Terminal ('echo %VIRTUAL_ENV%>>' + $envMarker)
+        $deadline = (Get-Date).AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $envText = if (Test-Path -LiteralPath $envMarker) { [IO.File]::ReadAllText($envMarker) } else { '' }
+        } until (($envText -match [regex]::Escape((Join-Path $pythonRoot '.venv\Scripts')) -and
+            $envText -match [regex]::Escape((Join-Path $pythonRoot '.venv'))) -or (Get-Date) -gt $deadline)
+        if ($envText -notmatch [regex]::Escape((Join-Path $pythonRoot '.venv\Scripts')) -or
+            $envText -notmatch [regex]::Escape((Join-Path $pythonRoot '.venv'))) {
+            throw "Selected Python venv was not applied to terminal child. $envText"
+        }
+        if ($env:PATH -cne $originalPath) { throw 'Terminal setup changed the IDE process PATH' }
+        Write-Host '[PASS] selected Python venv is child-only in the terminal environment'
+    }
 
     Invoke-IdeMenu $main '^View > Toggle Integrated Terminal$' | Out-Null
     Start-Sleep -Milliseconds 300
@@ -176,6 +209,37 @@ try {
     Invoke-IdeMenu $main '^File > Exit$' | Out-Null
     if (!$p.WaitForExit(10000) -or $p.ExitCode) { throw 'IDE shutdown with terminal failed' }
     Write-Host '[PASS] IDE exits cleanly with terminal resources released'
+
+    if ($pythonState) {
+        $disabledIni = Join-Path $dir 'devcpp.ini'
+        [IO.File]::WriteAllText($disabledIni, "[Options]`r`nUseClangd=0`r`n[Terminal]`r`nShell=$shell`r`nUsePythonEnvironment=0`r`n")
+        $before = @(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | ForEach-Object ProcessId)
+        $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + (Join-Path $pythonRoot 'main.py') + '"') -WorkingDirectory $dir -PassThru
+        $main = Wait-LclWindow $p 'Lapis\+\+'
+        Start-Sleep -Milliseconds 500
+        $main = Refresh-Main
+        Invoke-IdeMenu $main '^View > Toggle Integrated Terminal$' | Out-Null
+        $shellPid = Wait-TerminalShell
+        $disabledMarker = Join-Path $dir 'python-env-disabled.txt'
+        [void][LapisTerminalUi]::SetForegroundWindow($main)
+        Start-Sleep -Milliseconds 100
+        [LapisTerminalUi]::TypeText($main, ('where python>' + $disabledMarker))
+        Start-Sleep -Milliseconds 250
+        [LapisTerminalUi]::TypeText($main, ('echo %VIRTUAL_ENV%>>' + $disabledMarker))
+        $deadline = (Get-Date).AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $disabledText = if (Test-Path -LiteralPath $disabledMarker) { [IO.File]::ReadAllText($disabledMarker) } else { '' }
+        } until (($disabledText -match '%VIRTUAL_ENV%') -or (Get-Date) -gt $deadline)
+        if ($disabledText -match [regex]::Escape((Join-Path $pythonRoot '.venv\Scripts'))) {
+            throw 'Disabling Python environment integration still prepended the venv'
+        }
+        if ($disabledText -notmatch '%VIRTUAL_ENV%') { throw "Disabled setting unexpectedly set VIRTUAL_ENV. $disabledText" }
+        Write-Host '[PASS] disabled Python environment preference leaves terminal child unchanged'
+        Invoke-IdeMenu $main '^Tools > Terminal > Terminate Terminal$' | Out-Null
+        Invoke-IdeMenu $main '^File > Exit$' | Out-Null
+        if (!$p.WaitForExit(10000) -or $p.ExitCode) { throw 'IDE shutdown after disabled environment check failed' }
+    }
 } finally {
     if ($p -and !$p.HasExited) { $p.Kill(); $p.WaitForExit() }
 }

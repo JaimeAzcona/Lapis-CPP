@@ -2301,7 +2301,7 @@ M4 is complete. Existing actions, SynEdit, workspace snapshots, process manageme
 
 ## M5 — Native interactive Windows terminal
 
-**In progress**. M5.0 audit, M5.1 ConPTY backend, M5.2 terminal model and renderer, and M5.3 IDE integration have focused verification. Full regression and final stabilization remain.
+**In progress**. M5.0–M5.4 have focused verification. M5.5 stabilization and M5.6 full regression remain.
 
 * The Lazarus project targets x86_64 Win64 using the Windows API and LCL.
   Preserve its existing Windows baseline. Resolve ConPTY exports at runtime;
@@ -2363,4 +2363,18 @@ hide/reopen with persistent shell state, full-screen hide/restore, theme
 switching, explicit termination/restart, and IDE shutdown. The IDE rebuilt for
 the Win64 Win32-widgetset target. These are focused checks; full migration
 regression remains required before M5 can be marked complete.
+
+### M5.4 Python environment and lifecycle — focused verification
+
+The terminal uses TPythonSettings and SelectedPythonUsable for the active
+Python root. A usable selected environment prepends its Scripts directory to
+the terminal child's PATH and sets VIRTUAL_ENV for a venv. The setting is
+personal, defaults on, and can be disabled. The UI test used a temporary,
+synthetic venv record to verify selected-root routing, child-only PATH and
+VIRTUAL_ENV, and preference-disabled behavior. The IDE process PATH remained
+unchanged. Separate-root settings are keyed by the existing root hash. Existing
+shells retain their startup environment and directory; restart applies current
+settings. Missing or relocated selections leave PATH unchanged. Profiles,
+Conda activation, aliases, and other shell-managed environments remain the
+shell's responsibility. No activation script or package installation runs.
 
