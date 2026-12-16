@@ -7,8 +7,9 @@ the `JaimeAzcona/Lapis-CPP` repository on `lazarus-migration`.
 
 This is a standalone execution brief. Begin with M7.0 preflight and audit. Do
 not begin M8 or unrelated work. Preserve all existing repository changes and
-completed milestones. The current verified M6 commit is
-`a3c992fb502bd39b2070956ba69c7a4a30934687`; first verify the actual branch,
+completed milestones. The current verified M6 baseline commit, including its
+post-completion review fixes, is
+`19b69446a38249cc652b4a82e28ca0a7dce14325`; first verify the actual branch,
 HEAD and remote state rather than assuming the checkout remains there.
 
 ## Goal
@@ -43,9 +44,16 @@ and recorded in a concise M7.0 handoff in `docs/LSP_HANDOFF.md`.
   safely reconcile it using a clean, existing linked branch worktree or a
   non-destructive fast-forward. Do not take over a branch already checked out
   elsewhere. Explain any required metadata permission before using it.
-- Record the verified M6 baseline commit and the exact clean/dirty state. Stop
-  and report if unrelated changes prevent a safe baseline or branch update;
-  do not discard them.
+- Record the verified M6 baseline commit and the exact clean/dirty state. The
+  current M6 baseline includes post-completion fixes for pip warnings in
+  merged JSON output, shared-interpreter user-site visibility (`-E` from the
+  interpreter directory), mutation timeouts, package extras, and requirements
+  confirmation. Its full suite passed 26 scenarios, 351 Core checks, 529
+  widget checks, 44 terminal backend checks, 9 terminal UI passes with one
+  foreground-input skip, 190 live Python checks, and 11 offline package
+  checks. Read the “M6 post-completion review — fixes” section in
+  `docs/LAZARUS_MIGRATION.md`. Stop and report if unrelated changes prevent a
+  safe baseline or branch update; do not discard them.
 
 ### 2. Dependency and approval gate
 
@@ -59,11 +67,21 @@ and recorded in a concise M7.0 handoff in `docs/LSP_HANDOFF.md`.
   proposed version, license and notices, source/distribution and checksum,
   runtime footprint, update/security ownership, how users obtain it, whether
   it will be bundled or installed only into a user-selected environment, and
-  how tests can run offline. Include every transitive/runtime/test dependency.
-  Wait for explicit approval before introducing any of them.
-- Do not install debugpy or test packages in the developer's Python, IDE, or
-  shared environment. Do not silently add dependencies to the optional Python
-  tools kit. If approval is not granted, finish the dependency-independent
+  how tests can run offline. Compare these two options explicitly:
+  (a) bundling debugpy with the IDE and launching it from the bundle without
+  modifying user environments, and (b) installing it into each selected
+  Python environment. Explain trade-offs for offline use, supported Python
+  versions, updating/security servicing, footprint, and the license/notices
+  for vendored components such as pydevd under each option. Confirm with
+  authoritative version-specific evidence that the proposed debugpy release
+  supports the Python version installed on the development machine (M6 used
+  Python 3.14.3). Include every transitive/runtime/test dependency. Wait for
+  explicit approval before introducing any of them.
+- Never install test packages into the developer's Python or a shared
+  environment. Do not bundle debugpy with the IDE or install it into a user
+  environment without approval and the approved explicit setup flow. Do not
+  silently add dependencies to the optional Python tools kit. If approval is
+  not granted, finish the dependency-independent
   audit/design and tests that can be completed safely, document the blocker,
   and do not claim M7 complete.
 - Do not fetch or install dependencies while merely discovering them. Do not
@@ -105,11 +123,8 @@ and recorded in a concise M7.0 handoff in `docs/LSP_HANDOFF.md`.
 
 - Record exact command, interpreter/toolchain paths and versions, scenario and
   check counts, failures, skips, log directory and any environment correction
-  in M7.0. M6's final baseline had 26 scenarios, 343 Core checks, 529 widget
-  passes, 44 terminal backend checks, 9 terminal UI passes with one
-  foreground-input skip, 190 live Python passes and 9 offline package checks.
-  Treat those only as historical reference; execute and record the current
-  results.
+  in M7.0. The M6 post-review counts above are historical reference only;
+  execute and record the current results.
 - If the baseline fails, reproduce and classify failures before editing M7.
   Resolve environment/toolchain causes or report pre-existing regressions.
   Do not hide, weaken, skip or rebaseline existing tests to proceed.
@@ -168,11 +183,20 @@ and native UI integration should have maintainable responsibilities.
   session start. Switching editor/project/interpreter must not redirect an
   active session. Keep Run/Debug settings and already-running terminal
   environment unchanged. Do not mutate IDE/global PATH or source files.
-- Do not automatically install or bootstrap debugpy. If it is absent, report
-  that the selected interpreter does not have the approved adapter and point
-  to the supported, explicit setup flow once approved. Do not use pip from
-  PATH, auto-create/replace a venv, or bypass externally-managed environment
-  protections.
+- The debuggee must launch with the same interpreter flags, working directory,
+  `sys.path` behavior and environment as Python Run. Do not copy the initial M6
+  package manager's isolated-mode `-I` pattern to the debuggee: `-I` removes
+  the script directory from `sys.path` and breaks sibling imports. The M6
+  review changed pip-only operations to `-E` from the interpreter directory;
+  do not copy that package-specific environment or working directory to the
+  debuggee either. Derive launch settings from the existing Run path.
+- Follow the approved adapter distribution design. A bundled adapter must run
+  without changing the selected user environment; a per-environment adapter
+  must be verified in that exact environment. Keep the adapter runtime choice
+  distinct from the debuggee's selected interpreter. If unavailable, report
+  the problem and the approved setup path. Do not automatically install or
+  bootstrap debugpy, use pip from PATH, create/replace a venv, or bypass
+  externally-managed environment protections.
 - Launch local stdio only unless a separately approved design proves a
   different transport necessary. Never expose an unauthenticated debug port
   by default. Do not persist credentials or tokens. Do not automatically
@@ -207,6 +231,15 @@ and native UI integration should have maintainable responsibilities.
   the project's existing Run configuration where its semantics are suitable.
   Confirm and document which launch target and arguments apply; avoid adding a
   second environment/launch configuration system in M7.
+- Require Run/Debug parity for a multi-file project whose entry script imports
+  a sibling module. The same interpreter, arguments, flags, working directory,
+  import path and environment must produce the same program behavior.
+- In M7.0 choose and document where debuggee stdin, stdout and stderr go:
+  the integrated terminal, a separate console like Run, or a suitable debug
+  output panel. Specify how users answer `input()` and how console lifetime,
+  focus and shutdown work. Programs using `input()` must be debuggable; do not
+  assume a DAP output event supplies an interactive stdin channel. Keep debuggee
+  I/O separate from the adapter's framed protocol traffic.
 - Support line breakpoints in files under the owning workspace. Correctly
   handle DAP initialization, launch/attach capability negotiation if needed,
   breakpoint responses/verification, configuration completion, stopped,
@@ -218,6 +251,9 @@ and native UI integration should have maintainable responsibilities.
   adapter. Allow selecting a frame before inspecting/evaluating. Handle
   missing values, unavailable scopes, large values and stale references
   without crashing or freezing.
+- Stop on uncaught Python exceptions by default and navigate to the raising
+  frame and source line. Offer an optional “raised exceptions” filter only if
+  the adapter advertises it. Handle unsupported exception filters clearly.
 - Provide explicit evaluate/watch behavior with clear error messages and
   bounded output. Do not pretend expressions are read-only. If M7 reuses
   existing GDB watch state or widgets, prove that adapter-specific state does
@@ -245,7 +281,10 @@ and native UI integration should have maintainable responsibilities.
   equivalent. Apply correct Windows argument quoting and Unicode handling;
   never concatenate untrusted project strings into shell commands. Keep
   protocol stdout separate from adapter stderr. Continuously drain both so
-  neither pipe can deadlock. Avoid interactive prompts.
+  neither pipe can deadlock. Avoid interactive adapter prompts. If the chosen
+  console design uses DAP `runInTerminal`, handle the reverse request safely,
+  validate its arguments and working directory, and track the owned process
+  tree without invoking a shell for project data.
 - Track the adapter and debuggee process tree. Use Windows job containment
   where possible and required by the design; do not claim cleanup if the
   process escaped. On Stop, failed launch, timeout, dialog/IDE close and
@@ -265,7 +304,8 @@ and native UI integration should have maintainable responsibilities.
 Complete every mandatory preflight above. Read current code, document which
 debugger components can be reused, propose module boundaries and the DAP
 transport/lifecycle, map UI actions, define state storage and risks, and write
-a focused test matrix into `docs/LSP_HANDOFF.md`. Present the concrete
+a focused test matrix into `docs/LSP_HANDOFF.md`. Decide and document the
+debuggee console/stdin design and Run parity here. Present the concrete
 dependency approval request before adding any dependency. Do not implement
 until preflight and any needed approval are complete.
 
@@ -299,7 +339,8 @@ does not alter the existing GDB state.
 Add continue/pause, step over/into/out, stopped state, thread/frame selection,
 scopes/variables, explicit evaluate/watch and source navigation. Handle
 adapter-declared capability differences without offering unsupported actions
-as successful. Add responsive UI and theme checks.
+as successful. Configure uncaught-exception breaks by default, navigate to the
+raising frame, and add responsive UI and theme checks.
 
 ### M7.5 — Stabilization and focused integration
 
@@ -360,6 +401,15 @@ orphan adapter/debuggee. Verify a Unicode/space-containing venv path and two
 disposable Python environments. Prove the wrong interpreter is never run and
 failure leaves no process in the wrong environment.
 
+- Run and debug a multi-file project whose entry script imports a sibling
+  module. Compare output, exit status and import behavior under both paths.
+- Set breakpoints before and after `input()` in a script. Continue from the
+  first breakpoint, answer the prompt through the chosen console, and verify
+  the second breakpoint and entered value. Test the documented console flow.
+- Verify an uncaught exception stops at the raising frame and source line by
+  default, and a handled exception does not. If raised-exception breaks are
+  offered, test the advertised capability and its optional setting.
+
 ### IDE integration and preserved workflows
 
 Verify:
@@ -380,6 +430,26 @@ Verify:
 - If keyboard injection cannot be exercised because the test host retains
   foreground input, document the exact skip and test the menu/action routing
   separately. Do not claim that physical UI path passed.
+
+## Known open issues
+
+- M5/M6 terminal UI regression runs skipped physical foreground keyboard
+  dispatch because the test host retained focus. Menu/lifecycle checks and
+  CoreTests routing passed; physical delivery remains unverified.
+- Windows 7 was not tested. The native terminal requires ConPTY on supported
+  Windows versions. Its VT support is partial; complete xterm behavior,
+  grapheme clusters and complex-script shaping are not claimed.
+- Process jobs cover ordinary child processes. Processes launched through an
+  external service can escape containment; do not claim cleanup of such
+  processes without evidence.
+- The managed sandbox can prevent the pinned FPC compiler from starting with
+  “Illegal System DLL Relocation.” The same compiler succeeded in the
+  authorized host context during M6; verify the environment before diagnosing
+  a compiler regression.
+- M6 automated package tests exercised pip in disposable environments and the
+  theme scenario opened the native dialog. Physical package-manager interaction
+  was not fully verified by those service tests. Record any M7 UI automation
+  gaps separately. Debugpy remains unapproved until the dependency gate.
 
 ## Failure handling and scope limits
 
