@@ -432,4 +432,3 @@ M4.9 is verified. The full migration regression with vcpkg and Python passed 23/
 ## M5 handoff
 
 M5 is complete and pushed to `lazarus-migration`. The final `tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython` run passed all 25 scenarios, with 299 core checks, 529 widget PASS lines, 34 terminal backend checks, 9 terminal UI checks and 190 live Python PASS lines. The 50 MiB output test drained 52,428,990 bytes. Logs are in `third_party\out\regression-e7fd4c2cc68d4a66b1bd71974bd98c3a`. The terminal uses dynamically resolved ConPTY APIs on the x86_64 Win64 Win32-widgetset build. Windows 7 was not tested. M6–M8 remain outstanding.
-

@@ -2396,4 +2396,3 @@ to the documented parser coverage and is not complete xterm compatibility.
 Complex-script shaping, grapheme clusters and some emoji presentation remain
 limited. Job containment applies to ordinary child processes. A child that
 escapes through an external service may outlive the IDE.
-
