@@ -11,13 +11,14 @@ const
 
 type
   TConPtyFault = (pfNone, pfMissingCreate, pfMissingResize, pfMissingClose,
-    pfAfterPipes, pfAfterConsole, pfAfterAttributes, pfAfterProcess);
+    pfAfterPipes, pfAfterConsole, pfAfterAttributes, pfAfterProcess, pfEventCreation);
   TConPtyState = (psStarting, psRunning, psExited, psFailed);
   TConPtySession = class;
 
   TConPtySession = class(TThread)
   private
     FLock: TRTLCriticalSection;
+    FLockReady, FThreadStarted: Boolean;
     FStopEvent, FInputEvent, FSpaceEvent: THandle;
     FInput, FOutput: TBytes;
     FInputHead, FInputCount, FOutputHead, FOutputCount: Integer;
@@ -155,7 +156,13 @@ constructor TConPtySession.Create(const Exe, Dir, PathPrefix: String;
 begin
   inherited Create(True);
   System.InitCriticalSection(FLock);
+  FLockReady := True;
+  FFault := Fault;
   FStopEvent := CreateEvent(nil, True, False, nil);
+  if FFault = pfEventCreation then begin
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    RaiseLastOSError;
+  end;
   FInputEvent := CreateEvent(nil, False, False, nil);
   FSpaceEvent := CreateEvent(nil, False, False, nil);
   if (FStopEvent = 0) or (FInputEvent = 0) or (FSpaceEvent = 0) then begin
@@ -166,19 +173,20 @@ begin
   SetLength(FOutput, TerminalOutputCapacity);
   FExe := Exe; FDir := Dir; FPrefix := PathPrefix;
   FArgs := Copy(Args); FEnv := Copy(Env);
-  FCols := Cols; FRows := Rows; FFault := Fault;
+  FCols := Cols; FRows := Rows;
   FState := psStarting;
   Start;
+  FThreadStarted := True;
 end;
 
 destructor TConPtySession.Destroy;
 begin
-  Stop;
-  WaitFor;
+  if FLockReady then Stop;
+  if FThreadStarted then WaitFor;
   if FStopEvent <> 0 then CloseHandle(FStopEvent);
   if FInputEvent <> 0 then CloseHandle(FInputEvent);
   if FSpaceEvent <> 0 then CloseHandle(FSpaceEvent);
-  System.DoneCriticalSection(FLock);
+  if FLockReady then System.DoneCriticalSection(FLock);
   inherited;
 end;
 
@@ -438,7 +446,10 @@ begin
       FConsole := nil; FResize := nil; FWriterStop := True;
       SetEvent(FInputEvent);
     finally System.LeaveCriticalSection(FLock) end;
-    if StartedProcess and not AssignedJob then TerminateProcess(PI.hProcess, 1);
+    if StartedProcess and not AssignedJob then begin
+      TerminateProcess(PI.hProcess, 1);
+      WaitForSingleObject(PI.hProcess, INFINITE);
+    end;
     CloseOwned(Job); // kills only processes assigned to this job
     if OutputWrite <> 0 then CloseOwned(OutputWrite);
     if InputRead <> 0 then CloseOwned(InputRead);

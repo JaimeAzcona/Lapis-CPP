@@ -1086,6 +1086,7 @@ var
   Total: Int64;
   Child: THandle;
   Pid, I: Integer;
+  Failed: Boolean;
   Shell: String;
   procedure WaitForText(const Wanted: RawByteString);
   begin
@@ -1117,6 +1118,14 @@ var
     raise Exception.Create('Terminal shutdown timed out');
   end;
 begin
+  Failed := False;
+  try
+    Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', nil, nil, 80, 25, pfEventCreation);
+    Session.Free;
+  except
+    on E: Exception do Failed := True;
+  end;
+  Check(Failed, 'event initialization failure cleans up without waiting on an unstarted thread');
   for Fault := pfMissingCreate to pfMissingClose do begin
     Check(not ConPtyAvailable(Fault), 'missing ConPTY export');
     Session := TConPtySession.Create(ParamStr(0), GetCurrentDir, '', ['--terminal-peer'], nil, 80, 25, Fault);

@@ -65,7 +65,9 @@ $pythonState = $null
     [IO.File]::WriteAllBytes((Join-Path $scripts 'python.exe'), [byte[]]@())
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $scripts) 'pyvenv.cfg'),
         'home = ' + $env:SystemRoot + "`n")
-    $hash = [Security.Cryptography.MD5]::HashData([Text.Encoding]::ASCII.GetBytes($pythonRoot.ToLowerInvariant()))
+    $md5 = [Security.Cryptography.MD5]::Create()
+    try { $hash = $md5.ComputeHash([Text.Encoding]::ASCII.GetBytes($pythonRoot.ToLowerInvariant())) }
+    finally { $md5.Dispose() }
     $hashText = -join ($hash | ForEach-Object { $_.ToString('x2') })
     $stateDir = Join-Path $dir 'python'
     [void][IO.Directory]::CreateDirectory($stateDir)
