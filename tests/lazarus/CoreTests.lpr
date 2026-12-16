@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, ShellApi, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport, PythonDebugRunnerTests;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport, PythonDebugRunnerTests, PythonDebugInspection;
 
 var
   Checks: Integer;
@@ -74,6 +74,53 @@ begin
       end;
     finally W.Free end;
   end;
+end;
+
+procedure PythonInspectionCore;
+var C: TPythonCapabilities; M: TPythonInspection; O: TJSONObject; G: Integer; S: String;
+begin
+  O := TJSONObject.Create;
+  try
+    C.ReadFrom(O);
+    Check(C.Allows(3,dsStopped,False,True),'continue when paused');
+    Check(not C.Allows(3,dsRunning,False,True),'continue requires stop');
+    Check(not C.Allows(4,dsStopped,True,True),'pending control blocks stepping');
+    Check(not C.Allows(8,dsStopped,False,False),'evaluation requires frame');
+    Check(C.Allows(15,dsRunning,False,False),'pause while running');
+    Check(not C.Allows(16,dsStopped,False,True),'unadvertised raised filter disabled');
+    O.Add('supportsNextRequest',False);
+    O.Add('supportsPauseRequest',False);
+    O.Add('supportsEvaluateRequest',False);
+    O.Add('exceptionBreakpointFilters',TJSONArray.Create(
+      [TJSONObject.Create(['filter','raised']),TJSONObject.Create(['filter','uncaught'])]));
+    C.ReadFrom(O);
+    Check(not C.Allows(4,dsStopped,False,True),'unsupported next disabled');
+    Check(not C.Allows(15,dsRunning,False,False),'unsupported pause disabled');
+    Check(not C.Allows(9,dsStopped,False,True),'unsupported evaluation disabled');
+    Check(C.Raised and C.Uncaught and C.Allows(16,dsRunning,False,False),'advertised exception filters');
+  finally O.Free end;
+  M := TPythonInspection.Create;
+  try
+    M.SelectFrame(12,4); G := M.Generation;
+    Check(M.Valid(G) and (M.Frame=12) and (M.Thread=4),'selected frame references');
+    M.SelectFrame(13,4);
+    Check(not M.Valid(G) and (M.Frame=13),'frame change invalidates old replies');
+    G := M.Generation; M.Invalidate;
+    Check(not M.Valid(G) and (M.Frame=0) and (M.Thread=0),'resume clears references');
+  finally M.Free end;
+  S := StringOfChar('x',PythonValueLimit+100);
+  Check(Length(PythonDisplayValue(S))<=PythonValueLimit,'value display byte limit');
+  S := StringOfChar('x',PythonValueLimit-4)+#$C3#$A9+StringOfChar('x',20);
+  Check((Length(PythonDisplayValue(S))<=PythonValueLimit) and
+    (UTF8Encode(UTF8Decode(PythonDisplayValue(S)))=PythonDisplayValue(S)),'UTF-8 truncation');
+  S := 'E+00001.000: /handling #7 request "disconnect" from Client[1]/'+LineEnding+
+    ' Handler ''Client.disconnect_request'''+LineEnding+
+    'debugpy.common.messaging.NoMoreMessages: No more messages';
+  Check(ExpectedDisconnectDiagnostic(S),'expected disconnect classified');
+  Check(not ExpectedDisconnectDiagnostic('E+00001.000: unexpected NoMoreMessages'),'unrelated error retained');
+  Check(Pos('real failure',FilterDisconnectDiagnostics(S+LineEnding+'E+00002.000: real failure'))>0,
+    'other errors survive disconnect filtering');
+  Check(Pos('NoMoreMessages',FilterDisconnectDiagnostics(S))=0,'disconnect artifact removed');
 end;
 
 procedure DapCore;
@@ -1626,6 +1673,7 @@ begin
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
   if (ParamStr(1) = '-I') or (ParamStr(1) = '--runner-child') then FakePython;
   if ParamStr(1) = '--fake-dap' then FakeDap;
+  PythonInspectionCore;
   DapCore;
   TransportCore;
   TerminalModel;

@@ -1705,8 +1705,8 @@ begin
     end;
   end;
   if Live or (Py and not FDebug.Running) then begin
-    for I := 2 to 14 do FDebugItems[I].Enabled := Paused and (I=3);
-    FDebugItems[2].Enabled := Live and (FPythonDebug.State<>dsClosing);
+    for I := 2 to 16 do FDebugItems[I].Enabled := Live and FPythonDebug.CanAction(I);
+    FDebugItems[16].Checked := Live and FPythonDebug.Raised;
   end;
 end;
 

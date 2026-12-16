@@ -2,16 +2,32 @@
 unit LclPythonDebug;
 {$mode delphi}{$H+}
 interface
-uses Classes, SysUtils, Controls, ComCtrls, StdCtrls, ExtCtrls, fpjson,
-  DapProtocol, PythonDebugRunner, PythonDebugModel, PythonEnvironment;
+uses Classes, SysUtils, Controls, ComCtrls, StdCtrls, ExtCtrls, Contnrs, fpjson,
+  DapProtocol, PythonDebugRunner, PythonDebugModel, PythonEnvironment, PythonDebugInspection;
 
 type
+  TPythonVariableNode = class
+    Reference, Offset: Integer;
+    Loaded, More: Boolean;
+    Cached: TJSONArray;
+    CacheOwner: TPythonVariableNode;
+    destructor Destroy; override;
+  end;
   TPythonDebugger = class
   private
-    FPanel: TTabSheet;
-    FLog: TMemo;
-    FStatus: TLabel;
-    FTimer: TTimer;
+    FPanel, FInspectPanel: TTabSheet;
+    FThreads: TComboBox;
+    FStack, FWatches: TListBox;
+    FVariables: TTreeView;
+    FInspect: TPythonInspection;
+    FCapabilities: TPythonCapabilities;
+    FFrames: array of TPythonDebugFrame;
+    FNodeData: TObjectList;
+    FWatchExpressions: TStringList;
+    FInspectStatus: TLabel;
+    FSelecting, FExceptionPending, FRaised: Boolean;
+    FStoppedReason, FClosingLog: String;
+    FWatchRevision: Integer;
     FRunner: TPythonDebugRunner;
     FStores, FOwners, FRequests: TStringList;
     FPoints: TPythonPoints;
@@ -19,6 +35,24 @@ type
     FHandshake, FInitialize, FConfigured, FSupportsDone, FUncaught,
       FExited, FResumePending, FDirty: Boolean;
     FThread: Integer;
+    procedure ClearInspection;
+    procedure RequestInspection;
+    procedure InspectReply(O: TJSONObject; const P: TDapPending);
+    procedure InspectSend(const Command: String; Args: TJSONObject; const Kind: String; Ref: Integer = 0; Offset: Integer = 0);
+    procedure ThreadSelected(Sender: TObject);
+    procedure FrameSelected(Sender: TObject);
+    procedure WatchSelected(Sender: TObject);
+    procedure VariableExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
+    procedure SelectFrame(Index: Integer);
+    procedure Navigate(const Frame: TPythonDebugFrame);
+    procedure AddVariableNode(Parent: TTreeNode; const Caption: String; Ref, Offset: Integer; More: Boolean);
+    procedure ShowVariables(Node: TTreeNode; Values: TJSONArray; Offset: Integer; Cache: TPythonVariableNode);
+    procedure RefreshWatch(Index: Integer; const Value: String);
+    procedure Diagnostic(const Text: String);
+  private
+    FLog: TMemo;
+    FStatus: TLabel;
+    FTimer: TTimer;
     function Store(const Root: String): TPythonPoints;
     function Owner(const Path: String): TPythonPoints;
     procedure Log(const Text: String);
@@ -39,6 +73,10 @@ type
     procedure Stop;
     procedure ReportError(const Text: String);
     procedure Action(Id: Integer);
+    function CanAction(Id: Integer): Boolean;
+    function InspectionReady: Boolean;
+    procedure SelectInspectionFrame(Index: Integer);
+    procedure Evaluate(const Expression: String; Watch: Boolean);
     procedure Bind(const Path, Root: String);
     procedure Toggle(const Path: String; Line: Integer);
     function Point(const Path: String; Line: Integer): TPythonPoint;
@@ -47,19 +85,32 @@ type
     procedure Saved(const Path: String);
     procedure Reloaded(const Path: String);
     function Active: Boolean;
+    property Variables: TTreeView read FVariables;
+    property Stack: TListBox read FStack;
+    property Watches: TListBox read FWatches;
+    property Raised: Boolean read FRaised;
     property State: TDapState read GetState;
     property Root: String read GetRoot;
     property Output: String read FOutput;
   end;
 
 implementation
-uses Windows, LclMain, PythonPackages;
+uses Windows, LclMain, PythonPackages, Dialogs, StrUtils;
+
+destructor TPythonVariableNode.Destroy;
+begin
+  Cached.Free;
+  inherited;
+end;
 
 constructor TPythonDebugger.Create(Bottom: TPageControl; const Config: String);
 var Previous: TTabSheet;
 begin
   inherited Create;
   FConfig := Config;
+  FInspect := TPythonInspection.Create;
+  FNodeData := TObjectList.Create(True);
+  FWatchExpressions := TStringList.Create;
   FStores := TStringList.Create;
   FStores.CaseSensitive := False;
   FStores.OwnsObjects := True;
@@ -77,6 +128,25 @@ begin
   FLog := TMemo.Create(FPanel);
   FLog.Parent := FPanel; FLog.Align := alClient; FLog.ScrollBars := ssAutoBoth;
   FLog.WordWrap := False; FLog.ReadOnly := True;
+  FInspectPanel := TTabSheet.Create(Bottom);
+  FInspectPanel.Caption := 'Python Inspection';
+  FInspectPanel.PageControl := Bottom;
+  FInspectStatus := TLabel.Create(FInspectPanel);
+  FInspectStatus.Parent := FInspectPanel; FInspectStatus.Align := alTop;
+  FInspectStatus.Caption := 'No paused frame';
+  FThreads := TComboBox.Create(FInspectPanel);
+  FThreads.Parent := FInspectPanel; FThreads.Align := alTop;
+  FThreads.Style := csDropDownList; FThreads.OnChange := ThreadSelected;
+  FStack := TListBox.Create(FInspectPanel);
+  FStack.Parent := FInspectPanel; FStack.Align := alLeft; FStack.Width := 230;
+  FStack.OnClick := FrameSelected;
+  FWatches := TListBox.Create(FInspectPanel);
+  FWatches.Parent := FInspectPanel; FWatches.Align := alBottom; FWatches.Height := 65;
+  FWatches.OnClick := WatchSelected;
+  FVariables := TTreeView.Create(FInspectPanel);
+  FVariables.Parent := FInspectPanel; FVariables.Align := alClient;
+  FVariables.OnExpanding := VariableExpanding;
+  Bottom.ActivePage := Previous;
   FTimer := TTimer.Create(nil);
   FTimer.Enabled := False; FTimer.Interval := 25; FTimer.OnTimer := Tick;
 end;
@@ -85,6 +155,10 @@ destructor TPythonDebugger.Destroy;
 begin
   FTimer.Free;
   FRunner.Free;
+  FNodeData.Free;
+  FWatchExpressions.Free;
+  FInspect.Free;
+  FInspectPanel.Free;
   FRequests.Free;
   FOwners.Free;
   FStores.Free;
@@ -144,7 +218,16 @@ begin
 end;
 
 function TPythonDebugger.Execution(const Path: String; Line: Integer): Boolean;
-begin Result := False end;
+var F: TPythonDebugFrame; L: Integer;
+begin
+  Result := False;
+  if (State<>dsStopped) or (FInspect.Frame=0) then Exit;
+  for F in FFrames do if (F.Id=FInspect.Frame) and SameFileName(F.Path,Path) then begin
+    L := F.Line;
+    if Assigned(FPoints) then L := FPoints.CurrentLine(Path,L);
+    Exit(L=Line);
+  end;
+end;
 
 procedure TPythonDebugger.UpdateEditors;
 var I: Integer;
@@ -195,15 +278,18 @@ begin
   FHandshake := False; FInitialize := False; FConfigured := False;
   FSupportsDone := False; FUncaught := False; FExited := False;
   FResumePending := False; FThread := 0; FRequests.Clear;
+  FExceptionPending := False; FRaised := False; FClosingLog := ''; FWatchRevision := 0;
+  FCapabilities := Default(TPythonCapabilities); FWatchExpressions.Clear;
+  ClearInspection;
   FPanel.PageControl.ActivePage := FPanel;
   FOutput := ''; FLog.Clear;
-  FRunner := TPythonDebugRunner.Create(Settings,Script,Dir,Kit,Capture,Message,Log);
+  FRunner := TPythonDebugRunner.Create(Settings,Script,Dir,Kit,Capture,Message,Diagnostic);
   Log('Starting '+Script+' with '+FRunner.Exe);
   FStatus.Caption := 'Starting debugger...';
   FTimer.Enabled := True;
   FRunner.Send('initialize',TJSONObject.Create(['adapterID','debugpy','clientID','lapis',
     'pathFormat','path','linesStartAt1',True,'columnsStartAt1',True,
-    'supportsRunInTerminalRequest',False]));
+    'supportsRunInTerminalRequest',False,'supportsVariablePaging',True]));
   MainForm.UpdateLanguageCommands;
 end;
 
@@ -219,6 +305,7 @@ end;
 procedure TPythonDebugger.Stop;
 begin
   if not Active then Exit;
+  ClearInspection;
   FStatus.Caption := 'Stopping...';
   FRunner.Stop;
   MainForm.UpdateLanguageCommands;
@@ -231,6 +318,11 @@ begin
   try
     Closing := State=dsClosing;
     if FRunner.Poll then begin
+      if FClosingLog<>'' then begin
+        if FilterDisconnectDiagnostics(FClosingLog)<>'' then Log(FilterDisconnectDiagnostics(FClosingLog));
+        FClosingLog := '';
+      end;
+      ClearInspection;
       if not FExited and not Closing then Log('Python debugger closed.');
       FreeAndNil(FRunner);
       FPoints.ClearVerification; FPoints := nil;
@@ -302,14 +394,19 @@ begin
     if Assigned(Body) and (Body.Get('category','')<>'telemetry') then Log(Body.Get('output',''));
   end else if Name='stopped' then begin
     FResumePending := False;
+    ClearInspection;
+    FStoppedReason := DapObject(Body).Get('reason','stop');
     FRunner.Session.Transition(dsStopped,GetTickCount64);
     FThread := DapObject(Body).Get('threadId',0);
     FStatus.Caption := 'Paused ('+Body.Get('reason','stop')+')';
     Log(FStatus.Caption);
+    FInspectPanel.PageControl.ActivePage := FInspectPanel;
+    RequestInspection;
     MainForm.UpdateLanguageCommands;
   end else if Name='continued' then begin
     FResumePending := False;
-    FRunner.Session.Transition(dsRunning,GetTickCount64);
+    ClearInspection;
+    if State<>dsRunning then FRunner.Session.Transition(dsRunning,GetTickCount64);
     FStatus.Caption := 'Running';
     MainForm.UpdateLanguageCommands;
   end else if Name='exited' then begin
@@ -321,9 +418,42 @@ end;
 procedure TPythonDebugger.Reply(O: TJSONObject; const P: TDapPending);
 var B: TJSONObject; A: TJSONArray; I,N,Index: Integer; Path,S: String;
 begin
+  if P.Tag='pause-thread' then begin
+    if O.Get('success',False) and (State=dsRunning) then begin
+      A := DapArray(DapObject(O.Find('body')).Find('threads'));
+      if A.Count>0 then FRunner.Send('pause',TJSONObject.Create(['threadId',DapObject(A[0]).Get('id',0)]),'pause-result')
+      else begin FResumePending := False; Log('No Python thread to pause.') end;
+    end else begin FResumePending := False; Log('Pause failed. '+O.Get('message','Adapter rejected the request.')) end;
+    MainForm.UpdateLanguageCommands; Exit;
+  end;
+  if P.Tag='pause-result' then begin
+    if not O.Get('success',False) then begin
+      FResumePending := False; Log('Pause failed. '+O.Get('message','Adapter rejected the request.'));
+      MainForm.UpdateLanguageCommands;
+    end;
+    Exit;
+  end;
+  if P.Tag='raised-toggle' then begin
+    FExceptionPending := False;
+    if O.Get('success',False) then begin
+      FRaised := not FRaised; MainForm.UpdateLanguageCommands;
+    end else Log('Exception filter failed. '+O.Get('message','Adapter rejected the request.'));
+    MainForm.UpdateLanguageCommands; Exit;
+  end;
+  if StartsStr('inspect:',P.Tag) then begin
+    if O.Get('success',False) then InspectReply(O,P)
+    else if (State=dsStopped) and StartsStr('inspect:'+IntToStr(FInspect.Generation)+':',P.Tag) then begin
+      Log(P.Command+' failed. '+O.Get('message','Adapter rejected the request.'));
+      if (P.Command='evaluate') and (StrToIntDef(ExtractWord(5,P.Tag,[':']),-1)=FWatchRevision) then
+        RefreshWatch(StrToIntDef(ExtractWord(4,P.Tag,[':']),0)-1,'<evaluation failed>');
+    end;
+    Exit;
+  end;
   if not O.Get('success',False) then begin
     Log(P.Command+' failed. '+O.Get('message','Adapter rejected the request.'));
     FResumePending := False;
+    if (State=dsStopped) and ((P.Command='continue') or (P.Command='next') or
+      (P.Command='stepIn') or (P.Command='stepOut')) then RequestInspection;
     if (P.Command='initialize') or (P.Command='attach') or
       (P.Command='configurationDone') then Stop;
     MainForm.UpdateLanguageCommands;
@@ -332,6 +462,7 @@ begin
   if P.Command='initialize' then begin
     B := DapObject(O.Find('body'));
     FSupportsDone := B.Get('supportsConfigurationDoneRequest',False);
+    FCapabilities.ReadFrom(B);
     if B.Find('exceptionBreakpointFilters') is TJSONArray then begin
       A := B.Arrays['exceptionBreakpointFilters'];
       for I := 0 to A.Count-1 do
@@ -352,16 +483,316 @@ begin
       if N>0 then Log(IntToStr(N)+' unverified breakpoint(s) in '+Path);
       UpdateEditors;
     end;
-  end else if (P.Command='continue') and (State=dsStopped) then
-    Event('continued',nil);
+  end else if ((P.Command='continue') or (P.Command='next') or
+    (P.Command='stepIn') or (P.Command='stepOut')) and (State=dsStopped) and
+    (P.Epoch=FRunner.Session.Epoch) then Event('continued',nil);
+end;
+
+procedure TPythonDebugger.Diagnostic(const Text: String);
+begin
+  if (State=dsClosing) and (Text<>'Debug session stopped.') and
+    not StartsStr('Debug session failed.',Text) then
+    FClosingLog := AppendBoundedOutput(FClosingLog,Text+LineEnding)
+  else Log(Text);
+end;
+
+procedure TPythonDebugger.ClearInspection;
+begin
+  FInspect.Invalidate;
+  FSelecting := True;
+  try
+    FThreads.Clear; FStack.Clear; FVariables.Items.Clear; FNodeData.Clear;
+    SetLength(FFrames,0);
+    FInspectStatus.Caption := 'No paused frame';
+    FWatches.Items.BeginUpdate;
+    try
+      FWatches.Clear;
+      while FWatches.Items.Count<FWatchExpressions.Count do
+        FWatches.Items.Add(FWatchExpressions[FWatches.Items.Count]+' = <not evaluated>');
+    finally FWatches.Items.EndUpdate end;
+  finally FSelecting := False end;
+  UpdateEditors;
+end;
+
+procedure TPythonDebugger.InspectSend(const Command: String; Args: TJSONObject; const Kind: String; Ref, Offset: Integer);
+begin
+  FRunner.Send(Command,Args,'inspect:'+IntToStr(FInspect.Generation)+':'+Kind+':'+IntToStr(Ref)+':'+IntToStr(Offset));
+end;
+
+procedure TPythonDebugger.RequestInspection;
+begin
+  if State<>dsStopped then Exit;
+  FInspectStatus.Caption := 'Loading threads...';
+  InspectSend('threads',nil,'threads');
+end;
+
+procedure TPythonDebugger.ThreadSelected(Sender: TObject);
+begin
+  if FSelecting or (State<>dsStopped) or (FThreads.ItemIndex<0) then Exit;
+  FThread := PtrInt(FThreads.Items.Objects[FThreads.ItemIndex]);
+  FInspect.Invalidate;
+  FVariables.Items.Clear; FNodeData.Clear; FStack.Clear; SetLength(FFrames,0);
+  InspectSend('stackTrace',TJSONObject.Create(['threadId',FThread]),'stack');
+end;
+
+procedure TPythonDebugger.Navigate(const Frame: TPythonDebugFrame);
+var L: Integer;
+begin
+  if not Active or not InDebugRoot(Root,Frame.Path) or not FileExists(Frame.Path) then Exit;
+  L := Frame.Line;
+  if Assigned(FPoints) then L := FPoints.CurrentLine(Frame.Path,L);
+  MainForm.OpenFile(Frame.Path);
+  if Assigned(MainForm.Editor) then MainForm.Editor.SetLspCaret(L-1,0);
+end;
+
+procedure TPythonDebugger.SelectFrame(Index: Integer);
+begin
+  if (State<>dsStopped) or (Index<0) or (Index>=Length(FFrames)) then Exit;
+  FInspect.SelectFrame(FFrames[Index].Id,FThread);
+  FVariables.Items.Clear; FNodeData.Clear;
+  FWatches.Items.BeginUpdate;
+  try
+    for Index := 0 to FWatchExpressions.Count-1 do RefreshWatch(Index,'<not evaluated>');
+  finally FWatches.Items.EndUpdate end;
+end;
+
+function TPythonDebugger.InspectionReady: Boolean;
+begin Result := (State=dsStopped) and (FInspect.Frame>0) end;
+
+procedure TPythonDebugger.SelectInspectionFrame(Index: Integer);
+begin
+  if (Index<0) or (Index>=FStack.Items.Count) then Exit;
+  FStack.ItemIndex := Index;
+  FrameSelected(nil);
+end;
+
+procedure TPythonDebugger.WatchSelected(Sender: TObject);
+begin
+  MainForm.UpdateLanguageCommands;
+end;
+
+procedure TPythonDebugger.FrameSelected(Sender: TObject);
+var I: Integer;
+begin
+  if FSelecting then Exit;
+  I := FStack.ItemIndex;
+  if (I<0) or (I>=Length(FFrames)) or (State<>dsStopped) then Exit;
+  // SelectFrame invalidates all outstanding scope and variable requests.
+  SelectFrame(I);
+  Navigate(FFrames[I]);
+  UpdateEditors;
+  InspectSend('scopes',TJSONObject.Create(['frameId',FInspect.Frame]),'scopes');
+  MainForm.UpdateLanguageCommands;
+end;
+
+procedure TPythonDebugger.AddVariableNode(Parent: TTreeNode; const Caption: String; Ref, Offset: Integer; More: Boolean);
+var N: TTreeNode; D: TPythonVariableNode;
+begin
+  N := FVariables.Items.AddChild(Parent,Caption);
+  if Ref<=0 then Exit;
+  D := TPythonVariableNode.Create;
+  D.Reference := Ref; D.Offset := Offset; D.More := More;
+  FNodeData.Add(D); N.Data := D;
+  FVariables.Items.AddChild(N,'...');
+end;
+
+procedure TPythonDebugger.VariableExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
+var D: TPythonVariableNode;
+begin
+  if (State<>dsStopped) or not Assigned(Node.Data) then Exit;
+  D := TPythonVariableNode(Node.Data);
+  if D.Loaded then Exit;
+  D.Loaded := True;
+  if Assigned(D.CacheOwner) then begin
+    ShowVariables(Node,D.CacheOwner.Cached,D.Offset,D.CacheOwner);
+    Exit;
+  end;
+  if FCapabilities.VariablePaging then
+    InspectSend('variables',TJSONObject.Create(['variablesReference',D.Reference,
+      'start',D.Offset,'count',PythonVariablePage]),'variables',D.Reference,D.Offset)
+  else
+    InspectSend('variables',TJSONObject.Create(['variablesReference',D.Reference]),'variables',D.Reference,0);
+end;
+
+procedure TPythonDebugger.ShowVariables(Node: TTreeNode; Values: TJSONArray; Offset: Integer; Cache: TPythonVariableNode);
+var I, Last: Integer; V: TJSONObject; MoreNode: TTreeNode; D: TPythonVariableNode;
+begin
+  Node.DeleteChildren;
+  Last := Offset+PythonVariablePage;
+  if Last>Values.Count then Last := Values.Count;
+  for I := Offset to Last-1 do begin
+    V := DapObject(Values[I]);
+    AddVariableNode(Node,V.Get('name','?')+' = '+PythonDisplayValue(V.Get('value','')),
+      V.Get('variablesReference',0),0,False);
+  end;
+  if (Last<Values.Count) or (Assigned(Cache)=False) then begin
+    if Assigned(Cache) then begin
+      if Last>=Values.Count then Exit;
+      AddVariableNode(Node,'More...',Cache.Reference,Last,True);
+    end else if FCapabilities.VariablePaging and (Values.Count=PythonVariablePage) then
+      AddVariableNode(Node,'More...',TPythonVariableNode(Node.Data).Reference,TPythonVariableNode(Node.Data).Offset+Values.Count,True)
+    else Exit;
+    MoreNode := Node.GetLastChild;
+    if Assigned(Cache) then begin
+      D := TPythonVariableNode(MoreNode.Data);
+      D.CacheOwner := Cache;
+    end;
+  end;
+end;
+
+procedure TPythonDebugger.RefreshWatch(Index: Integer; const Value: String);
+begin
+  if (Index<0) or (Index>=FWatchExpressions.Count) then Exit;
+  while FWatches.Items.Count<=Index do FWatches.Items.Add('');
+  FWatches.Items[Index] := FWatchExpressions[Index]+' = '+PythonDisplayValue(Value);
+end;
+
+procedure TPythonDebugger.InspectReply(O: TJSONObject; const P: TDapPending);
+var Parts: TStringList; B,V: TJSONObject; A: TJSONArray; I,N,Ref,Offset,Best: Integer;
+  Kind, Caption: String; Node: TTreeNode;
+  function FindNode(Reference, Start: Integer): TTreeNode;
+  var J: Integer; T: TTreeNode; D: TPythonVariableNode;
+  begin
+    Result := nil; T := FVariables.Items.GetFirstNode;
+    while Assigned(T) do begin
+      if Assigned(T.Data) then begin
+        D := TPythonVariableNode(T.Data);
+        if D.Loaded and (D.Reference=Reference) and (D.Offset=Start) and
+          Assigned(T.GetFirstChild) and (T.GetFirstChild.Text='...') then Exit(T);
+      end;
+      T := T.GetNext;
+    end;
+  end;
+begin
+  Parts := TStringList.Create;
+  try
+    Parts.StrictDelimiter := True; Parts.Delimiter := ':'; Parts.DelimitedText := P.Tag;
+    if (Parts.Count<>5) or (StrToIntDef(Parts[1],-1)<>FInspect.Generation) or (State<>dsStopped) then Exit;
+    Kind := Parts[2]; Ref := StrToIntDef(Parts[3],0); Offset := StrToIntDef(Parts[4],0);
+    B := DapObject(O.Find('body'));
+    if Kind='threads' then begin
+      A := DapArray(B.Find('threads')); FSelecting := True;
+      try
+        FThreads.Clear;
+        for I := 0 to A.Count-1 do begin
+          V := DapObject(A[I]); N := V.Get('id',0);
+          FThreads.Items.AddObject(V.Get('name','Thread '+IntToStr(N)),TObject(PtrInt(N)));
+          if N=FThread then FThreads.ItemIndex := I;
+        end;
+        if (FThreads.ItemIndex<0) and (FThreads.Items.Count>0) then FThreads.ItemIndex := 0;
+      finally FSelecting := False end;
+      ThreadSelected(nil);
+    end else if Kind='stack' then begin
+      A := DapArray(B.Find('stackFrames')); SetLength(FFrames,A.Count);
+      FSelecting := True; Best := -1;
+      try
+        FStack.Clear;
+        for I := 0 to A.Count-1 do begin
+          V := DapObject(A[I]); FFrames[I].Id := V.Get('id',0); FFrames[I].Line := V.Get('line',1);
+          FFrames[I].Path := '';
+          if V.Find('source') is TJSONObject then FFrames[I].Path := V.Objects['source'].Get('path','');
+          Caption := V.Get('name','<frame>')+'  '+ExtractFileName(FFrames[I].Path)+':'+IntToStr(FFrames[I].Line);
+          FStack.Items.Add(Caption);
+          if (Best<0) and InDebugRoot(Root,FFrames[I].Path) then Best := I;
+        end;
+        if (Best<0) and (A.Count>0) then Best := 0;
+        FStack.ItemIndex := Best;
+      finally FSelecting := False end;
+      FInspectStatus.Caption := 'Paused ('+FStoppedReason+')';
+      if Best>=0 then FrameSelected(nil);
+    end else if Kind='scopes' then begin
+      A := DapArray(B.Find('scopes'));
+      for I := 0 to A.Count-1 do begin
+        V := DapObject(A[I]);
+        AddVariableNode(nil,V.Get('name','Scope'),V.Get('variablesReference',0),0,False);
+      end;
+    end else if Kind='variables' then begin
+      Node := FindNode(Ref,Offset);
+      if not Assigned(Node) then Exit;
+      A := DapArray(B.Find('variables'));
+      if not FCapabilities.VariablePaging then begin
+        TPythonVariableNode(Node.Data).Cached := TJSONArray(A.Clone);
+        ShowVariables(Node,TPythonVariableNode(Node.Data).Cached,0,TPythonVariableNode(Node.Data));
+      end else if A.Count>PythonVariablePage then begin
+        TPythonVariableNode(Node.Data).Cached := TJSONArray(A.Clone);
+        ShowVariables(Node,TPythonVariableNode(Node.Data).Cached,0,TPythonVariableNode(Node.Data));
+      end else ShowVariables(Node,A,0,nil);
+    end else if Kind='evaluate' then begin
+      if (Ref>0) and (Offset<>FWatchRevision) then Exit;
+      Caption := PythonDisplayValue(B.Get('result',''));
+      if Ref>0 then RefreshWatch(Ref-1,Caption)
+      else Log('Evaluate: '+Caption);
+    end;
+  finally Parts.Free end;
+end;
+
+procedure TPythonDebugger.Evaluate(const Expression: String; Watch: Boolean);
+var I: Integer;
+begin
+  if not CanAction(8) or (Trim(Expression)='') then Exit;
+  I := 0;
+  if Watch then begin
+    I := FWatchExpressions.IndexOf(Expression);
+    if I<0 then I := FWatchExpressions.Add(Expression);
+    RefreshWatch(I,'<evaluating>'); FWatches.ItemIndex := I; Inc(I);
+  end;
+  InspectSend('evaluate',TJSONObject.Create(['expression',Expression,'frameId',FInspect.Frame,
+    'context','repl']),'evaluate',I,FWatchRevision);
+end;
+
+function TPythonDebugger.CanAction(Id: Integer): Boolean;
+begin
+  if not Active then Exit(False);
+  if Id=2 then Exit(not (State in [dsClosing,dsEnded]));
+  if Id=10 then Exit((State=dsStopped) and (FWatches.ItemIndex>=0));
+  Result := FCapabilities.Allows(Id,State,FResumePending or FExceptionPending,
+    (FInspect.Frame>0) or ((Id in [3,4,5,6]) and (FThread>0)));
 end;
 
 procedure TPythonDebugger.Action(Id: Integer);
+var Command, Expr: String; A: TJSONArray; I: Integer;
 begin
-  if Id=2 then begin Stop; Exit end;
-  if (Id=3) and (State=dsStopped) and not FResumePending and (FThread>0) then begin
-    FRunner.Send('continue',TJSONObject.Create(['threadId',FThread]));
-    FResumePending := True;
+  if not CanAction(Id) then Exit;
+  case Id of
+    2: begin Stop; Exit end;
+    3,4,5,6: begin
+      case Id of
+        3: Command := 'continue';
+        4: Command := 'next';
+        5: Command := 'stepIn';
+        6: Command := 'stepOut';
+      end;
+      FResumePending := True;
+      FRunner.Session.Invalidate;
+      FRunner.Send(Command,TJSONObject.Create(['threadId',FThread]));
+      ClearInspection;
+      FStatus.Caption := 'Resuming...';
+    end;
+    8,9: begin
+      Expr := '';
+      if (FWatches.ItemIndex>=0) and (FWatches.ItemIndex<FWatchExpressions.Count) then
+        Expr := FWatchExpressions[FWatches.ItemIndex];
+      if InputQuery('Python Evaluate','Evaluation runs code and may change program state. Expression',Expr) then
+        Evaluate(Expr,Id=9);
+    end;
+    10: if (FWatches.ItemIndex>=0) and (FWatches.ItemIndex<FWatchExpressions.Count) then begin
+      Inc(FWatchRevision);
+      FWatchExpressions.Delete(FWatches.ItemIndex); FWatches.Items.Delete(FWatches.ItemIndex);
+      for I := 0 to FWatches.Items.Count-1 do
+        if Pos(' = <evaluating>',FWatches.Items[I])>0 then RefreshWatch(I,'<not evaluated>');
+    end;
+    15: begin
+      FResumePending := True;
+      FRunner.Send('threads',nil,'pause-thread');
+    end;
+    16: begin
+      A := TJSONArray.Create;
+      if FUncaught then A.Add('uncaught');
+      if not FRaised then A.Add('raised');
+      FExceptionPending := True;
+      FRunner.Send('setExceptionBreakpoints',TJSONObject.Create(['filters',A]),'raised-toggle');
+    end;
   end;
+  MainForm.UpdateLanguageCommands;
 end;
 end.

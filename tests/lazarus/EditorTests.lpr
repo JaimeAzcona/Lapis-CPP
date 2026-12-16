@@ -1055,6 +1055,8 @@ begin
     CheckBarrier('drop response after close and reopen at the same path');
     QueueOldRequest(A);
     Manager.SettingsChanged(TClangd, Root + '.');
+    Deadline := GetTickCount64 + 20000;
+    while (GetTickCount64<Deadline) and not (Received(B) and Received(C)) do Pump;
     Check(Received(B) and Received(C), 'scoped reopen preserves different root and adapter');
     CheckBarrier('drop response after settings reopen');
     QueueOldRequest(A);
@@ -4362,6 +4364,23 @@ begin
   end;
 end;
 
+function FindTestPython: String;
+var Items: TStringList; Candidate: String;
+begin
+  Result := '';
+  Items := TStringList.Create;
+  try
+    PythonInterpreters('',Items);
+    for Candidate in Items do
+      if UsableInterpreter(Candidate) then
+        try
+          PythonVersion(Candidate);
+          Exit(Candidate);
+        except on E: Exception do Continue end;
+  finally Items.Free end;
+  raise Exception.Create('No working Python 3 interpreter discovered.');
+end;
+
 procedure PythonUsability;
 var Root, Py, Cpp, Node, Script, ToolDir, Renamed: String; S: TPythonSettings; E: TEditor;
   Deadline: QWord; Timer: UINT_PTR; Session, Clang: TLspSession; Driver: TInterpreterDriver;
@@ -4467,8 +4486,7 @@ begin
     S.Load(ParamStr(3), Root);
     Driver := TInterpreterDriver.Create;
     try
-      Driver.Base := GetEnvironmentVariable('LAPIS_TEST_PYTHON');
-      if Driver.Base='' then Driver.Base := S.Executable;
+      Driver.Base := FindTestPython;
       Driver.Timer := TTimer.Create(nil);
       Driver.Timer.Interval := 50;
       Driver.Timer.OnTimer := Driver.Tick;
