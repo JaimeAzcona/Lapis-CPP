@@ -3,37 +3,37 @@
 ## M7 resume point
 
 * Work on `m7-wip` in `.codex\worktrees\lazarus-migration\Lapis-CPP`.
-  M7.3 implementation and tests are committed at
-  `6d4a127bc1b3341da9affe563e210d26aaa737d0`; this handoff follows it.
-  `lazarus-migration` remains at
-  `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
-* Section 0 and M7.0–M7.3 are complete. Native Python session routing,
-  launch trust and save prompts, captured Run settings, source breakpoint
-  synchronization and per-root persistence, bounded output and exit reporting
-  are integrated. Python controls follow the live session across tabs and
-  roots. GDB retains its own state. Python inspection and stepping remain
-  reserved for M7.4. The approved adapter, debuggee and runner security
-  behavior were unchanged.
-* Authorized host verification with pinned FPC 3.2.2 built the IDE.
-  CoreTests with `-Toolchains` passed **403** checks. EditorTests passed
-  **457** checks on retry after one timing-sensitive language-server
-  assertion failed on the preceding run. Focused `--python-debug` passed
-  **36** checks with two disposable venvs, including live breakpoint,
-  continue, stop, exit, independent roots, edit/reload, simulated gutter
-  callback, missing entry and moved interpreter. The GDB
-  `test-debug.ps1` standalone and CMake runs each passed **16** checks.
-* Offline Python debug security passed **21** checks and the live suite
-  passed **62** checks. Python usability passed **18** checks with an
-  explicit host interpreter, including Save As across languages. An earlier
-  run failed interpreter discovery in the test driver; the explicit
-  interpreter resolved it.
-* Open limits: physical keyboard and gutter delivery were not verified;
-  menu/action routing and the gutter callback were tested directly.
-  Stopping a paused session can produce a bounded debugpy
-  `NoMoreMessages` diagnostic during disconnect. The session ended and
-  the owned job was retired in the test. Other Python versions and Windows 7
-  remain unverified. Full migration regression remains reserved for M7.6.
-* **Next step** — Begin M7.4 run control and inspection on `m7-wip`.
+  M7.4 implementation is committed at
+  `9d472f6be11f15d6f9699dd257d8cec76a923dcd`; this handoff follows it.
+  `lazarus-migration` remains at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+* M7.0–M7.4 are complete. Python run control, native threads and stack
+  selection, scoped variables and paging, explicit evaluation and session
+  watches, exception filters and source navigation are integrated. Debugpy
+  returns unpaged variables, so the pane caches the response and displays
+  pages of 100. References are invalidated on resume and frame change.
+  Expected disconnect diagnostics are classified during shutdown. GDB
+  routing and state remain unchanged. The approved adapter, debuggee and
+  runner security behavior were unchanged.
+* Final authorized host verification built the IDE with the pinned SDK.
+  CoreTests with `-Toolchains` passed **422** checks, EditorTests passed
+  **457**, focused `--python-debug` passed **74**, and unattended
+  `--python-usability` passed **18** with automatic interpreter discovery.
+  The Python security suite passed **21** checks and the live suite **62**.
+  `test-debug.ps1` passed **16** in standalone mode and **16** in CMake
+  mode. Full migration regression was not run.
+* Earlier focused live run had **55 passed / 10 failed**. A frame-readiness
+  race caused cascading failures, and the evaluation fixture relied on
+  name lookup within the same expression. Corrected both and reran with
+  **66 passed**, then expanded paging and raised-filter coverage and ran
+  **74 passed** twice. Initial IDE compilation attempts corrected Pascal
+  declaration and boolean syntax errors. The first Core build failed on
+  an LCL dependency, removed from the inspection model. Final builds and
+  tests passed. The usability suite passed twice without a supplied
+  interpreter path.
+* Open limits include physical keyboard delivery, Windows 7, and other
+  Python versions. Menu and action routing were tested directly. Full
+  stabilization and regression remain for the subsequent milestones.
+* **Next step** — Perform the M7.5 stabilization review on `m7-wip`.
 
 ## M7.0 preflight record (approval since granted)
 
