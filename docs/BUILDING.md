@@ -225,7 +225,10 @@ installation runs automatically.
 
 Tools > Python Package Manager displays the active Python project's selected
 interpreter and installed packages. It uses that exact interpreter with
-`-m pip`; it does not use `pip` from PATH or the integrated terminal. Open a
+`-E -m pip` from that interpreter's directory; it does not use `pip` from PATH
+or the integrated terminal. This keeps a project-local `pip.py` off the
+module search path while preserving normal user-site package discovery and
+pip's user-install fallback for shared installations. Open a
 Python folder to select among its existing per-project interpreter settings.
 If no interpreter is selected or the path is no longer valid, configure it in
 Tools > Python Interpreter; the package manager does not choose a replacement.

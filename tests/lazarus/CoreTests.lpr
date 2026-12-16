@@ -140,15 +140,33 @@ var P: TPythonPackages; Details: TPythonPackageDetails; A: TArray<String>;
 begin
   P := ParsePackageList('[{"name":"Café_Pkg","version":"1.2"},{"name":"demo","version":"2"}]');
   Check((Length(P) = 2) and (P[0].Name = 'Café_Pkg') and (P[0].Version = '1.2'), 'pip JSON and Unicode package names');
+  P := ParsePackageList('WARNING: Ignoring invalid distribution ~umpy'#10 +
+    '[{"name":"demo","version":"1.0"}]'#10 + 'WARNING: index retry was exhausted');
+  Check((Length(P) = 1) and (P[0].Name = 'demo'), 'pip warnings before and after JSON do not break package parsing');
+  P := ParsePackageList('[notice] index warning'#10 + '[{"name":"demo","version":"1.0"}]');
+  Check((Length(P) = 1) and (P[0].Name = 'demo'), 'bracketed warning does not hide package JSON');
+  P := ParsePackageList('WARNING: previous empty result []'#10 + '[{"name":"demo","version":"1.0"}]');
+  Check((Length(P) = 1) and (P[0].Name = 'demo'), 'warning JSON fragment does not hide nonempty pip result');
   Check(Length(ParsePackageList('[]')) = 0, 'empty package list');
   Check(NormalizePackageName('Foo._BAR') = 'foo-bar', 'PEP package name normalization');
   Check(AbsolutePackagePath('C:\Python\python.exe') and not AbsolutePackagePath('C:python.exe'), 'interpreter paths must be absolute');
   Check(ValidPackageSpec('requests') and ValidPackageSpec('foo_bar>=1.2.3'), 'package name and version constraint');
+  Check(ValidPackageSpec('requests[socks]') and ValidPackageSpec('foo[http2,secure]>=1.2'), 'package extras and constrained extras');
+  Check(not ValidPackageSpec('foo[bad!extra]') and not ValidPackageSpec('foo[socks,,http]') and
+    not ValidPackageSpec('foo[]'), 'package extras reject invalid charset and empty entries');
   Check(not ValidPackageSpec('--index-url=https://example') and not ValidPackageSpec('foo;bar') and
     not ValidPackageSpec('foo @ https://example') and not ValidPackageSpec('foo=='), 'reject option, marker and URL input');
   A := PackagePipArguments('upgrade', ['demo']);
-  Check((Length(A) = 8) and (A[0] = '-I') and (A[1] = '-m') and (A[3] = '--no-input') and (A[5] = 'install') and
+  Check((Length(A) = 8) and (A[0] = '-E') and (A[1] = '-m') and (A[3] = '--no-input') and (A[5] = 'install') and
     (A[6] = '--upgrade') and (A[7] = 'demo'), 'upgrade argument structure');
+  A := PackagePipArguments('list', []);
+  Check((A[0] = '-E') and (A[1] = '-m') and (A[0] <> '-I'),
+    'pip invocation preserves normal and user site discovery');
+  Check((PackageOperationTimeoutMS('list') = 600000) and (PackageOperationTimeoutMS('outdated') = 600000) and
+    (PackageOperationTimeoutMS('install') = 0) and (PackageOperationTimeoutMS('upgrade') = 0) and
+    (PackageOperationTimeoutMS('uninstall') = 0), 'read-only timeout bounded; mutations are user-cancelled');
+  Check(PackageIndexUnavailable('WARNING: Retrying (Retry(total=4)) after connection error') and
+    not PackageIndexUnavailable('WARNING: Ignoring invalid distribution ~umpy'), 'offline index failure recognized separately from package warnings');
   Check(QuotePackageArgument('C:\path with spaces\') = '"C:\path with spaces\\"', 'Windows quoting preserves trailing slash');
   ReqFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis m6 requirements ü.txt';
   WheelFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'lapis m6 fixture ü.whl';

@@ -29,8 +29,10 @@ uses `CreateProcessW`, Unicode paths, continuous stdout/stderr draining and a
 Windows job object for process-tree cancellation. Its single command string
 will be built only from a validated absolute executable plus individually
 quoted fixed or validated arguments; no shell or terminal is involved. Pip
-starts in Python isolated mode so a project-local `pip.py` cannot shadow the
-selected interpreter's pip; standard pip configuration remains in effect.
+starts with `-E` and from the selected interpreter's directory, not the
+project root. This ignores Python-specific environment overrides and prevents
+a project-local `pip.py` from shadowing pip while preserving normal site and
+user-site package discovery and pip's shared-install fallback.
 
 The dialog identifies project, interpreter, version, environment type and
 pip availability. Configured Python folders are selectable in the dialog;
@@ -77,6 +79,42 @@ integration scenario in both light and dark styles.
 The one UI skip is synthetic OS keyboard delivery while the test host owns
 the foreground; terminal shortcut routing remains covered by CoreTests. No
 test packages were installed into the developer's Python installation.
+
+### M6 post-completion review — fixes
+
+A post-completion source review found that `ProcessRun` merges stderr and
+stdout, so pip warnings could be mistaken for malformed JSON; `-I` hid
+user-site packages for shared interpreters; and the UI's ten-minute timer
+could interrupt a slow mutation. The review also found that extras such as
+`requests[socks]` were rejected and requirements-file installation repeated
+the shared-installation confirmation.
+
+The package parser now extracts a complete structured JSON array/object from
+merged output while leaving warnings visible. Update checks identify common
+index connection failures as “Could not reach the package index.” Package
+commands use `-E` with the selected interpreter's directory as child working
+directory, preserving site/user-site behavior without exposing the project
+directory on `sys.path`. Read-only operations retain a ten-minute timeout;
+install, upgrade, uninstall and requirements mutations run until completion
+or user cancellation. Requirements-file confirmation now combines trust,
+target and shared-installation information in one prompt. Package specs
+accept extras with a restricted character set.
+
+CoreTests cover warning-wrapped JSON, extras validation, `-E` arguments,
+operation timeout policy and index-failure classification. Offline live tests
+create an invalid `~broken` dist-info directory in a disposable venv and
+confirm pip emits its warning alongside parseable list JSON. They also test
+user-site installation/discovery with `APPDATA` redirected to a disposable
+test profile; the developer's real user site is not modified. The focused
+CoreTests target passed **351 checks** and the focused offline package suite
+passed **11 live checks**. The required full command,
+`tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython`, passed all
+**26 scenarios**: 351 Core checks, 529 widget PASS results, 44 terminal
+backend checks, 9 terminal UI PASS results with one foreground-input skip,
+190 live Python PASS results, and 11 offline package checks. There were no
+failed scenarios. Full logs are in
+`third_party\out\regression-73418228af934e58b1895a07d7e497c3`. No test
+packages were installed into the developer's actual interpreter or user site.
 
 
 ## M3.5 Code actions (edits only)

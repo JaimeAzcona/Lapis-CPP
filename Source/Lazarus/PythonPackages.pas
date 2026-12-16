@@ -21,11 +21,14 @@ function QuotePackageArgument(const Value: String): String;
 function NormalizePackageName(const Value: String): String;
 function ValidPackageSpec(const Value: String): Boolean;
 function AbsolutePackagePath(const Value: String): Boolean;
+function ExtractPackageJSON(const Output: String; ExpectArray: Boolean): String;
+function PackageIndexUnavailable(const Output: String): Boolean;
 function ParsePackageList(const JSON: String): TPythonPackages;
 function ParsePackageDetails(const JSON: String): TPythonPackageDetails;
 function PackageDetailsScript(const Name: String): String;
 function PackagePipArguments(const Operation: String; const Values: array of String): TArray<String>;
 function PackageResultState(ExitCode: LongWord; Cancelled, TimedOut: Boolean): TPackageOperationState;
+function PackageOperationTimeoutMS(const Operation: String): QWord;
 function PackageEnvironmentType(const PythonExe: String): String;
 function AppendBoundedOutput(const Existing, Incoming: String; Limit: Integer = 262144): String;
 function RedactPackageOutput(const Value: String): String;
@@ -56,6 +59,15 @@ begin
   else Result := posFailed;
 end;
 
+function PackageOperationTimeoutMS(const Operation: String): QWord;
+begin
+  // Mutations can be slow on constrained or offline networks. Cancellation is
+  // user-controlled; only read-only operations have the bounded ten-minute cap.
+  if SameText(Operation, 'install') or SameText(Operation, 'upgrade') or
+     SameText(Operation, 'uninstall') then Result := 0
+  else Result := 600000;
+end;
+
 function NormalizePackageName(const Value: String): String;
 var C: Char; Dash: Boolean;
 begin
@@ -73,7 +85,7 @@ begin
 end;
 
 function ValidPackageSpec(const Value: String): Boolean;
-var S, NamePart, VersionPart, Op: String; I: Integer; C: Char;
+var S, NamePart, BaseName, Extras, VersionPart, Op: String; I, OpenAt, CloseAt: Integer; C: Char;
 begin
   S := Trim(Value);
   Result := False;
@@ -95,9 +107,22 @@ begin
     for C in VersionPart do if not (C in ['0'..'9','a'..'z','A'..'Z','.','+','-','_','*']) then Exit;
   end else NamePart := S;
   if NamePart = '' then Exit;
-  if not (NamePart[1] in ['a'..'z','A'..'Z','0'..'9']) or
-    not (NamePart[Length(NamePart)] in ['a'..'z','A'..'Z','0'..'9']) then Exit;
-  for C in NamePart do if not (C in ['a'..'z','A'..'Z','0'..'9','-','_','.']) then Exit;
+  BaseName := NamePart;
+  OpenAt := Pos('[', NamePart);
+  CloseAt := Pos(']', NamePart);
+  if (OpenAt > 0) or (CloseAt > 0) then begin
+    if (OpenAt < 2) or (CloseAt <> Length(NamePart)) or (CloseAt <= OpenAt + 1) or
+       (Pos('[', Copy(NamePart, OpenAt + 1, MaxInt)) > 0) or
+       (Pos(']', Copy(NamePart, CloseAt + 1, MaxInt)) > 0) then Exit;
+    BaseName := Copy(NamePart, 1, OpenAt - 1);
+    Extras := Copy(NamePart, OpenAt + 1, CloseAt - OpenAt - 1);
+    if (Extras[1] = ',') or (Extras[Length(Extras)] = ',') or (Pos(',,', Extras) > 0) then Exit;
+    for C in Extras do if not (C in ['a'..'z','A'..'Z','0'..'9','-','_','.',',']) then Exit;
+  end;
+  if BaseName = '' then Exit;
+  if not (BaseName[1] in ['a'..'z','A'..'Z','0'..'9']) or
+    not (BaseName[Length(BaseName)] in ['a'..'z','A'..'Z','0'..'9']) then Exit;
+  for C in BaseName do if not (C in ['a'..'z','A'..'Z','0'..'9','-','_','.']) then Exit;
   Result := True;
 end;
 
@@ -116,11 +141,83 @@ begin
   if Assigned(D) and (D.JSONType = jtString) then Result := D.AsString;
 end;
 
+function ValidPackageArray(D: TJSONData): Boolean;
+var A: TJSONArray; Item: TJSONData; I: Integer;
+begin
+  Result := False;
+  if not (D is TJSONArray) then Exit;
+  A := TJSONArray(D);
+  for I := 0 to A.Count - 1 do begin
+    Item := A.Items[I];
+    if not (Item is TJSONObject) then Exit;
+    if (JSONString(TJSONObject(Item), 'name') = '') or (JSONString(TJSONObject(Item), 'version') = '') then Exit;
+  end;
+  Result := True;
+end;
+
+function ExtractPackageJSON(const Output: String; ExpectArray: Boolean): String;
+var StartAt, I, Depth: Integer; InString, Escaped: Boolean; Candidate, EmptyArray: String; D: TJSONData;
+begin
+  Result := '';
+  EmptyArray := '';
+  for StartAt := 1 to Length(Output) do begin
+    if ExpectArray and (Output[StartAt] <> '[') then Continue;
+    if not ExpectArray and (Output[StartAt] <> '{') then Continue;
+    Depth := 0; InString := False; Escaped := False;
+    for I := StartAt to Length(Output) do begin
+      if InString then begin
+        if Escaped then Escaped := False
+        else if Output[I] = '\' then Escaped := True
+        else if Output[I] = '"' then InString := False;
+      end else case Output[I] of
+        '"': InString := True;
+        '[', '{': Inc(Depth);
+        ']', '}': begin
+          Dec(Depth);
+          if Depth = 0 then begin
+            Candidate := Copy(Output, StartAt, I - StartAt + 1);
+            D := nil;
+            try
+              D := GetJSON(Candidate);
+              if ExpectArray and ValidPackageArray(D) then begin
+                if TJSONArray(D).Count > 0 then begin Result := Candidate; D.Free; Exit end;
+                EmptyArray := Candidate;
+              end;
+              if not ExpectArray and (D.JSONType = jtObject) then begin Result := Candidate; D.Free; Exit end;
+            except
+              // A warning can contain bracket-like text. Keep scanning for the
+              // actual structured payload instead of treating it as the result.
+            end;
+            FreeAndNil(D);
+            Break;
+          end;
+          if Depth < 0 then Break;
+        end;
+      end;
+    end;
+  end;
+  if ExpectArray and (EmptyArray <> '') then Exit(EmptyArray);
+  if ExpectArray then raise Exception.Create('No valid JSON array was found in pip output.')
+  else raise Exception.Create('No valid JSON object was found in interpreter output.');
+end;
+
+function PackageIndexUnavailable(const Output: String): Boolean;
+begin
+  Result := ContainsText(Output, 'could not fetch url') or
+    ContainsText(Output, 'failed to establish a new connection') or
+    ContainsText(Output, 'max retries exceeded') or
+    ContainsText(Output, 'temporary failure in name resolution') or
+    ContainsText(Output, 'name or service not known') or
+    ContainsText(Output, 'network is unreachable') or ContainsText(Output, 'no route to host') or
+    ContainsText(Output, 'connection refused') or ContainsText(Output, 'connection timed out') or
+    ContainsText(Output, 'proxyerror') or ContainsText(Output, 'retrying (retry(');
+end;
+
 function ParsePackageList(const JSON: String): TPythonPackages;
 var D, Item: TJSONData; A: TJSONArray; O: TJSONObject; I: Integer;
 begin
   Result := nil;
-  D := GetJSON(JSON);
+  D := GetJSON(ExtractPackageJSON(JSON, True));
   try
     if not (D is TJSONArray) then raise Exception.Create('pip package list must be a JSON array.');
     A := TJSONArray(D);
@@ -145,7 +242,7 @@ function ParsePackageDetails(const JSON: String): TPythonPackageDetails;
 var D, Item: TJSONData; O: TJSONObject; A: TJSONArray; I: Integer;
 begin
   Result := Default(TPythonPackageDetails);
-  D := GetJSON(JSON);
+  D := GetJSON(ExtractPackageJSON(JSON, False));
   try
     if not (D is TJSONObject) then raise Exception.Create('Package metadata must be a JSON object.');
     O := TJSONObject(D);
@@ -183,9 +280,10 @@ end;
 function PackagePipArguments(const Operation: String; const Values: array of String): TArray<String>;
 var I: Integer; HaveOperator: Boolean;
 begin
-  // Isolated mode prevents a project-local `pip.py` from shadowing pip while
-  // leaving pip's own PIP_* and per-user configuration available.
-  Result := ['-I', '-m', 'pip', '--no-input', '--disable-pip-version-check'];
+  // -E retains normal site and user-site discovery while ignoring PYTHON* env
+  // overrides. The runner uses the interpreter directory as cwd, so a project
+  // local pip.py cannot shadow pip and the project is not put on sys.path.
+  Result := ['-E', '-m', 'pip', '--no-input', '--disable-pip-version-check'];
   if SameText(Operation, 'list') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid package list arguments.'); Result := Result + ['list', '--format=json'] end
   else if SameText(Operation, 'outdated') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid update check arguments.'); Result := Result + ['list', '--outdated', '--format=json'] end
   else if SameText(Operation, 'check') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid dependency check arguments.'); Result := Result + ['check'] end
@@ -219,7 +317,7 @@ begin
     if HaveOperator then raise Exception.Create('Uninstall accepts one selected package name.');
     Result := Result + ['uninstall', '-y', '--'];
   end
-  else if SameText(Operation, 'bootstrap') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid pip bootstrap arguments.'); Result := ['-I', '-m', 'ensurepip'] end
+  else if SameText(Operation, 'bootstrap') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid pip bootstrap arguments.'); Result := ['-E', '-m', 'ensurepip'] end
   else raise Exception.Create('Unknown Python package operation.');
   for I := 0 to High(Values) do Result := Result + [Values[I]];
 end;

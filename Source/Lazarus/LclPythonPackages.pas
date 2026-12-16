@@ -162,7 +162,7 @@ begin
     UpdateControls; Exit;
   end;
   FStatus.Text := FRoot + '  |  ' + FEnvironment + '  |  Checking Python and pip…';
-  Start('version', ['-I','--version']);
+  Start('version', ['-E','--version']);
 end;
 
 procedure TPythonPackageDialog.Start(const Phase: String; const Args: array of String);
@@ -173,7 +173,7 @@ begin
   FProgress.Visible := True;
   FStatus.Text := 'Running ' + Phase + ' for ' + FRoot;
   UpdateControls;
-  try FRunner.Start(FExe, FRoot, Phase, Args)
+  try FRunner.Start(FExe, Phase, Args)
   except on E: Exception do begin FProgress.Visible := False; FStatus.Text := E.Message; UpdateControls end end;
 end;
 
@@ -190,15 +190,19 @@ begin
   if FPhase = 'version' then begin
     if State <> posSucceeded then FStatus.Text := ErrorText + ' Check the interpreter in Tools > Python Interpreter.'
     else if not StartsText('Python 3.',Text) then FStatus.Text := 'The selected interpreter is not Python 3. Check Tools > Python Interpreter.'
-    else begin FVersion := Text; Start('pip availability', ['-I','-m','pip','--version']) end;
+    else begin FVersion := Text; Start('pip availability', ['-E','-m','pip','--version']) end;
   end else if FPhase = 'pip availability' then begin
     if State <> posSucceeded then begin FHasPip := False; FStatus.Text := FRoot + '  |  ' + FVersion + '  |  ' + FEnvironment + '  |  pip unavailable for ' + FExe + '. Operations are disabled; pip is not installed automatically.' end
     else begin FHasPip := True; FStatus.Text := FRoot + '  |  ' + FVersion + '  |  ' + FEnvironment + '  |  pip available'; A := PackagePipArguments('list',[]); Start('list',A) end;
   end else if (FPhase = 'list') or (FPhase = 'refresh after mutation') then begin
     if State = posSucceeded then begin
       try DisplayPackages(Text); RefreshSucceeded := True; FStatus.Text := FRoot + '  |  ' + FVersion + '  |  ' + FEnvironment + '  |  pip available'
-      except on E: Exception do FStatus.Text := 'pip returned malformed package JSON: ' + E.Message end;
+      except on E: Exception do
+        if PackageIndexUnavailable(Text) then FStatus.Text := 'Could not reach the package index. The installed package list could not be refreshed.'
+        else FStatus.Text := 'pip returned malformed package JSON: ' + E.Message
+      end;
     end
+    else if PackageIndexUnavailable(Text) then FStatus.Text := 'Could not reach the package index. The installed package list could not be refreshed.'
     else FStatus.Text := ErrorText + ' Refresh the selected interpreter in Tools > Python Interpreter.';
   end else if FPhase = 'details' then begin
     if State = posSucceeded then begin
@@ -219,10 +223,15 @@ begin
     if State = posSucceeded then begin
       try
         DisplayPackages(Text, True);
-        if FPackages.Items.Count = 0 then FStatus.Text := 'No package updates are available. Configured indexes may have been contacted.'
+        if PackageIndexUnavailable(Text) then FStatus.Text := 'Could not reach the package index. Update results may be incomplete.'
+        else if FPackages.Items.Count = 0 then FStatus.Text := 'No package updates are available. Configured indexes may have been contacted.'
         else FStatus.Text := 'Update check complete. Configured package indexes may have been contacted.'
-      except on E: Exception do FStatus.Text := 'pip returned malformed update JSON: ' + E.Message end;
+      except on E: Exception do
+        if PackageIndexUnavailable(Text) then FStatus.Text := 'Could not reach the package index. No update result is available.'
+        else FStatus.Text := 'pip returned malformed update JSON: ' + E.Message
+      end;
     end
+    else if PackageIndexUnavailable(Text) then FStatus.Text := 'Could not reach the package index. Update check failed.'
     else FStatus.Text := ErrorText + ' Update checks use the configured package index.';
   end else if FPhase = 'check' then begin
     if State = posSucceeded then FStatus.Text := 'No dependency conflicts reported.'
@@ -286,7 +295,7 @@ begin
   if (Name = '') or FRunner.Running then Exit;
   FSelectedPackage := Name;
   FDetails.Lines.Text := 'Reading installed metadata…';
-  Start('details', ['-I','-c',PackageDetailsScript(Name),Name]);
+  Start('details', ['-E','-c',PackageDetailsScript(Name),Name]);
 end;
 
 procedure TPythonPackageDialog.PackageSelected(Sender: TObject; Item: TListItem; Selected: Boolean);
@@ -325,7 +334,7 @@ begin
 end;
 
 procedure TPythonPackageDialog.InstallFileClick(Sender: TObject);
-var D: TOpenDialog; Path: String; A: TArray<String>;
+var D: TOpenDialog; Path, ConfirmText: String; A: TArray<String>;
 begin
   D := TOpenDialog.Create(Self);
   try
@@ -335,11 +344,12 @@ begin
   finally D.Free end;
   if SameText(ExtractFileExt(Path),'.whl') then Mutate('install',[Path],'Install local wheel ' + Path)
   else begin
-    if MessageDlg('Install selected requirements file?' + LineEnding + Path + LineEnding + 'Project: ' + FRoot + LineEnding +
+    ConfirmText := 'Install selected requirements file?' + LineEnding + Path + LineEnding + 'Project: ' + FRoot + LineEnding +
       'Target interpreter: ' + FExe + LineEnding +
-      'Requirements files may contain URLs, local paths, index options and other pip directives. Install only a trusted file; build code may run.',
-      mtWarning,[mbYes,mbNo],0,mbNo) <> mrYes then Exit;
-    if not ConfirmShared('Installing requirements') then Exit;
+      'Requirements files may contain URLs, local paths, index options and other pip directives. Install only a trusted file; build code may run.';
+    if FEnvironment <> 'virtual environment' then
+      ConfirmText := ConfirmText + LineEnding + LineEnding + 'This will affect the shared Python installation.';
+    if MessageDlg(ConfirmText, mtWarning,[mbYes,mbNo],0,mbNo) <> mrYes then Exit;
     A := PackagePipArguments('install',['-r',Path]);
     Start('install',A);
   end;
@@ -396,8 +406,9 @@ end;
 
 procedure TPythonPackageDialog.TimerTick(Sender: TObject);
 begin
-  if FRunner.Running and (GetTickCount64 - FRunner.StartedAt > 600000) then begin
-    FStatus.Text := 'Operation timed out; cancelling. A mutation may have made partial changes.';
+  if FRunner.Running and (PackageOperationTimeoutMS(FRunner.Operation) > 0) and
+    (GetTickCount64 - FRunner.StartedAt > PackageOperationTimeoutMS(FRunner.Operation)) then begin
+    FStatus.Text := 'Read-only package operation timed out; cancelling.';
     FRunner.Timeout;
   end;
 end;

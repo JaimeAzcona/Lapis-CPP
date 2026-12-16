@@ -23,7 +23,7 @@ type
   public
     constructor Create(Output: TPackageOutputEvent; Finished: TPackageFinishedEvent);
     destructor Destroy; override;
-    procedure Start(const Exe, Project, Operation: String; const Args: array of String);
+    procedure Start(const Exe, Operation: String; const Args: array of String);
     procedure Cancel;
     procedure Timeout;
     function Running: Boolean;
@@ -61,7 +61,7 @@ end;
 function TPythonPackageRunner.Running: Boolean;
 begin Result := Assigned(FWorker) end;
 
-procedure TPythonPackageRunner.Start(const Exe, Project, Operation: String; const Args: array of String);
+procedure TPythonPackageRunner.Start(const Exe, Operation: String; const Args: array of String);
 var Command, A: String;
 begin
   if Running then raise Exception.Create('A Python package operation is already running.');
@@ -81,7 +81,10 @@ begin
   FOperation := Operation;
   FState := posRunning;
   FStarted := GetTickCount64;
-  FWorker := TProcessRun.Create(Command, Project, '', [], nil, Done);
+  // Keep the project's directory out of sys.path for `-m pip`, while -E still
+  // allows site and user-site packages (unlike -I/-s). A venv's Scripts
+  // directory is a stable, interpreter-bound working directory.
+  FWorker := TProcessRun.Create(Command, ExtractFileDir(Exe), '', [], nil, Done);
   FWorker.RequireJob := True;
   FWorker.OnLines := Lines;
   FWorker.Start;

@@ -22,9 +22,10 @@ def check(value, message):
     print(f"[PASS] {message}")
 
 
-def run(exe, *args, ok=True):
+def run(exe, *args, ok=True, env=None, cwd=None):
     p = subprocess.run([str(exe), *map(str, args)], text=True, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+                       stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+                       env=env, cwd=cwd)
     if ok and p.returncode:
         raise AssertionError(f"exit {p.returncode}: {p.stdout}")
     if not ok and not p.returncode:
@@ -73,9 +74,41 @@ with tempfile.TemporaryDirectory(prefix="Lapis M6 ü ") as temp:
     py1, py2 = env1 / "Scripts" / "python.exe", env2 / "Scripts" / "python.exe"
     pip1 = [py1, "-m", "pip"]
     pip2 = [py2, "-m", "pip"]
-    run(*pip1, "list", "--format=json")
-    listed = run(*pip1, "list", "--format=json").stdout
+    project = root / "project"
+    project.mkdir()
+    (project / "pip.py").write_text("raise RuntimeError('project pip shadow executed')\n", encoding="utf-8")
+    neutral = root / "neutral cwd"
+    neutral.mkdir()
+    run(py1, "-E", "-m", "pip", "list", "--format=json", cwd=neutral)
+    listed = run(py1, "-E", "-m", "pip", "list", "--format=json", cwd=neutral).stdout
     check('"pip"' in listed, "list installed packages from explicit interpreter")
+
+    # Reproduce pip's invalid-distribution warning after an interrupted rename.
+    # Windows venv layout is stable; derive it from the fixture path instead of
+    # round-tripping a Unicode path through the child process's console codec.
+    site_packages = env1 / "Lib" / "site-packages"
+    leftover = site_packages / "~broken-1.0.dist-info"
+    leftover.mkdir()
+    (leftover / "METADATA").write_text("Metadata-Version: 2.1\nName: ~broken\nVersion: 1.0\n\n", encoding="utf-8")
+    noisy_list = run(py1, "-E", "-m", "pip", "list", "--format=json", cwd=neutral).stdout
+    check("ignoring invalid distribution ~broken" in noisy_list.lower() and '"name"' in noisy_list,
+          "leftover dist-info warning coexists with structured package JSON")
+
+    # -E must keep normal user-site discovery. Redirect APPDATA to this disposable
+    # fixture so even a user install cannot touch the developer's real profile.
+    with tempfile.TemporaryDirectory(prefix="LapisM6UserSite ") as appdata_text:
+        appdata = Path(appdata_text)
+        user_env = os.environ.copy()
+        user_env["APPDATA"] = str(appdata)
+        user_site = Path(run(sys.executable, "-E", "-c", "import site; print(site.USER_SITE)", env=user_env).stdout.strip())
+        if os.path.commonpath((str(user_site), str(appdata))) != str(appdata):
+            raise AssertionError(f"user site did not use disposable APPDATA: {user_site}")
+        wheel(wheels, "lapis-m6-user-site", "1.0")
+        run(sys.executable, "-E", "-m", "pip", "install", "--user", "--no-index", "--find-links", wheels,
+            "lapis-m6-user-site==1.0", env=user_env, cwd=neutral)
+        user_list = run(sys.executable, "-E", "-m", "pip", "list", "--format=json", env=user_env, cwd=neutral).stdout
+        check('"lapis-m6-user-site"' in user_list,
+              "-E preserves user-site package discovery in a disposable APPDATA profile")
 
     offline = ["--no-index", "--find-links", str(wheels)]
     run(*pip1, "install", *offline, "lapis-m6-fixture==1.0")
