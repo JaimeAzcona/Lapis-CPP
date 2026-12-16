@@ -9,6 +9,7 @@ uses Classes, SysUtils, Controls, Graphics, ExtCtrls, LCLType, Clipbrd,
 type
   TTerminalInputEvent = procedure(const Data: RawByteString) of object;
   TTerminalStateEvent = procedure(State: TConPtyState; const Problem: String; Code: DWORD) of object;
+  TTerminalInputRejectedEvent = procedure(const MessageText: String) of object;
   TTerminalControl = class(TCustomControl)
   private
     FScreen: TTerminalScreen;
@@ -21,6 +22,7 @@ type
     FOnInput: TTerminalInputEvent;
     FOnState: TTerminalStateEvent;
     FOnToggle: TNotifyEvent;
+    FOnInputRejected: TTerminalInputRejectedEvent;
     FReportedState: TConPtyState;
     procedure Poll(Sender: TObject);
     procedure TerminalReply(const Data: RawByteString);
@@ -57,6 +59,7 @@ type
     property OnInput: TTerminalInputEvent read FOnInput write FOnInput;
     property OnState: TTerminalStateEvent read FOnState write FOnState;
     property OnToggle: TNotifyEvent read FOnToggle write FOnToggle;
+    property OnInputRejected: TTerminalInputRejectedEvent read FOnInputRejected write FOnInputRejected;
   end;
 
 implementation
@@ -135,7 +138,7 @@ end;
 
 procedure TTerminalControl.TerminalReply(const Data: RawByteString);
 begin
-  if FSession <> nil then FSession.Send(Data);
+  Send(Data);
 end;
 
 procedure TTerminalControl.Resize;
@@ -276,7 +279,9 @@ procedure TTerminalControl.Send(const Data: RawByteString);
 begin
   if Data = '' then Exit;
   if Assigned(FOnInput) then FOnInput(Data)
-  else if FSession <> nil then FSession.Send(Data);
+  else if (FSession = nil) or not FSession.Send(Data) then
+    if Assigned(FOnInputRejected) then
+      FOnInputRejected('Terminal input queue is full or the shell has stopped. The input was not sent.');
 end;
 
 procedure TTerminalControl.Paste;

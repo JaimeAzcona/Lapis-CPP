@@ -1,12 +1,17 @@
 # Building Lapis++
 
-There are two separate builds:
+The repository retains the Delphi reference and the Lazarus modernization:
 
-1. **The IDE** (`devcpp.exe`): a Delphi VCL application. It needs Embarcadero Delphi.
-2. **The toolchain tests**: C/C++ fixtures built with real GCC and Clang toolchains. They need only
+1. **Delphi reference IDE** (`devcpp.exe`): a VCL application. It needs Embarcadero Delphi.
+2. **Lazarus IDE** (`devcpp.exe`): the active modernization, built with the pinned local Lazarus/FPC SDK.
+3. **The toolchain tests**: C/C++ fixtures built with real GCC and Clang toolchains. They need only
    PowerShell 5.1+ and an internet connection for the first download.
 
 ## 1. The IDE
+
+The Delphi steps in this section apply to the reference VCL project. The
+Lazarus build uses the repository's local SDK and is described in
+[LAZARUS_MIGRATION.md](LAZARUS_MIGRATION.md).
 
 ### Status
 
@@ -19,6 +24,11 @@ are Delphi 10.4 format; the IDE upgrades them in memory and the build script dec
 |---|---|
 | Embarcadero Delphi, 10.4 Sydney or later | The free **Community Edition** works for individuals and small organisations (see its licence terms). It needs an Embarcadero account. |
 | Windows 10/11 | The IDE target is Win32. |
+
+The separate Lazarus target is x86_64 Win64 with the Win32 LCL widgetset. Its
+integrated terminal needs Windows 10 version 1809 or later for ConPTY. ConPTY
+is resolved dynamically, so this terminal requirement does not raise the IDE's
+minimum Windows version. Windows 7 was not tested for this milestone.
 
 The five GetIt-only VCL styles that upstream used (Calypso, Flat UI Light, Material Patterns Blue,
 Windows10 BlackPearl, Windows10 Blue Whale) are no longer required: they were removed from
@@ -177,3 +187,36 @@ groups still need Git for Windows installed (the IDE does not bundle Git).
 Before publishing a package, check the licences in `THIRD_PARTY_NOTICES.md`: GCC, binutils, GDB
 and make are GPL-licensed, so whoever distributes them must also offer their corresponding source
 (the notices point to the upstream and WinLibs sources).
+
+## Lazarus integrated terminal
+
+The Lazarus IDE's View > Toggle Integrated Terminal action opens one persistent
+interactive shell session. Ctrl+backtick toggles the panel and can be changed
+through Tools > Keyboard Shortcuts. Hiding the panel leaves the shell running.
+Tools > Terminal provides explicit restart and terminate actions. Ctrl+C sends
+an interrupt when there is no selection and copies selected text; Ctrl+Shift+C
+copies, Ctrl+V or Ctrl+Shift+V pastes, and Shift+Insert pastes. Bracketed paste
+is sent only when requested by the shell application.
+
+Windows PowerShell 5.1 is the default when present, followed by `cmd.exe`. A
+user-configured absolute executable path can select another shell such as
+`pwsh.exe`. Settings are personal in `devcpp.ini`. The initial shell directory
+follows the active project or Python root, then the saved file directory, then
+the user profile. The session keeps its initial directory after launch.
+
+ConPTY requires Windows 10 version 1809. Its APIs are resolved at runtime so
+the IDE can launch on systems without ConPTY, where it reports terminal
+unavailability. This does not raise the IDE's Windows baseline. The terminal
+uses a native cell-grid renderer and supports common shell VT sequences, ANSI
+16/256/true colors, selection, clipboard and bounded scrollback. It is not a
+complete xterm implementation. Grapheme clusters, emoji presentation and
+complex-script shaping have limitations.
+The input queue is bounded. Input that cannot be accepted is reported in the
+IDE status bar, including a paste that exceeds available queue capacity.
+
+For an active Python project, the selected usable interpreter's directory is
+prepended to the terminal child's PATH by default. Virtual environments also
+set VIRTUAL_ENV. Tools > Terminal > Configure Shell can disable this. The
+change affects new sessions after restart. Shell profiles and environment
+managers such as Conda remain shell-managed. No activation script or package
+installation runs automatically.

@@ -158,6 +158,7 @@ type
     procedure FullScreenAction(Sender: TObject);
     procedure TerminalAction(Sender: TObject);
     procedure TerminalState(State: TConPtyState; const Problem: String; Code: DWORD);
+    procedure TerminalInputRejected(const MessageText: String);
     procedure ConfigureTerminalAction(Sender: TObject);
     procedure StopTerminal;
     function TerminalDirectory(out PythonRootDir: String): String;
@@ -570,6 +571,7 @@ begin
   FTerminal.Parent := FTerminalSheet;
   FTerminal.Align := alClient;
   FTerminal.OnState := TerminalState;
+  FTerminal.OnInputRejected := TerminalInputRejected;
   FTerminal.OnToggle := TerminalAction;
   KeyPreview := True;
   OnKeyDown := FormKeyDown;
@@ -1206,6 +1208,11 @@ begin
   else if State = psExited then
     Statusbar.SimpleText := 'Terminal shell exited with code ' + IntToStr(Code) +
       '. Use Tools > Terminal > Restart Terminal to start a new session.';
+end;
+
+procedure TMainForm.TerminalInputRejected(const MessageText: String);
+begin
+  Statusbar.SimpleText := MessageText;
 end;
 
 procedure TMainForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
