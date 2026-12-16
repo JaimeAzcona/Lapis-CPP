@@ -3,9 +3,9 @@ program CoreTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses SysUtils, Classes, IniFiles, StrUtils, Math, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
+uses SysUtils, Classes, IniFiles, StrUtils, Math, ShellApi, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner;
 
 var
   Checks: Integer;
@@ -134,6 +134,33 @@ begin
   finally Sink.Free end;
 end;
 
+// Invoked only by the offline Python suite with a disposable venv.
+procedure RequirementsFixture;
+var Runner: TPythonPackageRunner; Deadline: QWord; Argv: PPWideChar; Count: Integer;
+  Exe, ReqFile: String;
+begin
+  Argv := CommandLineToArgvW(GetCommandLineW, @Count);
+  if Argv = nil then RaiseLastOSError;
+  try
+    if Count <> 4 then raise Exception.Create('Expected interpreter and requirements paths.');
+    Exe := UTF8Encode(UnicodeString(Argv[2]));
+    ReqFile := UTF8Encode(UnicodeString(Argv[3]));
+  finally LocalFree(HLOCAL(Argv)) end;
+  if (PackageEnvironmentType(Exe) <> 'virtual environment') or
+    (SysUtils.GetEnvironmentVariable('PIP_NO_INDEX') <> '1') then
+    raise Exception.Create('Expected an offline requirements fixture in a virtual environment.');
+  Runner := TPythonPackageRunner.Create(nil, nil);
+  try
+    Runner.Start(Exe, 'install', PackagePipArguments('install', ['-r', ReqFile]));
+    Deadline := GetTickCount64 + 90000;
+    while Runner.Running and (GetTickCount64 < Deadline) do CheckSynchronize(20);
+    if Runner.Running then raise Exception.Create('Offline requirements fixture timed out.');
+    if Runner.State <> posSucceeded then raise Exception.Create(Runner.OutputText);
+  finally
+    Runner.Free;
+  end;
+end;
+
 procedure PythonPackageCore;
 var P: TPythonPackages; Details: TPythonPackageDetails; A: TArray<String>;
   S, ReqFile, WheelFile, VenvRoot, VenvExe: String; Raised: Boolean;
@@ -178,8 +205,11 @@ begin
   Check(PackageEnvironmentType(VenvExe) = 'virtual environment', 'venv detection uses pyvenv.cfg marker');
   try
     A := PackagePipArguments('install', ['-r', ReqFile]);
+    Check((A[0] = '-E') and (A[1] = '-c') and (Pos(ReqFile, A[2]) = 0),
+      'requirements retain site discovery and keep the file path out of Python code');
     Check((A[5] = 'install') and (A[6] = '-r') and (A[7] = ReqFile), 'requirements argument remains a single path');
     A := PackagePipArguments('install', [WheelFile]);
+    Check((A[0] = '-E') and (A[1] = '-m') and (A[2] = 'pip'), 'ordinary wheel keeps module launch');
     Check(A[6] = WheelFile, 'selected wheel path remains a single argument');
   finally
     DeleteFile(PChar(ReqFile)); DeleteFile(PChar(WheelFile));
@@ -1451,6 +1481,7 @@ begin
   SetMultiByteConversionCodePage(CP_UTF8);
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  if ParamStr(1) = '--requirements-fixture' then begin RequirementsFixture; Halt(0) end;
   if ParamStr(1) = '--terminal-peer' then TerminalPeer;
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
   TerminalModel;

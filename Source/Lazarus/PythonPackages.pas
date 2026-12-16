@@ -280,9 +280,7 @@ end;
 function PackagePipArguments(const Operation: String; const Values: array of String): TArray<String>;
 var I: Integer; HaveOperator: Boolean;
 begin
-  // -E retains normal site and user-site discovery while ignoring PYTHON* env
-  // overrides. The runner uses the interpreter directory as cwd, so a project
-  // local pip.py cannot shadow pip and the project is not put on sys.path.
+  // -E ignores PYTHON* overrides while preserving normal and user-site discovery.
   Result := ['-E', '-m', 'pip', '--no-input', '--disable-pip-version-check'];
   if SameText(Operation, 'list') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid package list arguments.'); Result := Result + ['list', '--format=json'] end
   else if SameText(Operation, 'outdated') then begin if Length(Values) <> 0 then raise Exception.Create('Invalid update check arguments.'); Result := Result + ['list', '--outdated', '--format=json'] end
@@ -301,6 +299,12 @@ begin
     end else if (Length(Values) = 2) then begin
       if (Values[0] <> '-r') or not AbsolutePackagePath(Values[1]) or not FileExists(Values[1]) then
         raise Exception.Create('Select an existing requirements file.');
+      // -c prepends '' for the working directory. Remove it before importing
+      // anything from disk, including runpy. This also works before Python 3.11
+      // introduced -P. Keep all user input in argv, outside the fixed script.
+      Result[1] := '-c';
+      Result[2] := 'import sys; sys.path[:] = [p for p in sys.path if p]; ' +
+        'import runpy; runpy.run_module("pip", run_name="__main__", alter_sys=True)';
     end else raise Exception.Create('Enter one package specification or select one install file.');
   end
   else if SameText(Operation, 'upgrade') then begin

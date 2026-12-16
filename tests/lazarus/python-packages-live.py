@@ -33,7 +33,7 @@ def run(exe, *args, ok=True, env=None, cwd=None):
     return p
 
 
-def wheel(folder, name, version, requires=()):
+def wheel(folder, name, version, requires=(), editable_root=None):
     dist = name.replace('-', '_')
     info = f"{dist}-{version}.dist-info"
     files = {
@@ -42,6 +42,8 @@ def wheel(folder, name, version, requires=()):
                                "".join(f"Requires-Dist: {r}\n" for r in requires) + "\n").encode(),
         f"{info}/WHEEL": b"Wheel-Version: 1.0\nGenerator: lapis-offline-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
     }
+    if editable_root is not None:
+        files[f"{dist}.pth"] = f"{editable_root}\n".encode()
     record = io.StringIO(newline="")
     writer = csv.writer(record, lineterminator="\n")
     for path, content in files.items():
@@ -128,6 +130,38 @@ with tempfile.TemporaryDirectory(prefix="Lapis M6 ü ") as temp:
     run(*pip1, "install", *offline, "-r", str(reqs))
     check("1.0" in run(py1, "-c", "import lapis_m6_fixture; print(lapis_m6_fixture.__version__)").stdout,
           "install explicitly selected local requirements file")
+    # An in-tree PEP 660 backend needs no setuptools, wheel package or index.
+    # Exercise the IDE runner itself, including the working directory and flags.
+    core = Path(__file__).resolve().parents[2] / "third_party/out/Core/CoreTests.exe"
+    (project / "pyproject.toml").write_text(
+        '[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n',
+        encoding="utf-8")
+    artifact = wheel(project, "lapis-m6-editable", "1.0", editable_root=project)
+    (project / "backend.py").write_text(
+        "import shutil\n"
+        "def build_editable(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        f"    shutil.copy({artifact.name!r}, wheel_directory)\n"
+        f"    return {artifact.name!r}\n", encoding="utf-8")
+    marker = project / "lapis_editable_marker.py"
+    marker.write_text("value = 41\n", encoding="utf-8")
+    editable = project / "requirements ü.txt"
+    editable.write_text("-e .\n", encoding="utf-8")
+    offline_env = dict(os.environ, PIP_NO_INDEX="1", PIP_CONFIG_FILE=os.devnull, PIP_NO_CACHE_DIR="1")
+    run(core, "--requirements-fixture", py1, editable, env=offline_env, cwd=neutral)
+    marker.write_text("value = 123\n", encoding="utf-8")
+    check(run(py1, "-I", "-c", "import lapis_editable_marker as m; print(m.value)",
+              cwd=neutral).stdout.strip() == "123",
+          "runner resolves -e . at the requirements file and ignores local pip.py")
+    (project / "pip").mkdir()
+    (project / "pip/__init__.py").write_text("raise RuntimeError('local pip package')\n", encoding="utf-8")
+    libs = project / "libs"
+    libs.mkdir()
+    local = wheel(libs, "lapis-m6-relative", "1.0")
+    editable.write_text(f"./libs/{local.name}\n", encoding="utf-8")
+    run(core, "--requirements-fixture", py2, editable, env=offline_env, cwd=neutral)
+    check("lapis-m6-relative" in run(*pip2, "list", "--format=json").stdout and
+          "lapis-m6-relative" not in run(*pip1, "list", "--format=json").stdout,
+          "relative wheel uses the selected venv and ignores a project pip package")
     run(*pip1, "check")
     run(*pip1, "install", "--no-deps", *offline, "lapis-m6-broken==1.0")
     health = run(*pip1, "check", ok=False)

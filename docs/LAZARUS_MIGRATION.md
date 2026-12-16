@@ -29,10 +29,11 @@ uses `CreateProcessW`, Unicode paths, continuous stdout/stderr draining and a
 Windows job object for process-tree cancellation. Its single command string
 will be built only from a validated absolute executable plus individually
 quoted fixed or validated arguments; no shell or terminal is involved. Pip
-starts with `-E` and from the selected interpreter's directory, not the
-project root. This ignores Python-specific environment overrides and prevents
-a project-local `pip.py` from shadowing pip while preserving normal site and
-user-site package discovery and pip's shared-install fallback.
+starts with `-E` to ignore Python-specific environment overrides while preserving
+normal site discovery and shared-install fallback. Only requirements installs
+use the selected file's directory as the child working directory. A fixed
+`-c` script removes the implicit current-directory import entry before running
+pip via `runpy`. Other commands keep the interpreter directory.
 
 The dialog identifies project, interpreter, version, environment type and
 pip availability. Configured Python folders are selectable in the dialog;

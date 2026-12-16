@@ -62,7 +62,7 @@ function TPythonPackageRunner.Running: Boolean;
 begin Result := Assigned(FWorker) end;
 
 procedure TPythonPackageRunner.Start(const Exe, Operation: String; const Args: array of String);
-var Command, A: String;
+var Command, A, WorkDir: String;
 begin
   if Running then raise Exception.Create('A Python package operation is already running.');
   if (Exe = '') or not AbsolutePackagePath(Exe) or not FileExists(Exe) or
@@ -81,10 +81,13 @@ begin
   FOperation := Operation;
   FState := posRunning;
   FStarted := GetTickCount64;
-  // Keep the project's directory out of sys.path for `-m pip`, while -E still
-  // allows site and user-site packages (unlike -I/-s). A venv's Scripts
-  // directory is a stable, interpreter-bound working directory.
-  FWorker := TProcessRun.Create(Command, ExtractFileDir(Exe), '', [], nil, Done);
+  // Only the guarded requirements invocation needs a project cwd for -e .
+  // and relative paths. Ordinary -m pip must stay outside the project.
+  WorkDir := ExtractFileDir(Exe);
+  if SameText(Operation, 'install') and (Length(Args) >= 4) and
+    (Args[1] = '-c') and (Args[High(Args) - 1] = '-r') then
+    WorkDir := ExtractFileDir(Args[High(Args)]);
+  FWorker := TProcessRun.Create(Command, WorkDir, '', [], nil, Done);
   FWorker.RequireJob := True;
   FWorker.OnLines := Lines;
   FWorker.Start;

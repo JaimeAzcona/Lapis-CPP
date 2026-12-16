@@ -224,11 +224,13 @@ installation runs automatically.
 ## Python packages in the Lazarus IDE
 
 Tools > Python Package Manager displays the active Python project's selected
-interpreter and installed packages. It uses that exact interpreter with
-`-E -m pip` from that interpreter's directory; it does not use `pip` from PATH
-or the integrated terminal. This keeps a project-local `pip.py` off the
-module search path while preserving normal user-site package discovery and
-pip's user-install fallback for shared installations. Open a
+interpreter and installed packages. It runs pip through that exact interpreter
+with `-E`, preserving user-site discovery and shared-install fallback. Ordinary
+pip commands use `-m pip` from the interpreter directory. Requirements installs
+run from the selected file's directory so `-e .` and relative package paths
+resolve there. A fixed `-c` script removes the implicit working directory from
+the import path before loading pip with `runpy`. This prevents a local `pip.py`
+or `pip` package from taking precedence. Open a
 Python folder to select among its existing per-project interpreter settings.
 If no interpreter is selected or the path is no longer valid, configure it in
 Tools > Python Interpreter; the package manager does not choose a replacement.
