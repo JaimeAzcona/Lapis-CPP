@@ -286,6 +286,10 @@ begin
       E := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
   if (E = nil) or (E.FileName = '') then Exit;
   Path := E.FileName;
+  if E.IsPython then begin
+    MainForm.PythonDebugger.Edited(Path,aLinePos,aBytePos,aLineBrkCnt);
+    Exit;
+  end;
   for B in FBreakpoints do
     if SameFileName(B.Path, Path) then B.Line := MoveLine(B.Line, aLinePos, aBytePos, aLineBrkCnt);
   // Two breakpoints joined onto one line: keep one.
@@ -342,6 +346,16 @@ procedure TDebugController.MarkLine(Sender: TObject; Line: Integer; var Special:
 var E: TEditor;
 begin
   E := TEditor(TSynEdit(Sender).Parent);
+  if E.IsPython then begin
+    if MainForm.PythonDebugger.Execution(E.FileName,Line) then begin
+      Special := True; Markup.Background := $0088E8FF; Markup.Foreground := clBlack;
+    end else if MainForm.PythonDebugger.Point(E.FileName,Line)<>nil then begin
+      Special := True; Markup.Foreground := clWhite;
+      if MainForm.PythonDebugger.Point(E.FileName,Line).Verified then Markup.Background := $003C329C
+      else Markup.Background := $00446390;
+    end;
+    Exit;
+  end;
   if (E.FileName <> '') and (ExecutionLine(E.FileName) = Line) then begin
     Special := True;
     Markup.Background := $0088E8FF;
@@ -361,7 +375,8 @@ end;
 procedure TDebugController.Toggle(E: TEditor; Line: Integer);
 begin
   if (E.FileName = '') or (Line < 1) or (Line > E.Text.Lines.Count) then Exit;
-  ToggleBreakpoint(E.FileName, Line);
+  if E.IsPython then MainForm.PythonDebugger.Toggle(E.FileName,Line)
+  else ToggleBreakpoint(E.FileName, Line);
 end;
 
 procedure TDebugController.ToggleBreakpoint(const Path: String; Line: Integer);

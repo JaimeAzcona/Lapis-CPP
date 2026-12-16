@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -58,6 +58,8 @@ type
     FFind: TFindFiles;
     FGit: TGitTab;
     FDebug: TDebugController;
+    FPythonDebug: TPythonDebugger;
+    FDebugItems: array[0..17] of TMenuItem;
     FBuild: TBuild;
     FMessages: TBuildMessages;
     FLanguage: TLanguageActions;
@@ -101,7 +103,12 @@ type
     function PythonOwner(const Path: String): TPythonFolder;
     function ActivePython: TPythonFolder;
     function PythonFolderValue: TPythonProject;
+    procedure DebugAction(Sender: TObject);
+    procedure StartPythonDebug(CurrentFile: Boolean);
+  public
     procedure UpdateLanguageCommands;
+    property PythonDebugger: TPythonDebugger read FPythonDebug;
+  private
     procedure WindowAction(Sender: TObject);
     procedure InsertAction(Sender: TObject);
     procedure EditorPopupShow(Sender: TObject);
@@ -236,7 +243,7 @@ implementation
 
 {$R *.lfm}
 
-uses Math, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
   ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles;
 
@@ -258,6 +265,7 @@ var
     M.OnClick := Handler;
     if Key <> '' then M.ShortCut := TextToShortCutRaw(Key);
     Group.Add(M);
+    if Group.Caption='&Debug' then FDebugItems[Id] := M;
   end;
   procedure Track(var List: TArray<TMenuItem>);
   begin
@@ -461,23 +469,24 @@ begin
   Item('Set Python Entry Point', '', 3, PythonProjectAction);
   Track(FPythonOnly);
   Category('&Debug');
-  Item('Start Debugging', 'F5', 6, ExecuteActionClick);
-  Track(FCppOnly);
-  Item('Toggle Breakpoint', 'F4', 1, FDebug.Execute);
-  Track(FCppOnly);
-  Item('Stop Debugging', 'Shift+F5', 2, FDebug.Execute);
-  Item('Continue', 'F6', 3, FDebug.Execute);
-  Item('Next Line', 'F7', 4, FDebug.Execute);
-  Item('Step Into', 'F8', 5, FDebug.Execute);
-  Item('Step Out', 'Shift+F8', 6, FDebug.Execute);
-  Item('Run to Cursor', 'Shift+F4', 7, FDebug.Execute);
-  Item('Evaluate...', 'Ctrl+F5', 8, FDebug.Execute);
-  Item('Add Watch...', '', 9, FDebug.Execute);
-  Item('Remove Watch', '', 10, FDebug.Execute);
-  Item('CPU Information', '', 11, FDebug.Execute);
-  Item('Next Instruction', '', 12, FDebug.Execute);
-  Item('Step Instruction', '', 13, FDebug.Execute);
-  Item('GDB Command', 'Ctrl+L', 14, FDebug.Execute);
+  Item('Start Debugging', 'F5', 0, DebugAction);
+  Item('Toggle Breakpoint', 'F4', 1, DebugAction);
+  Item('Stop Debugging', 'Shift+F5', 2, DebugAction);
+  Item('Continue', 'F6', 3, DebugAction);
+  Item('Next Line', 'F7', 4, DebugAction);
+  Item('Step Into', 'F8', 5, DebugAction);
+  Item('Step Out', 'Shift+F8', 6, DebugAction);
+  Item('Run to Cursor', 'Shift+F4', 7, DebugAction);
+  Item('Evaluate...', 'Ctrl+F5', 8, DebugAction);
+  Item('Add Watch...', '', 9, DebugAction);
+  Item('Remove Watch', '', 10, DebugAction);
+  Item('CPU Information', '', 11, DebugAction);
+  Item('Next Instruction', '', 12, DebugAction);
+  Item('Step Instruction', '', 13, DebugAction);
+  Item('GDB Command', 'Ctrl+L', 14, DebugAction);
+  Item('Pause Python', '', 15, DebugAction);
+  Item('Break on Raised Exceptions', '', 16, DebugAction);
+  Item('Debug Current Python File', '', 17, DebugAction);
   Category('&Window');
   Item('&Next', 'Ctrl+Tab', 0, WindowAction);
   Item('&Previous', 'Ctrl+Shift+Tab', 1, WindowAction);
@@ -513,6 +522,9 @@ begin
   Button('Save', 100, 2, FileAction);
   Button('Compile', 194, 1, ExecuteActionClick);
   Button('Run', 288, 2, ExecuteActionClick);
+  Button('Debug', 382, 0, DebugAction);
+  cmbCompilers.Left := 476;
+  LanguageStatus.Left := 756;
   Self.Menu := MainMenu;
 end;
 
@@ -604,6 +616,7 @@ begin
   FDebug := TDebugController.Create(LeftPageControl, MessageControl);
   FDebug.UseATTSyntax := FPrefs.UseATTSyntax;
   FDebug.OnNote := DebugNote;
+  FPythonDebug := TPythonDebugger.Create(MessageControl,ExtractFileDir(FSettings));
   FGit := TGitTab.Create(LeftPageControl, MessageControl);
   FExternalRunner := TExternalRunner.Create(ExternalOutput, ExternalDone);
   try
@@ -998,6 +1011,7 @@ begin
   if (P <> nil) and SameFileName(P.Project.Root, Settings.Root) then Hint := P.Project.Hint else Hint := '';
   if ChooseInterpreter(Settings, Version, Hint) then begin
     FLanguage.PythonChanged(Settings.Root);
+    UpdateLanguageCommands;
     Statusbar.SimpleText := Version + '  ' + Settings.Executable;
   end;
 end;
@@ -1526,6 +1540,7 @@ begin
   FreeAndNil(FUnitNodes);
   FreeAndNil(FFolderNodes);
   FreeAndNil(EditorRecovery);
+  FreeAndNil(FPythonDebug);
   FreeAndNil(FDebug);
   FreeAndNil(FGit);
   FreeAndNil(FFind);
@@ -1625,7 +1640,7 @@ begin
     EditorPageControlLeft.ActivePage := E;
     FDebug.Bind(E);
     FLanguage.Attach(E);
-    LoadFileDebugState(E.FileName);
+    if not E.IsPython then LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
     RefreshTree;
   except
@@ -1639,7 +1654,7 @@ end;
 
 procedure TMainForm.EditorPageChanged(Sender: TObject);
 begin
-  if not Assigned(FProject) and Assigned(Editor) and (Editor.FileName <> '') then SetDebugOwner(Editor.FileName);
+  if not Assigned(FProject) and Assigned(Editor) and not Editor.IsPython and (Editor.FileName <> '') then SetDebugOwner(Editor.FileName);
   if Assigned(FGit) then FGit.RefreshIfVisible;
   if Assigned(FLanguage) then begin
     FLanguage.Dismiss(nil);
@@ -1655,11 +1670,39 @@ end;
 // Compiler, GDB and clang-format commands for C/C++; Python commands for Python. With no
 // editor everything keeps its C/C++ default.
 procedure TMainForm.UpdateLanguageCommands;
-var M: TMenuItem; Py: Boolean;
+var M: TMenuItem; Py, Live, Paused: Boolean; I: Integer; Settings: TPythonSettings; Root: String;
+  P: TPythonFolder;
 begin
   Py := Assigned(Editor) and Editor.IsPython;
   for M in FCppOnly do M.Enabled := not Py;
   for M in FPythonOnly do M.Enabled := Py;
+  if not Assigned(FPythonDebug) or not Assigned(FDebugItems[0]) then Exit;
+  Live := FPythonDebug.Active;
+  Paused := FPythonDebug.State=dsStopped;
+  for I := 0 to 14 do FDebugItems[I].Enabled := True;
+  FDebugItems[0].Enabled := not Live;
+  FDebugItems[15].Enabled := FPythonDebug.State=dsRunning;
+  FDebugItems[16].Enabled := FPythonDebug.CanRaise and (Paused or FDebugItems[15].Enabled);
+  FDebugItems[16].Checked := FPythonDebug.Raised;
+  FDebugItems[17].Enabled := Py and not Live and not FDebug.Running;
+  if Py then begin
+    FDebugItems[0].Enabled := False;
+    FDebugItems[1].Enabled := Editor.FileName<>'';
+    if Editor.FileName<>'' then begin
+      Root := PythonRoot(Editor.FileName);
+      P := PythonOwner(Editor.FileName);
+      if Assigned(P) then Root := P.Project.Root;
+      FPythonDebug.Bind(Editor.FileName,Root);
+      P := ActivePython;
+      if Assigned(P) then Root := P.Project.Root;
+      Settings.Load(ExtractFileDir(FSettings),Root);
+      FDebugItems[0].Enabled := not Live and not FDebug.Running and SelectedPythonUsable(Settings);
+    end;
+  end;
+  if Live or (Py and not FDebug.Running) then begin
+    for I := 2 to 14 do FDebugItems[I].Enabled := Paused and (I in [3..6,8..10]);
+    FDebugItems[2].Enabled := Live and (FPythonDebug.State<>dsClosing);
+  end;
 end;
 
 procedure TMainForm.GoLine(Sender: TObject);
@@ -1778,6 +1821,7 @@ begin
     Exit;
   end;
   E.Save(Path);
+  if E.IsPython then FPythonDebug.Saved(Path);
   if not SameFilePath(OldPath, Path) then StyleEditor(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
@@ -1916,7 +1960,7 @@ begin
     end;
     for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
       E := TEditor(EditorPageControlLeft.Pages[I]);
-      if (E.FileName = '') or (Assigned(FProject) and FProject.HasFile(E.FileName)) then Continue;
+      if E.IsPython or (E.FileName = '') or (Assigned(FProject) and FProject.HasFile(E.FileName)) then Continue;
       Files.Clear;
       Files.Add(E.FileName);
       Owner := E.FileName;
@@ -2134,6 +2178,12 @@ end;
 procedure TMainForm.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 var I: Integer;
 begin
+  if FPythonDebug.Active then begin
+    FPythonDebug.Stop;
+    Statusbar.SimpleText := 'Stopping Python debugging. Close again when it finishes.';
+    CanClose := False;
+    Exit;
+  end;
   if FExternalRunner.Running then begin
     FExternalRunner.Cancel;
     Statusbar.SimpleText := 'Stopping the external tool. Close again when it finishes.';
@@ -2797,11 +2847,77 @@ begin
     if Screen.CustomForms[I] <> Self then FormVisible(Self, Screen.CustomForms[I]);
 end;
 
+procedure TMainForm.DebugAction(Sender: TObject);
+var Id: Integer; Py: Boolean;
+begin
+  Id := TComponent(Sender).Tag;
+  Py := Assigned(Editor) and Editor.IsPython;
+  if Id in [0,17] then begin
+    if FPythonDebug.Active then Exit;
+    if Py or (Id=17) then StartPythonDebug(Id=17)
+    else ExecuteActionClick(Sender);
+    Exit;
+  end;
+  if Id=1 then begin
+    if Py then FPythonDebug.Toggle(Editor.FileName,Editor.Text.CaretY)
+    else FDebug.Execute(Sender);
+  end else if FPythonDebug.Active then FPythonDebug.Action(Id)
+  else if (Id<=14) and (FDebug.Running or not Py) then FDebug.Execute(Sender);
+end;
+
+procedure TMainForm.StartPythonDebug(CurrentFile: Boolean);
+var E, Other: TEditor; P: TPythonFolder; Script, Root, Exe, Dir: String;
+  Settings: TPythonSettings; I: Integer;
+begin
+  if (FBuild.Stage<>bsIdle) or FDebug.Running or FPythonDebug.Active then begin
+    Statusbar.SimpleText := 'Stop the current build, program or debugger first.';
+    Exit;
+  end;
+  E := Editor;
+  if (E=nil) or not E.IsPython then begin
+    Statusbar.SimpleText := 'Select a Python project or open a Python file first.';
+    Exit;
+  end;
+  try
+    if ((E.FileName='') or E.Text.Modified) and not SaveEditor(E,False) then Exit;
+    if not E.IsPython then Exit;
+    P := ActivePython;
+    if CurrentFile or (P=nil) then begin
+      Script := E.FileName;
+      Root := PythonRoot(Script);
+    end else begin
+      Script := P.Project.Entry;
+      Root := P.Project.Root;
+    end;
+    if Script='' then raise Exception.Create('Set a Python entry point before running this project.');
+    if not FileExists(Script) then raise Exception.Create('The entry point is missing: '+Script+'. Set another with Execute > Set Python Entry Point.');
+    Settings.Load(ExtractFileDir(FSettings),Root);
+    Exe := DebugInterpreter(Settings);
+    Dir := PythonWorkDir(Settings);
+    if MessageDlg('Debugging executes this program and its imports. Continue only if you trust them.'+
+      LineEnding+Script+LineEnding+'Interpreter: '+Exe+LineEnding+'Working directory: '+Dir,
+      mtWarning,[mbYes,mbNo],0,mbNo)<>mrYes then Exit;
+    for I := 0 to EditorPageControlLeft.PageCount-1 do begin
+      Other := TEditor(EditorPageControlLeft.Pages[I]);
+      if Other.IsPython and Other.Text.Modified and
+        StartsText(IncludeTrailingPathDelimiter(Root),Other.FileName) and not SaveEditor(Other,False) then Exit;
+    end;
+    FPythonDebug.Start(Settings,Script,Dir,PythonDebugKit,FPrefs.CaptureOutput);
+  except
+    on Err: Exception do begin
+      Statusbar.SimpleText := Err.Message;
+      LogLine(Err.Message);
+    end;
+  end;
+end;
+
 procedure TMainForm.ExecuteActionClick(Sender: TObject);
 var Id, I, J: Integer; E, Other: TEditor; Project: TDevProject;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 5 then begin FBuild.Cancel; Exit end;
+  if Id=0 then Id := 6;
+  if FPythonDebug.Active then begin Statusbar.SimpleText := 'Stop Python debugging before rebuilding or running.'; Exit end;
   if (Assigned(Editor) and Editor.IsPython) or (Id = 9) or ((Id = 2) and (ActivePython <> nil)) then begin
     RunPython(Id);
     Exit;
@@ -2850,7 +2966,7 @@ begin
   end;
   case Id of
     1, 4, 7, 8: begin Statusbar.SimpleText := 'Python needs no compilation. Use Execute > Run (F10).'; Exit end;
-    6: begin Statusbar.SimpleText := 'Python debugging is not available yet. Use Execute > Run (F10).'; Exit end;
+    6: begin StartPythonDebug(False); Exit end;
   end;
   E := Editor;
   if Assigned(E) and (E.IsPython or (Id = 9)) then begin
@@ -3086,6 +3202,7 @@ begin
           E := TEditor(EditorPageControlLeft.Pages[I]);
           if E.IsPython and (PythonOwner(E.FileName) = P) then CloseEditor(E);
         end;
+        if SameFileName(FPythonDebug.Root,Main) then FPythonDebug.Stop;
         UnregisterPythonRoot(Main);
         FLanguage.PythonChanged(Main);
         FPythonFolders.Remove(P);

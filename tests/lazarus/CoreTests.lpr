@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, ShellApi, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport;
 
 var
   Checks: Integer;
@@ -14,6 +14,146 @@ procedure Check(Ok: Boolean; const Msg: String);
 begin
   if not Ok then raise Exception.Create(Msg);
   Inc(Checks);
+end;
+
+type
+  TRefuseJob = class(TDapTransport)
+    function Contain(Job, ProcessHandle: THandle): Boolean; override;
+  end;
+
+function TRefuseJob.Contain(Job, ProcessHandle: THandle): Boolean;
+begin Result := False end;
+
+procedure FakeDap;
+var Buf: array[0..511] of Byte; N: DWORD; S: String;
+begin
+  if not ReadFile(GetStdHandle(STD_INPUT_HANDLE),Buf,SizeOf(Buf),N,nil) then Halt(3);
+  S := StringOfChar('x',80000) + 'diagnostic';
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE),S[1],Length(S),N,nil);
+  S := DapFrame('{"type":"event","seq":1,"event":"initialized"}');
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),S[1],7,N,nil);
+  Sleep(10);
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),S[8],Length(S)-7,N,nil);
+  if ParamStr(2)='hang' then Sleep(30000);
+  Halt(19);
+end;
+
+procedure TransportCore;
+var W: TDapTransport; I: Integer; Cmd, Exe, Data, Errors, S, E: String; Code: DWORD;
+  Deadline: QWord; Finished: Boolean;
+begin
+  for I := 0 to 3 do begin
+    Exe := ParamStr(0);
+    Cmd := QuotePackageArgument(Exe) + ' --fake-dap';
+    if I=1 then Cmd := Cmd+' hang';
+    if I=3 then Exe := Exe+'.missing';
+    if I=2 then W := TRefuseJob.Create(Exe,Cmd,ExtractFileDir(Exe),nil)
+    else W := TDapTransport.Create(Exe,Cmd,ExtractFileDir(Exe),nil);
+    try
+      W.Send(DapFrame('{"seq":1,"type":"request","command":"initialize"}'));
+      W.Start;
+      Deadline := GetTickCount64+5000;
+      Data := ''; Errors := '';
+      repeat
+        Finished := W.Poll(S,E,Code);
+        Data := Data+S;
+        Errors := Errors+E;
+        if (I=1) and ContainsStr(Data,'initialized') then W.Terminate;
+        if not Finished then Sleep(5);
+      until Finished or (GetTickCount64>=Deadline);
+      Check(Finished,'bounded DAP transport close');
+      case I of
+        0,1: begin
+          Check((Data=DapFrame('{"type":"event","seq":1,"event":"initialized"}')) and
+            ContainsStr(Errors,'diagnostic'),'DAP stdout separate from stderr flood');
+          if I=0 then Check(Code=19,'fake adapter exit code')
+          else Check(Code<>19,'cancel stalled adapter');
+        end;
+        2: Check((Data='') and ContainsStr(Errors,'contain'),'no resume on job failure');
+        3: Check((Data='') and (Errors<>''),'missing adapter executable');
+      end;
+    finally W.Free end;
+  end;
+end;
+
+procedure DapCore;
+const
+  Event = '{"seq":3,"type":"event","event":"stopped","body":{"path":"C:\\café 😀.py"}}';
+  Reply = '{"seq":4,"type":"response","command":"threads","request_seq":2,"success":true}';
+var Peer: TDapFramer; S: TDapSession; O: TJSONObject; P: TDapPending; A, B: String;
+  I: Integer; Failed: Boolean;
+  procedure Invalid(const Bytes: String);
+  var F: TDapFramer; Bad: Boolean;
+  begin
+    F := TDapFramer.Create;
+    try
+      Bad := False;
+      try F.Feed(Bytes); F.Pop.Free; F.EndOfStream except on EDapError do Bad := True end;
+      Check(Bad, 'reject invalid DAP stream');
+    finally F.Free end;
+  end;
+  procedure BadContract(const Version, Contract, Build: String);
+  var Bad: Boolean;
+  begin
+    Bad := False;
+    try CheckDebugpy(Version,Contract,Build) except on EDapError do Bad := True end;
+    Check(Bad, 'debugpy private entry point lock must fail closed');
+  end;
+begin
+  CheckDebugpy('1.8.22','lapis-stdio-v1','native');
+  CheckDebugpy('1.8.22','lapis-stdio-v1','universal');
+  BadContract('1.8.23',DebugpyContract,'native');
+  BadContract(DebugpyVersion,'unknown','native');
+  BadContract(DebugpyVersion,DebugpyContract,'other');
+  Invalid('Content-Length: 0'#13#10#13#10);
+  Invalid('Content-Length: -1'#13#10#13#10);
+  Invalid('Content-Length: 999999999999999999'#13#10#13#10);
+  Invalid('Content-Length: 8388609'#13#10#13#10);
+  Invalid('Content-Length: 2'#13#10'Content-Length: 2'#13#10#13#10'{}');
+  Invalid('Content-Length: 2'#10#10'{}');
+  Invalid(StringOfChar('X', DapHeaderLimit+1));
+  Invalid(DapFrame('{'));
+  Invalid(DapFrame('{"seq":1,"type":"bad"}'));
+  Invalid(DapFrame('{"seq":1,"type":"response","command":"x","request_seq":1}'));
+  Invalid(DapFrame(StringOfChar('[',100)));
+  Invalid(DapFrame(Event + #255));
+  Invalid(Copy(DapFrame(Event),1,22));
+  Peer := TDapFramer.Create;
+  S := TDapSession.Create(0);
+  try
+    A := S.Request('initialize',nil,1);
+    B := S.Request('threads',nil,1);
+    Peer.Feed(A+B);
+    O := Peer.Pop;
+    try Check((O.Get('seq',0)=1) and (O.Get('command','')='initialize'),'first DAP request') finally O.Free end;
+    O := Peer.Pop;
+    try Check(O.Get('seq',0)=2,'second DAP request') finally O.Free end;
+    A := DapFrame(Event);
+    for I := 1 to Length(A)-1 do begin
+      Peer.Feed(A[I]);
+      if Peer.Pop <> nil then raise Exception.Create('partial DAP frame accepted');
+    end;
+    Peer.Feed(A[Length(A)]+DapFrame(Reply));
+    O := Peer.Pop;
+    try Check(O.GetPath('body.path').AsString='C:\café 😀.py','DAP fragmented byte counts') finally O.Free end;
+    S.Transition(dsStopped,2);
+    O := Peer.Pop;
+    try
+      Check(S.Resolve(O,P) and (P.Id=2) and (P.Epoch<>S.Epoch),'stale out-of-order DAP response');
+      Check(not S.Resolve(O,P),'ignore duplicate response');
+    finally O.Free end;
+    Peer.EndOfStream;
+    Failed := False;
+    try S.CheckDeadline(10001) except on EDapError do Failed := True end;
+    Check(Failed,'pending request timeout');
+    S.Transition(dsClosing,3);
+    S.Transition(dsRunning,4);
+    Check(S.State=dsClosing,'late event cannot restart cancelled DAP');
+    S.CheckDeadline(1000);
+    S.Transition(dsEnded,1001);
+    S.CheckDeadline(20000);
+    Check(S.State=dsEnded,'DAP close retires pending requests');
+  finally Peer.Free; S.Free end;
 end;
 
 procedure Positions;
@@ -1484,6 +1624,9 @@ begin
   if ParamStr(1) = '--requirements-fixture' then begin RequirementsFixture; Halt(0) end;
   if ParamStr(1) = '--terminal-peer' then TerminalPeer;
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
+  if ParamStr(1) = '--fake-dap' then FakeDap;
+  DapCore;
+  TransportCore;
   TerminalModel;
   TerminalKeyRouting;
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
