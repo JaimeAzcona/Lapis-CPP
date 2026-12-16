@@ -881,7 +881,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
 | M5 | Complete. Native interactive Windows ConPTY terminal with a custom Lazarus cell-grid renderer. |
 | M6 | Complete. Native package management through each selected Python interpreter; offline package tests and full regression passed. [M6 verification](#m60-python-package-manager-audit-and-design). |
-| M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. |
+| M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. See the [M7 execution prompt](milestones/M7_PROMPT.md). |
 | M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
 
 Reordered on 2026-12-15; scopes, requirements and deferred items are
