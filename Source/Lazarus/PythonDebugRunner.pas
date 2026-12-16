@@ -16,15 +16,18 @@ type
     FMessage: TDapMessageEvent;
     FLog: TDapLogEvent;
     FFailed: Boolean;
+    FOnTimeout: TDapTimeoutEvent;
     procedure Receive(const Bytes: String);
   public
     constructor Create(const Settings: TPythonSettings; const Script, Dir, Kit: String;
       Capture: Boolean; Message: TDapMessageEvent; Log: TDapLogEvent);
     destructor Destroy; override;
-    procedure Send(const Command: String; Args: TJSONObject = nil; const Tag: String = '');
+    procedure Send(const Command: String; Args: TJSONObject = nil; const Tag: String = '';
+      Kind: TDapRequestKind = drRequired);
     procedure Stop;
     function Poll: Boolean;
     property Session: TDapSession read FSession;
+    property OnTimeout: TDapTimeoutEvent read FOnTimeout write FOnTimeout;
     property Root: String read FRoot;
     property Exe: String read FExe;
     property Script: String read FScript;
@@ -94,9 +97,10 @@ begin
   inherited;
 end;
 
-procedure TPythonDebugRunner.Send(const Command: String; Args: TJSONObject; const Tag: String);
+procedure TPythonDebugRunner.Send(const Command: String; Args: TJSONObject; const Tag: String;
+  Kind: TDapRequestKind);
 begin
-  FWorker.Send(FSession.Request(Command,Args,GetTickCount64,Tag));
+  FWorker.Send(FSession.Request(Command,Args,GetTickCount64,Tag,Kind));
 end;
 
 procedure TPythonDebugRunner.Stop;
@@ -142,7 +146,7 @@ begin
       if FSession.State=dsClosing then FLog('Debug session stopped.')
       else if Code <> 0 then FLog('Debugger process exited with code '+UIntToStr(Code)+'.');
       FSession.Transition(dsEnded,GetTickCount64);
-    end else FSession.CheckDeadline(GetTickCount64);
+    end else FSession.CheckDeadline(GetTickCount64,FOnTimeout);
   except
     on E: Exception do begin
       if not FFailed then FLog('Debug session failed. '+E.Message);

@@ -25,11 +25,14 @@ type
     function Pop: TJSONObject;
     procedure EndOfStream;
   end;
+  TDapRequestKind = (drRequired, drInspection, drPause);
   TDapPending = record
+    Kind: TDapRequestKind;
     Id, Epoch: Integer;
     Command, Tag: String;
     Deadline: QWord;
   end;
+  TDapTimeoutEvent = procedure(const Pending: TDapPending) of object;
   TDapSession = class
   private
     FNext, FEpoch: Integer;
@@ -37,15 +40,17 @@ type
     FPending: array of TDapPending;
     FState: TDapState;
     function Next: Integer;
+    procedure RemovePending(Index: Integer);
   public
     constructor Create(NowMS: QWord);
     // Takes ownership of Args. Epochs invalidate frame and variable references.
     function Request(const Command: String; Args: TJSONObject; NowMS: QWord;
-      const Tag: String = ''): String;
+      const Tag: String = ''; Kind: TDapRequestKind = drRequired): String;
     function Reject(Message: TJSONObject): String;
     function Resolve(Message: TJSONObject; out Pending: TDapPending): Boolean;
     procedure Transition(State: TDapState; NowMS: QWord);
-    procedure CheckDeadline(NowMS: QWord);
+    procedure CheckDeadline(NowMS: QWord; OnTimeout: TDapTimeoutEvent = nil);
+    procedure DiscardInspection;
     procedure Invalidate;
     property State: TDapState read FState;
     property Epoch: Integer read FEpoch;
@@ -183,7 +188,7 @@ begin
 end;
 
 function TDapSession.Request(const Command: String; Args: TJSONObject; NowMS: QWord;
-  const Tag: String): String;
+  const Tag: String; Kind: TDapRequestKind): String;
 var O: TJSONObject; P: TDapPending;
 begin
   O := TJSONObject.Create;
@@ -191,6 +196,7 @@ begin
     if Assigned(Args) then O.Add('arguments', Args);
     if (FState = dsEnded) or ((FState = dsClosing) and (Command <> 'disconnect')) or
        (Length(FPending) >= 256) then raise EDapError.Create('DAP request unavailable.');
+    P.Kind := Kind;
     P.Id := Next; P.Command := Command; P.Tag := Tag; P.Epoch := FEpoch;
     P.Deadline := NowMS + DapRequestMS;
     if (Command = 'attach') or (Command = 'initialize') then P.Deadline := FDeadline;
@@ -218,11 +224,23 @@ begin
     if FPending[I].Id = Id then begin
       Pending := FPending[I];
       if Message.Get('command','') <> Pending.Command then raise EDapError.Create('Mismatched DAP response.');
-      FPending[I] := FPending[High(FPending)];
-      SetLength(FPending, Length(FPending)-1);
+      RemovePending(I);
       Exit(True);
     end;
   Result := False;
+end;
+
+procedure TDapSession.RemovePending(Index: Integer);
+begin
+  FPending[Index] := FPending[High(FPending)];
+  SetLength(FPending,Length(FPending)-1);
+end;
+
+procedure TDapSession.DiscardInspection;
+var I: Integer;
+begin
+  for I := High(FPending) downto 0 do
+    if FPending[I].Kind=drInspection then RemovePending(I);
 end;
 
 procedure TDapSession.Invalidate;
@@ -237,12 +255,18 @@ begin
   if State = dsClosing then FDeadline := NowMS + DapCloseMS;
 end;
 
-procedure TDapSession.CheckDeadline(NowMS: QWord);
-var P: TDapPending;
+procedure TDapSession.CheckDeadline(NowMS: QWord; OnTimeout: TDapTimeoutEvent);
+var P: TDapPending; I: Integer;
 begin
   if (FState in [dsStarting,dsConfiguring,dsClosing]) and (NowMS >= FDeadline) then
     raise EDapError.Create('Python debugger timed out.');
-  for P in FPending do if NowMS >= P.Deadline then
-    raise EDapError.Create('DAP timeout: ' + P.Command);
+  I := 0;
+  while I<Length(FPending) do begin
+    P := FPending[I];
+    if NowMS<P.Deadline then begin Inc(I); Continue end;
+    if P.Kind=drRequired then raise EDapError.Create('DAP timeout: '+P.Command);
+    RemovePending(I);
+    if Assigned(OnTimeout) then OnTimeout(P);
+  end;
 end;
 end.

@@ -201,6 +201,25 @@ begin
     S.CheckDeadline(20000);
     Check(S.State=dsEnded,'DAP close retires pending requests');
   finally Peer.Free; S.Free end;
+  S := TDapSession.Create(0);
+  try
+    S.Transition(dsStopped,1);
+    S.Request('scopes',nil,10,'frame 1',drInspection);
+    S.Request('variables',nil,10,'frame 1',drInspection);
+    S.DiscardInspection;
+    S.Request('evaluate',nil,20,'frame 2',drInspection);
+    S.CheckDeadline(10+DapRequestMS);
+    O := TJSONObject.Create(['command','scopes','request_seq',1]);
+    try Check(not S.Resolve(O,P),'retired frame inspection ignores late response') finally O.Free end;
+    S.CheckDeadline(20+DapRequestMS);
+    O := TJSONObject.Create(['command','evaluate','request_seq',3]);
+    try Check(not S.Resolve(O,P),'slow evaluation ignores late response') finally O.Free end;
+    Check(S.State=dsStopped,'inspection timeouts preserve the stopped session');
+    S.Request('continue',nil,10000);
+    Failed := False;
+    try S.CheckDeadline(10000+DapRequestMS) except on EDapError do Failed := True end;
+    Check(Failed,'run control retains its required response deadline');
+  finally S.Free end;
 end;
 
 procedure Positions;

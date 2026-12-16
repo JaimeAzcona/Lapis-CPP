@@ -36,6 +36,9 @@ type
       FExited, FResumePending, FDirty: Boolean;
     FThread: Integer;
     procedure ClearInspection;
+    procedure InvalidateInspection;
+    procedure RequestTimeout(const P: TDapPending);
+    function PendingVariable(Reference, Offset: Integer): TTreeNode;
     procedure RequestInspection;
     procedure InspectReply(O: TJSONObject; const P: TDapPending);
     procedure InspectSend(const Command: String; Args: TJSONObject; const Kind: String; Ref: Integer = 0; Offset: Integer = 0);
@@ -284,6 +287,7 @@ begin
   FPanel.PageControl.ActivePage := FPanel;
   FOutput := ''; FLog.Clear;
   FRunner := TPythonDebugRunner.Create(Settings,Script,Dir,Kit,Capture,Message,Diagnostic);
+  FRunner.OnTimeout := RequestTimeout;
   Log('Starting '+Script+' with '+FRunner.Exe);
   FStatus.Caption := 'Starting debugger...';
   FTimer.Enabled := True;
@@ -496,9 +500,15 @@ begin
   else Log(Text);
 end;
 
-procedure TPythonDebugger.ClearInspection;
+procedure TPythonDebugger.InvalidateInspection;
 begin
   FInspect.Invalidate;
+  if Active then FRunner.Session.DiscardInspection;
+end;
+
+procedure TPythonDebugger.ClearInspection;
+begin
+  InvalidateInspection;
   FSelecting := True;
   try
     FThreads.Clear; FStack.Clear; FVariables.Items.Clear; FNodeData.Clear;
@@ -516,7 +526,7 @@ end;
 
 procedure TPythonDebugger.InspectSend(const Command: String; Args: TJSONObject; const Kind: String; Ref, Offset: Integer);
 begin
-  FRunner.Send(Command,Args,'inspect:'+IntToStr(FInspect.Generation)+':'+Kind+':'+IntToStr(Ref)+':'+IntToStr(Offset));
+  FRunner.Send(Command,Args,'inspect:'+IntToStr(FInspect.Generation)+':'+Kind+':'+IntToStr(Ref)+':'+IntToStr(Offset),drInspection);
 end;
 
 procedure TPythonDebugger.RequestInspection;
@@ -530,7 +540,7 @@ procedure TPythonDebugger.ThreadSelected(Sender: TObject);
 begin
   if FSelecting or (State<>dsStopped) or (FThreads.ItemIndex<0) then Exit;
   FThread := PtrInt(FThreads.Items.Objects[FThreads.ItemIndex]);
-  FInspect.Invalidate;
+  InvalidateInspection;
   FVariables.Items.Clear; FNodeData.Clear; FStack.Clear; SetLength(FFrames,0);
   InspectSend('stackTrace',TJSONObject.Create(['threadId',FThread]),'stack');
 end;
@@ -548,6 +558,7 @@ end;
 procedure TPythonDebugger.SelectFrame(Index: Integer);
 begin
   if (State<>dsStopped) or (Index<0) or (Index>=Length(FFrames)) then Exit;
+  FRunner.Session.DiscardInspection;
   FInspect.SelectFrame(FFrames[Index].Id,FThread);
   FVariables.Items.Clear; FNodeData.Clear;
   FWatches.Items.BeginUpdate;
@@ -647,22 +658,42 @@ begin
   FWatches.Items[Index] := FWatchExpressions[Index]+' = '+PythonDisplayValue(Value);
 end;
 
+function TPythonDebugger.PendingVariable(Reference, Offset: Integer): TTreeNode;
+var T: TTreeNode; D: TPythonVariableNode;
+begin
+  T := FVariables.Items.GetFirstNode;
+  while Assigned(T) do begin
+    if Assigned(T.Data) then begin
+      D := TPythonVariableNode(T.Data);
+      if D.Loaded and (D.Reference=Reference) and (D.Offset=Offset) and
+        Assigned(T.GetFirstChild) and (T.GetFirstChild.Text='...') then Exit(T);
+    end;
+    T := T.GetNext;
+  end;
+  Result := nil;
+end;
+
+procedure TPythonDebugger.RequestTimeout(const P: TDapPending);
+var Ref, Offset: Integer; Node: TTreeNode;
+begin
+  if (State<>dsStopped) or not StartsStr('inspect:'+IntToStr(FInspect.Generation)+':',P.Tag) then Exit;
+  Log(P.Command+' timed out.');
+  Ref := StrToIntDef(ExtractWord(4,P.Tag,[':']),0);
+  Offset := StrToIntDef(ExtractWord(5,P.Tag,[':']),0);
+  if P.Command='evaluate' then begin
+    if (Ref>0) and (Offset=FWatchRevision) then RefreshWatch(Ref-1,'<evaluation timed out>');
+  end else if P.Command='variables' then begin
+    Node := PendingVariable(Ref,Offset);
+    if Assigned(Node) then begin
+      TPythonVariableNode(Node.Data).Loaded := False;
+      Node.Collapse(False);
+    end;
+  end else FInspectStatus.Caption := P.Command+' timed out.';
+end;
+
 procedure TPythonDebugger.InspectReply(O: TJSONObject; const P: TDapPending);
 var Parts: TStringList; B,V: TJSONObject; A: TJSONArray; I,N,Ref,Offset,Best: Integer;
   Kind, Caption: String; Node: TTreeNode;
-  function FindNode(Reference, Start: Integer): TTreeNode;
-  var J: Integer; T: TTreeNode; D: TPythonVariableNode;
-  begin
-    Result := nil; T := FVariables.Items.GetFirstNode;
-    while Assigned(T) do begin
-      if Assigned(T.Data) then begin
-        D := TPythonVariableNode(T.Data);
-        if D.Loaded and (D.Reference=Reference) and (D.Offset=Start) and
-          Assigned(T.GetFirstChild) and (T.GetFirstChild.Text='...') then Exit(T);
-      end;
-      T := T.GetNext;
-    end;
-  end;
 begin
   Parts := TStringList.Create;
   try
@@ -707,7 +738,7 @@ begin
         AddVariableNode(nil,V.Get('name','Scope'),V.Get('variablesReference',0),0,False);
       end;
     end else if Kind='variables' then begin
-      Node := FindNode(Ref,Offset);
+      Node := PendingVariable(Ref,Offset);
       if not Assigned(Node) then Exit;
       A := DapArray(B.Find('variables'));
       if not FCapabilities.VariablePaging then begin
