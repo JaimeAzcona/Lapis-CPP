@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, ShellApi, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport, PythonDebugRunnerTests;
 
 var
   Checks: Integer;
@@ -1624,12 +1624,14 @@ begin
   if ParamStr(1) = '--requirements-fixture' then begin RequirementsFixture; Halt(0) end;
   if ParamStr(1) = '--terminal-peer' then TerminalPeer;
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
+  if (ParamStr(1) = '-I') or (ParamStr(1) = '--runner-child') then FakePython;
   if ParamStr(1) = '--fake-dap' then FakeDap;
   DapCore;
   TransportCore;
   TerminalModel;
   TerminalKeyRouting;
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
+  RunnerTests(Check);
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
   SyncOptions;
   FeatureNegotiation;

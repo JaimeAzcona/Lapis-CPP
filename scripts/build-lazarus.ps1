@@ -40,7 +40,7 @@ try {
         }
         return
     }
-    & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -gl -Cr -Co -Ci -FuSource -FuSource\Lazarus "-FU$out" "-FE$out" tests\lazarus\CoreTests.lpr
+    & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -gl -Cr -Co -Ci -FuSource -FuSource\Lazarus "-Fu$sdk\components\lazutils\lib\x86_64-win64" "-FU$out" "-FE$out" tests\lazarus\CoreTests.lpr
     if ($LASTEXITCODE) { throw 'FPC compilation failed' }
     if ($Toolchains) {
         $env:Path = "$root\third_party\toolchains\winlibs-gcc\bin;$root\third_party\toolchains\llvm-mingw\bin;$env:Path"

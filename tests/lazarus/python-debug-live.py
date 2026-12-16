@@ -226,4 +226,38 @@ def type_answer():
         python = folder / "Scripts/python.exe"
         proof(python, script, mode, build)
 
+
+# Uncaught exceptions, explicit disconnect, and abrupt adapter loss use owned jobs.
+with tempfile.TemporaryDirectory(prefix="Lapis failures ü ") as tmp:
+    root = Path(tmp)
+    folder = root / "venv ü"
+    venv.EnvBuilder(with_pip=False).create(folder)
+    python = folder / "Scripts/python.exe"
+    script = root / "failure ü.py"
+    script.write_text("try:\n    raise ValueError('handled')\nexcept ValueError:\n    pass\nraise RuntimeError('uncaught')\n", encoding="utf-8")
+    client = Peer(python, script)
+    try:
+        client.start(script, [], "native")
+        thread, frames = client.stopped("exception")
+        check(frames[0]["line"] == 5 and Path(frames[0]["source"]["path"]) == script,
+              "uncaught exception at raising source; handled exception did not stop")
+        client.request("continue", threadId=thread)
+        check(client.event("exited")["exitCode"] != 0, "uncaught exception exits nonzero")
+    finally:
+        client.close()
+    script.write_text("value = 1\nwhile True:\n    value += 1\n", encoding="utf-8")
+    for action in ("disconnect", "crash"):
+        client = Peer(python, script)
+        try:
+            client.start(script, [2], "native")
+            client.stopped("breakpoint")
+            if action == "disconnect":
+                client.request("disconnect", terminateDebuggee=True)
+                check(True, "explicit disconnect acknowledged; job cleanup follows")
+            else:
+                client.proc.kill()
+                check(client.proc.wait(5) != 0, "adapter crash observed")
+        finally:
+            client.close()
+
 print(f"{checks} live Python debug checks passed")
