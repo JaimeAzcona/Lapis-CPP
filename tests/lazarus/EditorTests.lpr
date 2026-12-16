@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, PythonDebugEditorTests, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
+uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -4606,8 +4606,8 @@ begin
   if ParamStr(1) = '--python-debug' then begin
     if ParamStr(2)<>'-c' then raise Exception.Create('Pass -c and an isolated test directory');
     TestPythonDebugModel(ExpandFileName(ParamStr(3))+'\model',@Check);
-    TestPythonDebugUI(ExpandFileName(ParamStr(3)),GetEnvironmentVariable('LAPIS_M73_PYTHON_A'),
-      GetEnvironmentVariable('LAPIS_M73_PYTHON_B'),GetEnvironmentVariable('LAPIS_M73_LIVE')='1',@Check);
+    TestPythonDebugUI(ExpandFileName(ParamStr(3)),GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_A'),
+      GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_B'),GetEnvironmentVariable('LAPIS_M73_LIVE')='1',@Check);
     Exit;
   end;
   if ParamStr(1) = '--pyright' then begin

@@ -7,7 +7,8 @@ procedure TestPythonDebugModel(const Base: String; Check: TDebugCheck);
 procedure TestPythonDebugUI(const Base, InterpreterA, InterpreterB: String; Live: Boolean; Check: TDebugCheck);
 implementation
 uses Windows, Classes, SysUtils, FpcFiles, Forms, Dialogs, Controls, StdCtrls, ComCtrls, Menus, fpjson, LclEditor, LclMain,
-  LclDebugState, LclPythonDebug, PythonDebugModel, PythonEnvironment, DapProtocol, LclPrompt;
+  LclDebugState, LclPythonDebug, PythonDebugModel, PythonEnvironment, DapProtocol, LclPrompt,
+  CompilerProfile, LMessages, SynGutterMarks, Process;
 
 procedure TestPythonDebugModel(const Base: String; Check: TDebugCheck);
 var A,B,Config,Path,Other: String; P,Q: TPythonPoints; V: TJSONArray;
@@ -109,6 +110,11 @@ begin
   if Trust then F.ModalResult := mrYes;
 end;
 
+function CancelSave(const Caption: String): TModalResult;
+begin
+  Result := mrCancel;
+end;
+
 procedure TestPythonDebugUI(const Base, InterpreterA, InterpreterB: String; Live: Boolean; Check: TDebugCheck);
 var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
   Timer: UINT_PTR; Deadline: QWord; OldPrompts: Boolean; Files, Before, After: TStringList;
@@ -137,7 +143,9 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       ((Wanted=dsStopped) and not MainForm.PythonDebugger.InspectionReady)) and (GetTickCount64<Deadline) do begin
       Application.ProcessMessages; Sleep(10);
     end;
-    Check(MainForm.PythonDebugger.State=Wanted,'debug state '+IntToStr(Ord(Wanted))+' '+MainForm.PythonDebugger.Output);
+    Check((MainForm.PythonDebugger.State=Wanted) and
+      ((Wanted<>dsStopped) or MainForm.PythonDebugger.InspectionReady),
+      'debug state '+IntToStr(Ord(Wanted))+' '+MainForm.PythonDebugger.Output);
   end;
   procedure WaitReady(const Name: String);
   begin
@@ -168,7 +176,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       'navigate to '+IntToStr(Line)+' '+MainForm.PythonDebugger.Output);
   end;
   procedure NestedCurrentFile;
-  var Path, Folder: String;
+  var Path, Folder: String; Persisted: TPythonPoints;
   begin
     Folder := A+'\nested';
     ForceDirectories(Folder);
@@ -193,6 +201,327 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     MainForm.OpenFile(Path);
     Check(Assigned(MainForm.PythonDebugger.Point(Path,2)) and
       not Assigned(MainForm.PythonDebugger.Point(Path,3)),'nested breakpoint changes survive reopening');
+    Persisted := TPythonPoints.Create(Base,A);
+    try
+      Check(Assigned(Persisted.Find(Path,2)) and not Assigned(Persisted.Find(Path,3)),
+        'nested breakpoint changes persisted in the parent breakpoint store');
+    finally Persisted.Free end;
+  end;
+
+  function TestAsset(const Name: String): String;
+  begin
+    Result := ExpandFileName(ExtractFilePath(ParamStr(0))+'..\..\..\tests\lazarus\'+Name);
+  end;
+  function OpenChildren(Parent: TTreeNode): TTreeNode;
+  begin
+    Parent.Expand(False);
+    Deadline := GetTickCount64+10000;
+    while Assigned(Parent.GetFirstChild) and (Parent.GetFirstChild.Text='...') and
+      (GetTickCount64<Deadline) do begin Application.ProcessMessages; Sleep(10) end;
+    Result := Parent.GetFirstChild;
+  end;
+  function MatchItems(var Node: TTreeNode; Start, Count: Integer; const NameFormat: String): Boolean;
+  var I: Integer;
+  begin
+    for I := Start to Start+Count-1 do begin
+      if not Assigned(Node) or (Node.Text<>Format(NameFormat+' = %d',[I,I])) then Exit(False);
+      Node := Node.GetNextSibling;
+    end;
+    Result := True;
+  end;
+  function ScopePage(Parent: TTreeNode; Start: Integer; ExpectMore: Boolean): TTreeNode;
+  var Node: TTreeNode; Exact: Boolean;
+  begin
+    Result := nil;
+    Node := OpenChildren(Parent);
+    Exact := MatchItems(Node,Start,100,'item%.4d');
+    if ExpectMore then begin
+      Exact := Exact and Assigned(Node) and (Node.Text='More...') and (Node.GetNextSibling=nil);
+      if Exact then Result := Node;
+    end else Exact := Exact and (Node=nil);
+    Check(Exact,Format('large scope page contains exactly items %d–%d (more expected %s)',
+      [Start,Start+99,BoolToStr(ExpectMore,True)]));
+  end;
+  procedure CheckDebugpyList(Parent: TTreeNode);
+  var Node, Range: TTreeNode; Exact: Boolean;
+  begin
+    Node := OpenChildren(Parent);
+    Exact := Assigned(Node) and (Node.Text='special variables = ');
+    if Assigned(Node) then Node := Node.GetNextSibling;
+    Exact := Exact and Assigned(Node) and (Node.Text='function variables = ');
+    if Assigned(Node) then Node := Node.GetNextSibling;
+    Exact := MatchItems(Node,0,98,'%.3d') and Exact;
+    Exact := Exact and Assigned(Node) and (Node.Text='More...') and (Node.GetNextSibling=nil);
+    Check(Exact,'debugpy list page one contains its two groups and indices 0–97');
+    if not Exact then Exit;
+    Node := OpenChildren(Node);
+    Exact := MatchItems(Node,98,2,'%.3d');
+    Range := Node;
+    Exact := Exact and Assigned(Range) and (Range.Text='more = [100:120]');
+    if Assigned(Node) then Node := Node.GetNextSibling;
+    Exact := Exact and Assigned(Node) and (Node.Text='len() = 120') and (Node.GetNextSibling=nil);
+    Check(Exact,'debugpy list page two contains indices 98–99, its remaining range and length, with no third IDE page');
+    if not Exact then Exit;
+    Node := OpenChildren(Range);
+    Check(MatchItems(Node,100,20,'%.3d') and (Node=nil),
+      'debugpy remaining range contains exactly indices 100–119 and no further page');
+  end;
+  procedure DelayedPeer;
+  var Folder, Kit, Script, Imported: String; Node, Next: TTreeNode; Bp: TPythonPoint; PageIndex: Integer;
+  begin
+    Folder := Base+'\delayed'; Kit := Folder+'\kit'; ForceDirectories(Kit);
+    Script := Folder+'\run.py'; Imported := Folder+'\imported.py';
+    TFile.WriteAllText(Script,'a = 1'#10'b = 2'#10);
+    TFile.WriteAllText(Imported,'# preceding line'#10'value = 42'#10);
+    TFile.WriteAllText(Kit+'\adapter.py',TFile.ReadAllText(TestAsset('python-debug-peer.py')));
+    TFile.WriteAllText(Kit+'\debuggee.py','# unused by the test peer');
+    S.Load(Base,Folder); S.Interpreter := InterpreterA;
+    MainForm.OpenFile(Imported);
+    MainForm.Editor.Text.CaretY := 1;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    MainForm.PythonDebugger.Start(S,Script,Folder,Kit,False,Folder);
+    WaitState(dsRunning);
+    Bp := MainForm.PythonDebugger.Point(Imported,1);
+    Check(Assigned(Bp) and not Bp.Verified,'imported breakpoint starts unverified');
+    MenuItem('Debug|Pause Python').Click;
+    Check(not MenuItem('Debug|Pause Python').Enabled,'Pause disabled while waiting for stopped');
+    WaitText('Pause timed out waiting for the program to stop.');
+    Check((MainForm.PythonDebugger.State=dsRunning) and MenuItem('Debug|Pause Python').Enabled,
+      'acknowledged Pause without stopped permits retry');
+    MenuItem('Debug|Pause Python').Click;
+    WaitLine(Script,1);
+    WaitText('first scope held');
+    Bp := MainForm.PythonDebugger.Point(Imported,2);
+    Check(Assigned(Bp) and Bp.Verified,'breakpoint event updates imported source in the debugger');
+    MainForm.OpenFile(Imported);
+    MenuItem('File|Close').Click;
+    MainForm.OpenFile(Imported);
+    Bp := MainForm.PythonDebugger.Point(Imported,2);
+    Check(Assigned(Bp) and Bp.Verified,'relocated marker remains verified after closing and reopening its live tab');
+    MainForm.PythonDebugger.SelectInspectionFrame(1);
+    WaitLine(Script,2);
+    WaitText('obsolete scope reply sent');
+    Node := MainForm.PythonDebugger.Variables.Items.GetFirstNode;
+    Check((MainForm.PythonDebugger.State=dsStopped) and Assigned(Node) and (Node.Text='Locals') and
+      (Node.GetNextSibling=nil) and (Pos('scopes timed out',MainForm.PythonDebugger.Output)=0),
+      'late scope after frame switch and deadline leaves active frame intact');
+    if Assigned(Node) then begin
+      for PageIndex := 0 to 29 do begin
+        Next := ScopePage(Node,PageIndex*100,PageIndex<29);
+        if Next=nil then Break;
+        Node := Next;
+      end;
+    end;
+    MainForm.PythonDebugger.Evaluate('slow',True);
+    WaitText('evaluate timed out.');
+    Check((MainForm.PythonDebugger.State=dsStopped) and
+      (MainForm.PythonDebugger.Watches.Items.Count=1) and
+      (MainForm.PythonDebugger.Watches.Items[0]='slow = <evaluation timed out>'),
+      'slow watch reports timeout and leaves the session paused');
+    WaitText('late evaluation reply sent');
+    Check((MainForm.PythonDebugger.Watches.Items.Count=1) and
+      (MainForm.PythonDebugger.Watches.Items[0]='slow = <evaluation timed out>'),
+      'late evaluation cannot overwrite its timeout');
+    MainForm.PythonDebugger.Evaluate('retry',False);
+    WaitText('Evaluate: 42');
+    MenuItem('Debug|Stop Debugging').Click;
+    WaitState(dsEnded);
+  end;
+  procedure ImportedLive;
+  var Folder, Script, Imported: String; Bp: TPythonPoint;
+  begin
+    Folder := Base+'\import'; ForceDirectories(Folder);
+    Script := Folder+'\run.py'; Imported := Folder+'\imported.py';
+    TFile.WriteAllText(Script,'import imported'#10'imported.run()'#10);
+    TFile.WriteAllText(Imported,'def run():'#10'    # breakpoint requested here'#10+
+      '    value = 42'#10'    return value'#10);
+    S.Load(Base,Folder); S.Interpreter := InterpreterA; S.Save;
+    MainForm.OpenFile(Imported); MainForm.Editor.Text.CaretY := 2;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    MainForm.OpenFile(Script);
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Imported,1);
+    Bp := MainForm.PythonDebugger.Point(Imported,1);
+    Check(Assigned(Bp) and Bp.Verified and (Bp.Line=2),'debugpy relocates a breakpoint in an imported module');
+    if Assigned(MainForm.Editor) and SameFileName(MainForm.Editor.FileName,Imported) then
+      MenuItem('File|Close').Click;
+    MainForm.OpenFile(Imported);
+    Bp := MainForm.PythonDebugger.Point(Imported,1);
+    Check(Assigned(Bp) and Bp.Verified,'live debugpy relocation survives closing and reopening the module');
+    MenuItem('Debug|Continue').Click;
+    WaitState(dsEnded);
+  end;
+  procedure OwnerClose;
+  var Path, PidFile: String; SavedPrompt: TSavePrompt; Child: THandle;
+  begin
+    Path := A+'\owner.py'; PidFile := A+'\debuggee.pid';
+    TFile.WriteAllText(Path,'import os'#10'from pathlib import Path'#10+
+      'Path("debuggee.pid").write_text(str(os.getpid()))'#10'stop_here = True'#10);
+    MainForm.OpenFile(Path); MainForm.Editor.Text.CaretY := 4;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Path,4);
+    Child := OpenProcess(SYNCHRONIZE,False,StrToIntDef(Trim(TFile.ReadAllText(PidFile)),0));
+    Check(Child<>0,'opened handle of live owner debuggee');
+    try
+      MainForm.OpenFile(PyB);
+      MenuItem('File|Close Folder').Click;
+      Check(MainForm.PythonDebugger.State=dsStopped,'closing unrelated folder keeps owning session paused');
+      MainForm.OpenFile(Path);
+      MainForm.Editor.Text.Modified := True;
+      SavedPrompt := SavePrompt; SavePrompt := CancelSave;
+      try MenuItem('File|Close Folder').Click finally SavePrompt := SavedPrompt end;
+      Check((MainForm.PythonDebugger.State=dsStopped) and Assigned(MainForm.Editor) and
+        SameFileName(MainForm.Editor.FileName,Path),'cancel save keeps owner and debugger open');
+      MainForm.Editor.Text.Modified := False;
+      MenuItem('File|Close Folder').Click;
+      WaitState(dsEnded);
+      Check((Child<>0) and (WaitForSingleObject(Child,2000)=WAIT_OBJECT_0),
+        'closing owner ends the owned debuggee and its console');
+    finally if Child<>0 then CloseHandle(Child) end;
+  end;
+  procedure ConsoleLive;
+  var Folder, Path, PidFile: String; Writer: TProcess;
+  begin
+    Folder := Base+'\console'; ForceDirectories(Folder);
+    Path := Folder+'\ask.py'; PidFile := Folder+'\debuggee.pid';
+    TFile.WriteAllText(Path,'import os'#10'from pathlib import Path'#10+
+      'Path("debuggee.pid").write_text(str(os.getpid()))'#10+
+      'answer = input("Answer? ")'#10'print(answer)'#10);
+    S.Load(Base,Folder); S.Interpreter := InterpreterA; S.Save;
+    MainForm.OpenFile(Path);
+    MainForm.Editor.Text.CaretY := 4; MenuItem('Debug|Toggle Breakpoint').Click;
+    MainForm.Editor.Text.CaretY := 5; MenuItem('Debug|Toggle Breakpoint').Click;
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Path,4);
+    MenuItem('Debug|Continue').Click;
+    Writer := TProcess.Create(nil);
+    try
+      Writer.Executable := InterpreterA;
+      Writer.Parameters.Add(TestAsset('python-debug-console-input.py'));
+      Writer.Parameters.Add(Trim(TFile.ReadAllText(PidFile)));
+      Writer.Options := [poWaitOnExit,poNoConsole];
+      Writer.Execute;
+      Check(Writer.ExitStatus=0,'keystrokes delivered to the IDE-owned dedicated console');
+    finally Writer.Free end;
+    WaitLine(Path,5);
+    MainForm.PythonDebugger.Evaluate('answer',False);
+    WaitText('Evaluate: ''M7 answer''');
+    MenuItem('Debug|Continue').Click;
+    WaitState(dsEnded);
+  end;
+
+  function FocusEditor: Boolean;
+  begin
+    Windows.SetForegroundWindow(MainForm.Handle);
+    MainForm.Editor.Text.SetFocus;
+    Result := (Windows.GetForegroundWindow=MainForm.Handle) and
+      (Windows.GetFocus=MainForm.Editor.Text.Handle);
+  end;
+  procedure Shortcut(Key: Word);
+  var Msg: TLMKey;
+  begin
+    Timer := SetTimer(0,0,100,@AcceptTrust);
+    try
+      if FocusEditor then begin
+        Keybd_Event(Key,0,0,0);
+        Keybd_Event(Key,0,KEYEVENTF_KEYUP,0);
+        Application.ProcessMessages;
+        WriteLn('INPUT physical shortcut ',Key,' sent');
+      end else begin
+        WriteLn('SKIP physical shortcut ',Key,' because the IDE editor could not take foreground focus');
+        Msg := Default(TLMKey);
+        Msg.Msg := LM_KEYDOWN; Msg.CharCode := Key;
+        Check(MainForm.IsShortcut(Msg),'LCL shortcut '+IntToStr(Key)+' dispatched');
+      end;
+    finally KillTimer(0,Timer) end;
+  end;
+  procedure GutterClick(Line: Integer);
+  var Edit: TEditor; Mark: TSynGutterMarks; Pt, ScreenPt, Original: TPoint; XY: LPARAM;
+  begin
+    Edit := MainForm.Editor;
+    Edit.Text.TopLine := 1;
+    Mark := TSynGutterMarks(Edit.Text.Gutter.Parts.ByClass[TSynGutterMarks,0]);
+    Pt := Edit.Text.RowColumnToPixels(Classes.Point(1,Line));
+    Pt.X := Mark.Left+Mark.Width div 2;
+    Pt.Y := Pt.Y+Edit.Text.LineHeight div 2;
+    ScreenPt := Edit.Text.ClientToScreen(Pt);
+    if FocusEditor and (WindowFromPoint(ScreenPt)=Edit.Text.Handle) then begin
+      GetCursorPos(Original);
+      try
+        SetCursorPos(ScreenPt.X,ScreenPt.Y);
+        Mouse_Event(MOUSEEVENTF_LEFTDOWN,0,0,0,0);
+        Mouse_Event(MOUSEEVENTF_LEFTUP,0,0,0,0);
+        Application.ProcessMessages;
+        WriteLn('INPUT physical gutter click sent for ',Edit.FileName);
+      finally SetCursorPos(Original.X,Original.Y) end;
+    end else begin
+      WriteLn('SKIP physical gutter click because the IDE gutter was not foreground and unobscured: ',Edit.FileName);
+      XY := MakeLParam(Pt.X,Pt.Y);
+      SendMessageW(Edit.Text.Handle,WM_LBUTTONDOWN,MK_LBUTTON,XY);
+      SendMessageW(Edit.Text.Handle,WM_LBUTTONUP,0,XY);
+    end;
+  end;
+  procedure MixedNative;
+  var Native, Gcc: String; Profile: TdevCompilerSet; Points: TArray<Integer>;
+    procedure WaitNativeLine(Line: Integer);
+    begin
+      Deadline := GetTickCount64+30000;
+      while (MainForm.Debugger.ExecutionLine(Native)<>Line) and
+        (GetTickCount64<Deadline) do begin Application.ProcessMessages; Sleep(10) end;
+      Check(MainForm.Debugger.Running and (MainForm.Debugger.ExecutionLine(Native)=Line),
+        'GDB stopped at native line '+IntToStr(Line));
+    end;
+  begin
+    Gcc := ExpandFileName(ExtractFilePath(ParamStr(0))+'..\..\toolchains\winlibs-gcc\bin');
+    Profile := TdevCompilerSet.Create(Gcc,False);
+    MainForm.cmbCompilers.ItemIndex := MainForm.cmbCompilers.Items.AddObject(Profile.Name,Profile);
+    MainForm.cmbCompilers.OnChange(MainForm.cmbCompilers);
+    Native := Base+'\mixed.cpp';
+    TFile.WriteAllText(Native,'int main() {'#10'    int a = 1;'#10'    a += 2;'#10'    return a;'#10'}'#10);
+    MainForm.OpenFile(Native);
+    GutterClick(4);
+    Points := MainForm.Debugger.BreakpointLines(Native);
+    Check((Length(Points)=1) and (Points[0]=4),'native gutter sets the correct breakpoint');
+    MainForm.Editor.Text.CaretY := 4;
+    Shortcut(VK_F4);
+    Check(Length(MainForm.Debugger.BreakpointLines(Native))=0,'native F4 clears the breakpoint');
+    Shortcut(VK_F4);
+    MenuItem('Execute|Compile').Click;
+    MainForm.OpenFile(PyA);
+    Check(not MenuItem('Debug|Start Debugging').Enabled,'switch to Python while native build is active');
+    Deadline := GetTickCount64+30000;
+    while not MenuItem('Debug|Start Debugging').Enabled and (GetTickCount64<Deadline) do begin
+      Application.ProcessMessages; Sleep(10);
+    end;
+    Check(MenuItem('Debug|Start Debugging').Enabled and MenuItem('Debug|Debug Current Python File').Enabled,
+      'build completion restores Python Start with no tab switch');
+    GutterClick(1);
+    Check(Assigned(MainForm.PythonDebugger.Point(PyA,1)),'Python gutter sets the correct breakpoint');
+    MainForm.Editor.Text.CaretY := 1;
+    Shortcut(VK_F4);
+    Check(not Assigned(MainForm.PythonDebugger.Point(PyA,1)),'Python F4 clears the breakpoint');
+    MainForm.OpenFile(Native);
+    Shortcut(VK_F5);
+    WaitNativeLine(2);
+    MainForm.OpenFile(PyA);
+    Check(not MenuItem('Debug|Start Debugging').Enabled and MenuItem('Debug|Continue').Enabled,
+      'GDB remains live and owns run control on a Python tab');
+    Shortcut(VK_F6);
+    WaitNativeLine(4);
+    MainForm.OpenFile(PyA);
+    MenuItem('Debug|Stop Debugging').Click;
+    Check(not MainForm.Debugger.Running and MenuItem('Debug|Start Debugging').Enabled and
+      MenuItem('Debug|Debug Current Python File').Enabled,'GDB Stop restores Start on the same Python tab');
+    Shortcut(VK_F5);
+    WaitLine(PyA,2);
+    MainForm.OpenFile(Native);
+    Check(MenuItem('Debug|Continue').Enabled and not MenuItem('Debug|Start Debugging').Enabled,
+      'Python remains live and owns run control on a C++ tab');
+    Shortcut(VK_F6);
+    WaitState(dsEnded);
+    Check(Pos('Program exited with code 0',MainForm.PythonDebugger.Output)>0,
+      'Continue from the C++ tab finishes the Python debuggee');
   end;
 
   procedure InspectionLive;
@@ -247,19 +576,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
         if Assigned(Node) then Node := Node.GetFirstChild;
         while Assigned(Node) and (Pos('0 =',Node.Text)=0) do Node := Node.GetNextSibling;
         Check(Assigned(Node),'nested list available');
-        if Assigned(Node) then begin
-          Node.Expand(False); Deadline := GetTickCount64+10000;
-          while (Assigned(Node.GetFirstChild) and (Node.GetFirstChild.Text='...')) and (GetTickCount64<Deadline) do begin
-            Application.ProcessMessages; Sleep(10);
-          end;
-          Node := Node.GetFirstChild; Count := 0;
-          while Assigned(Node) and (Node.Text<>'More...') do begin Inc(Count); Node := Node.GetNextSibling end;
-          Check((Count=100) and Assigned(Node),'large list displays a bounded first page');
-          if Assigned(Node) then begin
-            Node.Expand(False);
-            Check(Assigned(Node.GetFirstChild),'next variable page loaded');
-          end;
-        end;
+        if Assigned(Node) then CheckDebugpyList(Node);
       end;
     end;
     MainForm.PythonDebugger.Evaluate('(globals().__setitem__("lapis_effect", 42), 42)[1]',False);
@@ -417,6 +734,10 @@ begin
       Check(Pos('Program exited with code 0',MainForm.PythonDebugger.Output)>0,'standalone file exits normally');
       NestedCurrentFile;
       InspectionLive;
+      DelayedPeer;
+      ImportedLive;
+      ConsoleLive;
+      OwnerClose;
     end;
     C := Base+'\missing entry'; ForceDirectories(C);
     TFile.WriteAllText(C+'\lapis-project.json','{"format":1,"python":{"entry":"missing.py"}}');
@@ -427,6 +748,10 @@ begin
       'missing project entry rejected');
     MainForm.Debugger.ExportState(After,'',Files,True);
     Check(Before.Text=After.Text,'Python operations leave GDB breakpoints, watches and history untouched');
+    if Live then begin
+      MainForm.OpenPythonFolder(A);
+      MixedNative;
+    end;
   finally
     if MainForm.PythonDebugger.Active then begin
       MainForm.PythonDebugger.Stop;

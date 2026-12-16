@@ -780,12 +780,10 @@ begin
       Node := PendingVariable(Ref,Offset);
       if not Assigned(Node) then Exit;
       A := DapArray(B.Find('variables'));
-      if not FCapabilities.VariablePaging then begin
-        TPythonVariableNode(Node.Data).Cached := TJSONArray(A.Clone);
-        ShowVariables(Node,TPythonVariableNode(Node.Data).Cached,0,TPythonVariableNode(Node.Data));
-      end else if A.Count>PythonVariablePage then begin
-        TPythonVariableNode(Node.Data).Cached := TJSONArray(A.Clone);
-        ShowVariables(Node,TPythonVariableNode(Node.Data).Cached,0,TPythonVariableNode(Node.Data));
+      if A.Count>PythonVariablePage then begin
+        // Keep the unpaged reply without duplicating the adapter's entire payload.
+        TPythonVariableNode(Node.Data).Cached := TJSONArray(B.Extract('variables'));
+        ShowVariables(Node,A,0,TPythonVariableNode(Node.Data));
       end else ShowVariables(Node,A,0,nil);
     end else if Kind='evaluate' then begin
       if (Ref>0) and (Offset<>FWatchRevision) then Exit;
