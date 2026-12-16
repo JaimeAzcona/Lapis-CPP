@@ -2,6 +2,75 @@
 
 ## M7 resume point
 
+M7.5 stabilization was performed in the existing linked
+`.codex\worktrees\lazarus-migration\Lapis-CPP` worktree on `m7-wip`.
+The worktree started clean at `40b39c91574dd27a5942ffaeb9663572bda3016e`,
+matching `origin/m7-wip`. Origin is `JaimeAzcona/Lapis-CPP` and upstream is
+`Embarcadero/Dev-Cpp`. Local and remote `lazarus-migration` were verified
+at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+
+| Audit | Disposition and verification |
+|---|---|
+| P1.1 Focused exit status | Refuted at the pinned HEAD. The focused branch exits `RunSuite`, then the outer program checks `Failures`. A temporary assertion inside that branch produced exactly one failure and exit **1**. The control exited **0**. The probe was removed. |
+| P1.2 Inspection deadlines | Confirmed. Stale inspection requests remained pending and their common deadline terminated the worker. Scope retirement now removes obsolete inspection requests and a current inspection timeout reports an error while keeping the session. A delayed peer verified a stale scope reply after a frame switch and deadline, watch timeout, ignored late Evaluate response and successful retry. CoreTests retained the required-request deadline, startup timeout and adapter-crash cleanup checks. |
+| P1.3 Nested breakpoint ownership | Confirmed. A nested marker changes the current-file Run root even when the open parent folder owns the editor's breakpoint store. Debug uses the same interpreter and working-directory settings as Run, takes breakpoints from the editor's store and sends only paths inside the launch root. The live fixture hit the nested file's breakpoint, removed the next one while paused and checked the reopened tab and on-disk parent store. |
+| P2.4 Relocated and joined breakpoints | Confirmed. The marker lookup previously matched only the resolved line after verification. Toggles now remove all requests matching the requested or resolved line. Collapsed saved locations persist once and are coalesced for the next session. Model coverage exercised both toggle locations, a collision, a line join and reopening the store. |
+| P2.5 Breakpoint verification | Confirmed. Verification was derived only from the original reply and cleared on tab close. Track the adapter ID and original adapter line, accept matching changed events and preserve verification while remapping edited lines on reload. The delayed peer verified an initially unverified imported source. Model coverage rejected events for removed or unrelated breakpoints. The live debugpy fixture hit a relocated breakpoint in an imported module and preserved it when the tab reopened. |
+| P2.6 Closing a Python owner | Confirmed. Folder removal did not stop its session. Closing now stops the session after save prompts succeed. The focused test kept the session paused after unrelated folder close and cancelled save, then confirmed the session ended and the owned debuggee process exited after owner close. |
+| P2.7 Start after build or GDB | Confirmed. The actions were refreshed on tab change but not when the busy state ended. Build completion and GDB Stop now refresh them. The mixed widget test switched tabs during a real build and a live GDB session, continued both debuggers from the other language and invoked F5 from the same Python tab after GDB Stop. |
+| P2.8 Pause acknowledgement | Confirmed. A successful reply could leave Pause pending indefinitely. Pause requests and the subsequent wait for a stopped event have recoverable deadlines. The peer acknowledged the first Pause without stopping, then stopped on retry. |
+| Paging | Confirmed the placeholder assertion could pass before data arrived. The live list test checks the IDE pages, debugpy's nested range of indices 100–119, item 119 and the absence of further pages. The fake peer supplied a 3,000-entry unpaged scope, and every entry was checked across 30 pages. The IDE retains the original parsed array for large replies without cloning it. |
+| Real entry points and console | Exercised LCL shortcuts, SynEdit gutter hit-testing, both live mixed-tab flows and an IDE-started Python session with breakpoints before and after `input()`. Test keystrokes entered through the debuggee's Windows console input buffer, and Evaluate returned `'M7 answer'` at the second stop. The direct live debugpy console checks also passed. |
+
+### Implementation commits
+
+- `8baba8970dffc4664cb3460cc75a08ed18bab3e9` — inspection request lifetime and deadlines.
+- `2ef50b888f35a1dd5a022534ba873fc67ed7c2a0` — nested-file breakpoint ownership.
+- `e7e37752e530bb782ff71549ce0a663f94ace59d` — relocation, collisions and verification.
+- `dc80a767072ac66d049bffc00f3fcc75dcda6d32` — build/GDB action refresh, owner close and Pause recovery.
+- `31b4d4d0232a28f27c9fbaea28c0d19e9d45f778` — integration regressions and paging cache ownership.
+
+The pinned FPC **3.2.2**, Lazarus **4.6**, GDB **18.1**, CPython **3.14.3**
+and debugpy **1.8.22** were used on Windows. The FPC and lazbuild SHA-256
+hashes matched the recorded tools. The sandbox reported the known DLL
+relocation error and could not resolve GitHub. The authorized host ran
+the pinned binaries and verified the remote refs.
+
+| Verification | Result |
+|---|---|
+| `scripts/build-lazarus.ps1 -Target Core -Toolchains` | **426 passed**, exit **0** |
+| `scripts/build-lazarus.ps1 -Target EditorTests` | **457 passed**, exit **0** |
+| `scripts/build-lazarus.ps1 -Target IDE` | Build succeeded, exit **0** |
+| `EditorTests.exe --python-debug -c <isolated config>` | **173 passed**, exit **0**. Two disposable virtual environments, including a Unicode path. |
+| `EditorTests.exe --python-usability -c <isolated config>` | **18 passed**, exit **0**, automatic interpreter discovery |
+| `python-debug-security.py` against the staged kit | **21 passed**, exit **0** |
+| `python-debug-live.py` against the staged kit | **62 passed**, exit **0**, native and universal |
+| `test-debug.ps1` standalone and `test-debug.ps1 -CMake` | **16 passed per mode**, both exit **0** |
+
+Windows host logs are in `third_party/out/m75/`, with the failure probe in
+`third_party/out/m75-baseline/control-fail.log` and the passing control
+in `control-pass.log` beside it. The initial focused fixture run exited **1** with **32 passes and 21 failures**. It corrupted
+the Unicode interpreter path through the ANSI environment accessor.
+Reading it as UTF-8 resolved that failure. The P1 run using ASCII paths
+passed **78** checks with exit **0**. The first strengthened paging run
+had **165 passes and 2 failures**. The run retained as
+`focused-fixture-diagnosis.log` had **166 passes and 5 failures** from
+fixtures assuming a flat adapter list and forward relocation. The final
+assertions check the pinned adapter's nested range and backward relocation.
+
+The host did not give the test IDE foreground focus. Physical F4, F5 and
+F6 delivery and physical gutter clicks were unverified in Python and
+C++ (**7 keyboard and 2 mouse skips**). The shortcut and hit-testing
+fallbacks passed. The console test used its Windows input buffer without
+requiring physical foreground input. Windows 7 and other CPython minor
+versions remain unverified.
+
+**Ready for M7.6.** The focused matrix passed with the documented input
+limitations. The full migration regression and M7.6 delivery work are
+pending. This checkpoint is for `m7-wip` only.
+
+### Previous M7.4 checkpoint
+
 * Work on `m7-wip` in `.codex\worktrees\lazarus-migration\Lapis-CPP`.
   M7.4 implementation is committed at
   `9d472f6be11f15d6f9699dd257d8cec76a923dcd`; this handoff follows it.
