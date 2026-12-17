@@ -264,7 +264,7 @@ Replace contributions atomically per producing query, preserving independent ori
 
 ## 9. Performance targets and measurement
 
-Calibrate these proposed exit budgets against a fresh M7 control. M8 performance is unmeasured. Preserve the [M0 harness](../LAZARUS_MIGRATION.md#m0-baseline-2026-12-13-to-2026-12-14) and M1/M2 scenarios. Historical M2 medians of 461 ms empty startup and 4.56 MiB empty private bytes illustrate why even a small idle allocation matters.
+Calibrate these proposed exit budgets against a fresh M7 control. The [M8.1 checkpoint](M8_1_HANDOFF.md) records isolated core timings. Integrated Spiderweb performance remains unmeasured. Preserve the [M0 harness](../LAZARUS_MIGRATION.md#m0-baseline-2026-12-13-to-2026-12-14) and M1/M2 scenarios. Historical M2 medians of 461 ms empty startup and 4.56 MiB empty private bytes illustrate why even a small idle allocation matters.
 
 | Deterministic fixture | Small | Medium | Large |
 | --- | ---: | ---: | ---: |

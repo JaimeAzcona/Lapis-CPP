@@ -1,5 +1,9 @@
 # Lapis++ handoff · Native Python debugging
 
+## M8.1 checkpoint on m8-wip
+
+See the [graph core handoff](milestones/M8_1_HANDOFF.md) for the implementation, measurements and unresolved timing variance. Stop for independent review before M8.2. The M7 release remains the migration baseline.
+
 ## M7 resume point
 
 **M7 is complete.** The final independent M7.6 release audit approved

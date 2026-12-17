@@ -1,6 +1,6 @@
 # M8.0.R · Spiderweb acceptance fixtures
 
-These are mandatory future tests of the [architecture](M8_ARCHITECTURE.md). They are specifications, with no production implementation or passing M8 test claims. The [M8.0 probes](M8_PROBES.md) supply separate live-server observations. Test both the pure store/query contract and the adapter paths as they become available.
+These are mandatory tests of the [architecture](M8_ARCHITECTURE.md). See the [M8.1 checkpoint](M8_1_HANDOFF.md) for executed core fixtures and remaining verification. The [M8.0 probes](M8_PROBES.md) supply separate live-server observations. Test both the pure store/query contract and the adapter paths as they become available.
 
 ## Phase-specific acceptance
 
