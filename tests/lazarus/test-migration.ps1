@@ -1,7 +1,13 @@
 # Run from PowerShell 5.1. The portable option tests an already staged distribution.
-# -IncludePython adds the optional Python groups (installed Python 3 and the Pyright kit).
-param([switch]$IncludeVcpkg, [switch]$Portable, [switch]$IncludePython)
+# -IncludePython requires the staged Pyright and debugpy kits and a CPython 3.14 executable.
+param(
+    [switch]$IncludeVcpkg, [switch]$Portable, [switch]$IncludePython,
+    [string]$PythonDebugInterpreter, [string]$PythonDebugKit
+)
 $ErrorActionPreference = 'Stop'
+if ($IncludePython -and (!$PythonDebugInterpreter -or !$PythonDebugKit)) {
+    throw 'The Python release matrix requires -PythonDebugInterpreter and -PythonDebugKit.'
+}
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $logs = Join-Path $root ('third_party\out\regression-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($logs)
@@ -22,7 +28,7 @@ function Invoke-Scenario([string]$name, [string]$file, [string[]]$options) {
         $line = "FAIL $name (exit $code)"
         Get-Content -LiteralPath $path -Tail 12 | Out-Host
     } else {
-        $line = "PASS $name"
+        $line = "PASS $name (exit 0)"
     }
     Add-Content -LiteralPath $results -Value $line
     Write-Host $line
@@ -67,9 +73,17 @@ if ($IncludeVcpkg) {
 }
 if ($IncludePython) {
     Invoke-Scenario 'python-console' 'tests\lazarus\test-python-console.ps1' $exe
-    if ($failed.Contains('widgets')) { $failed.Add('python (needs widget build)') }
-    else { Invoke-Scenario 'python' 'tests\lazarus\test-python.ps1' @() }
+    $debugArgs = @('-Interpreter',$PythonDebugInterpreter,'-Kit',$PythonDebugKit)
+    if ($failed.Contains('widgets')) {
+        $failed.Add('python (needs widget build)')
+        $failed.Add('python-debug-widgets (needs widget build)')
+    } else {
+        Invoke-Scenario 'python' 'tests\lazarus\test-python.ps1' @()
+        Invoke-Scenario 'python-debug-widgets' 'tests\lazarus\test-python-debug.ps1' ($debugArgs + @('-Mode','widgets'))
+    }
     Invoke-Scenario 'python-packages-offline' 'tests\lazarus\test-python-packages.ps1' @()
+    Invoke-Scenario 'python-debug-security' 'tests\lazarus\test-python-debug.ps1' ($debugArgs + @('-Mode','security'))
+    Invoke-Scenario 'python-debug-live' 'tests\lazarus\test-python-debug.ps1' ($debugArgs + @('-Mode','live'))
 }
 if ($failed.Count) { throw "Failed scenarios in $logs. $($failed -join ', ')" }
 Write-Host "All $(@(Get-Content -LiteralPath $results).Count) selected scenarios passed."

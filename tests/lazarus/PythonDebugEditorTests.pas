@@ -497,6 +497,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
         WriteLn('SKIP physical shortcut ',Key,' because the IDE editor could not take foreground focus');
         Msg := Default(TLMKey);
         Msg.Msg := LM_KEYDOWN; Msg.CharCode := Key;
+        WriteLn('FALLBACK LCL shortcut ',Key);
         Check(MainForm.IsShortcut(Msg),'LCL shortcut '+IntToStr(Key)+' dispatched');
       end;
     finally KillTimer(0,Timer) end;
@@ -522,6 +523,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       finally SetCursorPos(Original.X,Original.Y) end;
     end else begin
       WriteLn('SKIP physical gutter click because the IDE gutter was not foreground and unobscured: ',Edit.FileName);
+      WriteLn('FALLBACK Win32 gutter messages for ',Edit.FileName);
       XY := MakeLParam(Pt.X,Pt.Y);
       SendMessageW(Edit.Text.Handle,WM_LBUTTONDOWN,MK_LBUTTON,XY);
       SendMessageW(Edit.Text.Handle,WM_LBUTTONUP,0,XY);
@@ -817,6 +819,7 @@ begin
       MainForm.OpenPythonFolder(A);
       MixedNative;
       IDECloseLive;
+      WriteLn('LIVE PYTHON DEBUG SUITE COMPLETED');
     end;
   finally
     if MainForm.PythonDebugger.Active then begin

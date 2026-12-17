@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
+uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
 
 var
   Host: TForm;
@@ -4588,7 +4588,7 @@ begin
 end;
 
 procedure RunSuite;
-var ArgCount: Integer; Argv: PPWideChar;
+var ArgCount: Integer; Argv: PPWideChar; Live: Boolean; InterpreterA, InterpreterB: String;
 begin
   if ParamStr(1) = '--external-child' then begin
     Argv := CommandLineToArgvW(GetCommandLineW, @ArgCount);
@@ -4604,10 +4604,21 @@ begin
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
   if ParamStr(1) = '--python-debug' then begin
-    if ParamStr(2)<>'-c' then raise Exception.Create('Pass -c and an isolated test directory');
+    if (ParamStr(2)<>'-c') or (ParamStr(3)='') then
+      raise Exception.Create('Pass -c and an isolated test directory');
+    Live := GetEnvironmentVariable('LAPIS_M73_LIVE')='1';
+    InterpreterA := GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_A');
+    InterpreterB := GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_B');
+    if ParamStr(4)='--require-live' then begin
+      if not Live then raise Exception.Create('Live Python debugger tests are required (set LAPIS_M73_LIVE=1)');
+      if not UsableInterpreter(InterpreterA) or not UsableInterpreter(InterpreterB) or
+        SameFileName(ExpandFileName(InterpreterA),ExpandFileName(InterpreterB)) then
+        raise Exception.Create('Supply two distinct usable Python interpreters for the live debugger tests');
+      if not FileExists(PythonDebugKit+'\adapter.py') or not FileExists(PythonDebugKit+'\debuggee.py') then
+        raise Exception.Create('Stage the approved offline debugger kit beside EditorTests');
+    end;
     TestPythonDebugModel(ExpandFileName(ParamStr(3))+'\model',@Check);
-    TestPythonDebugUI(ExpandFileName(ParamStr(3)),GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_A'),
-      GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_B'),GetEnvironmentVariable('LAPIS_M73_LIVE')='1',@Check);
+    TestPythonDebugUI(ExpandFileName(ParamStr(3)),InterpreterA,InterpreterB,Live,@Check);
     Exit;
   end;
   if ParamStr(1) = '--pyright' then begin
