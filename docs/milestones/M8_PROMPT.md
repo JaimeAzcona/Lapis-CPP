@@ -1,6 +1,6 @@
 # M8 · Spiderweb · Revised draft implementation prompt
 
-**Review state** · M8.0.R is documentation-only. The progressive design is approved in principle. The revised contract is pending review. Begin implementation only after independent architecture review, resolution of scope decisions and explicit user authorization. Do not begin M8.1 on the basis of this draft.
+**Review state** · M8.0.R is documentation-only. The progressive design is approved in principle. The follow-up review authorizes M8.1 only.
 
 ## Assignment after approval
 
@@ -21,6 +21,8 @@ Deliver four connected workflows using one graph.
 - Resolve any review amendments to coverage, confidence, native hosting and transport limits. Stop for a decision before introducing dependencies, a custom parser, a new indexer, persistent source caches or a change to existing trust boundaries.
 
 ## Mandatory execution gates
+
+M8.1 approved at f6c52954cdf228afb8904bf315b7216682434cf9. The [phase-specific acceptance rules](M8_CONTRACT_TESTS.md#phase-specific-acceptance) govern all fixtures. Use supplied proofs only in M8.1. Stop after M8.1 for independent implementation review.
 
 Use the [phase acceptance table](M8_ARCHITECTURE.md#12-provisional-implementation-sequence). Complete only authorized phases in order. Report a failing gate with reproducible evidence.
 

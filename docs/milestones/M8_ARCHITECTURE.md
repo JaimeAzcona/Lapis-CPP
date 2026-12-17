@@ -1,6 +1,6 @@
 # M8.0.R · Spiderweb architecture and feasibility
 
-**Review status** · The four pillars and progressive approach are approved in principle. The revised contract below awaits independent review and explicit user approval before M8.1. The [probe record](M8_PROBES.md) reports prior observations. The [acceptance fixtures](M8_CONTRACT_TESTS.md) and [execution prompt](M8_PROMPT.md) specify future work. No implementation or integration gate has passed in this revision.
+**Review status** · The four pillars and progressive approach are approved in principle. Independent review approved the core phase with the clarifications in section 12. The [probe record](M8_PROBES.md) reports prior observations. The [acceptance fixtures](M8_CONTRACT_TESTS.md) and [execution prompt](M8_PROMPT.md) specify future work. Subsequent integration gates remain mandatory.
 
 **Recommendation** · Make the entire known workspace browsable immediately. Put measured semantic relationships onto that map in small batches. Let a user start at a symbol, expand either direction, inspect the sites behind a connection, trace a route, then see which callers could be affected by a change. Keep the same nodes, pins and evidence when switching views.
 
@@ -323,11 +323,13 @@ Treat project data, names, links and server replies as untrusted. Render plain t
 
 ## 12. Provisional implementation sequence
 
-Each phase builds on the previous one. Require focused build/test evidence, a clean scoped diff and an updated decision log before advancing. The [draft prompt](M8_PROMPT.md) remains subject to independent review and user approval.
+M8.1 approved at f6c52954cdf228afb8904bf315b7216682434cf9. The [phase-specific acceptance rules](M8_CONTRACT_TESTS.md#phase-specific-acceptance) govern all fixtures. Use supplied proofs only in M8.1. Stop after M8.1 for independent implementation review.
+
+Each phase builds on the previous one. Require focused build/test evidence, a clean scoped diff and an updated decision log before advancing. The [execution prompt](M8_PROMPT.md) is authorized through M8.1 only.
 
 | Phase | Deliverable | Acceptance gate |
 | --- | --- | --- |
-| M8.0 / M8.0.R · Feasibility and revision | Audit, probe record, revised contract, fixtures and draft prompt | Documentation only on m8-wip. Stop for independent review and explicit authorization before M8.1. |
+| M8.0 / M8.0.R · Feasibility and revision | Audit, probe record, revised contract, fixtures and draft prompt | Documentation only on m8-wip. Follow-up review approved M8.1 only. |
 | M8.1 · Pure core | Capture M7 controls. Implement observations, context-scoped identities, proofs, coverage, snapshot queries and stable ordering without LCL or server traffic. | Exact [binding and traversal fixtures](M8_CONTRACT_TESTS.md) pass with shuffled inputs, origin removal, scope changes, cutoffs and independent proof revocation. Existing core checks stay green. |
 | M8.2 · Structural Global only | Prototype sibling host, inventory, hierarchical layout, selection, fit, file search, groups, culling and source navigation. | Pass the [host controls](M8_CONTRACT_TESTS.md#native-host-and-release-controls), first-paint and unused budgets. Assert zero graph semantic actions, requests, capability changes, hidden bindings and semantic ingestion. Stop on invariant failure. |
 | M8.3a · Mandatory isolation gate | Characterize and stress a test-only broker against the actual shared path. Record limits, ownership and callback order. | [All isolation checks](M8_CONTRACT_TESTS.md#isolation-gate) pass before product traffic. Require review of shared changes. If evidence is incomplete or isolation fails, stop for architecture review. |

@@ -2,6 +2,15 @@
 
 These are mandatory future tests of the [architecture](M8_ARCHITECTURE.md). They are specifications, with no production implementation or passing M8 test claims. The [M8.0 probes](M8_PROBES.md) supply separate live-server observations. Test both the pure store/query contract and the adapter paths as they become available.
 
+## Phase-specific acceptance
+
+- M8.1 uses supplied observations and proofs only. Require deterministic identity, provenance, freshness, applicability, invalidation, coverage and traversal outcomes, including simulated rebind events. No language validation is performed by the core.
+- M8.2 requires the native sibling-host prototype, structural Global, hierarchical layout and host controls. No semantic activity.
+- M8.3a requires the isolation gate before any product semantic activity. Freeze a reproducible matrix of exact response byte sizes, fragmentation, concurrency and peer delays in milliseconds for representative valid cases before measuring. Keep malformed frames and deliberately broken or stalled peers in separate fault tests. Report each population separately.
+- M8.3b requires provider-specific live positive reference controls and the live binding change below for every enabled language with equivalent fixtures. Direct-call validation remains optional. No custom parser or duplicate index.
+- M8.4 compares default validated and explicitly opted-in candidate workflows on the same representative cross-file change-impact task, configuration and starting snapshot. Record correctly identified dependents, missed and extra results, site accuracy, time, actions and whether users can distinguish uncertainty. Report practical usefulness in both modes without weakening proof rules.
+- M8.6 and release require both hierarchical and organic layouts, semantic zoom and full interaction controls. Release also requires both full regression matrices.
+
 ## Binding invalidation
 
 Use a deterministic peer with an independently supplied fixture manifest as the test oracle. The peer can replay old index data after acknowledging a request. Never feed the manifest to a production provider. Both buffers are open. In `choice.h` use these three lines.
@@ -39,6 +48,7 @@ Each row starts from a fresh snapshot. Unless stated, every dependency has an in
 | --- | --- | --- |
 | Header only | main.c includes api.h, api.h includes base.h, api.h contains f. main.c contains g. | Local outgoing(main.c, 2) = {api.h:1, base.h:2}. Impact(base.h) = {api.h:1, main.c:2}. Impact(f) = ∅. Trace(main.c, f) and Trace(g, f) absent. No inferred use. |
 | Unknown lexical owner | F references S at site r, owner unknown. S calls T. H includes F. F contains g. | Impact(S) = {F:1}. Impact(T) = {S:1, F:2}. Trace(F, T) = F references S calls T with r. Neither H nor g enters either impact. Trace(H, S) absent. No symbol owner guessed. |
+| Ownerless connection | S1 ← F → S2 consists of two distinct ownerless references. | Connection Trace(S1,S2) and Trace(S2,S1) absent. F is reachable as a terminal from each symbol. Neither path may continue through F. |
 | Mixed kinds | A calls B, B references C, C uses type D. | Trace(A,D) has exactly those three steps. Impact(D) = {C:1, B:2, A:3}. With references off only C:1 remains and Trace(A,D) is absent. Reverse Trace(D,A) shows all three reversed steps. |
 | Turns | A calls B, C calls B. | Local(A) cannot reach C in either independent walk. Neither forward nor reverse Trace(A,C) finds a path. Connection mode yields A → B ← C with step 2 reversed and no dependency claim. |
 | Shorter candidate | A calls B, B calls D, inferred A calls D with matched site and applicable context. | Default Trace(A,D) = A → B → D, distance 2. Default Impact(D) = {B:1, A:2}. With candidates also report A → D, distance 1 inferred. Preserve validated distance 2 and its witness. |
