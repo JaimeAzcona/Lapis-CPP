@@ -75,6 +75,9 @@ type
     Sequence: QWord;
     Answer: TAnswer;
     Count: Integer; // raw answer size, before normalization
+    MappedItems: Integer; // raw items fully represented, when MappedItemsKnown is supplied
+    MappedItemsKnown: Boolean;
+    NormalizedFacts: Integer; // offered fact records before merging or admission
     Inventory, Partial, Capped, SuspectedCap, Stale, Evicted: Boolean;
     AdmissionLoss: TAdmissionLoss;
     Unmaterialized, Refused: Integer; // latest attempt only
@@ -118,7 +121,10 @@ type
     FGapCount: Integer;
     procedure CheckBuild(Index: Integer);
     procedure ClearView;
+    function GetAccountedBytes: Integer;
     function Reserve(Bytes: Int64): Boolean;
+    function PlanFactCapacity(Added: Integer; ExtraBytes: Int64): Integer;
+    procedure FinishCompaction(Kept: Integer);
     procedure Changed;
     procedure Mutable;
     function CompareFacts(A, B: Integer): Integer;
@@ -175,7 +181,7 @@ type
     property EdgeCount: Integer read FEdgeCount;
     property FactCount: Integer read FCount;
     property CoverageCount: Integer read FCoverCount;
-    property AccountedBytes: Integer read FBytes;
+    property AccountedBytes: Integer read GetAccountedBytes;
     property Capped: Boolean read GetCapped;
     property Frozen: Boolean read FFrozen;
     property Fence: QWord read FFence;
@@ -318,14 +324,56 @@ begin
   Inc(FVersion);
 end;
 
+const FactArrayOverhead = 32;
+
+function FactArrayCost(Slots: Integer): Int64;
+begin
+  if Slots=0 then Exit(0);
+  Result := FactArrayOverhead+Int64(Slots)*SizeOf(TWebFact);
+end;
+
+function TWebGraph.GetAccountedBytes: Integer;
+begin
+  Result := FBytes+FactArrayCost(Length(FFacts));
+end;
+
 function TWebGraph.Reserve(Bytes: Int64): Boolean;
 begin
-  Result := Bytes <= FMaxBytes-FBytes;
+  Result := Bytes <= FMaxBytes-GetAccountedBytes;
 end;
 
 function Capacity(N, Limit: Integer): Integer;
 begin
   Result := Min(Limit,Max(8,N + N div 8));
+end;
+
+function TWebGraph.PlanFactCapacity(Added: Integer; ExtraBytes: Int64): Integer;
+var Needed, Current: Integer; Available, BackingLimit: Int64;
+begin
+  Current := Length(FFacts);
+  Needed := FCount+Added;
+  Available := FMaxBytes-GetAccountedBytes;
+  if Needed<=Current then begin
+    if ExtraBytes>Available then Exit(-1);
+    Exit(Current);
+  end;
+  // Growth can briefly hold both allocations. Allocate before staging payload
+  // and bound both that resize and the final staged footprint.
+  BackingLimit := Min(Available,Available+FactArrayCost(Current)-ExtraBytes);
+  if FactArrayCost(Needed)>BackingLimit then Exit(-1);
+  Result := Min(Capacity(Needed,MaxWebSites),(BackingLimit-FactArrayOverhead) div SizeOf(TWebFact));
+end;
+
+procedure TWebGraph.FinishCompaction(Kept: Integer);
+var I, Slots: Integer;
+begin
+  for I := Kept to FCount-1 do FFacts[I] := Default(TWebFact);
+  FCount := Kept;
+  if Kept=0 then FFacts := nil
+  else if (Length(FFacts)>2*Kept) and (Length(FFacts)-Kept>=64) then begin
+    Slots := Capacity(Kept,MaxWebSites);
+    if Reserve(FactArrayCost(Slots)) then SetLength(FFacts,Slots);
+  end;
 end;
 
 function TWebGraph.Intern(const N: TWebNode): Integer;
@@ -396,10 +444,11 @@ end;
 function FactCost(const F: TWebFact): Int64;
 var I: Integer;
 begin
-  // Includes edge, sorted indexes, grade, both directions and sort scratch.
+  // Fact slots are accounted from backing capacity. The per-fact allowance
+  // covers edges, indexes and transient scratch for submission or freezing.
   // Reserve a string header and alignment for each populated text field
   // even if its contents currently share storage with another observation.
-  Result := SizeOf(TWebFact)+160+40*(Ord(F.Origin<>'')+Ord(F.Provider<>'')+
+  Result := 160+40*(Ord(F.Origin<>'')+Ord(F.Provider<>'')+
     Ord(F.Method<>'')+Ord(F.Reason<>'')+Ord(F.Proof<>'')+Ord(F.Roles<>'')+
     Ord(F.Site.Source<>'')+Ord(F.Site.Incarnation<>'')+Ord(F.Site.Encoding<>'')+
     Ord(F.Site.OriginalRange<>''))+Length(F.Origin)+Length(F.Provider)+Length(F.Method)+
@@ -416,10 +465,11 @@ begin
 end;
 
 procedure TWebGraph.StoreFact(const Fact: TWebFact; Cost: Int64);
+var Inputs: TInputs;
 begin
-  if FCount=Length(FFacts) then SetLength(FFacts,Capacity(FCount+1,MaxWebSites));
+  Inputs := Copy(Fact.Inputs);
   FFacts[FCount] := Fact;
-  FFacts[FCount].Inputs := Copy(Fact.Inputs);
+  FFacts[FCount].Inputs := Inputs;
   Inc(FCount);
   Inc(FBytes,Cost);
 end;
@@ -435,16 +485,18 @@ begin
 end;
 
 function TWebGraph.Add(const Fact: TWebFact; ExpectedFence: QWord): Boolean;
-var Cost: Int64; Id: Integer;
+var Cost: Int64; Id, Slots: Integer;
 begin
   Mutable;
   if (ExpectedFence<>FFence) or not ValidFact(Fact) then Exit(False);
   Cost := FactCost(Fact);
-  if (FCount>=MaxWebSites) or not Reserve(Cost) then begin
+  Slots := PlanFactCapacity(1,Cost);
+  if (FCount>=MaxWebSites) or (Slots<0) then begin
     FCapped := True;
     Changed;
     Exit(False);
   end;
+  if Slots<>Length(FFacts) then SetLength(FFacts,Slots);
   StoreFact(AdmittedFact(Fact,FFence),Cost);
   if FScopes.TryGetValue(Fact.Origin,Id) then Inc(FCoverage[Id].Materialized);
   Changed;
@@ -468,8 +520,7 @@ begin
       Inc(N);
     end;
   if N<>FCount then begin
-    FCount := N;
-    SetLength(FFacts,N);
+    FinishCompaction(N);
     Changed;
   end;
   if FScopes.TryGetValue(Origin,Id) then begin
@@ -499,8 +550,7 @@ begin
       Inc(N);
     end;
   if not Removed then Exit;
-  FCount := N;
-  SetLength(FFacts,N);
+  FinishCompaction(N);
   Invalidate(FNodes[Dst].Source,FNodes[Dst].Root);
 end;
 
@@ -529,7 +579,8 @@ end;
 
 function TWebGraph.Submit(const C: TCoverage; const Facts: array of TWebFact;
   ExpectedFence: QWord; out Outcome: TCoverage; Cancel: TWebCancel): Boolean;
-var I,J,N,PriorCount,Drop,Unique: Integer; Cost,Meta,PreviousMeta: Int64;
+var I,J,N,PriorCount,PriorCapacity,Slots,Drop,Unique: Integer;
+    Cost,Meta,PreviousMeta: Int64;
     F: TWebFact; Order: TWebIds; Remove: array of Boolean;
     Complete, Merge, Existing, Staged: Boolean;
 
@@ -537,7 +588,6 @@ var I,J,N,PriorCount,Drop,Unique: Integer; Cost,Meta,PreviousMeta: Int64;
   begin
     Outcome.AdmissionLoss := Loss;
     Outcome.Refused := Length(Facts);
-    Outcome.Unmaterialized := C.Count;
     Result := False;
   end;
 
@@ -545,7 +595,6 @@ var I,J,N,PriorCount,Drop,Unique: Integer; Cost,Meta,PreviousMeta: Int64;
   begin
     Outcome.AdmissionLoss := Loss;
     Outcome.Refused := Length(Facts);
-    Outcome.Unmaterialized := C.Count;
     // A refusal needs only a bounded reason code. Existing scopes can
     // always record it. A full ledger still returns the complete scope
     // and reason to the caller through Outcome.
@@ -569,10 +618,20 @@ begin
   Outcome.EdgeOmitted := 0;
   Outcome.Assessed := False;
   Outcome.Refused := 0;
-  Outcome.Unmaterialized := Max(0,C.Count-Length(Facts));
+  Outcome.NormalizedFacts := Length(Facts);
+  if C.MappedItemsKnown then
+    Outcome.MappedItems := EnsureRange(C.MappedItems,0,Max(0,C.Count))
+  else begin
+    Outcome.MappedItems := Min(Max(0,C.Count),Length(Facts));
+    // Without a mapping, extra facts cannot establish coverage of every raw item.
+    if Length(Facts)>C.Count then Outcome.Partial := True;
+  end;
+  Outcome.Unmaterialized := Max(0,C.Count)-Outcome.MappedItems;
   if ExpectedFence<>FFence then Exit(Abandoned(alObsolete));
   if (C.Scope='') or (C.Count<0) or (C.Seed<-1) or (C.Seed>=FNodeCount) or
      (C.Inventory and (C.Kind<>wrContains)) or
+     (C.MappedItemsKnown and ((C.MappedItems<0) or (C.MappedItems>C.Count) or
+      ((Length(Facts)=0) and (C.MappedItems<>0)))) or
      ((C.Answer=anAnswered) and (C.Count=0)) or
      ((C.Answer<>anAnswered) and (C.Count<>0)) or
      ((Length(Facts)>0) and ((C.Answer<>anAnswered) or C.Stale or C.Evicted)) then
@@ -603,8 +662,8 @@ begin
     end;
   end;
 
-  Complete := (C.Answer in [anEmpty,anAnswered]) and
-    not (C.Partial or C.Capped or C.SuspectedCap or C.Stale);
+  Complete := (C.Answer in [anEmpty,anAnswered]) and (Outcome.Unmaterialized=0) and
+    not (Outcome.Partial or C.Capped or C.SuspectedCap or C.Stale);
   Merge := (C.Answer=anAnswered) and not Complete and not C.Evicted;
   if (Length(Facts)>MaxWebSites-FCount) or (J>=MaxWebSites) then begin
     Refuse(alCapacity);
@@ -621,7 +680,8 @@ begin
     Inc(Cost,FactCost(Facts[I]));
   end;
   Meta := CoverageCost(Outcome)-PreviousMeta;
-  if not Reserve(Cost+Max(Int64(0),Meta)) then begin
+  Slots := PlanFactCapacity(Length(Facts),Cost+Max(Int64(0),Meta));
+  if Slots<0 then begin
     Refuse(alCapacity);
     Exit;
   end;
@@ -631,10 +691,12 @@ begin
   // Stage the entire batch while charging the old data. Compaction starts
   // only after the cancellable sort has completed.
   PriorCount := FCount;
+  PriorCapacity := Length(FFacts);
   Staged := False;
   FBuilding := True;
   try
     try
+      if Slots<>PriorCapacity then SetLength(FFacts,Slots);
       for I := 0 to High(Facts) do begin
         if Assigned(Cancel) and Cancel() then raise EWebCancelled.Create('Batch cancelled');
         F := AdmittedFact(Facts[I],FFence);
@@ -679,11 +741,16 @@ begin
     end;
   finally
     if not Staged then begin
+      Order := nil;
+      Remove := nil;
       for I := PriorCount to FCount-1 do begin
         DropFact(I);
         FFacts[I] := Default(TWebFact);
       end;
       FCount := PriorCount;
+      // The growth preflight reserved both arrays. Once staged data and
+      // scratch are released the reverse resize fits the same reservation.
+      if Length(FFacts)<>PriorCapacity then SetLength(FFacts,PriorCapacity);
     end;
     FBuilding := False;
   end;
@@ -695,8 +762,9 @@ begin
         if N<>I then FFacts[N] := FFacts[I];
         Inc(N);
       end;
-    for I := N to FCount-1 do FFacts[I] := Default(TWebFact);
-    FCount := N;
+    Order := nil;
+    Remove := nil;
+    FinishCompaction(N);
   end;
   Changed;
   Result := True;
@@ -1078,7 +1146,8 @@ end;
 
 function TWebGraph.TryRebuild(const Keep: array of Boolean; const Expected: TWebStamp;
   Cancel: TWebCancel; out Replacement: TWebGraph): Boolean;
-var NewGraph: TWebGraph; Map: TWebIds; I,J: Integer; F: TWebFact; C: TCoverage;
+var NewGraph: TWebGraph; Map: TWebIds; I,J,Kept: Integer; F: TWebFact; C: TCoverage;
+    Cost: Int64;
 
   procedure CheckCancel(Index: Integer);
   begin
@@ -1122,6 +1191,14 @@ begin
         end;
         NewGraph.StoreCoverage(NewGraph.FCoverCount,C);
       end;
+      // The compact copy has a known size. Allocate the backing array once.
+      Kept := 0;
+      for I := 0 to FCount-1 do begin
+        CheckCancel(I);
+        if Keep[FFacts[I].Src] and Keep[FFacts[I].Dst] then Inc(Kept);
+      end;
+      if not NewGraph.Reserve(FactArrayCost(Kept)) then Exit;
+      SetLength(NewGraph.FFacts,Kept);
       for I := 0 to FCount-1 do begin
         CheckCancel(I);
         F := FFacts[I];
@@ -1134,7 +1211,9 @@ begin
         end;
         if (F.Seed>=0) and (F.Seed<FNodeCount) then F.Seed := Map[F.Seed];
         // Copy provenance and stale states verbatim, without re-admission.
-        NewGraph.StoreFact(F,FactCost(F));
+        Cost := FactCost(F);
+        if not NewGraph.Reserve(Cost) then Exit;
+        NewGraph.StoreFact(F,Cost);
         if J>=0 then Inc(NewGraph.FCoverage[J].Materialized);
       end;
       if not NewGraph.TryFreeze(NewGraph.Fence,Cancel) then Exit;

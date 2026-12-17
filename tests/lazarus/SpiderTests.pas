@@ -18,12 +18,14 @@ type
     G: TWebGraph;
     Check: TSpiderCheck;
     A,B,C,D,F,H,S,T,U,X,Y: Integer;
-    CancelAfter: Integer;
+    CancelAfter, CancelAtCount, StageChargePeak: Integer;
+    StageHeapPeak: PtrUInt;
     procedure Reset;
     function Node(const Name: String; Kind: TNodeKind = nkCallable): Integer;
     function Fact(Src,Dst: Integer; K: TRelation; Pos: Integer): TWebFact;
     procedure Link(Src,Dst: Integer; K: TRelation; Pos: Integer);
     function Cancel: Boolean;
+    function CancelStaged: Boolean;
     procedure Expect(const Pass: TWebPass; const Expected: String);
     function Routes(const Pass: TWebPass; Dest: Integer): String;
     function Search(Mode: TWebMode; Src,Dst: Integer; Dir: TDirection = wdForward): TWebResult;
@@ -33,6 +35,8 @@ type
     procedure Contradictions;
     procedure Inventory;
     procedure CoverageLoss;
+    procedure NormalizationRefresh;
+    procedure FactStorage;
     procedure OrderedResults;
     procedure Recovery;
     procedure Binding;
@@ -492,15 +496,16 @@ begin
     Batch[I].Site.First := I+10;
     Batch[I].Site.Limit := I+11;
   end;
-  Inc(C0.Sequence); C0.Count := Length(Batch);
+  Inc(C0.Sequence); C0.Count := Length(Batch)+1;
   Check(not G.Submit(C0,Batch,G.Fence,Outcome),'capacity refuses whole refresh');
   Check((Outcome.Scope=C0.Scope) and (Outcome.Sequence=3) and (Outcome.Refused=Length(Batch)) and
     (Outcome.Materialized=1) and (Outcome.AdmissionLoss=alCapacity),'refusal returned with its scope');
   G.Freeze;
   Outcome := G.Coverage[0];
-  Check((Outcome.Answer=anAnswered) and (Outcome.Count=Length(Batch)) and (Outcome.Sequence=3) and
+  Check((Outcome.Answer=anAnswered) and (Outcome.Count=Length(Batch)+1) and (Outcome.Sequence=3) and
     (Outcome.Materialized=1) and (Outcome.Eligible=1) and (Outcome.ValidationLoss=0) and
-    (Outcome.Unmaterialized=Length(Batch)) and (Outcome.AdmissionLoss=alCapacity) and
+    (Outcome.Unmaterialized=1) and (Outcome.NormalizedFacts=Length(Batch)) and
+    (Outcome.AdmissionLoss=alCapacity) and
     (Outcome.Refused=Length(Batch)) and Outcome.Gap and G.Capped and
     (G.CoverageGaps=1) and (G.FactCount=1),'scope records refusal and previous current evidence');
   G.Thaw;
@@ -525,8 +530,205 @@ begin
   W := Fact(A,B,wrCalls,1); W.Origin := C0.Scope;
   Check(not G.Submit(C0,[W],G.Fence,Outcome) and (G.CoverageCount=0) and
     (Outcome.AdmissionLoss=alLedgerCapacity) and (Outcome.Scope=C0.Scope) and
-    (Outcome.Seed=A) and (Outcome.Refused=1) and (Outcome.Unmaterialized=1) and
+    (Outcome.Seed=A) and (Outcome.Refused=1) and (Outcome.Unmaterialized=0) and
+    (Outcome.NormalizedFacts=1) and
     (Outcome.Materialized=0) and Outcome.Gap,'full ledger returns the exact refused scope to its caller');
+end;
+
+procedure TFixture.NormalizationRefresh;
+var InventoryScope: Boolean; W,V,Extra,Seen: TWebFact; Cov,Outcome: TCoverage;
+    I,OldSightings,OldEligible: Integer; Grade: TGrade;
+
+  procedure InspectOldSite;
+  var E,J: Integer;
+  begin
+    OldSightings := 0;
+    OldEligible := 0;
+    for E := 0 to G.EdgeCount-1 do
+      for J := 0 to G.Edges[E].Count-1 do begin
+        Seen := G.Evidence(E,J,Grade);
+        if (Seen.Dst<>C) or (Seen.Origin<>Cov.Scope) then Continue;
+        Inc(OldSightings);
+        if Grade=wgValidated then Inc(OldEligible);
+        Check((Seen.Sequence=1) and (Seen.ProofFence=V.ProofFence) and
+          (Seen.Fence=V.ProofFence),'unseen evidence keeps its original provenance');
+      end;
+  end;
+
+begin
+  for InventoryScope := False to True do begin
+    Reset;
+    if InventoryScope then begin
+      A := Node('project',nkGroup); B := Node('first.pas',nkFile); C := Node('second.pas',nkFile);
+      W := Fact(A,B,wrContains,1); W.Support := wsStructure;
+    end else begin
+      A := Node('A'); B := Node('B'); C := Node('C');
+      W := Fact(A,B,wrCalls,1);
+    end;
+    Cov := Default(TCoverage);
+    Cov.Scope := 'normalization'; Cov.Seed := A; Cov.Kind := W.Kind;
+    Cov.Inventory := InventoryScope; Cov.Answer := anAnswered; Cov.Count := 2; Cov.Sequence := 1;
+    W.Origin := Cov.Scope; V := W; V.Dst := C; V.Site.First := 2; V.Site.Limit := 3;
+    Check(G.Submit(Cov,[W,V],G.Fence),'seed complete two-item materialization');
+    Inc(Cov.Sequence);
+    Check(G.Submit(Cov,[W],G.Fence,Outcome),'admit normalized subset of nominally complete answer');
+    G.Freeze;
+    InspectOldSite;
+    Check((OldSightings=1) and (OldEligible=1) and (G.FactCount=2),
+      'normalization loss retains the unseen site or file');
+    Outcome := G.Coverage[0];
+    Check((Outcome.Count=2) and (Outcome.MappedItems=1) and (Outcome.NormalizedFacts=1) and
+      (Outcome.Unmaterialized=1) and (Outcome.Materialized=2) and (Outcome.Eligible=2) and
+      (Outcome.Refused=0) and Outcome.Gap,'scope exposes normalization loss');
+    G.Thaw;
+    if not InventoryScope then begin
+      G.Invalidate('fixture');
+      W.ProofFence := G.Fence;
+      W.Site.Incarnation := 'v2';
+      Inc(Cov.Sequence);
+      Check(G.Submit(Cov,[W],G.Fence),'admit one freshly proven site');
+      G.Freeze;
+      InspectOldSite;
+      Check((OldSightings=1) and (OldEligible=0) and (G.Coverage[0].Eligible=1) and
+        G.Coverage[0].Stale,'missing old proof stays stale after the incomplete refresh');
+      G.Thaw;
+    end;
+    V.Origin := 'independent'; V.ProofFence := G.Fence;
+    Check(G.Add(V,G.Fence),'independent origin for omitted item');
+    Inc(Cov.Sequence); Cov.Count := 1;
+    Check(G.Submit(Cov,[W],G.Fence),'complete refresh replaces the producing origin');
+    G.Freeze;
+    InspectOldSite;
+    I := G.Coverage[0].Materialized;
+    Check((OldSightings=0) and (G.FactCount=2) and (I=1) and not G.Coverage[0].Gap,
+      'complete refresh retires obsolete evidence and preserves independent origin');
+  end;
+
+  Reset; A := Node('A'); B := Node('B'); C := Node('C');
+  Cov := Default(TCoverage);
+  Cov.Scope := 'mapped normalization'; Cov.Seed := A; Cov.Kind := wrCalls;
+  Cov.Answer := anAnswered; Cov.Count := 2; Cov.Sequence := 1;
+  W := Fact(A,B,wrCalls,1); W.Origin := Cov.Scope;
+  V := W; V.Dst := C; V.Site.First := 2; V.Site.Limit := 3;
+  Extra := W; Extra.Site.First := 3; Extra.Site.Limit := 4;
+  Check(G.Submit(Cov,[W,V],G.Fence),'seed two mapped items');
+  Inc(Cov.Sequence); Cov.MappedItemsKnown := True; Cov.MappedItems := 1;
+  Check(G.Submit(Cov,[W,Extra],G.Fence,Outcome) and (Outcome.Count=2) and
+    (Outcome.NormalizedFacts=2) and (Outcome.MappedItems=1) and (Outcome.Unmaterialized=1) and
+    (Outcome.Materialized=3) and Outcome.Gap,
+    'two facts from one raw item cannot hide the missing raw item');
+  Inc(Cov.Sequence); Cov.MappedItems := 2;
+  Check(not G.Submit(Cov,[],G.Fence,Outcome) and (Outcome.AdmissionLoss=alInvalidBatch) and
+    (G.FactCount=3) and (G.Coverage[0].Sequence=2),'empty output cannot attest full normalization');
+
+  Cov.MappedItemsKnown := False; Cov.Count := 1;
+  Check(G.Submit(Cov,[W,Extra],G.Fence,Outcome) and Outcome.Partial and
+    (Outcome.Materialized=3) and Outcome.Gap,'unexplained expansion supplies no completeness proof');
+  Inc(Cov.Sequence); Cov.MappedItemsKnown := True; Cov.MappedItems := 1;
+  Check(G.Submit(Cov,[W,Extra],G.Fence,Outcome) and (Outcome.Materialized=2) and
+    (Outcome.Count=1) and (Outcome.NormalizedFacts=2) and not Outcome.Gap,
+    'confirmed one-to-many normalization permits complete replacement');
+  Inc(Cov.Sequence); Cov.Count := 2; Cov.MappedItems := 2;
+  Check(G.Submit(Cov,[W],G.Fence,Outcome) and (Outcome.Materialized=1) and
+    (Outcome.MappedItems=2) and (Outcome.NormalizedFacts=1) and not Outcome.Gap,
+    'confirmed many-to-one normalization permits complete replacement');
+end;
+
+function TFixture.CancelStaged: Boolean;
+var Used: PtrUInt;
+begin
+  Used := GetFPCHeapStatus.CurrHeapUsed;
+  if Used>StageHeapPeak then StageHeapPeak := Used;
+  if G.AccountedBytes>StageChargePeak then StageChargePeak := G.AccountedBytes;
+  Result := G.FactCount>=CancelAtCount;
+end;
+
+procedure TFixture.FactStorage;
+const BatchSize = 2048;
+      Limit = 2*1024*1024;
+      HeapTolerance = 64*1024;
+var Cov,Outcome: TCoverage; W: TWebFact; Batch: array of TWebFact;
+    Candidate,Retired: TWebGraph;
+    I,EmptyCharge,BeforeCancel,CompactCharge,TightLimit: Integer;
+    EmptyHeap,LoadedHeap,ReleasedHeap,BeforeHeap,AfterHeap: PtrUInt;
+begin
+  FreeAndNil(G); G := TWebGraph.Create(Limit);
+  A := Node('A'); B := Node('B');
+  Cov := Default(TCoverage);
+  Cov.Scope := 'fact storage'; Cov.Seed := A; Cov.Kind := wrCalls; Cov.Sequence := 1; Cov.Answer := anEmpty;
+  Check(G.Submit(Cov,[],G.Fence),'create scope with empty storage');
+  SetLength(Batch,BatchSize);
+  W := Fact(A,B,wrCalls,1); W.Origin := Cov.Scope;
+  for I := 0 to High(Batch) do begin
+    W.Site.First := I+1; W.Site.Limit := I+2;
+    Batch[I] := W;
+  end;
+
+  EmptyCharge := G.AccountedBytes;
+  EmptyHeap := GetFPCHeapStatus.CurrHeapUsed;
+  Inc(Cov.Sequence); Cov.Answer := anAnswered; Cov.Count := BatchSize;
+  Check(G.Submit(Cov,Batch,G.Fence) and (G.FactCount=BatchSize) and
+    (G.AccountedBytes<=Limit),'admit large batch under constrained bytes');
+  LoadedHeap := GetFPCHeapStatus.CurrHeapUsed;
+  Inc(Cov.Sequence);
+  Check(not G.Submit(Cov,Batch,G.Fence,Outcome) and (Outcome.AdmissionLoss=alCapacity) and
+    (G.FactCount=BatchSize),'replacement preflight charges staged and old facts together');
+  Inc(Cov.Sequence); Cov.Answer := anEmpty; Cov.Count := 0;
+  Check(G.Submit(Cov,[],G.Fence) and (G.FactCount=0) and
+    (G.AccountedBytes=EmptyCharge),'complete empty retires the populated batch');
+  ReleasedHeap := GetFPCHeapStatus.CurrHeapUsed;
+  Check((LoadedHeap>EmptyHeap+HeapTolerance) and (ReleasedHeap<=EmptyHeap+HeapTolerance),
+    'complete empty releases the fact backing array');
+
+  Inc(Cov.Sequence); Cov.Answer := anAnswered; Cov.Count := 1;
+  // Measure rollback with a fresh, small backing array.
+  FreeAndNil(G); G := TWebGraph.Create(Limit);
+  A := Node('A'); B := Node('B');
+  Check(G.Submit(Cov,[Batch[0]],G.Fence),'seed witness before late cancellation');
+  BeforeCancel := G.AccountedBytes;
+  BeforeHeap := GetFPCHeapStatus.CurrHeapUsed;
+  Inc(Cov.Sequence); Cov.Count := BatchSize;
+  CancelAtCount := BatchSize+1; StageChargePeak := 0; StageHeapPeak := 0;
+  Check(not G.Submit(Cov,Batch,G.Fence,Outcome,CancelStaged) and
+    (Outcome.AdmissionLoss=alCancelled),'cancel after the entire batch has been staged');
+  AfterHeap := GetFPCHeapStatus.CurrHeapUsed;
+  Check((StageChargePeak>BeforeCancel+HeapTolerance) and (StageChargePeak<=Limit) and
+    (StageHeapPeak>BeforeHeap+HeapTolerance),'staged backing storage contributes to the measured peak');
+  Check((G.FactCount=1) and (G.AccountedBytes=BeforeCancel) and
+    (G.Coverage[0].Sequence=Cov.Sequence-1) and (G.Observation(0).Sequence=Cov.Sequence-1),
+    'rollback restores the prior witness, ledger and accounting');
+  Check(AfterHeap<=BeforeHeap+HeapTolerance,'late rollback releases speculative backing capacity');
+  Check(G.Submit(Cov,Batch,G.Fence) and (G.FactCount=BatchSize) and
+    (G.AccountedBytes<=Limit),'retry uses the recovered budget and unchanged sequence');
+  WriteLn('Spiderweb fact storage bytes: empty_heap=',EmptyHeap,' loaded_heap=',LoadedHeap,
+    ' released_heap=',ReleasedHeap,' before_cancel_heap=',BeforeHeap,' staged_heap=',StageHeapPeak,
+    ' rollback_heap=',AfterHeap,' staged_accounted=',StageChargePeak,' budget=',Limit);
+
+  G.Freeze;
+  Check(G.TryRebuild([True,True],G.Stamp,nil,Candidate),'calibrate exact compact capacity');
+  CompactCharge := Candidate.AccountedBytes;
+  Candidate.Free;
+  TightLimit := CompactCharge+4096;
+  FreeAndNil(G); G := TWebGraph.Create(TightLimit);
+  A := Node('A'); B := Node('B');
+  Check(G.Submit(Cov,Batch,G.Fence),'a single array and its payload fit the tight budget');
+  G.Freeze;
+  Check(G.TryRebuild([True,True],G.Stamp,nil,Candidate),'prepare exact array at tight budget');
+  Check(TWebGraph.TryReplace(G,Candidate,Retired),'publish exact array at tight budget');
+  Retired.Free;
+  G.Thaw;
+  W.Site.First := BatchSize+1; W.Site.Limit := BatchSize+2;
+  Check((G.AccountedBytes=CompactCharge) and not G.Add(W,G.Fence) and
+    (G.FactCount=BatchSize) and (G.AccountedBytes=CompactCharge),
+    'reject growth when the final record fits but overlapping arrays exceed the ceiling');
+  Inc(Cov.Sequence); Cov.Answer := anEmpty; Cov.Count := 0;
+  Check(G.Submit(Cov,[],G.Fence),'release array without temporary growth');
+  Inc(Cov.Sequence); Cov.Answer := anAnswered; Cov.Count := BatchSize;
+  Check(G.Submit(Cov,Batch,G.Fence) and (G.FactCount=BatchSize) and
+    (G.AccountedBytes<=TightLimit),'large batch fits again after complete replacement');
+  WriteLn('Spiderweb resize reservation bytes: compact_accounted=',CompactCharge,
+    ' ceiling=',TightLimit,' minimum_overlap_accounted=',
+    CompactCharge+Int64(BatchSize+1)*SizeOf(TWebFact),' readmitted_accounted=',G.AccountedBytes);
 end;
 
 procedure TFixture.OrderedResults;
@@ -596,7 +798,7 @@ procedure TFixture.Recovery;
 var Candidate,Retired: TWebGraph; Keep: array of Boolean; Captured: TWebStamp;
     W: TWebFact; R: TWebResult; Before,Round,I,P: Integer;
 begin
-  FreeAndNil(G); G := TWebGraph.Create(3000);
+  FreeAndNil(G); G := TWebGraph.Create(4200); // room for the first fact allocation and obsolete nodes
   A := Node('project',nkGroup); B := Node('previous',nkFile);
   W := Fact(A,B,wrContains,0); W.Support := wsStructure; W.Origin := 'inventory';
   Check(G.Add(W,G.Fence),'seed bounded inventory');
@@ -995,6 +1197,8 @@ begin
     Fixture.Contradictions;
     Fixture.Inventory;
     Fixture.CoverageLoss;
+    Fixture.NormalizationRefresh;
+    Fixture.FactStorage;
     Fixture.OrderedResults;
     Fixture.Recovery;
     Fixture.Binding;

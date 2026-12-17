@@ -1,8 +1,26 @@
 # M8.1.R · Spiderweb graph core review handoff
 
-**Stop for independent implementation review.** M8.1.R started on `m8-wip` at `78f7825ced719eefa937276f8900d65667a3c569`. The stable M7 baseline on `lazarus-migration` remains `789d3fd42bfc70ac84bda1b60e3cabbe1b90f649`. Final implementation and benchmark commit `74a912da099da8a0a4a4134f93ba8a9f69d1e59a`. M8.2 remains pending. [Approved architecture](M8_ARCHITECTURE.md) · [Mandatory fixtures](M8_CONTRACT_TESTS.md)
+**Stop for independent implementation review.** M8.1.R started on `m8-wip` at `78f7825ced719eefa937276f8900d65667a3c569`. The stable M7 baseline on `lazarus-migration` remains `789d3fd42bfc70ac84bda1b60e3cabbe1b90f649`. Initial stabilization benchmark commit `74a912da099da8a0a4a4134f93ba8a9f69d1e59a`. M8.2 remains pending. [Approved architecture](M8_ARCHITECTURE.md) · [Mandatory fixtures](M8_CONTRACT_TESTS.md)
 
-## Audit dispositions
+## Final stabilization follow-up
+
+Follow-up audit target `b2ff48a1c787a097745c712d2e62fe7d4c883156`. The review reproduced both P1s and focused on the graph core, its fixtures, and the existing Core and Editor baseline.
+
+- **Normalization and replacement.** A nominally complete answer previously replaced an origin even when the raw item tally showed normalization loss. Replacement now requires all raw items to be represented by the normalized batch. Supply `MappedItemsKnown` and `MappedItems` when the raw-to-fact mapping differs from one-to-one, including cases where expansion and loss happen to produce equal counts. Count a raw item as mapped only when all its required materialization is represented. The ledger distinguishes raw items (`Count`), fully mapped raw items (`MappedItems`), offered normalized records (`NormalizedFacts`), raw normalization loss (`Unmaterialized`), and normalized records refused at admission (`Refused`). `Materialized` still reports retained evidence after the attempt. Lossy refreshes merge without changing the provenance or eligibility of old proofs. Explicit eviction remains a separate operation.
+- **Fact backing storage.** The old per-live-fact charge fell when facts were removed, while the backing array could stay allocated. `AccountedBytes` now includes the full fact array reservation, including unused slots. Growth preflights both the staged footprint and the possible overlap of old and new arrays. Late rollback restores the previous backing length. Removing the last fact releases the backing array. Ordinary small updates reuse charged slack, and large nonempty contractions shrink when they can afford the resize. Rebuilds allocate the exact retained fact count and check the same per-store ceiling.
+- **Regression assertions.** The fixtures cover an omitted semantic site, an omitted inventory file, stale-proof retention, complete replacement with independent evidence, explicit one-to-many and many-to-one normalization, and a missing raw item masked by expansion. Storage cases cover a 2,048-fact scope, complete-empty replacement, cancellation after all 2,048 records have staged, same-sequence retry, and admission after releasing capacity. A tight-budget case refuses a resize where the new record would fit but overlapping arrays would exceed the limit.
+- **Deferred and integration gates.** Track P2 binding competition for correction before M8.3b. M8.2 requires overlap admission against the shared memory ceiling, off-UI snapshot retirement and incremental first paint. Compaction runs within the owner’s shared budget. M8.3a isolation remains mandatory.
+
+| Verification | Result | Local log under `third_party/out/m81r-final/` |
+| --- | --- | --- |
+| Audit checkpoint with the initial focused reproductions | Exit 1, seven expected failures | `red.log` |
+| Focused Spiderweb suite with checked build and heap tracing | Exit 0, 1,724 assertions, 43 additional checks, 261,510 allocations freed, zero leaks | `heap.log` |
+| Fresh pinned CoreTests with toolchains | Exit 0, 2,150 checks including 1,724 Spiderweb assertions | `Core.log` |
+| Fresh pinned EditorTests with toolchains | Exit 0, 533 passes, zero failures or skips | `Editor.log` |
+
+The regular checked fixture measured FPC heap used in bytes. Populating the scope raised the sampled heap from **338,112** to **706,816**, and complete-empty replacement returned it to **338,112**. Late cancellation reached **717,344** sampled bytes before returning to **339,456**, the pre-attempt level. The staged graph reserved **1,370,092 bytes** under a **2,097,152-byte** cap. In the tight case, the compact store reserved **1,328,484 bytes**. An overlapping resize would require at least **1,656,324** against a **1,332,580-byte** ceiling. After complete-empty replacement, the large batch was admitted at **1,332,484 bytes**. The heap-traced run independently returned to its own starting levels. These are fixture heap samples and conservative reservation bounds. Process-wide allocator high-water and native first-paint measurements remain part of later integration work. The graph’s conservative resize check can refuse work near the ceiling until enough headroom is available.
+
+## Initial audit dispositions
 
 | Finding | Reproduced defect and correction |
 | --- | --- |
@@ -24,7 +42,7 @@
 - The owner compares the tab, project and inventory epochs at publication. `TryReplace` additionally checks the source instance, version and fence. Success transfers the candidate into the active slot and returns the old graph for deferred reclamation. Rejection leaves both inputs owned. Discard cancelled or obsolete candidates and reclaim retired snapshots off the UI thread after the last reader releases them. A borrowed graph must stay alive and frozen. Charge active, rebuilding and retained snapshot contents, liveness mask, capture and sorting scratch against the shared owner budget before scheduling work. Limit work to one replacement and drain the retired snapshot before allocating its successor. Each core store enforces its own ceiling. The owner must enforce the shared 96 MiB accounted ceiling and avoid a whole-store overlap when the combined reservation would exceed it. Prefer bounded structural captures, explicit eviction and deferred reclamation in that case. A compacted graph retains unresolved cap history. When the adapter can enumerate a complete authoritative inventory, its refreshed coverage must explicitly resolve the affected frontier.
 - The traversal contract covers typed relations, explicit member seeds, terminal ownerless references, candidate opt-in and shortest-path qualification. Expose the snapshot’s gaps and frontier beside positive and empty results. [Traversal contract](M8_CONTRACT_TESTS.md#traversal-fixtures)
 
-## M8.1.R verification
+## Pre-follow-up M8.1.R verification
 
 Reran the checkpoint graph with the three P1 reproductions. It failed 12 assertions, eight for lost refresh evidence, two for an unverified contradiction veto, and two for missing inventory membership. The fixes and fixtures landed in `b7bc413cd2f85c8dd49db5f91e5fa16c4dbdbb78`. Logs for this section are under `third_party/out/m81r/` in the `m8-wip` worktree.
 
@@ -38,7 +56,7 @@ Reran the checkpoint graph with the three P1 reproductions. It failed 12 asserti
 
 IDE SHA-256 `BCCD760A4128091EB5D00D1A71AC861675A12607E55A5FC6E0AEBEE7C96CEBB5`. Core emitted the same 48 warnings as the M8.1 checkpoint, including the FPC generic enumerator warnings. The production diff is limited to the standalone Pascal graph and traversal units.
 
-## M8.1.R graph measurements
+## Pre-follow-up M8.1.R graph measurements
 
 Win64, Ryzen 7 8845HS, Windows 10.0.26300, FPC 3.2.2 with range/overflow/I/O checks and `-O2`. Each size and label ran in a separate process with one warm-up, 20 builds and 200 Local queries. Alternated checkpoint and candidate, then reversed the order. Repeated on the final source after adding scope-only coverage and the retirement control. Pair logs are `graph-<size>-<round>-<label>.log`, final logs are in `final-graph/`. Candidate logs include individual samples. All runs exited 0, with zero sampled neighbor mismatches.
 
@@ -94,7 +112,7 @@ The final large run peaked at 110.39 MiB total private commit, 107.86 MiB above 
 
 Reproduce with the pinned Win64 SDK and checked compiler flags in the historical commands below. Run `SpiderBench.exe <small|medium|large> core raw` for cold loads and `SpiderBench.exe <small|medium|large> populated raw` for live-store operations. Alternate fresh checkpoint and candidate processes. Keep the flags identical.
 
-## M8.1.R unused IDE measurements
+## Pre-follow-up M8.1.R unused IDE measurements
 
 Both labels used the freshly built IDE binary after verifying its checkpoint hash. Runs alternated pair order, used one warm-up per label and retained five measured pairs per workload. Values are medians. Edit figures are medians of per-launch p95 for 100 verified edits. Peak observations and all samples remain in the CSVs and console logs. Times are milliseconds and memory is MiB.
 
