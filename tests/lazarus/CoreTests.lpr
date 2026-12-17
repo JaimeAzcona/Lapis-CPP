@@ -5,7 +5,7 @@ program CoreTests;
 
 uses SysUtils, Classes, IniFiles, StrUtils, Math, ShellApi, Windows, DebugReader, EditorPositions, CompileCommands, FpcFiles,
   CompilerProfile, ProjectTypes, CMakeSupport, VcpkgSupport, Process, fpjson, jsonparser, ProcessRun, LspTestPeer, LspWorkspace, LspClient, LspSync, LspCapabilities, FpcJsonAccess,
-  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport, PythonDebugRunnerTests, PythonDebugInspection;
+  ProjectTemplates, DevProject, ConPtySession, TerminalScreen, TerminalKeys, PythonPackages, PythonPackageRunner, DapProtocol, DapTransport, PythonDebugRunnerTests, PythonDebugInspection, SpiderTests;
 
 var
   Checks: Integer;
@@ -1687,6 +1687,11 @@ begin
   SetMultiByteConversionCodePage(CP_UTF8);
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  if ParamStr(1) = '--spider' then begin
+    RunSpiderTests(Check);
+    WriteLn(Checks, ' Spiderweb checks passed');
+    Exit;
+  end;
   if ParamStr(1) = '--requirements-fixture' then begin RequirementsFixture; Halt(0) end;
   if ParamStr(1) = '--terminal-peer' then TerminalPeer;
   if ParamStr(1) = '--terminal' then begin TerminalBackend; WriteLn(Checks, ' terminal checks passed'); Halt(0) end;
@@ -1700,6 +1705,7 @@ begin
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   RunnerTests(Check);
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
+  RunSpiderTests(Check);
   SyncOptions;
   FeatureNegotiation;
   Transport;
