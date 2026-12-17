@@ -1,10 +1,10 @@
-# M8 · Spiderweb · Draft implementation prompt
+# M8 · Spiderweb · Revised draft implementation prompt
 
-**Review state** · This is a proposal for the next session. M8.0 permits documentation and isolated probes only. Begin implementation only after independent architecture review, resolution of scope decisions and explicit user authorization. Review and approval are still pending.
+**Review state** · M8.0.R is documentation-only. The progressive design is approved in principle. The revised contract is pending review. Begin implementation only after independent architecture review, resolution of scope decisions and explicit user authorization. Do not begin M8.1 on the basis of this draft.
 
 ## Assignment after approval
 
-Build Spiderweb as a native editor-area workspace in Lapis++ on `m8-wip`. Use the approved revision of [M8_ARCHITECTURE](M8_ARCHITECTURE.md) and convert the [M8.0 probes](M8_PROBES.md) into deterministic and live assertions. Record the approved phases and any amendments before editing code. Work in phase order. Keep `lazarus-migration` stable.
+Build Spiderweb as a native editor-area workspace in Lapis++ on `m8-wip`. Use the approved revision of [M8_ARCHITECTURE](M8_ARCHITECTURE.md) and convert the [M8.0 probes](M8_PROBES.md) into deterministic and live assertions. Treat [M8_CONTRACT_TESTS](M8_CONTRACT_TESTS.md) as mandatory acceptance criteria. Record the approved phases and any amendments before editing code. Work in phase order. Keep `lazarus-migration` stable.
 
 Deliver four connected workflows using one graph.
 
@@ -20,22 +20,26 @@ Deliver four connected workflows using one graph.
 - Capture a fresh comparable M7 control for startup, idle, 2 MiB editing, Python/mixed, foreground LSP and toolchain regressions. Record pre-existing failures and exact logs. No weakened checks. Use disposable offline fixtures, isolated configuration and explicit interpreter and kit paths.
 - Resolve any review amendments to coverage, confidence, native hosting and transport limits. Stop for a decision before introducing dependencies, a custom parser, a new indexer, persistent source caches or a change to existing trust boundaries.
 
-## Execution order
+## Mandatory execution gates
 
-Use the [phase acceptance table](M8_ARCHITECTURE.md#12-provisional-implementation-sequence) as the definition of done. Phase numbers are provisional until approval. Limit work to the authorized phases.
+Use the [phase acceptance table](M8_ARCHITECTURE.md#12-provisional-implementation-sequence). Complete only authorized phases in order. Report a failing gate with reproducible evidence.
 
-- **M8.1** · Start with pure Pascal identity, evidence, snapshot and query tests. Keep protocol and UI types out. Demonstrate exact graph tuples and negative cases before integrating providers.
-- **M8.2** · Prove a safe editor-area host, structural Global and incremental directional view. Test tab assumptions and idle cost first. No page pretending to be a source editor.
-- **M8.3** · Extend FPC session capabilities and typed reply routing without taking the editor request slot. Prove cancellation, raw backlog behavior, lifecycle, stale rejection and all three language fixtures before widening traffic.
-- **M8.4** · Integrate Local, shared Global enrichment, Impact, Trace, selection, inspector, history, pinning, navigation and accessible entry points. Demonstrate the four workflows end to end. Report the proposed first usable slice for review.
-- **M8.5–M8.6** · Expand discovery and relationship coverage where validated. Finish organic layout, grouping, keyboard navigation, semantic zoom, culling, stable updates, DPI/themes and benchmark gates. Keep a ledger of deferred capabilities and reasons.
-- **M8.7** · Stabilize and verify the full product. Record independent review findings and remaining release decisions. No automatic promotion.
+1. **M8.1 · Pure core.** Implement scoped identities, per-origin evidence and proofs, snapshot replacement and deterministic walks in Pascal without LCL or language-server traffic. Pass all [binding](M8_CONTRACT_TESTS.md#binding-invalidation) and [traversal fixtures](M8_CONTRACT_TESTS.md#traversal-fixtures), including negative assertions and shuffled inputs.
+2. **M8.2 · Structural only.** Prototype the least invasive sibling tab host, preserve editor-only page invariants and pass focus, dirty close, Save All, source history and both debuggers' navigation controls. Provide a useful hierarchical inventory and file navigation. Assert zero Spiderweb semantic queries, ingestion, initialization changes or hidden bindings. Existing IDE language services must continue normally.
+3. **M8.3a · Mandatory pre-enable gate.** Keep every product semantic path disabled, including a single Local request. In a test-only integration harness exercise [the shared path and stress requirements](M8_CONTRACT_TESTS.md#isolation-gate). Measure single replies, cumulative backlog, cancellation debt, parsing, inbox, writer, UI dispatch and cleanup. Prove foreground completion, navigation and rename responsiveness, callback order, dirty synchronization, request lifetime and restart isolation. Review any shared transport changes independently. **Stop for architectural review if isolation is unproven.** No local exception or weaker regression thresholds.
+4. **M8.3b · Narrow providers.** Only after documented gate passage, add bounded outline, point definition/declaration, reference and possible-call support in existing sessions. Require positive validation controls for each enabled provider, opaque continuation round trips and negative address-taking controls. Keep unsupported and unverified relationships explicit.
+5. **M8.4 · Four-pillar review.** Demonstrate shared Global, Local, Impact and Trace Path on real evidence. Include independent depth controls, site inspection, history, pinning, search, filters, entry points, keyboard use and navigation. Show explored scope and remaining frontier even on successful results. Complete an independent review of accuracy and usability.
+6. **M8.5–M8.6 · Discovery and interaction.** Requalify each traffic expansion. Add fair bounded group sampling, supported file and type relations, organic force-directed layout alongside hierarchical, semantic zoom, fit, hover, drag, selection, aggregation, accessible controls and native visual polish. Require both themes, DPI checks and stable layout under shuffled inputs. Defer advanced optimization or persistent layout history only with recorded rationale.
+7. **M8.7 · Release review.** Repeat all M0–M7 development and portable scenarios and new graph suites. Document exact evidence, independent review and remaining decisions. No automatic promotion.
 
-## Non-negotiable integration checks
+## Graph invariants
 
-Use existing language sessions and respect the user's clangd background-index setting. Keep Pyright optional with openFilesOnly and established per-root interpreter selection. No mass document opening, private shard parsing, empty-query census or eager per-symbol reference sweep. Show useful structure with servers unavailable. Do not run project code, build commands or server commands for graph discovery. No external UI, new mandatory runtime, network service or project-file persistence.
+Follow the [graph contract](M8_ARCHITECTURE.md#4-graph-contract) and [traversal matrix](M8_ARCHITECTURE.md#traversal-compatibility-matrix).
 
-Reproduce the address-taking counterexample before marking C/C++ calls confirmed. Test the disconnected component, overloads, duplicate sites, changed unsaved call, unopened callers, mixed roots and stale continuation after restart. Require exact file, line and character evidence. Trace and impact operate on real edges before grouping. Failed, partial and unsupported results must stay distinguishable from answered-empty queries.
+- Track relationship evidence, per-input freshness, configuration applicability and coverage independently for each origin. Require a coherent independent validation witness for default Impact and Trace. A new request, matching range or current generation cannot restore a stale binding or certify index freshness. Revoke proofs and aliases on dependency changes, including across roots. Preserve ambiguous declarations, overloads, binding sites and effective translation-unit contexts separately.
+- Preserve **complete** provider-owned hierarchy items and unknown fields. Drop unusable continuations as units. A hierarchy report is a possible call. Address-taking, callable values and argument-only uses cannot be promoted to invocations. Validate references independently.
+- Preserve ownerless file → symbol uses as boundary evidence. Keep file dependencies, structural membership, projections and semantic walks separate. No include-to-member inference or sibling expansion. Use stable semantic ordering throughout. Preserve validated routes alongside shorter candidates. Present either-direction Trace as connection discovery. Scope shortest and negative claims to the explored snapshot and bounds. Mark incomplete searches and every visible frontier with the correct coverage reason.
+- Preserve the user's index setting and optional per-root Pyright configuration. No mass opening, private shard parsing, empty search census or eager per-symbol sweep. Preserve server ownership and trust boundaries. No project execution, auto-installation, server commands, external UI, mandatory dependency, network service or source-cache persistence.
 
 ## Evidence and handoff
 
@@ -47,4 +51,4 @@ powershell.exe -NoProfile -File scripts\build-lazarus.ps1 -Target IDE
 powershell.exe -NoProfile -File scripts\build-lazarus.ps1 -Target EditorTests -Toolchains
 ```
 
-Check each exit code and assertions before proceeding. Add focused graph suites to the release runner with required success markers. Follow sections 9–10 of the architecture for paired measurements and full development and portable matrices with Python and vcpkg. Preserve M0–M7 checks, distinguish skipped physical input from fallback tests and do not claim untested platforms. Rebuild clean portable artifacts, verify SHA-256, notices, optional-kit separation and portability. Update help, roadmap and handoff. Push only authorized work to `m8-wip` and stop for independent implementation audit and explicit release approval.
+Check each exit code and assertions before proceeding. Add focused graph suites to the release runner with required success markers. Require first useful paint, separate precision and recall for reports and validated facts, peak memory including transient transport allocations, and independent latency checks. Follow sections 9–10 of the architecture for paired measurements and full development and portable matrices with Python and vcpkg. Preserve M0–M7 checks, distinguish skipped physical input from fallback tests and do not claim untested platforms. Rebuild clean portable artifacts, verify SHA-256, notices, optional-kit separation and portability. Update help, roadmap and handoff. Push only authorized work to `m8-wip` and stop for independent implementation audit and explicit release approval.
