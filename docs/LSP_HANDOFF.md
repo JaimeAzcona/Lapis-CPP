@@ -2,10 +2,29 @@
 
 ## M7 resume point
 
+**M7 is complete.** The final independent M7.6 release audit approved
+promotion of reviewed commit `c6f17685cbf4811e7e022c66e1bb1cc8f3b22772`
+from `m7-wip` to `lazarus-migration`. The reviewed implementation was
+promoted by fast-forward. The verification results and artifact hashes
+below apply to the reviewed release.
+
+### Final independent release audit
+
+The audit recorded these nonblocking items for final stabilization.
+
+- **P2.** A rejected breakpoint removal can leave a hidden active
+  breakpoint. Add regression coverage for rejected removals and
+  out-of-order responses.
+- **P3.** Correct portable documentation links.
+- **Coverage.** Verify the Python Inspection pane in both light and
+  dark themes.
+
+### Reviewed baseline
+
 M7.6 was verified in the existing linked worktree on `m7-wip`, starting
 clean at `d75f5c039c0a1cbf83c6ba610fa81b795f38af4d`. The origin and
-upstream remotes matched the earlier handoff. Local and remote
-`lazarus-migration` were verified at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+upstream remotes matched the earlier handoff. Before promotion, local
+and remote `lazarus-migration` were verified at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
 The FPC 3.2.2 and Lazarus 4.6 binaries matched the recorded SDK hashes.
 The Windows host used WinLibs GCC 16.2.0, GDB 18.1, Clang 23.1.7,
 CMake 4.5.1 and standard x64 CPython 3.14.3.
@@ -93,9 +112,6 @@ copy then passed both smoke checks with exit **0**. The optional kit
 was removed from the base folder after verification and remains
 available as the separate ZIP. The `packaged-smoke*.log` and
 `portable-artifact*.txt` evidence is in `third_party/out/m76/`.
-
-The final review should use `m7-wip`. Promotion to `lazarus-migration` and
-M8 await approval.
 
 ### Previous M7.5 checkpoint
 

@@ -952,7 +952,7 @@ commands are in [Python debugging in the Lazarus IDE](BUILDING.md#python-debuggi
 | M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
 | M5 | Complete. Native interactive Windows ConPTY terminal with a custom Lazarus cell-grid renderer. |
 | M6 | Complete. Native package management through each selected Python interpreter; offline package tests and full regression passed. [M6 verification](#m60-python-package-manager-audit-and-design). |
-| M7 | Implementation and verification complete on `m7-wip`. Final independent review pending. [Native Python debugging and verification](#m7-native-python-debugging). |
+| M7 | Complete. Independent release audit approved promotion to `lazarus-migration`. [Native Python debugging and verification](#m7-native-python-debugging) and [nonblocking audit items](LSP_HANDOFF.md#final-independent-release-audit). |
 | M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
 
 Reordered on 2026-12-15; scopes, requirements and deferred items are
