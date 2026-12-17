@@ -29,6 +29,12 @@ type
     function Search(Mode: TWebMode; Src,Dst: Integer; Dir: TDirection = wdForward): TWebResult;
     procedure Identity;
     procedure Evidence;
+    procedure Refresh;
+    procedure Contradictions;
+    procedure Inventory;
+    procedure CoverageLoss;
+    procedure OrderedResults;
+    procedure Recovery;
     procedure Binding;
     procedure Boundaries;
     procedure Mixed;
@@ -67,6 +73,7 @@ begin
   Result.Applies := waApplicable; Result.SiteState := wfMatched;
   Result.TargetState := wfMatched; Result.InputState := wfMatched;
   Result.Support := wsProof; Result.Proof := 'supplied';
+  Result.ProofFence := G.Fence;
 end;
 
 procedure TFixture.Link(Src,Dst: Integer; K: TRelation; Pos: Integer);
@@ -177,9 +184,11 @@ begin
   Link(A,B,wrCalls,1); Link(A,B,wrCalls,2);
   W := Fact(A,B,wrCalls,1); W.Origin := 'duplicate';
   Check(G.Add(W,G.Fence),'second origin');
+  Check(G.Add(W,G.Fence),'repeat identical standalone observation');
   G.Freeze;
   E := G.Edges[0];
-  Check((G.EdgeCount=1) and (E.Count=3) and (E.Sites[wgValidated]=2),'two sites three origins');
+  Check((G.FactCount=4) and (G.EdgeCount=1) and (E.Count=3) and
+    (E.Sites[wgValidated]=2),'two sites three distinct origins, one exact repeat');
   V := G.Evidence(0,0,Gr);
   Check((V.Origin='duplicate') and (V.Site.First=1) and (V.Provider='fixture') and
     (V.IndexState=wfUnknown) and (Gr=wgValidated),'provenance and unknown index');
@@ -206,16 +215,17 @@ begin
   Check(R.Mixed.Hits[1].Paths[0].Risk=wgUncertain,'unknown dependency opt-in');
   G.Thaw;
   V := Fact(A,B,wrCalls,1); V.Support := wsContradiction;
+  SetLength(V.Inputs,1); V.Inputs[0].Key := 'fixture'; V.Inputs[0].Fingerprint := 'v1';
   G.Add(V,G.Fence); G.Freeze;
   R := Walk(G,[A],[C],Opt);
   Expect(R.Mixed,'');
   Reset; A := Node('A'); B := Node('B');
-  Cov := Default(TCoverage); Cov.Scope := 'incoming';
+  Cov := Default(TCoverage); Cov.Scope := 'incoming'; Cov.Kind := wrCalls;
   for State := Low(TAnswer) to High(TAnswer) do begin
     Cov.Answer := State; Cov.Count := Ord(State=anAnswered); Inc(Cov.Sequence);
     Check(G.Submit(Cov,[],G.Fence),'coverage update');
     Check((G.CoverageCount=1) and (G.Coverage[0].Answer=State) and
-      (G.Coverage[0].Gap=not (State in [anEmpty,anAnswered])),'distinct outcome');
+      (G.Coverage[0].Gap=(State<>anEmpty)),'distinct outcome');
   end;
   W := Fact(A,B,wrCalls,3); W.Origin := Cov.Scope;
   Cov.Count := 1; Cov.Capped := True; Inc(Cov.Sequence);
@@ -224,11 +234,13 @@ begin
   Check(R.CoverageGaps=1,'nonempty result with gaps');
   G.Thaw;
   Check(not G.Submit(Cov,[],G.Fence),'old sequence rejected');
-  Inc(Cov.Sequence); CancelAfter := 2;
-  Check(not G.Submit(Cov,[W,W],G.Fence,Cancel) and (G.FactCount=1),'cancel batch atomically');
+  Inc(Cov.Sequence); CancelAfter := 5;
+  Check(not G.Submit(Cov,[W,W],G.Fence,Cancel) and (G.FactCount=1) and
+    (G.Coverage[0].Sequence=Cov.Sequence-1) and (G.Coverage[0].Materialized=1),
+    'cancel during staging preserves previous scope and evidence');
   V := W; V.Site.First := -1;
   Check(not G.Submit(Cov,[W,V],G.Fence) and (G.FactCount=1),'reject malformed batch atomically');
-  Cov.Evicted := True; Cov.Capped := False;
+  Inc(Cov.Sequence); Cov.Evicted := True; Cov.Capped := False;
   Check(G.Submit(Cov,[],G.Fence) and (G.FactCount=0) and G.Coverage[0].Gap,'evict');
   G.Invalidate('fixture'); Check(G.Coverage[0].Stale,'stale coverage');
   Cov.Evicted := False; Cov.Answer := anRunning; Cov.Count := 0; Inc(Cov.Sequence);
@@ -236,6 +248,420 @@ begin
   Cov.Answer := anEmpty;
   Check(G.Submit(Cov,[],G.Fence) and not G.Coverage[0].Gap,'terminal answer for running sequence');
   Check(not G.Submit(Cov,[],G.Fence),'no duplicate terminal answer');
+end;
+
+procedure TFixture.Refresh;
+var W,V,Independent,NewProof: TWebFact; Cov,Status: TCoverage; Attempt: TAnswer;
+    Stale: Boolean;
+
+  procedure Verify(const Expected: String; Valid, Materialized: Integer);
+  var I,Eligible: Integer; Grade: TGrade; Seen: TWebFact; Actual: String;
+  begin
+    G.Freeze;
+    Eligible := 0;
+    Actual := '';
+    if G.EdgeCount>0 then
+      for I := 0 to G.Edges[0].Count-1 do begin
+        Seen := G.Evidence(0,I,Grade);
+        if Actual<>'' then Actual := Actual+',';
+        Actual := Actual+IntToStr(Seen.Site.First)+'/'+Seen.Origin+'/'+
+          IntToStr(Seen.Sequence)+'/'+IntToStr(Ord(Grade));
+        if Grade=wgValidated then Inc(Eligible);
+      end;
+    Status := G.Coverage[0];
+    Check((Actual=Expected) and (Eligible=Valid),'refresh evidence ['+Expected+'] got ['+Actual+']');
+    Check(Status.Assessed and (Status.Materialized=Materialized),'scope materialization');
+    G.Thaw;
+  end;
+
+var GradeText,Initial,WithIndependent: String; OldFence: QWord;
+begin
+  for Stale := False to True do begin
+    Reset; A := Node('A'); B := Node('B');
+    Cov := Default(TCoverage);
+    Cov.Scope := 'refresh'; Cov.Seed := A; Cov.Kind := wrCalls;
+    Cov.Sequence := 1; Cov.Answer := anAnswered; Cov.Count := 2;
+    W := Fact(A,B,wrCalls,1); W.Origin := Cov.Scope;
+    V := Fact(A,B,wrCalls,2); V.Origin := Cov.Scope;
+    Check(G.Submit(Cov,[W,V],G.Fence),'initial completed two-site answer');
+    OldFence := G.Fence;
+    if Stale then G.Invalidate('fixture');
+    GradeText := IntToStr(Ord(wgExcluded)*Ord(Stale));
+    Initial := '1/refresh/1/'+GradeText+',2/refresh/1/'+GradeText;
+    Verify(Initial,2*Ord(not Stale),2);
+    Inc(Cov.Sequence); Cov.Count := 0;
+    for Attempt in [anQueued,anRunning,anUnanswered] do begin
+      Cov.Answer := Attempt;
+      Check(G.Submit(Cov,[],G.Fence),'refresh transition admitted');
+      Verify(Initial,2*Ord(not Stale),2);
+      Check((Status.Answer=Attempt) and (Status.Sequence=2) and Status.Gap and
+        (Status.Stale=Stale) and (Status.Eligible=2*Ord(not Stale)),'separate attempt and evidence');
+    end;
+    Inc(Cov.Sequence); Cov.Answer := anQueued;
+    Check(G.Submit(Cov,[],G.Fence),'queue second attempt');
+    Cov.Answer := anRunning;
+    Check(G.Submit(Cov,[],G.Fence),'run second attempt');
+    Cov.Answer := anCancelled;
+    Check(G.Submit(Cov,[],G.Fence),'cancelled refresh recorded');
+    Verify(Initial,2*Ord(not Stale),2);
+    Independent := V; Independent.Origin := 'independent';
+    if Stale then begin
+      Independent.ProofFence := G.Fence;
+      Independent.InputState := wfStale;
+    end;
+    Check(G.Add(Independent,G.Fence),'independent origin at the second site');
+    WithIndependent := '1/refresh/1/'+GradeText+',2/independent/0/'+GradeText+
+      ',2/refresh/1/'+GradeText;
+    Cov.Count := 2; Cov.Answer := anAnswered; Inc(Cov.Sequence);
+    Cov.Partial := True;
+    if Stale then begin
+      Check(not G.Submit(Cov,[W,V],OldFence),'delivery captured before invalidation rejected');
+      NewProof := W;
+      NewProof.Support := wsReport;
+      NewProof.InputState := wfUnknown;
+      NewProof.Proof := ''; NewProof.ProofFence := 0;
+      NewProof.Site.First := 3; NewProof.Site.Limit := 4;
+      Check(G.Submit(Cov,[NewProof],G.Fence),'partial report after invalidation');
+      Verify(WithIndependent+',3/refresh/4/2',0,3);
+      Check(Status.Stale and (Status.ValidationLoss=3) and (Status.Eligible=0),'unseen evidence stays stale');
+      Inc(Cov.Sequence); Cov.Partial := False; Cov.Capped := True; Cov.Count := 1;
+      Check(G.Submit(Cov,[W],G.Fence),'replayed proof kept for inspection');
+      G.Freeze;
+      Check((G.Edges[0].Sites[wgValidated]=0) and (G.Coverage[0].Eligible=0) and
+        (G.FactCount=5),'a new attempt cannot reissue the old proof');
+      G.Thaw;
+      Inc(Cov.Sequence);
+      NewProof := W; NewProof.ProofFence := G.Fence; NewProof.Proof := 'independent-H2';
+      Check(G.Submit(Cov,[NewProof],G.Fence),'supply a new independent proof');
+      G.Freeze;
+      Check((G.Edges[0].Sites[wgValidated]=1) and (G.Coverage[0].Eligible=1) and
+        (G.FactCount=6),'the new proof qualifies alone');
+      G.Thaw;
+    end else begin
+      NewProof := Fact(A,B,wrCalls,3); NewProof.Origin := Cov.Scope;
+      Check(G.Submit(Cov,[W,NewProof],G.Fence),'merge a repeated and a new site');
+      Verify(WithIndependent+',3/refresh/4/0',4,3);
+      Check(Status.Partial and (Status.Eligible=3),'partial reply did not renew site one');
+      Inc(Cov.Sequence); Cov.Partial := False; Cov.Capped := True; Cov.Count := 1;
+      Check(G.Submit(Cov,[NewProof],G.Fence),'capped refresh merges without renewal');
+      Verify(WithIndependent+',3/refresh/4/0',4,3);
+    end;
+    Inc(Cov.Sequence); Cov.Count := 0; Cov.Answer := anEmpty; Cov.Capped := False;
+    Check(G.Submit(Cov,[],G.Fence),'complete empty replaces only the query origin');
+    Verify('2/independent/0/'+GradeText,Ord(not Stale),0);
+    Check(not Status.Gap,'complete empty outcome for this scope');
+    Inc(Cov.Sequence); Cov.Count := 2; Cov.Answer := anAnswered;
+    Check(G.Submit(Cov,[W,V],G.Fence),'repeat answer before explicit eviction');
+    G.RemoveOrigin(Cov.Scope);
+    Verify('2/independent/0/'+GradeText,Ord(not Stale),0);
+    Check(Status.Evicted and (Status.Answer=anAnswered) and (Status.Count=2),'eviction preserves outcome');
+  end;
+end;
+
+procedure TFixture.Contradictions;
+var W,V,Seen: TWebFact; Reverse,RemovePositive: Boolean; R: TWebResult;
+    Mode,I: Integer; Grade: TGrade; Positive,Negative,Denies: Boolean;
+begin
+  for Reverse := False to True do
+    for RemovePositive := False to True do
+      for Mode := 0 to 10 do begin
+        Reset; A := Node('A'); B := Node('B'); C := Node('C');
+        W := Fact(A,B,wrCalls,1);
+        V := W; V.Origin := 'negative'; V.Support := wsContradiction;
+        V.Proof := 'independent negative check';
+        SetLength(V.Inputs,1);
+        V.Inputs[0].Key := 'fixture'; V.Inputs[0].Fingerprint := 'v1';
+        case Mode of
+          0: V.InputState := wfUnknown;
+          2: V.SiteState := wfStale;
+          3: V.TargetState := wfStale;
+          4: V.InputState := wfStale;
+          5: V.Applies := waIncompatible;
+          6: V.Proof := '';
+          7: V.IndexState := wfStale;
+          8: V.Dst := C;
+          9: V.Inputs := nil;
+          10: V.Inputs[0].Fingerprint := '';
+        end;
+        Denies := Mode=1;
+        if Reverse then Check(G.Add(V,G.Fence),'negative observation admitted first');
+        Check(G.Add(W,G.Fence),'independent binding proof');
+        if not Reverse then Check(G.Add(V,G.Fence),'negative observation admitted second');
+        R := Search(wmImpact,B,A);
+        if Denies then Expect(R.Validated,'') else Expect(R.Validated,'A:1');
+        Check((G.FactCount=2) and (G.EdgeCount=1+Ord(Mode=8)) and
+          (G.Edges[0].Sites[wgValidated]=Ord(not Denies)),'exact contradiction eligibility');
+        Positive := False; Negative := False;
+        for I := 0 to G.Edges[0].Count-1 do begin
+          Seen := G.Evidence(0,I,Grade);
+          if Seen.Origin=W.Origin then
+            Positive := (Seen.Proof=W.Proof) and (Seen.Dst=B) and ((Grade=wgExcluded)=Denies);
+          if Seen.Origin=V.Origin then
+            Negative := (Seen.Support=wsContradiction) and (Seen.InputState=V.InputState) and
+              (Seen.Proof=V.Proof) and (Grade=wgExcluded);
+        end;
+        if Mode=8 then begin
+          Seen := G.Evidence(1,0,Grade);
+          Negative := (Seen.Origin=V.Origin) and (Seen.Dst=C) and (Grade=wgExcluded);
+        end;
+        Check(Positive and Negative,'both original observations retained');
+        G.Thaw;
+        if RemovePositive then G.RemoveOrigin(W.Origin) else G.RemoveOrigin(V.Origin);
+        R := Search(wmImpact,B,A);
+        if RemovePositive then Expect(R.Validated,'') else Expect(R.Validated,'A:1');
+        Seen := G.Evidence(0,0,Grade);
+        Check((G.FactCount=1) and (Seen.Site.First=1) and
+          ((Seen.Origin=V.Origin)=RemovePositive) and ((Grade=wgExcluded)=RemovePositive),
+          'revocation leaves the other observation intact');
+      end;
+
+  Reset; A := Node('A'); B := Node('B');
+  V := Fact(A,B,wrCalls,1); V.Origin := 'retired'; V.Support := wsContradiction;
+  G.Invalidate('');
+  Link(A,B,wrCalls,1);
+  Check(G.Add(V,G.Fence),'late claim retained without current negative proof');
+  R := Search(wmImpact,B,A); Expect(R.Validated,'A:1');
+  Check((G.Observation(1).InputState=wfStale) and (G.FactCount=2),'retired capture cannot veto');
+end;
+
+procedure TFixture.Inventory;
+var W,V: TWebFact; R: TWebResult; Grade: TGrade; Cov: TCoverage;
+begin
+  Reset; A := Node('Project',nkGroup); F := Node('File',nkFile); H := Node('Sibling',nkFile);
+  B := Node('Source'); C := Node('Target');
+  W := Fact(A,F,wrContains,1); W.Support := wsStructure; W.Origin := 'inventory';
+  V := W; V.Dst := H;
+  Cov := Default(TCoverage); Cov.Scope := W.Origin; Cov.Seed := A;
+  Cov.Inventory := True; Cov.Answer := anAnswered; Cov.Count := 2;
+  Check(G.Submit(Cov,[W,V],G.Fence),'two same-origin inventory memberships');
+  Link(F,B,wrContains,2); Link(B,C,wrCalls,3);
+  R := Search(wmStructure,A,F);
+  Expect(R.Validated,'File:1,Sibling:1,Source:2');
+  Check(G.Observation(0).NavigationCurrent,'verified structural coordinates');
+  G.Thaw; G.Invalidate('fixture');
+  R := Search(wmStructure,A,F);
+  Expect(R.Validated,'File:1,Sibling:1');
+  R := Search(wmImpact,C,B); Expect(R.Validated,'');
+  W := G.Evidence(1,0,Grade);
+  Check((W.Origin='inventory') and (W.Dst=F) and (Grade=wgValidated) and
+    (W.SiteState=wfStale) and not W.NavigationCurrent,'membership is current, coordinates are stale');
+  Check(not G.Coverage[0].Gap and (G.Coverage[0].Eligible=2),'inventory scope survives source invalidation');
+  Check(not G.Observation(2).NavigationCurrent and not G.Observation(3).NavigationCurrent,
+    'lexical anchors and call coordinates expired');
+  G.Thaw; G.Invalidate('config','root');
+  R := Search(wmStructure,A,F); Expect(R.Validated,'File:1,Sibling:1');
+  G.Thaw;
+  G.RemoveOrigin('query2'); G.RemoveOrigin('query3');
+  Link(F,B,wrContains,2); Link(B,C,wrCalls,3);
+  R := Search(wmStructure,A,F); Expect(R.Validated,'File:1,Sibling:1,Source:2');
+  R := Search(wmImpact,C,B); Expect(R.Validated,'Source:1');
+  G.Thaw; G.Invalidate('','root');
+  R := Search(wmStructure,A,F); Expect(R.Validated,'File:1,Sibling:1');
+  R := Search(wmImpact,C,B); Expect(R.Validated,'');
+  G.Thaw; G.RemoveMembership(A,F,'inventory');
+  R := Search(wmStructure,A,F); Expect(R.Validated,'Sibling:1');
+  Check((G.FactCount=3) and (G.Edges[1].Dst=H) and
+    (G.Coverage[0].Materialized=1) and (G.Coverage[0].Eligible=1) and G.Coverage[0].Evicted,
+    'actual inventory removal is specific');
+end;
+
+procedure TFixture.CoverageLoss;
+var C0,Outcome: TCoverage; W: TWebFact; Batch: array[0..31] of TWebFact;
+    I,Budget: Integer; Candidate: TWebGraph;
+begin
+  FreeAndNil(G); G := TWebGraph.Create(4800);
+  A := Node('A'); B := Node('B');
+  C0 := Default(TCoverage); C0.Scope := 'outgoing A'; C0.Seed := A;
+  C0.Kind := wrCalls; C0.Answer := anAnswered; C0.Count := 3; C0.Sequence := 1;
+  W := Fact(A,B,wrCalls,1); W.Origin := C0.Scope; W.Support := wsReport; W.InputState := wfUnknown;
+  Check(G.Submit(C0,[W],G.Fence),'positive, unusable answer retained');
+  G.Freeze;
+  Outcome := G.Coverage[0];
+  Check((Outcome.Scope=C0.Scope) and (Outcome.Seed=A) and (Outcome.Direction=wdForward) and
+    (Outcome.Kind=wrCalls) and (Outcome.Answer=anAnswered) and (Outcome.Count=3) and
+    Outcome.Assessed and (Outcome.Materialized=1) and (Outcome.Eligible=0) and
+    (Outcome.ValidationLoss=1) and (Outcome.Unmaterialized=2) and (Outcome.Refused=0) and
+    (Outcome.AdmissionLoss=alNone) and Outcome.Gap and (G.CoverageGaps=1),
+    'raw answer, normalization loss and validation loss are distinct');
+  G.Thaw;
+  W.Support := wsProof; W.InputState := wfMatched;
+  C0.Count := 1; Inc(C0.Sequence);
+  Check(G.Submit(C0,[W],G.Fence),'complete validated refresh');
+  for I := 0 to High(Batch) do begin
+    Batch[I] := W;
+    Batch[I].Site.First := I+10;
+    Batch[I].Site.Limit := I+11;
+  end;
+  Inc(C0.Sequence); C0.Count := Length(Batch);
+  Check(not G.Submit(C0,Batch,G.Fence,Outcome),'capacity refuses whole refresh');
+  Check((Outcome.Scope=C0.Scope) and (Outcome.Sequence=3) and (Outcome.Refused=Length(Batch)) and
+    (Outcome.Materialized=1) and (Outcome.AdmissionLoss=alCapacity),'refusal returned with its scope');
+  G.Freeze;
+  Outcome := G.Coverage[0];
+  Check((Outcome.Answer=anAnswered) and (Outcome.Count=Length(Batch)) and (Outcome.Sequence=3) and
+    (Outcome.Materialized=1) and (Outcome.Eligible=1) and (Outcome.ValidationLoss=0) and
+    (Outcome.Unmaterialized=Length(Batch)) and (Outcome.AdmissionLoss=alCapacity) and
+    (Outcome.Refused=Length(Batch)) and Outcome.Gap and G.Capped and
+    (G.CoverageGaps=1) and (G.FactCount=1),'scope records refusal and previous current evidence');
+  G.Thaw;
+  C0.Scope := 'never explored'; C0.Seed := -1; C0.Answer := anUnrequested; C0.Count := 0;
+  Check(G.Submit(C0,[],G.Fence) and G.Coverage[1].Gap and
+    (G.Coverage[1].AdmissionLoss=alNone) and (G.Coverage[1].Materialized=0) and (G.Coverage[1].Seed=-1),
+    'unexplored scope distinct from refusal');
+  G.Freeze;
+  Check(G.TryRebuild([True,False],G.Stamp,nil,Candidate),'rebuild drops the obsolete query target');
+  try
+    Outcome := Candidate.Coverage[0];
+    Check((Candidate.CoverageCount=2) and (Candidate.Coverage[1].Seed=-1),
+      'scope-only unexplored frontier survives rebuild');
+    Check((Candidate.FactCount=0) and (Outcome.AdmissionLoss=alCapacity) and
+      (Outcome.Eligible=0) and (Outcome.Materialized=0) and Outcome.Evicted and Outcome.Gap,
+      'rebuild preserves attempt and exposes discarded evidence');
+  finally Candidate.Free end;
+  Reset; A := Node('A'); B := Node('B'); Budget := G.AccountedBytes;
+  FreeAndNil(G); G := TWebGraph.Create(Budget);
+  A := Node('A'); B := Node('B');
+  C0.Scope := 'no ledger room'; C0.Seed := A; C0.Answer := anAnswered; C0.Count := 1;
+  W := Fact(A,B,wrCalls,1); W.Origin := C0.Scope;
+  Check(not G.Submit(C0,[W],G.Fence,Outcome) and (G.CoverageCount=0) and
+    (Outcome.AdmissionLoss=alLedgerCapacity) and (Outcome.Scope=C0.Scope) and
+    (Outcome.Seed=A) and (Outcome.Refused=1) and (Outcome.Unmaterialized=1) and
+    (Outcome.Materialized=0) and Outcome.Gap,'full ledger returns the exact refused scope to its caller');
+end;
+
+procedure TFixture.OrderedResults;
+const Src: array[0..3] of Integer = (0,0,1,2);
+      Dst: array[0..3] of Integer = (1,2,4,3);
+      Names: array[0..4] of String = ('A','B','C','D','Z');
+var Id: array[0..4] of Integer; Input,Batch: array[0..5] of TWebFact;
+    I,J,K: Integer; Cov: TCoverage; R: TWebResult; Opt: TWebOptions;
+    Want,Seen: TWebFact; E: TWebEdge; Grade: TGrade;
+begin
+  for I := 0 to 11 do begin
+    Reset;
+    for J := 0 to 4 do begin
+      K := (I+J*3) mod 5;
+      Id[K] := Node(Names[K]);
+    end;
+    for K := 0 to 3 do begin
+      Input[K] := Fact(Id[Src[K]],Id[Dst[K]],wrCalls,K+1);
+      Input[K].Origin := 'ordered';
+    end;
+    Input[0].Site.OriginalRange := 'line0:1-2';
+    Input[0].Roles := 'invocation';
+    Input[0].Reason := 'resolved in captured fixture';
+    Input[0].Session := 19;
+    SetLength(Input[0].Inputs,1);
+    Input[0].Inputs[0].Key := 'input';
+    Input[0].Inputs[0].Fingerprint := 'a';
+    Input[4] := Input[0]; Input[4].Inputs := Copy(Input[0].Inputs);
+    Input[4].Inputs[0].Fingerprint := 'z';
+    Input[5] := Input[0]; // exact repeated observation
+    for J := 0 to 5 do begin
+      if I<6 then K := (I+J) mod 6 else K := (I+5*J) mod 6;
+      Batch[J] := Input[K];
+    end;
+    Cov := Default(TCoverage); Cov.Scope := 'ordered'; Cov.Seed := Id[0];
+    Cov.Kind := wrCalls; Cov.Sequence := 9; Cov.Count := Length(Batch); Cov.Answer := anAnswered;
+    Check(G.Submit(Cov,Batch,G.Fence),'shuffled batch');
+    G.Freeze;
+    Opt := WebOptions(wmTrace);
+    R := Walk(G,[Id[0]],[Id[3],Id[4]],Opt);
+    Expect(R.Validated,'B:1,C:1,D:2,Z:2');
+    Check((Routes(R.Validated,Id[3])='A>2C>4D') and (Routes(R.Validated,Id[4])='A>1B>3Z'),
+      'exact witnesses for equal-distance hits');
+    E := G.Edges[R.Validated.Hits[0].Paths[0].Steps[0].Edge];
+    Seen := G.Evidence(R.Validated.Hits[0].Paths[0].Steps[0].Edge,E.Witness,Grade);
+    Want := Input[0];
+    Check((G.FactCount=5) and (E.Count=2) and (E.Sites[wgValidated]=1) and (Grade=wgValidated),
+      'exact duplicates merged, distinct proof inputs retained');
+    Check((G.Nodes[Seen.Src].Key=G.Nodes[Want.Src].Key) and
+      (G.Nodes[Seen.Dst].Key=G.Nodes[Want.Dst].Key) and (Seen.Kind=Want.Kind) and
+      (Seen.Site.Source=Want.Site.Source) and (Seen.Site.Incarnation=Want.Site.Incarnation) and
+      (Seen.Site.First=Want.Site.First) and (Seen.Site.Limit=Want.Site.Limit) and
+      (Seen.Site.Encoding=Want.Site.Encoding) and (Seen.Site.OriginalRange=Want.Site.OriginalRange) and
+      (Seen.Origin=Want.Origin) and (Seen.Provider=Want.Provider) and (Seen.Method=Want.Method) and
+      (Seen.Proof=Want.Proof) and (Seen.Reason=Want.Reason) and (Seen.Roles=Want.Roles) and
+      (Seen.Session=Want.Session) and (Seen.Sequence=9) and (Seen.Fence=G.Fence) and
+      (Seen.ProofFence=Want.ProofFence) and (Seen.Seed=Id[0]) and (Seen.Direction=wdForward) and
+      (Seen.Support=Want.Support) and (Seen.Applies=Want.Applies) and
+      (Seen.InputState=Want.InputState) and (Seen.TargetState=Want.TargetState) and
+      (Seen.SiteState=Want.SiteState) and (Seen.IndexState=Want.IndexState) and
+      (Length(Seen.Inputs)=1) and (Seen.Inputs[0].Key='input') and
+      (Seen.Inputs[0].Fingerprint='a'),'complete selected witness identity');
+  end;
+end;
+
+procedure TFixture.Recovery;
+var Candidate,Retired: TWebGraph; Keep: array of Boolean; Captured: TWebStamp;
+    W: TWebFact; R: TWebResult; Before,Round,I,P: Integer;
+begin
+  FreeAndNil(G); G := TWebGraph.Create(3000);
+  A := Node('project',nkGroup); B := Node('previous',nkFile);
+  W := Fact(A,B,wrContains,0); W.Support := wsStructure; W.Origin := 'inventory';
+  Check(G.Add(W,G.Fence),'seed bounded inventory');
+  for Round := 1 to 20 do begin
+    I := 0;
+    repeat
+      P := Node('old-'+IntToStr(I),nkFile);
+      Inc(I);
+    until P<0;
+    Check(G.Capped and (G.NodeCount>2),'capacity reached by obsolete nodes');
+    Before := G.AccountedBytes;
+    R := Search(wmStructure,A,B);
+    Check((R.Validated.Count=1) and (R.Validated.Hits[0].Node=B),'inventory available before recovery');
+    Keep := nil;
+    SetLength(Keep,G.NodeCount);
+    Keep[A] := True; Keep[B] := True;
+    Captured := G.Stamp;
+    CancelAfter := 3;
+    Check(not G.TryRebuild(Keep,Captured,Cancel,Candidate) and (Candidate=nil) and R.Current(G),
+      'cancelled rebuild preserves source ownership and view');
+    Check(G.TryRebuild(Keep,Captured,nil,Candidate),'recover bounded snapshot');
+    try
+      Check((Candidate.NodeCount=2) and (Candidate.AccountedBytes<Before),'obsolete handles reclaimed');
+      if Round=1 then begin
+        G.Thaw;
+        G.Invalidate('','root');
+        G.Freeze;
+        Check(not TWebGraph.TryReplace(G,Candidate,Retired) and (Candidate<>nil) and (Retired=nil),
+          'obsolete replacement is rejected without taking ownership');
+        FreeAndNil(Candidate);
+        Check(not G.TryRebuild(Keep,Captured,nil,Candidate) and (Candidate=nil),'obsolete capture rejected');
+        Check(G.TryRebuild(Keep,G.Stamp,nil,Candidate),'rebuild against fresh capture');
+      end;
+      Check(TWebGraph.TryReplace(G,Candidate,Retired) and (Candidate=nil) and not R.Current(G) and
+        (Retired.Instance=Captured.Instance),'replacement transfers ownership and invalidates prior handles');
+      Retired.Free;
+    finally Candidate.Free end;
+    G.Thaw;
+    B := 1; // the only retained file follows the project in the new registry
+    G.RemoveMembership(A,B,'inventory');
+    P := Node('renamed-'+IntToStr(Round),nkFile);
+    Check(P>=0,'usable capacity for rename');
+    W.Dst := P; W.SiteState := wfStale;
+    Check(G.Add(W,G.Fence),'record replacement membership');
+    R := Search(wmStructure,A,P);
+    Check((R.Validated.Count=1) and (R.Validated.Hits[0].Node=P) and
+      not G.Observation(0).NavigationCurrent,'rename replaces only the inventory relationship');
+    G.Thaw;
+    B := P;
+  end;
+
+  Reset;
+  A := Node('project',nkGroup); B := Node('live',nkFile);
+  for I := 2 to MaxWebNodes-1 do
+    if Node(IntToStr(I),nkFile)<0 then raise Exception.Create('fixture could not fill node limit');
+  Check((G.NodeCount=MaxWebNodes) and (Node('refused',nkFile)<0),'hard node ceiling enforced');
+  G.Freeze;
+  Keep := nil; SetLength(Keep,G.NodeCount); Keep[A] := True; Keep[B] := True;
+  Check(G.TryRebuild(Keep,G.Stamp,nil,Candidate),'hard-cap recovery');
+  try
+    Check(TWebGraph.TryReplace(G,Candidate,Retired),'publish hard-cap recovery');
+    Retired.Free;
+    G.Thaw;
+    Check((G.NodeCount=2) and (Node('admitted after recovery',nkFile)=2),'hard-cap capacity reclaimed');
+  finally Candidate.Free end;
 end;
 
 procedure TFixture.Binding;
@@ -278,6 +704,7 @@ begin
   G.Thaw;
   W.Inputs[0].Fingerprint := 'H2'; W.Support := wsProof;
   W.Origin := 'proofH2'; W.InputState := wfMatched;
+  W.ProofFence := G.Fence;
   G.Add(W,G.Fence);
   R := Search(wmTrace,A,C); Check(Routes(R.Validated,C)='wrap>20Blu.leaf','H2 binding');
   R := Search(wmImpact,C,A); Expect(R.Validated,'wrap:1');
@@ -463,6 +890,7 @@ begin
   G.Thaw;
   W := Fact(A,B,wrCalls,5);
   Cov := Default(TCoverage); Cov.Scope := W.Origin; Cov.Answer := anAnswered;
+  Cov.Kind := W.Kind;
   Cov.Count := 1; Cov.Stale := True;
   Check(not G.Submit(Cov,[W],G.Fence),'stale batch rejected');
   Cov.Stale := False; Cov.Sequence := 2;
@@ -563,6 +991,12 @@ begin
     Fixture.Check := Check;
     Fixture.Identity;
     Fixture.Evidence;
+    Fixture.Refresh;
+    Fixture.Contradictions;
+    Fixture.Inventory;
+    Fixture.CoverageLoss;
+    Fixture.OrderedResults;
+    Fixture.Recovery;
     Fixture.Binding;
     Fixture.Boundaries;
     Fixture.Mixed;

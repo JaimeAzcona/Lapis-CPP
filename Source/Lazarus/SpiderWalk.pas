@@ -41,13 +41,13 @@ type
     Proven, AlternativesCapped, FileBoundary: Boolean;
     Paths: array[0..MaxPaths-1] of TWebRoute;
   end;
+  TWebHits = array of TWebHit;
   TBoundary = record
     Node, NextEdge: Integer;
     Reason: TWalkLimit;
   end;
   TWebPass = record
-    Hits: array of TWebHit;
-    OtherLayer: array of TWebHit; // secondary distance when both file and terminal paths exist
+    Hits, OtherLayer: TWebHits; // secondary distance when both file and terminal paths exist
     Frontier: array of TBoundary;
     Limits: TWalkLimits;
     Examined, Excluded, Count: Integer;
@@ -110,6 +110,9 @@ type
     Answer: TWebResult;
     Seeds: TWebIds;
     IsSeed, Target: array of Boolean;
+    Ordering: TWebHits;
+    procedure OrderHits(var Hits: TWebHits);
+    function HitOrder(A,B: Integer): Integer;
     function RouteOrder(const A,B: TWebRoute): Integer;
     procedure InsertPath(var Hit: TWebHit; const Path: TWebRoute);
     procedure RunPass(var Pass: TWebPass; Direction: TDirection; Allowed: TGrade);
@@ -132,6 +135,32 @@ begin
   if Reverse then Result := E.Src else Result := E.Dst;
 end;
 
+function TWalker.HitOrder(A,B: Integer): Integer;
+var X,Y: ^TWebHit;
+begin
+  X := @Ordering[A]; Y := @Ordering[B];
+  Result := X^.Distance-Y^.Distance;
+  if Result=0 then Result := G.CompareNodes(X^.Node,Y^.Node);
+end;
+
+procedure TWalker.OrderHits(var Hits: TWebHits);
+var I,J: Integer; Ids: TWebIds; Sorted: TWebHits;
+begin
+  Ordering := Hits;
+  try
+    for I := 1 to High(Hits) do
+      if HitOrder(I-1,I)>0 then begin
+        SetLength(Ids,Length(Hits));
+        SetLength(Sorted,Length(Hits));
+        for J := 0 to High(Ids) do Ids[J] := J;
+        SortWebIds(Ids,Length(Ids),HitOrder);
+        for J := 0 to High(Ids) do Sorted[J] := Hits[Ids[J]];
+        Hits := Sorted;
+        Break;
+      end;
+  finally Ordering := nil end;
+end;
+
 function TWalker.RouteOrder(const A,B: TWebRoute): Integer;
 var I: Integer; X,Y: TWebEdge;
 begin
@@ -141,7 +170,8 @@ begin
     X := G.Edges[A.Steps[I].Edge]; Y := G.Edges[B.Steps[I].Edge];
     Result := G.CompareNodes(NextNode(X,A.Steps[I].Reversed),NextNode(Y,B.Steps[I].Reversed));
     if Result=0 then Result := Ord(X.Kind)-Ord(Y.Kind);
-    if Result=0 then Result := A.Steps[I].Edge-B.Steps[I].Edge;
+    if Result=0 then Result := G.CompareNodes(X.Src,Y.Src);
+    if Result=0 then Result := G.CompareNodes(X.Dst,Y.Dst);
   end;
 end;
 
@@ -188,6 +218,7 @@ var
       Boundary(Layer[K],Pending,Reason);
       Pending := -1;
     end;
+    SortWebIds(Next,NextCount,G.CompareNodes);
     for K := 0 to NextCount-1 do Boundary(Next[K],-1,Reason);
   end;
 
@@ -214,7 +245,8 @@ var
     Y := G.Edges[G.Adjacent(Q,True)];
     C := G.CompareNodes(Y.Src,X.Dst);
     if C=0 then C := Ord(Y.Kind)-Ord(X.Kind);
-    if C=0 then C := G.Adjacent(Q,True)-G.Adjacent(P,False);
+    if C=0 then C := G.CompareNodes(Y.Src,X.Src);
+    if C=0 then C := G.CompareNodes(Y.Dst,X.Dst);
     Result := C<0;
   end;
 
@@ -331,6 +363,8 @@ begin
     SetLength(Pass.OtherLayer,P);
     Pass.Count := J;
     SetLength(Pass.Hits,J);
+    OrderHits(Pass.Hits);
+    OrderHits(Pass.OtherLayer);
     SetLength(Pass.Frontier,FrontCount);
   end;
 end;

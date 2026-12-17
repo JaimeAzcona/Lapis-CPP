@@ -55,6 +55,7 @@ type
     Site: TWebSite;
     Origin, Provider, Method, Reason, Proof, Roles: String;
     Session, Sequence, Fence: QWord;
+    ProofFence: QWord; // captured by the independent validator, never by a query refresh
     Seed: Integer;
     Direction: TDirection;
     Inputs: TInputs;
@@ -62,7 +63,10 @@ type
     SiteState, TargetState, InputState, IndexState: TFreshness;
     Applies: TApplicability;
     function Grade: TGrade;
+    function NavigationCurrent: Boolean;
+    function VerifiedDenial: Boolean;
   end;
+  TAdmissionLoss = (alNone, alCapacity, alInvalidBatch, alLedgerCapacity, alObsolete, alCancelled);
   TCoverage = record
     Scope, Reason: String;
     Seed: Integer;
@@ -70,8 +74,12 @@ type
     Direction: TDirection;
     Sequence: QWord;
     Answer: TAnswer;
-    Count: Integer;
-    Capped, SuspectedCap, Stale, Evicted: Boolean;
+    Count: Integer; // raw answer size, before normalization
+    Inventory, Partial, Capped, SuspectedCap, Stale, Evicted: Boolean;
+    AdmissionLoss: TAdmissionLoss;
+    Unmaterialized, Refused: Integer; // latest attempt only
+    Materialized, Eligible, ValidationLoss, EdgeOmitted: Integer; // retained observations
+    Assessed: Boolean; // eligibility and edge omissions belong to a frozen view
     function Gap: Boolean;
   end;
   TWebEdge = record
@@ -82,19 +90,30 @@ type
     Sites: array[TGrade] of Integer; // unique sites by strongest witness
   end;
 
+  TWebStamp = record
+    Instance: Int64;
+    Version, Fence: QWord;
+  end;
+
   TWebGraph = class
   private
-    FKeys: TDictionary<String,Integer>;
+    FKeys, FScopes: TDictionary<String,Integer>;
     FNodes: array of TWebNode;
     FFacts: array of TWebFact;
     FCoverage: array of TCoverage;
+    FAttemptFences: array of QWord;
+    FScopeStats: array of record
+      Eligible, ValidationLoss, EdgeOmitted: Integer;
+    end;
     FEdges: array of TWebEdge;
     FCanonical, FOrder, FOut, FIn, FFirstOut, FFirstIn: TWebIds;
     FGrades: array of TGrade;
     FNodeCount, FCount, FEdgeCount, FCoverCount, FBytes, FMaxBytes: Integer;
     FFence, FVersion: QWord;
     FInstance: Int64;
-    FFrozen, FCapped, FBuilding: Boolean;
+    FFrozen, FCapped, FBuilding, FEdgeCapped: Boolean;
+    FIndexedCount: Integer;
+    FBasedOn: TWebStamp;
     FCancel: TWebCancel;
     FGapCount: Integer;
     procedure CheckBuild(Index: Integer);
@@ -104,6 +123,14 @@ type
     procedure Mutable;
     function CompareFacts(A, B: Integer): Integer;
     function CompareSites(A, B: Integer): Integer;
+    function CompareBindings(A, B: Integer): Integer;
+    function CompareContent(A, B: Integer): Integer;
+    procedure CoalesceView;
+    procedure AssessCoverage;
+    procedure StoreFact(const Fact: TWebFact; Cost: Int64);
+    procedure StoreCoverage(Id: Integer; const C: TCoverage);
+    procedure DropFact(Id: Integer);
+    function GetCapped: Boolean;
     procedure ResolveAliases;
     procedure ResolveSites;
     procedure BuildEdges;
@@ -116,15 +143,23 @@ type
     destructor Destroy; override;
     function Intern(const N: TWebNode): Integer;
     function Add(const Fact: TWebFact; ExpectedFence: QWord): Boolean;
-    // One atomic query replacement. Scope identifies the provider, seed,
-    // kind, direction and configuration. Empty answers replace old origins.
+    // Each scope has one latest attempt and independently retained evidence.
+    // Partial answers merge. Complete answers replace only this origin.
     function Submit(const C: TCoverage; const Facts: array of TWebFact;
-      ExpectedFence: QWord; Cancel: TWebCancel = nil): Boolean;
+      ExpectedFence: QWord; Cancel: TWebCancel = nil): Boolean; overload;
+    function Submit(const C: TCoverage; const Facts: array of TWebFact;
+      ExpectedFence: QWord; out Outcome: TCoverage; Cancel: TWebCancel = nil): Boolean; overload;
     procedure RemoveOrigin(const Origin: String);
+    procedure RemoveMembership(Src, Dst: Integer; const Origin: String);
     procedure Invalidate(const InputKey: String; const Root: String = '');
     function TryFreeze(ExpectedFence: QWord; Cancel: TWebCancel): Boolean;
     procedure Freeze;
     procedure Thaw;
+    function Stamp: TWebStamp;
+    function TryRebuild(const Keep: array of Boolean; const Expected: TWebStamp;
+      Cancel: TWebCancel; out Replacement: TWebGraph): Boolean;
+    class function TryReplace(var Active, Replacement: TWebGraph;
+      out Retired: TWebGraph): Boolean; static;
     function CompareNodes(A, B: Integer): Integer;
     function Canonical(Id: Integer): Integer;
     function Observation(Id: Integer): TWebFact;
@@ -141,7 +176,7 @@ type
     property FactCount: Integer read FCount;
     property CoverageCount: Integer read FCoverCount;
     property AccountedBytes: Integer read FBytes;
-    property Capped: Boolean read FCapped;
+    property Capped: Boolean read GetCapped;
     property Frozen: Boolean read FFrozen;
     property Fence: QWord read FFence;
     property Version: QWord read FVersion;
@@ -182,23 +217,50 @@ begin Result := Kind in [nkFile,nkModule] end;
 function TWebNode.IsSymbol: Boolean;
 begin Result := Kind in [nkType,nkCallable,nkMember,nkVariable] end;
 
+function IsMembership(const F: TWebFact): Boolean;
+begin
+  Result := (F.Kind=wrContains) and (F.Support=wsStructure);
+end;
+
+function TWebFact.NavigationCurrent: Boolean;
+begin
+  Result := (Site.Source<>'') and (Site.Incarnation<>'') and
+    (Site.First<Site.Limit) and (SiteState=wfMatched) and
+    (IsMembership(Self) or ((Applies=waApplicable) and (TargetState<>wfStale) and
+    (InputState<>wfStale) and (IndexState<>wfStale)));
+end;
+
+function TWebFact.VerifiedDenial: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if (Support<>wsContradiction) or (Proof='') or (ProofFence=0) or
+    (Applies<>waApplicable) or (SiteState<>wfMatched) or (TargetState<>wfMatched) or
+    (InputState<>wfMatched) or (IndexState=wfStale) or (Length(Inputs)=0) then Exit;
+  for I := 0 to High(Inputs) do
+    if (Inputs[I].Key='') or (Inputs[I].Fingerprint='') then Exit;
+  Result := True;
+end;
+
 function TWebFact.Grade: TGrade;
 begin
+  if IsMembership(Self) then Exit(wgValidated);
   Result := wgExcluded;
   if (Applies <> waApplicable) or (SiteState <> wfMatched) or
      (TargetState <> wfMatched) or (InputState = wfStale) or
      (IndexState = wfStale) or (Support in [wsUnresolved,wsContradiction]) then Exit;
-  if ((Support=wsProof) and (Proof='')) or
-     ((Support=wsStructure) and (Kind<>wrContains)) then Exit;
-  if InputState = wfUnknown then Exit(wgUncertain);
+  if ((Support=wsProof) and ((Proof='') or (ProofFence=0))) or
+    (Support=wsStructure) then Exit;
+  if InputState=wfUnknown then Exit(wgUncertain);
   if Support in [wsReport,wsInference] then Exit(wgCandidate);
-  if ((Support = wsProof) and (Proof <> '')) or
-     ((Kind = wrContains) and (Support = wsStructure)) then Result := wgValidated;
+  if Support=wsProof then Result := wgValidated;
 end;
 
 function TCoverage.Gap: Boolean;
 begin
-  Result := not (Answer in [anAnswered,anEmpty]) or Capped or SuspectedCap or Stale or Evicted;
+  Result := not (Answer in [anAnswered,anEmpty]) or Partial or Capped or
+    SuspectedCap or Stale or Evicted or (AdmissionLoss<>alNone) or
+    (Unmaterialized>0) or (Assessed and ((ValidationLoss>0) or (EdgeOmitted>0)));
 end;
 
 // Stable bottom-up merge. No dependence on locale or input permutation.
@@ -233,6 +295,7 @@ constructor TWebGraph.Create(ByteLimit: Integer);
 begin
   inherited Create;
   FKeys := TDictionary<String,Integer>.Create;
+  FScopes := TDictionary<String,Integer>.Create;
   FInstance := InterlockedIncrement64(NextGraphInstance);
   FFence := 1;
   FMaxBytes := EnsureRange(ByteLimit,0,MaxWebBytes);
@@ -240,6 +303,7 @@ end;
 
 destructor TWebGraph.Destroy;
 begin
+  FScopes.Free;
   FKeys.Free;
   inherited;
 end;
@@ -257,7 +321,6 @@ end;
 function TWebGraph.Reserve(Bytes: Int64): Boolean;
 begin
   Result := Bytes <= FMaxBytes-FBytes;
-  if not Result then FCapped := True;
 end;
 
 function Capacity(N, Limit: Integer): Integer;
@@ -310,6 +373,8 @@ begin
   if ((F.Fence<>0) and (F.Fence<>FFence)) or (F.Src<0) or (F.Src>=FNodeCount) or (F.Dst<0) or (F.Dst>=FNodeCount) or
      (F.Origin='') or (F.Site.First<0) or (F.Site.Limit<F.Site.First) then Exit;
   S := FNodes[F.Src]; D := FNodes[F.Dst];
+  if F.Support=wsStructure then
+    Exit(IsMembership(F) and (S.Kind=nkGroup) and ((D.Kind=nkGroup) or D.IsFile));
   if F.Kind=wrContains then Exit((S.Kind<>nkUnresolved) and (D.Kind<>nkUnresolved));
   if (S.Root<>D.Root) or (S.Config='') or (S.Config<>D.Config) or
      (S.Kind in [nkGroup,nkUnresolved]) then Exit;
@@ -344,84 +409,294 @@ begin
     Inc(Result,96+Length(F.Inputs[I].Key)+Length(F.Inputs[I].Fingerprint));
 end;
 
+function CoverageCost(const C: TCoverage): Int64;
+begin
+  // Ledger record, lookup entry, string headers and array slack.
+  Result := SizeOf(TCoverage)+176+Length(C.Scope)+Length(C.Reason);
+end;
+
+procedure TWebGraph.StoreFact(const Fact: TWebFact; Cost: Int64);
+begin
+  if FCount=Length(FFacts) then SetLength(FFacts,Capacity(FCount+1,MaxWebSites));
+  FFacts[FCount] := Fact;
+  FFacts[FCount].Inputs := Copy(Fact.Inputs);
+  Inc(FCount);
+  Inc(FBytes,Cost);
+end;
+
+function AdmittedFact(const Fact: TWebFact; Fence: QWord): TWebFact;
+begin
+  Result := Fact;
+  Result.Fence := Fence;
+  // A query fence authenticates delivery only. An independent proof must
+  // have been captured against the current inputs, even on a new request.
+  if (Result.Support in [wsProof,wsContradiction]) and (Result.ProofFence<>0) and
+    (Result.ProofFence<>Fence) then Result.InputState := wfStale;
+end;
+
 function TWebGraph.Add(const Fact: TWebFact; ExpectedFence: QWord): Boolean;
-var Cost: Int64;
+var Cost: Int64; Id: Integer;
 begin
   Mutable;
   if (ExpectedFence<>FFence) or not ValidFact(Fact) then Exit(False);
   Cost := FactCost(Fact);
-  if (FCount>=MaxWebSites) or not Reserve(Cost) then begin FCapped:=True; Exit(False) end;
-  if FCount=Length(FFacts) then SetLength(FFacts,Capacity(FCount+1,MaxWebSites));
-  FFacts[FCount] := Fact;
-  FFacts[FCount].Fence := FFence;
-  FFacts[FCount].Inputs := Copy(Fact.Inputs);
-  Inc(FCount);
-  Inc(FBytes,Cost);
+  if (FCount>=MaxWebSites) or not Reserve(Cost) then begin
+    FCapped := True;
+    Changed;
+    Exit(False);
+  end;
+  StoreFact(AdmittedFact(Fact,FFence),Cost);
+  if FScopes.TryGetValue(Fact.Origin,Id) then Inc(FCoverage[Id].Materialized);
   Changed;
   Result := True;
 end;
 
+procedure TWebGraph.DropFact(Id: Integer);
+begin
+  Dec(FBytes,FactCost(FFacts[Id]));
+end;
+
 procedure TWebGraph.RemoveOrigin(const Origin: String);
-var I,N: Integer;
+var I,N,Id: Integer;
 begin
   Mutable;
   N := 0;
   for I := 0 to FCount-1 do
-    if FFacts[I].Origin=Origin then Dec(FBytes,FactCost(FFacts[I]))
+    if FFacts[I].Origin=Origin then DropFact(I)
     else begin
       if N<>I then FFacts[N] := FFacts[I];
       Inc(N);
     end;
-  if N=FCount then Exit;
+  if N<>FCount then begin
+    FCount := N;
+    SetLength(FFacts,N);
+    Changed;
+  end;
+  if FScopes.TryGetValue(Origin,Id) then begin
+    FCoverage[Id].Materialized := 0;
+    FCoverage[Id].Evicted := True;
+    Changed;
+  end;
+end;
+
+procedure TWebGraph.RemoveMembership(Src, Dst: Integer; const Origin: String);
+var I,N,Id: Integer; Removed: Boolean;
+begin
+  Mutable;
+  Removed := False;
+  N := 0;
+  for I := 0 to FCount-1 do
+    if IsMembership(FFacts[I]) and (FFacts[I].Src=Src) and
+      (FFacts[I].Dst=Dst) and (FFacts[I].Origin=Origin) then begin
+      DropFact(I);
+      Removed := True;
+      if FScopes.TryGetValue(Origin,Id) then begin
+        Dec(FCoverage[Id].Materialized);
+        FCoverage[Id].Evicted := True;
+      end;
+    end else begin
+      if N<>I then FFacts[N] := FFacts[I];
+      Inc(N);
+    end;
+  if not Removed then Exit;
   FCount := N;
   SetLength(FFacts,N);
-  for I := 0 to FCoverCount-1 do
-    if FCoverage[I].Scope=Origin then FCoverage[I].Evicted := True;
-  Changed;
+  Invalidate(FNodes[Dst].Source,FNodes[Dst].Root);
+end;
+
+procedure TWebGraph.StoreCoverage(Id: Integer; const C: TCoverage);
+begin
+  if Id=FCoverCount then begin
+    if Length(FCoverage)=Id then begin
+      SetLength(FCoverage,Capacity(Id+1,MaxWebSites));
+      SetLength(FAttemptFences,Length(FCoverage));
+    end;
+    FScopes.Add(C.Scope,Id);
+    Inc(FCoverCount);
+  end else
+    Dec(FBytes,CoverageCost(FCoverage[Id]));
+  FCoverage[Id] := C;
+  FAttemptFences[Id] := FFence;
+  Inc(FBytes,CoverageCost(C));
 end;
 
 function TWebGraph.Submit(const C: TCoverage; const Facts: array of TWebFact;
   ExpectedFence: QWord; Cancel: TWebCancel): Boolean;
-var I,J: Integer; Cost,Meta: Int64; F: TWebFact;
+var Outcome: TCoverage;
+begin
+  Result := Submit(C,Facts,ExpectedFence,Outcome,Cancel);
+end;
+
+function TWebGraph.Submit(const C: TCoverage; const Facts: array of TWebFact;
+  ExpectedFence: QWord; out Outcome: TCoverage; Cancel: TWebCancel): Boolean;
+var I,J,N,PriorCount,Drop,Unique: Integer; Cost,Meta,PreviousMeta: Int64;
+    F: TWebFact; Order: TWebIds; Remove: array of Boolean;
+    Complete, Merge, Existing, Staged: Boolean;
+
+  function Abandoned(Loss: TAdmissionLoss): Boolean;
+  begin
+    Outcome.AdmissionLoss := Loss;
+    Outcome.Refused := Length(Facts);
+    Outcome.Unmaterialized := C.Count;
+    Result := False;
+  end;
+
+  procedure Refuse(Loss: TAdmissionLoss);
+  begin
+    Outcome.AdmissionLoss := Loss;
+    Outcome.Refused := Length(Facts);
+    Outcome.Unmaterialized := C.Count;
+    // A refusal needs only a bounded reason code. Existing scopes can
+    // always record it. A full ledger still returns the complete scope
+    // and reason to the caller through Outcome.
+    Outcome.Reason := '';
+    if (J>=MaxWebSites) or not Reserve(CoverageCost(Outcome)-PreviousMeta) then begin
+      Outcome.AdmissionLoss := alLedgerCapacity;
+      FCapped := True;
+    end else
+      StoreCoverage(J,Outcome);
+    Changed;
+  end;
+
 begin
   Mutable;
   Result := False;
-  if (Length(Facts)>0) and (C.Stale or C.Evicted or (C.Count=0)) then Exit;
-  if ((C.Answer=anAnswered) and (C.Count=0)) or (C.Scope='') or (ExpectedFence<>FFence) or (C.Count<0) or
-     ((C.Answer=anEmpty) and (C.Count<>0)) or
-     ((C.Answer<>anAnswered) and (Length(Facts)>0)) then Exit;
-  J := 0;
-  while (J<FCoverCount) and (FCoverage[J].Scope<>C.Scope) do Inc(J);
-  if J<FCoverCount then begin
-    if C.Sequence<FCoverage[J].Sequence then Exit;
+  Outcome := C;
+  Outcome.AdmissionLoss := alNone;
+  Outcome.Materialized := 0;
+  Outcome.Eligible := 0;
+  Outcome.ValidationLoss := 0;
+  Outcome.EdgeOmitted := 0;
+  Outcome.Assessed := False;
+  Outcome.Refused := 0;
+  Outcome.Unmaterialized := Max(0,C.Count-Length(Facts));
+  if ExpectedFence<>FFence then Exit(Abandoned(alObsolete));
+  if (C.Scope='') or (C.Count<0) or (C.Seed<-1) or (C.Seed>=FNodeCount) or
+     (C.Inventory and (C.Kind<>wrContains)) or
+     ((C.Answer=anAnswered) and (C.Count=0)) or
+     ((C.Answer<>anAnswered) and (C.Count<>0)) or
+     ((Length(Facts)>0) and ((C.Answer<>anAnswered) or C.Stale or C.Evicted)) then
+    Exit(Abandoned(alInvalidBatch));
+  Existing := FScopes.TryGetValue(C.Scope,J);
+  PreviousMeta := 0;
+  if Existing then begin
+    if (C.Seed<>FCoverage[J].Seed) or (C.Kind<>FCoverage[J].Kind) or
+       (C.Inventory<>FCoverage[J].Inventory) or (C.Direction<>FCoverage[J].Direction) then
+      Exit(Abandoned(alInvalidBatch));
+    if C.Sequence<FCoverage[J].Sequence then Exit(Abandoned(alObsolete));
     if (C.Sequence=FCoverage[J].Sequence) and
-       (FCoverage[J].Stale or not (FCoverage[J].Answer in [anQueued,anRunning]) or
-        (C.Answer in [anUnrequested,anQueued])) then Exit;
+       ((FAttemptFences[J]<>FFence) or (FCoverage[J].AdmissionLoss<>alNone) or
+        not (FCoverage[J].Answer in [anQueued,anRunning]) or
+        (C.Answer in [anUnrequested,anQueued]) or
+        ((C.Answer=anRunning) and (FCoverage[J].Answer=anRunning))) then
+      Exit(Abandoned(alObsolete));
+    PreviousMeta := CoverageCost(FCoverage[J]);
+    Outcome.Materialized := FCoverage[J].Materialized;
+    Outcome.Stale := Outcome.Stale or FCoverage[J].Stale;
+    Outcome.Evicted := Outcome.Evicted or FCoverage[J].Evicted;
+  end else begin
+    J := FCoverCount;
+    // A legacy individual observation can precede its first scope record.
+    for I := 0 to FCount-1 do begin
+      if ((I and 127)=0) and Assigned(Cancel) and Cancel() then Exit(Abandoned(alCancelled));
+      if FFacts[I].Origin=C.Scope then Inc(Outcome.Materialized);
+    end;
   end;
-  Meta := SizeOf(TCoverage)+96+Length(C.Scope)+Length(C.Reason);
+
+  Complete := (C.Answer in [anEmpty,anAnswered]) and
+    not (C.Partial or C.Capped or C.SuspectedCap or C.Stale);
+  Merge := (C.Answer=anAnswered) and not Complete and not C.Evicted;
+  if (Length(Facts)>MaxWebSites-FCount) or (J>=MaxWebSites) then begin
+    Refuse(alCapacity);
+    Exit;
+  end;
   Cost := 0;
   for I := 0 to High(Facts) do begin
-    if Assigned(Cancel) and Cancel() then Exit;
-    if not ValidFact(Facts[I]) or (Facts[I].Origin<>C.Scope) then Exit;
+    if Assigned(Cancel) and Cancel() then Exit(Abandoned(alCancelled));
+    if not ValidFact(Facts[I]) or (Facts[I].Origin<>C.Scope) or (Facts[I].Kind<>C.Kind) or
+       (C.Inventory and not IsMembership(Facts[I])) then begin
+      Refuse(alInvalidBatch);
+      Exit;
+    end;
     Inc(Cost,FactCost(Facts[I]));
   end;
-  if (Length(Facts)>MaxWebSites-FCount) or not Reserve(Cost+Meta) then begin
-    FCapped := True; Exit;
+  Meta := CoverageCost(Outcome)-PreviousMeta;
+  if not Reserve(Cost+Max(Int64(0),Meta)) then begin
+    Refuse(alCapacity);
+    Exit;
   end;
-  if (Assigned(Cancel) and Cancel()) or (ExpectedFence<>FFence) then Exit;
-  // Commit only after the whole batch passes the fence and capacity check.
-  if J=FCoverCount then begin
-    Inc(FCoverCount);
-    SetLength(FCoverage,FCoverCount);
-  end else
-    Dec(FBytes,SizeOf(TCoverage)+96+Length(C.Scope)+Length(FCoverage[J].Reason));
-  RemoveOrigin(C.Scope);
-  FCoverage[J] := C;
-  Inc(FBytes,Meta);
-  for I := 0 to High(Facts) do begin
-    F := Facts[I];
-    F.Sequence := C.Sequence;
-    Add(F,ExpectedFence);
+  if Assigned(Cancel) and Cancel() then Exit(Abandoned(alCancelled));
+  if ExpectedFence<>FFence then Exit(Abandoned(alObsolete));
+
+  // Stage the entire batch while charging the old data. Compaction starts
+  // only after the cancellable sort has completed.
+  PriorCount := FCount;
+  Staged := False;
+  FBuilding := True;
+  try
+    try
+      for I := 0 to High(Facts) do begin
+        if Assigned(Cancel) and Cancel() then raise EWebCancelled.Create('Batch cancelled');
+        F := AdmittedFact(Facts[I],FFence);
+        F.Sequence := C.Sequence;
+        F.Seed := C.Seed;
+        F.Direction := C.Direction;
+        StoreFact(F,FactCost(F));
+      end;
+      if Complete or Merge or C.Evicted then begin
+        SetLength(Remove,FCount);
+        SetLength(Order,FCount-PriorCount+Ord(Merge)*Outcome.Materialized);
+        Unique := 0;
+        for I := 0 to FCount-1 do begin
+          if ((I and 127)=0) and Assigned(Cancel) and Cancel() then
+            raise EWebCancelled.Create('Batch cancelled');
+          if FFacts[I].Origin<>C.Scope then Continue;
+          if (I<PriorCount) and not Merge then Remove[I] := True
+          else begin
+            Order[Unique] := I;
+            Inc(Unique);
+          end;
+        end;
+        SortWebIds(Order,Unique,CompareContent,Cancel);
+        Drop := 0;
+        for I := 1 to Unique-1 do begin
+          if ((I and 127)=0) and Assigned(Cancel) and Cancel() then
+            raise EWebCancelled.Create('Batch cancelled');
+          if CompareContent(Order[I-1],Order[I])<>0 then Continue;
+          Remove[Order[I]] := True;
+          Inc(Drop);
+        end;
+        Outcome.Materialized := Unique-Drop;
+        if Complete then begin
+          Outcome.Stale := False;
+          Outcome.Evicted := C.Evicted;
+        end;
+      end;
+      StoreCoverage(J,Outcome);
+      Staged := True;
+    except
+      on EWebCancelled do Exit(Abandoned(alCancelled));
+    end;
+  finally
+    if not Staged then begin
+      for I := PriorCount to FCount-1 do begin
+        DropFact(I);
+        FFacts[I] := Default(TWebFact);
+      end;
+      FCount := PriorCount;
+    end;
+    FBuilding := False;
+  end;
+  if Length(Remove)>0 then begin
+    N := 0;
+    for I := 0 to FCount-1 do
+      if Remove[I] then DropFact(I)
+      else begin
+        if N<>I then FFacts[N] := FFacts[I];
+        Inc(N);
+      end;
+    for I := N to FCount-1 do FFacts[I] := Default(TWebFact);
+    FCount := N;
   end;
   Changed;
   Result := True;
@@ -437,10 +712,19 @@ begin
       (FNodes[Src].Source=InputKey) or (FNodes[Dst].Source=InputKey);
     for J := 0 to High(Inputs) do
       if Inputs[J].Key=InputKey then Hit := True;
-    if Hit and ((Root='') or (Root=FNodes[Src].Root)) then InputState := wfStale;
+
+    if Hit and ((Root='') or (Root=FNodes[Src].Root)) then begin
+      if (InputKey='') or (Site.Source=InputKey) then SiteState := wfStale;
+      if not IsMembership(FFacts[I]) then begin
+        InputState := wfStale;
+        if (InputKey='') or (FNodes[Dst].Source=InputKey) then TargetState := wfStale;
+      end;
+    end;
   end;
-  // Negative queries have no site dependency set. Invalidate conservatively.
-  for I := 0 to FCoverCount-1 do FCoverage[I].Stale := True;
+  // Negative semantic queries have no site dependency set. Inventory
+  // coverage changes with membership or its own scan, not semantic inputs.
+  for I := 0 to FCoverCount-1 do
+    if not FCoverage[I].Inventory then FCoverage[I].Stale := True;
   Changed;
 end;
 
@@ -484,9 +768,16 @@ begin
   if Result=0 then Result := X^.Site.Limit-Y^.Site.Limit;
 end;
 
+function TWebGraph.CompareBindings(A,B: Integer): Integer;
+begin
+  Result := CompareSites(A,B);
+  if Result=0 then Result := CompareNodes(FCanonical[FFacts[A].Src],FCanonical[FFacts[B].Src]);
+  if Result=0 then Result := CompareNodes(FCanonical[FFacts[A].Dst],FCanonical[FFacts[B].Dst]);
+end;
+
 procedure TWebGraph.ResolveSites;
-var I,J,K,Target,Owner,S,D,P,Possible,Denied,ReportedOwner: Integer;
-    Ambiguous,Several,OwnerConflict: Boolean;
+var I,J,K,L,Target,Owner,S,D,P,Possible,ReportedOwner: Integer;
+    Ambiguous,Several,OwnerConflict,Denied: Boolean;
 begin
   SetLength(FOrder,FCount);
   SetLength(FGrades,FCount);
@@ -499,7 +790,7 @@ begin
          FNodes[FCanonical[Src]].Provisional or FNodes[FCanonical[Dst]].Provisional then
         FGrades[I] := wgExcluded;
   end;
-  SortWebIds(FOrder,FCount,CompareSites,FCancel);
+  SortWebIds(FOrder,FCount,CompareBindings,FCancel);
   I := 0;
   while I<FCount do begin
     CheckBuild(I);
@@ -507,18 +798,13 @@ begin
     while (J<FCount) and (CompareSites(FOrder[I],FOrder[J])=0) do begin CheckBuild(J); Inc(J) end;
     if not (FFacts[FOrder[I]].Kind in [wrAlias,wrContains]) then begin
       Target := -1; Owner := -1; Ambiguous := False;
-      Possible := -1; Denied := -1; Several := False;
+      Possible := -1; Several := False;
       ReportedOwner := -1; OwnerConflict := False;
       for K := I to J-1 do begin
         CheckBuild(K);
         P := FOrder[K];
         with FFacts[P] do begin
           S := FCanonical[Src]; D := FCanonical[Dst];
-          if (Support=wsContradiction) and (Applies=waApplicable) and
-             (SiteState=wfMatched) and (InputState<>wfStale) then begin
-            if (Denied>=0) and (Denied<>D) then Ambiguous := True;
-            Denied := D;
-          end;
           if FGrades[P]<>wgExcluded then begin
             if (Possible>=0) and (Possible<>D) then Several := True;
             Possible := D;
@@ -540,14 +826,71 @@ begin
         CheckBuild(K);
         P := FOrder[K];
         with FFacts[P] do
-          if Ambiguous or (FCanonical[Dst]=Denied) or (Several and (Target<0)) or
+          if Ambiguous or (Several and (Target<0)) or
              ((Target>=0) and (FCanonical[Dst]<>Target)) or
              ((Owner<0) and OwnerConflict and FNodes[Src].IsSymbol) or
              ((Owner>=0) and (FCanonical[Src]<>Owner)) then FGrades[P] := wgExcluded;
       end;
+      // A current independent denial has authority over its own binding.
+      // Keep all denials, including unverified ones, as inspectable evidence.
+      K := I;
+      while K<J do begin
+        L := K;
+        Denied := False;
+        repeat
+          CheckBuild(L);
+          P := FOrder[L];
+          if FFacts[P].VerifiedDenial then Denied := True;
+          Inc(L);
+        until (L=J) or (CompareBindings(FOrder[K],FOrder[L])<>0);
+        if Denied then
+          while K<L do begin
+            CheckBuild(K);
+            FGrades[FOrder[K]] := wgExcluded;
+            Inc(K);
+          end
+        else K := L;
+      end;
     end;
     I := J;
   end;
+end;
+
+function CompareNumber(A,B: QWord): Integer;
+begin
+  if A<B then Exit(-1);
+  Result := Ord(A>B);
+end;
+
+function TWebGraph.CompareContent(A,B: Integer): Integer;
+var X,Y: ^TWebFact; I: Integer;
+begin
+  X := @FFacts[A]; Y := @FFacts[B];
+  Result := CompareNodes(X^.Src,Y^.Src);
+  if Result=0 then Result := CompareNodes(X^.Dst,Y^.Dst);
+  if Result=0 then Result := CompareSites(A,B);
+  if Result=0 then Result := Ordinal(X^.Origin,Y^.Origin);
+  if Result=0 then Result := Ordinal(X^.Provider,Y^.Provider);
+  if Result=0 then Result := Ordinal(X^.Method,Y^.Method);
+  if Result=0 then Result := Ordinal(X^.Roles,Y^.Roles);
+  if Result=0 then Result := Ordinal(X^.Proof,Y^.Proof);
+  if Result=0 then Result := Ordinal(X^.Reason,Y^.Reason);
+  if Result=0 then Result := Ordinal(X^.Site.Encoding,Y^.Site.Encoding);
+  if Result=0 then Result := Ordinal(X^.Site.OriginalRange,Y^.Site.OriginalRange);
+  if Result=0 then Result := Ord(X^.Support)-Ord(Y^.Support);
+  if Result=0 then Result := Ord(X^.Applies)-Ord(Y^.Applies);
+  if Result=0 then Result := Ord(X^.SiteState)-Ord(Y^.SiteState);
+  if Result=0 then Result := Ord(X^.TargetState)-Ord(Y^.TargetState);
+  if Result=0 then Result := Ord(X^.InputState)-Ord(Y^.InputState);
+  if Result=0 then Result := Ord(X^.IndexState)-Ord(Y^.IndexState);
+  if Result=0 then Result := CompareNumber(X^.ProofFence,Y^.ProofFence);
+  if Result=0 then Result := Length(X^.Inputs)-Length(Y^.Inputs);
+  if Result=0 then
+    for I := 0 to High(X^.Inputs) do begin
+      Result := Ordinal(X^.Inputs[I].Key,Y^.Inputs[I].Key);
+      if Result=0 then Result := Ordinal(X^.Inputs[I].Fingerprint,Y^.Inputs[I].Fingerprint);
+      if Result<>0 then Break;
+    end;
 end;
 
 function TWebGraph.CompareFacts(A,B: Integer): Integer;
@@ -558,11 +901,34 @@ begin
   if Result=0 then Result := CompareNodes(FCanonical[X^.Dst],FCanonical[Y^.Dst]);
   if Result=0 then Result := CompareSites(A,B);
   if Result=0 then Result := Ord(FGrades[A])-Ord(FGrades[B]);
-  if Result=0 then Result := Ordinal(X^.Origin,Y^.Origin);
+  if Result=0 then Result := CompareContent(A,B);
+  if Result=0 then Result := CompareNumber(X^.Sequence,Y^.Sequence);
+end;
+
+procedure TWebGraph.CoalesceView;
+var I,N,A,B: Integer;
+begin
+  N := 0;
+  for I := 0 to FCount-1 do begin
+    CheckBuild(I);
+    B := FOrder[I];
+    if N>0 then begin
+      A := FOrder[N-1];
+      if (FFacts[A].Src=FFacts[B].Src) and (FFacts[A].Dst=FFacts[B].Dst) and
+        (FFacts[A].Site.First=FFacts[B].Site.First) and
+        (FFacts[A].Site.Limit=FFacts[B].Site.Limit) and
+        (FFacts[A].Session=FFacts[B].Session) and (FFacts[A].Fence=FFacts[B].Fence) and
+        (FFacts[A].Seed=FFacts[B].Seed) and (FFacts[A].Direction=FFacts[B].Direction) and
+        (CompareFacts(A,B)=0) then Continue;
+    end;
+    FOrder[N] := B;
+    Inc(N);
+  end;
+  SetLength(FOrder,N);
 end;
 
 procedure TWebGraph.BuildEdges;
-var I,J,P,S,D,E: Integer; K: TRelation; Grade: TGrade;
+var I,J,P,S,D,E,ViewCount: Integer; K: TRelation; Grade: TGrade;
   procedure Index(var Offsets,Ids: TWebIds; Reverse: Boolean);
   var N,V: Integer;
   begin
@@ -584,13 +950,15 @@ var I,J,P,S,D,E: Integer; K: TRelation; Grade: TGrade;
   end;
 begin
   SortWebIds(FOrder,FCount,CompareFacts,FCancel);
-  SetLength(FEdges,Min(FCount,MaxWebEdges));
+  CoalesceView;
+  ViewCount := Length(FOrder);
+  SetLength(FEdges,Min(ViewCount,MaxWebEdges));
   FEdgeCount := 0; I := 0;
-  while I<FCount do begin
+  while I<ViewCount do begin
     CheckBuild(I);
     P := FOrder[I]; K := FFacts[P].Kind;
     if K=wrAlias then begin Inc(I); Continue end;
-    if FEdgeCount=MaxWebEdges then begin FCapped := True; Break end;
+    if FEdgeCount=MaxWebEdges then begin FEdgeCapped := True; Break end;
     S := FCanonical[FFacts[P].Src]; D := FCanonical[FFacts[P].Dst];
     E := FEdgeCount;
     FEdges[E] := Default(TWebEdge);
@@ -610,26 +978,48 @@ begin
       repeat
         CheckBuild(I);
         Inc(I);
-        if I=FCount then Break;
+        if I=ViewCount then Break;
         P := FOrder[I];
         if (FCanonical[FFacts[P].Src]<>S) or (FCanonical[FFacts[P].Dst]<>D) then Break;
       until CompareSites(FOrder[J],P)<>0;
-    until (I=FCount) or (FCanonical[FFacts[P].Src]<>S) or
+    until (I=ViewCount) or (FCanonical[FFacts[P].Src]<>S) or
       (FCanonical[FFacts[P].Dst]<>D) or (FFacts[P].Kind<>K);
     FEdges[E].Count := I-FEdges[E].Start;
     Inc(FEdgeCount);
   end;
+  FIndexedCount := I;
   Index(FFirstOut,FOut,False);
   Index(FFirstIn,FIn,True);
 end;
 
+procedure TWebGraph.AssessCoverage;
+var I,J,P: Integer;
+begin
+  SetLength(FScopeStats,FCoverCount);
+  if FCoverCount>0 then
+    for I := 0 to High(FOrder) do begin
+      CheckBuild(I);
+      P := FOrder[I];
+      if not FScopes.TryGetValue(FFacts[P].Origin,J) then Continue;
+      with FScopeStats[J] do begin
+        if FGrades[P]<>wgValidated then Inc(ValidationLoss);
+        if (I>=FIndexedCount) and (FFacts[P].Kind<>wrAlias) then Inc(EdgeOmitted)
+        else if FGrades[P]=wgValidated then Inc(Eligible);
+      end;
+    end;
+  FGapCount := Ord(FCapped or FEdgeCapped);
+  for I := 0 to FCoverCount-1 do begin
+    CheckBuild(I);
+    if FCoverage[I].Gap or (FScopeStats[I].ValidationLoss>0) or
+      (FScopeStats[I].EdgeOmitted>0) then Inc(FGapCount);
+  end;
+end;
+
 function TWebGraph.TryFreeze(ExpectedFence: QWord; Cancel: TWebCancel): Boolean;
-var I: Integer; WasCapped: Boolean;
 begin
   if (ExpectedFence<>FFence) or (Assigned(Cancel) and Cancel()) then Exit(False);
   if FFrozen then Exit(True);
   Mutable;
-  WasCapped := FCapped;
   FBuilding := True;
   FCancel := Cancel;
   try
@@ -637,11 +1027,7 @@ begin
       ResolveAliases;
       ResolveSites;
       BuildEdges;
-      FGapCount := Ord(FCapped);
-      for I := 0 to FCoverCount-1 do begin
-        CheckBuild(I);
-        if FCoverage[I].Gap then Inc(FGapCount);
-      end;
+      AssessCoverage;
       CheckBuild(0);
       FFrozen := ExpectedFence=FFence;
     except
@@ -650,7 +1036,7 @@ begin
   finally
     FBuilding := False;
     FCancel := nil;
-    if not FFrozen then begin ClearView; FCapped := WasCapped end;
+    if not FFrozen then ClearView;
   end;
   Result := FFrozen;
 end;
@@ -674,6 +1060,105 @@ begin
   FCanonical := nil; FOrder := nil; FGrades := nil; FEdges := nil;
   FOut := nil; FIn := nil; FFirstOut := nil; FFirstIn := nil;
   FEdgeCount := 0;
+  FEdgeCapped := False;
+  FScopeStats := nil;
+end;
+
+function TWebGraph.Stamp: TWebStamp;
+begin
+  Result.Instance := FInstance;
+  Result.Version := FVersion;
+  Result.Fence := FFence;
+end;
+
+function SameStamp(const A,B: TWebStamp): Boolean;
+begin
+  Result := (A.Instance=B.Instance) and (A.Version=B.Version) and (A.Fence=B.Fence);
+end;
+
+function TWebGraph.TryRebuild(const Keep: array of Boolean; const Expected: TWebStamp;
+  Cancel: TWebCancel; out Replacement: TWebGraph): Boolean;
+var NewGraph: TWebGraph; Map: TWebIds; I,J: Integer; F: TWebFact; C: TCoverage;
+
+  procedure CheckCancel(Index: Integer);
+  begin
+    if ((Index and 127)=0) and Assigned(Cancel) and Cancel() then
+      raise EWebCancelled.Create('Rebuild cancelled');
+  end;
+
+begin
+  Replacement := nil;
+  Result := False;
+  // A pinned, immutable source can be read by a worker. Keep is a liveness
+  // mask from the owner (includes isolated live inventory and scope seeds).
+  if not FFrozen or not SameStamp(Stamp,Expected) or (Length(Keep)<>FNodeCount) then Exit;
+  NewGraph := TWebGraph.Create(FMaxBytes);
+  try
+    try
+      NewGraph.FFence := FFence;
+      NewGraph.FBasedOn := Expected;
+      NewGraph.FCapped := FCapped;
+      SetLength(Map,FNodeCount);
+      for I := 0 to FNodeCount-1 do begin
+        CheckCancel(I);
+        if Keep[I] then begin
+          Map[I] := NewGraph.Intern(FNodes[I]);
+          if Map[I]<0 then Exit;
+        end else
+          Map[I] := -1;
+      end;
+      for I := 0 to FCoverCount-1 do begin
+        CheckCancel(I);
+        C := FCoverage[I];
+        if C.Seed>=0 then begin
+          C.Seed := Map[C.Seed];
+          if C.Seed<0 then Continue;
+        end;
+        C.Materialized := 0;
+        C.Assessed := False;
+        if C.Answer in [anQueued,anRunning] then begin
+          C.Answer := anCancelled;
+          C.Reason := '';
+        end;
+        NewGraph.StoreCoverage(NewGraph.FCoverCount,C);
+      end;
+      for I := 0 to FCount-1 do begin
+        CheckCancel(I);
+        F := FFacts[I];
+        if not NewGraph.FScopes.TryGetValue(F.Origin,J) then J := -1;
+        F.Src := Map[F.Src];
+        F.Dst := Map[F.Dst];
+        if (F.Src<0) or (F.Dst<0) then begin
+          if J>=0 then NewGraph.FCoverage[J].Evicted := True;
+          Continue;
+        end;
+        if (F.Seed>=0) and (F.Seed<FNodeCount) then F.Seed := Map[F.Seed];
+        // Copy provenance and stale states verbatim, without re-admission.
+        NewGraph.StoreFact(F,FactCost(F));
+        if J>=0 then Inc(NewGraph.FCoverage[J].Materialized);
+      end;
+      if not NewGraph.TryFreeze(NewGraph.Fence,Cancel) then Exit;
+      Replacement := NewGraph;
+      NewGraph := nil;
+      Result := True;
+    except
+      on EWebCancelled do Exit;
+    end;
+  finally NewGraph.Free end;
+end;
+
+class function TWebGraph.TryReplace(var Active, Replacement: TWebGraph;
+  out Retired: TWebGraph): Boolean;
+begin
+  // Serialize publication on the owner. Retired can be reaped off-thread
+  // when its last reader is done. A rejection leaves both inputs owned.
+  Retired := nil;
+  Result := (Active<>nil) and (Replacement<>nil) and Active.Frozen and
+    Replacement.Frozen and SameStamp(Active.Stamp,Replacement.FBasedOn);
+  if not Result then Exit;
+  Retired := Active;
+  Active := Replacement;
+  Replacement := nil;
 end;
 
 function TWebGraph.GetNode(Id: Integer): TWebNode;
@@ -728,7 +1213,23 @@ end;
 
 function TWebGraph.GetCoverage(Id: Integer): TCoverage;
 begin
+  if (Id<0) or (Id>=FCoverCount) then raise ERangeError.Create('Unknown scope');
   Result := FCoverage[Id];
+  Result.Assessed := FFrozen;
+  if FFrozen then begin
+    Result.Eligible := FScopeStats[Id].Eligible;
+    Result.ValidationLoss := FScopeStats[Id].ValidationLoss;
+    Result.EdgeOmitted := FScopeStats[Id].EdgeOmitted;
+  end;
+end;
+
+function TWebGraph.GetCapped: Boolean;
+var I: Integer;
+begin
+  if FCapped or FEdgeCapped then Exit(True);
+  for I := 0 to FCoverCount-1 do
+    if FCoverage[I].AdmissionLoss in [alCapacity,alLedgerCapacity] then Exit(True);
+  Result := False;
 end;
 
 function TWebGraph.CoverageGaps: Integer;
@@ -736,7 +1237,7 @@ var I: Integer;
 begin
   if FFrozen then Exit(FGapCount);
   Result := Ord(FCapped);
-  for I := 0 to FCoverCount-1 do if FCoverage[I].Gap then Inc(Result);
+  for I := 0 to FCoverCount-1 do if Coverage[I].Gap then Inc(Result);
 end;
 
 end.
