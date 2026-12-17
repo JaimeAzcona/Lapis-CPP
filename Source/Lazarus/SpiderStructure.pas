@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+unit SpiderStructure;
+
+{$mode delphi}{$H+}{$codepage utf8}
+
+interface
+
+uses Classes, SysUtils, Types, SpiderGraph;
+
+const
+  SpiderRootLimit = 64;
+  SpiderItemLimit = 20000;
+  SpiderTextLimit = 1024;
+  SpiderCaptureLimit = 4 * 1024 * 1024;
+  SpiderStoreLimit = 38 * 1024 * 1024;
+  SpiderSceneLimit = 300;
+  SpiderHitLimit = 100;
+  SpiderCaptureSlots = 3;
+  // Two immutable model slots plus bounded capture, projection, and scratch.
+  // A worker owns the entire reservation until its last capture and reader drain.
+  SpiderReservation = 2 * SpiderStoreLimit +
+    SpiderCaptureSlots * SpiderCaptureLimit + 8 * 1024 * 1024;
+
+type
+  TSpiderRootKind = (srDev, srPython, srCMake, srOpen);
+  TSpiderItemKind = (siFolder, siMember, siDocument);
+  TSpiderGrouping = (sgVirtual, sgPhysical, sgProject);
+  TSpiderPathState = (spNone, spLocal, spMissing, spBlocked, spUntitled);
+
+  TSpiderRoot = record
+    Kind: TSpiderRootKind;
+    Path, Directory, Title, Problem: String;
+    Offered: Integer;
+    Capped: Boolean;
+  end;
+  TSpiderRoots = array[0..SpiderRootLimit-1] of TSpiderRoot;
+
+  TSpiderItem = record
+    Kind: TSpiderItemKind;
+    Root: Integer;
+    Path, Folder, Caption: String;
+    Document: QWord;
+  end;
+
+  TSpiderCapture = class
+  private
+    FItems: array of TSpiderItem;
+    FRoots: TSpiderRoots;
+    FCount, FRootCount, FBytes, FPeak: Integer;
+    function Charge(Extra, NewSlots: Integer): Boolean;
+  public
+    Epoch: LongInt;
+    Preview, CMakeEnabled: Boolean;
+    Omitted, RootsOmitted: Integer;
+    function AddRoot(const Root: TSpiderRoot): Integer;
+    procedure Add(const Item: TSpiderItem);
+    property RootCount: Integer read FRootCount;
+    property Count: Integer read FCount;
+    property PeakBytes: Integer read FPeak;
+  end;
+
+  TSpiderView = record
+    Epoch, Layout: LongInt;
+    Grouping: TSpiderGrouping;
+    Search, Scope, Selection: String;
+  end;
+
+  TSpiderVisual = record
+    Key, Title, Path, Kind: String;
+    State: TSpiderPathState;
+    Bounds: TRect;
+    Parent, Children: Integer;
+    Document: QWord;
+  end;
+
+  TSpiderScene = class
+  public
+    View: TSpiderView;
+    Preview: Boolean;
+    Nodes, Hits: array of TSpiderVisual;
+    RootCount, Files, Missing, Omitted, NodesHidden, Matches: Integer;
+    Accounted, PeakAccounted: Integer;
+    Problem, Gaps: String;
+  end;
+
+  TSpiderStructure = class
+  private
+    FGraph: TWebGraph;
+    FRootIds: array[0..SpiderRootLimit-1] of Integer;
+    FRoots: TSpiderRoots;
+    FState: array of TSpiderPathState;
+    FDocuments: array of QWord;
+    FRootCount, FFiles, FMissing, FOmitted: Integer;
+    FEpoch: LongInt;
+    FPreview: Boolean;
+    FGaps: String;
+    function Group(const Root, Kind, Path, Title: String): Integer;
+    function Folder(Root: Integer; const Path: String; Virtual: Boolean): Integer;
+    function Link(FromNode, ToNode: Integer; const Origin: String): Boolean;
+    function PythonOwner(const Path: String): Integer;
+    procedure AddFile(const Item: TSpiderItem; Root: Integer);
+    function Visual(Id: Integer): TSpiderVisual;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Build(Input: TSpiderCapture; Cancel: TWebCancel): Boolean;
+    function Project(const View: TSpiderView; Cancel: TWebCancel): TSpiderScene;
+    property Graph: TWebGraph read FGraph;
+    property Epoch: LongInt read FEpoch;
+  end;
+
+function SpiderPathState(const Path: String; CheckParents: Boolean): TSpiderPathState;
+
+implementation
+
+uses Windows, Math, StrUtils, Generics.Collections, LazUTF8;
+
+const
+  ProjectKind: array[TSpiderRootKind] of String = ('.dev project', 'Python folder',
+    'CMake context', 'Open documents');
+  ProjectLink = 'Project membership';
+  VirtualLink = 'Virtual grouping';
+  PhysicalLink = 'Physical grouping';
+  RootLink = 'Workspace membership';
+
+function TextBytes(const S: String): Integer;
+begin
+  Result := Length(S);
+  if Result > 0 then Inc(Result, 40);
+end;
+
+function SafeText(const S: String): String;
+var I: Integer;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+    if Result[I] < ' ' then Result[I] := ' ';
+end;
+
+function TSpiderCapture.Charge(Extra, NewSlots: Integer): Boolean;
+var Footprint: Integer;
+begin
+  // Charge the old buffer too when the allocator must move it.
+  Footprint := SizeOf(TSpiderCapture) + SizeOf(FRoots) + 4096 + FBytes + Extra +
+    Length(FItems) * SizeOf(TSpiderItem) + NewSlots * SizeOf(TSpiderItem);
+  Result := Footprint <= SpiderCaptureLimit;
+  if Result then begin
+    FPeak := Max(FPeak, Footprint);
+    Inc(FBytes, Extra);
+    if NewSlots <> 0 then SetLength(FItems, NewSlots);
+  end;
+end;
+
+function TSpiderCapture.AddRoot(const Root: TSpiderRoot): Integer;
+var I: Integer;
+begin
+  for I := 0 to FRootCount-1 do
+    if (FRoots[I].Kind = Root.Kind) and (FRoots[I].Path = Root.Path) then Exit(I);
+  if (FRootCount = SpiderRootLimit) or (Length(Root.Path) > SpiderTextLimit) or
+     (Length(Root.Directory) > SpiderTextLimit) or (Length(Root.Title) > SpiderTextLimit) or
+     (Length(Root.Problem) > SpiderTextLimit) or
+     not Charge(TextBytes(Root.Path) + TextBytes(Root.Directory) +
+       TextBytes(Root.Title) + TextBytes(Root.Problem), 0) then begin
+    Inc(RootsOmitted);
+    Exit(-1);
+  end;
+  Result := FRootCount;
+  FRoots[Result] := Root;
+  Inc(FRootCount);
+end;
+
+procedure TSpiderCapture.Add(const Item: TSpiderItem);
+var Grow: Integer;
+begin
+  Grow := 0;
+  if FCount = Length(FItems) then Grow := Min(SpiderItemLimit, Max(32, FCount + FCount div 4));
+  if (FCount = SpiderItemLimit) or (Length(Item.Path) > SpiderTextLimit) or
+     (Length(Item.Folder) > SpiderTextLimit) or (Length(Item.Caption) > SpiderTextLimit) or
+     not Charge(TextBytes(Item.Path) + TextBytes(Item.Folder) + TextBytes(Item.Caption), Grow) then begin
+    Inc(Omitted);
+    Exit;
+  end;
+  FItems[FCount] := Item;
+  Inc(FCount);
+end;
+
+function SpiderPathState(const Path: String; CheckParents: Boolean): TSpiderPathState;
+var I, Start, Stop: Integer; Base, Piece, Stem: String; Attr: DWORD;
+begin
+  Result := spBlocked;
+  if (Length(Path) < 4) or (Length(Path) > SpiderTextLimit) or
+     not CharInSet(Path[1], ['A'..'Z','a'..'z']) or (Copy(Path, 2, 2) <> ':\') then Exit;
+  for I := 4 to Length(Path) do
+    if (Path[I] < ' ') or CharInSet(Path[I], ['/',':','*','?','"','<','>','|']) then Exit;
+  Start := 4;
+  repeat
+    Stop := PosEx('\', Path, Start);
+    if Stop = 0 then Stop := Length(Path)+1;
+    Piece := Copy(Path, Start, Stop-Start);
+    if (Piece = '') or CharInSet(Piece[Length(Piece)], ['.',' ']) then Exit;
+    I := Pos('.', Piece);
+    if I = 0 then Stem := UpperCase(Piece) else Stem := UpperCase(Copy(Piece, 1, I-1));
+    if (Stem = 'CON') or (Stem = 'PRN') or (Stem = 'AUX') or (Stem = 'NUL') or
+       (Stem = 'CONIN$') or (Stem = 'CONOUT$') or
+       ((Length(Stem) >= 4) and ((Copy(Stem,1,3) = 'COM') or (Copy(Stem,1,3) = 'LPT')) and
+         ((Length(Stem) = 4) and CharInSet(Stem[4], ['0'..'9']) or
+          (Copy(Stem,4,MaxInt) = '¹') or (Copy(Stem,4,MaxInt) = '²') or
+          (Copy(Stem,4,MaxInt) = '³'))) then Exit;
+    Start := Stop + 1;
+  until Stop > Length(Path);
+  Base := LowerCase(ExtractFileExt(Path));
+  if MatchText(Base, ['.dev','.exe','.dll','.com','.scr','.msi','.lnk','.url','.bat','.cmd']) or
+     SameText(ExtractFileName(Path), 'lapis-project.json') then Exit;
+  Base := Copy(Path, 1, 3);
+  if not (GetDriveTypeW(PWideChar(UTF8Decode(Base))) in [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_RAMDISK]) then Exit;
+  if CheckParents then begin
+    I := PosEx('\', Path, 4);
+    while I > 0 do begin
+      Base := Copy(Path, 1, I-1);
+      Attr := GetFileAttributesW(PWideChar(UTF8Decode(Base)));
+      if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
+      if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Exit;
+      I := PosEx('\', Path, I+1);
+    end;
+  end;
+  Attr := GetFileAttributesW(PWideChar(UTF8Decode(Path)));
+  if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
+  if (Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0 then Exit;
+  Result := spLocal;
+end;
+
+constructor TSpiderStructure.Create;
+begin
+  inherited Create;
+  FGraph := TWebGraph.Create(SpiderStoreLimit);
+  SetLength(FState, MaxWebNodes);
+  SetLength(FDocuments, MaxWebNodes);
+end;
+
+destructor TSpiderStructure.Destroy;
+begin
+  FGraph.Free;
+  inherited Destroy;
+end;
+
+function TSpiderStructure.Group(const Root, Kind, Path, Title: String): Integer;
+var N: TWebNode;
+begin
+  N := Default(TWebNode);
+  N.Kind := nkGroup;
+  N.Root := Root;
+  N.Config := Kind;
+  N.Source := Path;
+  N.Qualified := SafeText(Title);
+  Result := FGraph.Intern(N);
+end;
+
+function TSpiderStructure.Link(FromNode, ToNode: Integer; const Origin: String): Boolean;
+var Fact: TWebFact;
+begin
+  Fact := Default(TWebFact);
+  Fact.Src := FromNode;
+  Fact.Dst := ToNode;
+  Fact.Seed := -1;
+  Fact.Kind := wrContains;
+  Fact.Origin := Origin;
+  Fact.Support := wsStructure;
+  Result := (FromNode >= 0) and (ToNode >= 0) and FGraph.Add(Fact, FGraph.Fence);
+end;
+
+function TSpiderStructure.Folder(Root: Integer; const Path: String; Virtual: Boolean): Integer;
+var Parent, Slash, Before: Integer; Kind, Origin, Name: String; Owner: TWebNode;
+begin
+  if Path = '' then Exit(FRootIds[Root]);
+  if FRootIds[Root] < 0 then Exit(-1);
+  Slash := LastDelimiter('/\', Path);
+  if Virtual then begin
+    Kind := 'Virtual folder';
+    Origin := VirtualLink;
+  end else begin
+    Kind := 'Physical folder';
+    Origin := PhysicalLink;
+  end;
+  Name := Copy(Path, Slash+1, MaxInt);
+  Owner := FGraph.Nodes[FRootIds[Root]];
+  Before := FGraph.NodeCount;
+  Result := Group(Owner.Root, Kind, Path, Name);
+  if Result <> Before then Exit;
+  if Slash < 2 then Parent := FRootIds[Root]
+  else Parent := Folder(Root, Copy(Path, 1, Slash-1), Virtual);
+  if not Link(Parent, Result, Origin) then Result := -1;
+end;
+
+function TSpiderStructure.PythonOwner(const Path: String): Integer;
+var I, Longest: Integer;
+begin
+  Result := -1;
+  Longest := 0;
+  for I := 0 to FRootCount-1 do
+    if (FRoots[I].Kind = srPython) and (Length(FRoots[I].Directory) > Longest) and
+       StartsText(IncludeTrailingPathDelimiter(FRoots[I].Directory), Path) then begin
+      Result := I;
+      Longest := Length(FRoots[I].Directory);
+    end;
+end;
+
+procedure TSpiderStructure.AddFile(const Item: TSpiderItem; Root: Integer);
+var N, Owner: TWebNode; Id, Parent: Integer; GroupPath: String; State: TSpiderPathState;
+begin
+  if (Root < 0) or (FRootIds[Root] < 0) then begin Inc(FOmitted); Exit end;
+  N := Default(TWebNode);
+  Owner := FGraph.Nodes[FRootIds[Root]];
+  N.Root := Owner.Root;
+  N.Kind := nkFile;
+  N.Source := Item.Path;
+  if Item.Path = '' then begin
+    N.Source := 'untitled:' + IntToStr(Item.Document);
+    N.Qualified := SafeText(Item.Caption);
+    State := spUntitled;
+  end else begin
+    N.Qualified := SafeText(ExtractFileName(Item.Path));
+    State := SpiderPathState(Item.Path, True);
+  end;
+  if State = spBlocked then begin Inc(FOmitted); Exit end;
+  Id := FGraph.Intern(N);
+  if (Id < 0) or not Link(FRootIds[Root], Id, ProjectLink) then begin Inc(FOmitted); Exit end;
+  if FState[Id] = spNone then begin
+    FState[Id] := State;
+    Inc(FFiles);
+    if State = spMissing then Inc(FMissing);
+  end;
+  if Item.Document <> 0 then FDocuments[Id] := Item.Document;
+
+  Parent := Folder(Root, Item.Folder, True);
+  if not Link(Parent, Id, VirtualLink) then Inc(FOmitted);
+  GroupPath := ExtractFileDir(Item.Path);
+  if (FRoots[Root].Directory <> '') and SameText(GroupPath, FRoots[Root].Directory) then
+    GroupPath := ''
+  else if (FRoots[Root].Directory <> '') and
+      StartsText(IncludeTrailingPathDelimiter(FRoots[Root].Directory), GroupPath) then
+    Delete(GroupPath, 1, Length(IncludeTrailingPathDelimiter(FRoots[Root].Directory)))
+  else if (GroupPath <> '') and (FRoots[Root].Directory <> '') then
+    GroupPath := 'Outside project\' + GroupPath;
+  Parent := Folder(Root, GroupPath, False);
+  if not Link(Parent, Id, PhysicalLink) then Inc(FOmitted);
+end;
+
+function TSpiderStructure.Build(Input: TSpiderCapture; Cancel: TWebCancel): Boolean;
+var I, Root, Workspace, Loose: Integer; Item: TSpiderItem; Known: TDictionary<String,Integer>;
+    Coverage: TCoverage; Line: String;
+begin
+  Result := False;
+  FEpoch := Input.Epoch;
+  FPreview := Input.Preview;
+  FOmitted := Input.Omitted;
+  FRootCount := Input.RootCount;
+  FRoots := Input.FRoots;
+  Workspace := Group('workspace', 'Workspace', 'workspace', 'Workspace');
+  Loose := -1;
+  for I := 0 to FRootCount-1 do begin
+    with FRoots[I] do begin
+      FRootIds[I] := Group(IntToStr(Ord(Kind)) + ':' + Path, ProjectKind[Kind], Path, Title);
+      Link(Workspace, FRootIds[I], RootLink);
+      if Kind = srOpen then Loose := I;
+      Line := SafeText(Title) + ' · ' + IntToStr(Offered) + ' inventory entries';
+      if Capped then Line := Line + ' · inventory limit reached';
+      if Problem <> '' then Line := Line + ' · ' + SafeText(Problem);
+      if Length(FGaps) < 8192 then FGaps := FGaps + LineEnding + Line;
+    end;
+  end;
+  if Input.RootsOmitted > 0 then
+    FGaps := FGaps + LineEnding + IntToStr(Input.RootsOmitted) + ' roots omitted by capture limits.';
+  if Input.CMakeEnabled then
+    FGaps := FGaps + LineEnding + 'CMake shows existing contexts and open members. Unlisted files and database hints are unavailable.'
+  else
+    FGaps := FGaps + LineEnding + 'CMake integration is disabled.';
+  Known := TDictionary<String,Integer>.Create;
+  try
+    // Admit known project membership first. Open overlays then strengthen the
+    // captured identity without adding membership to an unrelated project.
+    for I := 0 to Input.Count-1 do begin
+      if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+      Item := Input.FItems[I];
+      if Item.Kind = siDocument then Continue;
+      Root := Item.Root;
+      if (Root < 0) or (Root >= FRootCount) then begin Inc(FOmitted); Continue end;
+      if Item.Kind = siFolder then begin
+        if Folder(Root, Item.Path, True) < 0 then Inc(FOmitted);
+        Continue;
+      end;
+      if (FRoots[Root].Kind = srPython) and (PythonOwner(Item.Path) <> Root) then Continue;
+      AddFile(Item, Root);
+      if not Known.ContainsKey(Item.Path) then Known.Add(Item.Path, Root);
+    end;
+    for I := 0 to Input.Count-1 do begin
+      if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+      Item := Input.FItems[I];
+      if Item.Kind <> siDocument then Continue;
+      if Known.ContainsKey(Item.Path) then Continue;
+      Root := Item.Root;
+      if Root < 0 then Root := Loose;
+      AddFile(Item, Root);
+    end;
+  finally Known.Free end;
+  Coverage := Default(TCoverage);
+  Coverage.Scope := 'structural inventory';
+  Coverage.Seed := Workspace;
+  Coverage.Kind := wrContains;
+  Coverage.Inventory := True;
+  Coverage.Sequence := 1;
+  Coverage.Answer := anAnswered;
+  Coverage.Partial := FPreview or (FOmitted > 0) or (Input.RootsOmitted > 0);
+  Coverage.Capped := Coverage.Partial and not FPreview;
+  if FPreview then Coverage.Answer := anRunning;
+  FGraph.Submit(Coverage, [], FGraph.Fence);
+  Result := FGraph.TryFreeze(FGraph.Fence, Cancel);
+end;
+
+function TSpiderStructure.Visual(Id: Integer): TSpiderVisual;
+var N: TWebNode;
+begin
+  Result := Default(TSpiderVisual);
+  N := FGraph.Nodes[Id];
+  Result.Key := N.Key;
+  Result.Title := N.Qualified;
+  Result.Path := N.Source;
+  Result.Kind := N.Config;
+  Result.State := FState[Id];
+  Result.Document := FDocuments[Id];
+  Result.Parent := -1;
+  if N.IsFile then Result.Kind := 'File';
+end;
+
+function TSpiderStructure.Project(const View: TSpiderView; Cancel: TWebCancel): TSpiderScene;
+var Scene: TSpiderScene; Ids: array[0..SpiderSceneLimit-1] of Integer;
+    Depth: array[0..SpiderSceneLimit-1] of Integer;
+    Rows: array[0..SpiderSceneLimit-1] of Integer;
+    I, J, Id, Start, N, H, Level, Y: Integer; Edge: TWebEdge; Item: TWebNode;
+    FindText, Origin: String;
+
+  function Allowed(const E: TWebEdge): Boolean;
+  var K: Integer; Grade: TGrade; F: TWebFact;
+  begin
+    if E.Kind <> wrContains then Exit(False);
+    for K := 0 to E.Count-1 do begin
+      F := FGraph.Evidence(FGraph.Adjacent(J, False), K, Grade);
+      if (F.Origin = Origin) or (F.Origin = RootLink) then Exit(True);
+    end;
+    Result := False;
+  end;
+
+  procedure AddNode(Child, ParentIndex, Layer: Integer);
+  begin
+    Ids[N] := Child;
+    Depth[N] := Layer;
+    Scene.Nodes[N] := Visual(Child);
+    Scene.Nodes[N].Parent := ParentIndex;
+    Inc(N);
+  end;
+
+begin
+  Result := nil;
+  if not FGraph.Frozen or (View.Epoch <> FEpoch) then Exit;
+  Scene := TSpiderScene.Create;
+  try
+    Scene.View := View;
+    Scene.Preview := FPreview;
+    Scene.RootCount := FRootCount;
+    Scene.Files := FFiles;
+    Scene.Missing := FMissing;
+    Scene.Omitted := FOmitted;
+    Scene.Gaps := FGaps;
+    Scene.Accounted := FGraph.AccountedBytes;
+    if FGraph.Capped then Scene.Gaps := Scene.Gaps + LineEnding + 'Graph storage limit reached.';
+    FindText := UTF8LowerCase(View.Search);
+    Start := 0;
+    H := 0;
+    SetLength(Scene.Hits, SpiderHitLimit);
+    if (View.Scope <> '') or (FindText <> '') then
+      for I := 0 to FGraph.NodeCount-1 do begin
+        if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+        Item := FGraph.Nodes[I];
+        if (View.Scope <> '') and (Item.Key = View.Scope) and (Item.Kind = nkGroup) then Start := I;
+        if (FindText = '') or not Item.IsFile or
+           (Pos(FindText, UTF8LowerCase(Item.Source + ' ' + Item.Qualified)) = 0) then Continue;
+        Inc(Scene.Matches);
+        if H < SpiderHitLimit then begin
+          Scene.Hits[H] := Visual(I);
+          Inc(H);
+        end;
+      end;
+    SetLength(Scene.Hits, H);
+    case View.Grouping of
+      sgVirtual: Origin := VirtualLink;
+      sgPhysical: Origin := PhysicalLink;
+      sgProject: Origin := ProjectLink;
+    end;
+    N := 0;
+    FillChar(Rows, SizeOf(Rows), 0);
+    SetLength(Scene.Nodes, SpiderSceneLimit);
+    AddNode(Start, -1, 0);
+    I := 0;
+    while I < N do begin
+      if Assigned(Cancel) and Cancel() then Exit;
+      Id := Ids[I];
+      Level := Depth[I];
+      Y := Rows[Level] * 45;
+      Inc(Rows[Level]);
+      Scene.Nodes[I].Bounds := Types.Rect(Level * 220, Y, Level * 220 + 186, Y + 32);
+      for J := FGraph.First(Id, False) to FGraph.AfterLast(Id, False)-1 do begin
+        if (J and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+        Edge := FGraph.Edges[FGraph.Adjacent(J, False)];
+        if not Allowed(Edge) then Continue;
+        Inc(Scene.Nodes[I].Children);
+        if N < SpiderSceneLimit then AddNode(Edge.Dst, I, Level+1)
+        else Inc(Scene.NodesHidden);
+      end;
+      Inc(I);
+    end;
+    SetLength(Scene.Nodes, N);
+    Result := Scene;
+    Scene := nil;
+  finally Scene.Free end;
+end;
+
+end.

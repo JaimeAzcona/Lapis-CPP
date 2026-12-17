@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure;
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -77,6 +77,9 @@ type
     FFullBorder: TFormBorderStyle;
     FFullChrome: array[0..4] of Boolean;
     FFullItem: TMenuItem;
+    FSpiderHost: TSpiderHost;
+    FSpiderPane: TSpiderPane;
+    FSourceEditMenu: TMenuItem;
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
@@ -184,6 +187,13 @@ type
     procedure CompilerSetsAction(Sender: TObject);
     procedure DebugNote(const S: String);
     procedure ApplyTheme;
+    procedure ShowSpiderweb(Sender: TObject);
+    procedure SelectSource(Sender: TObject);
+    procedure CloseSpiderweb(Sender: TObject);
+    procedure RevealSource;
+    procedure FocusSource;
+    function CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
+    procedure OpenSpiderSource(const Destination: TSpiderVisual);
     procedure StyleEditor(E: TEditor);
     procedure FormVisible(Sender: TObject; Form: TCustomForm);
     procedure ThemeShownForm(Data: PtrInt);
@@ -228,6 +238,7 @@ type
     function Editor: TEditor;
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
+    procedure ReleaseSpiderweb;
     procedure WorkspaceFiles(Files, OpenFiles: TStrings);
     procedure SetFullScreen(Value: Boolean);
     property FullScreen: Boolean read FFullScreen;
@@ -342,6 +353,7 @@ begin
   Item('-', '', 0, nil);
   Item('E&xit', 'Alt+F4', 5, FileAction);
   Category('&Edit');
+  FSourceEditMenu := Group;
   Item('&Undo', 'Ctrl+Z', 0, EditAction);
   Item('&Redo', 'Ctrl+Y', 1, EditAction);
   Item('Cu&t', 'Ctrl+X', 2, EditAction);
@@ -399,6 +411,7 @@ begin
   Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);
   Item('Navigate Forward', 'Alt+Right', 9, FLanguage.Execute);
   Category('&View');
+  Item('&Spiderweb', '', 0, ShowSpiderweb);
   Item('&Full Screen', 'Shift+F11', 0, FullScreenAction);
   FFullItem := Group.Items[Group.Count - 1];
   Item('Integrated Terminal', '', 0, TerminalAction);
@@ -731,6 +744,7 @@ begin
   FLanguage.ConfigurePython(FPrefs.UsePyright, FPrefs.NodePath, FPrefs.PyrightPath);
   FLanguage.Configure(FPrefs.UseClangd, FPrefs.UseCMake, FPrefs.ClangdIndex, FPrefs.ClangdPath);
   ApplyTheme;
+  if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
   if Assigned(EditorRecovery) then EditorRecovery.SetInterval(FPrefs.Recovery)
   else if FPrefs.Recovery > 0 then EditorRecovery := TRecovery.Create(FPrefs.Recovery);
 end;
@@ -1083,6 +1097,7 @@ begin
       if (I < 0) or (I >= N) then Exit;
       E := Editors[I];
       if E <> nil then begin
+        RevealSource;
         EditorPageControlLeft.ActivePage := E;
         EditorPageChanged(Self);
       end else if FileExists(Sources[I].Path) then OpenFile(Sources[I].Path)
@@ -1297,6 +1312,12 @@ begin
     if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then Exit;
     FTerminal.ProcessKeyDown(Key, Shift);
     Key := 0; // terminal focus owns the key before IDE menu accelerators
+    Exit;
+  end;
+  if (FSpiderHost <> nil) and FSpiderHost.ShowingGraph and (Key = Ord('F')) and
+     (Shift = [ssCtrl]) then begin
+    FSpiderPane.FocusSearch;
+    Key := 0;
   end;
 end;
 
@@ -1534,6 +1555,7 @@ end;
 procedure TMainForm.FormDestroy(Sender: TObject);
 var I: Integer;
 begin
+  ReleaseSpiderweb;
   StopTerminal;
   Screen.RemoveHandlerFormVisibleChanged(FormVisible);
   Application.RemoveOnActivateHandler(DiskTimer);
@@ -1581,6 +1603,7 @@ begin
   end;
   FLanguage.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
   FLanguage.SettingsChanged;
+  if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
 end;
 
 function TMainForm.FindEditor(const Path: String): TEditor;
@@ -1630,6 +1653,7 @@ begin
   end;
   E := FindEditor(Path);
   if Assigned(E) then begin
+    RevealSource;
     EditorPageControlLeft.ActivePage := E;
     EditorPageChanged(Self);
     Exit;
@@ -1653,7 +1677,225 @@ begin
   end;
   // As Delphi: a file leaves the Reopen list while open, and returns when closed.
   if (Path <> '') and not (Assigned(FProject) and FProject.HasFile(Path)) then RememberFile(Path, False);
+  RevealSource;
   EditorPageChanged(Self);
+end;
+
+procedure TMainForm.ShowSpiderweb(Sender: TObject);
+var KeepTerminalFocus: Boolean;
+begin
+  KeepTerminalFocus := (FTerminal <> nil) and FTerminal.Focused;
+  if FSpiderHost = nil then begin
+    FSpiderHost := TSpiderHost.Create(Self, EditorPageControlLeft,
+      SelectSource, ShowSpiderweb, CloseSpiderweb);
+    FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
+    ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
+  end;
+  FSpiderHost.SwitchToGraph(True);
+  FSpiderPane.SetActive(True);
+  FSourceEditMenu.Enabled := False;
+  if not KeepTerminalFocus then FSpiderPane.FocusCanvas;
+end;
+
+procedure TMainForm.RevealSource;
+begin
+  if (FSpiderHost = nil) or not FSpiderHost.ShowingGraph then Exit;
+  FSpiderPane.SetActive(False);
+  FSpiderHost.SwitchToGraph(False);
+  FSourceEditMenu.Enabled := True;
+end;
+
+procedure TMainForm.FocusSource;
+begin
+  if (FTerminal <> nil) and FTerminal.Focused then Exit;
+  if Assigned(Editor) and Editor.Text.CanFocus then Editor.Text.SetFocus
+  else if ProjectView.CanFocus then ProjectView.SetFocus;
+end;
+
+procedure TMainForm.SelectSource(Sender: TObject);
+begin
+  RevealSource;
+  FocusSource;
+end;
+
+procedure TMainForm.CloseSpiderweb(Sender: TObject);
+begin
+  RevealSource;
+  ReleaseSpiderweb;
+  FocusSource;
+end;
+
+procedure TMainForm.ReleaseSpiderweb;
+begin
+  FreeAndNil(FSpiderPane);
+  FreeAndNil(FSpiderHost);
+end;
+
+function TMainForm.CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
+var R: TSpiderRoot; Item: TSpiderItem; P: TPythonFolder; E: TEditor; U: TUnitInfo;
+    N: Integer; CMake: String;
+  function PythonRoot(P: TPythonFolder): Integer;
+  begin
+    R := Default(TSpiderRoot);
+    R.Kind := srPython;
+    R.Path := P.Project.Root;
+    R.Directory := R.Path;
+    R.Title := 'Python: ' + ExtractFileName(R.Path);
+    R.Offered := P.Files.Count;
+    R.Capped := R.Offered >= 5000;
+    R.Problem := P.WatchProblem;
+    if R.Problem = '' then R.Problem := P.Project.Problem;
+    Result := Input.AddRoot(R);
+  end;
+begin
+  Result := False;
+  Item := Default(TSpiderItem);
+  case Cursor.Stage of
+    0: begin
+      Input.CMakeEnabled := FPrefs.UseCMake;
+      Cursor.DevId := -1;
+      Cursor.OpenId := -1;
+      if FProject <> nil then begin
+        R := Default(TSpiderRoot);
+        R.Kind := srDev;
+        R.Path := FProject.FileName;
+        R.Directory := FProject.Root;
+        R.Title := FProject.Name;
+        R.Offered := FProject.UnitCount;
+        Cursor.DevId := Input.AddRoot(R);
+      end;
+      if EditorPageControlLeft.PageCount > 0 then begin
+        R := Default(TSpiderRoot);
+        R.Kind := srOpen;
+        R.Path := 'open-documents';
+        R.Title := 'Open documents';
+        R.Offered := EditorPageControlLeft.PageCount;
+        Cursor.OpenId := Input.AddRoot(R);
+      end;
+      Inc(Cursor.Stage);
+    end;
+    1: begin
+      N := Min(FPythonFolders.Count, SpiderRootLimit);
+      if Cursor.Index < N then begin
+        PythonRoot(TPythonFolder(FPythonFolders[Cursor.Index]));
+        Inc(Cursor.Index);
+      end else begin
+        Inc(Input.RootsOmitted, FPythonFolders.Count-N);
+        Cursor.Index := 0;
+        Inc(Cursor.Stage);
+      end;
+    end;
+    2: begin
+      N := Min(EditorPageControlLeft.PageCount, SpiderItemLimit);
+      if Input.Preview then N := Min(N, SpiderRootLimit);
+      if Cursor.Index < N then begin
+        E := TEditor(EditorPageControlLeft.Pages[Cursor.Index]);
+        Item.Kind := siDocument;
+        Item.Path := E.FileName;
+        Item.Document := E.Identity;
+        Item.Root := Cursor.OpenId;
+        if Item.Path = '' then Item.Caption := StringReplace(E.Caption, ' *', '', []);
+        if Input.CMakeEnabled then begin
+          CMake := E.CMakeContext;
+          if CMake = '' then CMake := FBuild.CMakeRootFor(E.FileName);
+          if CMake <> '' then begin
+            R := Default(TSpiderRoot);
+            R.Kind := srCMake;
+            R.Path := CMake;
+            R.Directory := CMake;
+            R.Title := 'CMake: ' + ExtractFileName(CMake);
+            R.Problem := 'Existing context, open members only';
+            Item.Root := Input.AddRoot(R);
+          end;
+        end;
+        Input.Add(Item);
+        Inc(Cursor.Index);
+      end else begin
+        if not Input.Preview then Inc(Input.Omitted, EditorPageControlLeft.PageCount-N);
+        Cursor.Index := 0;
+        Inc(Cursor.Stage);
+      end;
+    end;
+    3: begin
+      if (FProject <> nil) and (Cursor.DevId >= 0) then begin
+        N := Min(FProject.Folders.Count, SpiderItemLimit);
+        if Input.Preview then N := Min(N,1);
+        if Cursor.Index < N then begin
+          Item.Kind := siFolder;
+          Item.Root := Cursor.DevId;
+          Item.Path := Trim(FProject.Folders[Cursor.Index]);
+          if Item.Path <> '' then Input.Add(Item);
+          Inc(Cursor.Index);
+          Exit;
+        end;
+        if not Input.Preview then Inc(Input.Omitted, FProject.Folders.Count-N);
+      end;
+      Cursor.Index := 0;
+      Inc(Cursor.Stage);
+    end;
+    4: begin
+      if (FProject <> nil) and (Cursor.DevId >= 0) then begin
+        N := Min(FProject.UnitCount, SpiderItemLimit);
+        if Input.Preview then N := Min(N,1);
+        if Cursor.Index < N then begin
+          U := FProject.UnitAt(Cursor.Index);
+          Item.Kind := siMember;
+          Item.Root := Cursor.DevId;
+          Item.Path := U.Path;
+          Item.Folder := U.Folder;
+          Input.Add(Item);
+          Inc(Cursor.Index);
+          Exit;
+        end;
+        if not Input.Preview then Inc(Input.Omitted, FProject.UnitCount-N);
+      end;
+      Cursor.Index := 0;
+      Inc(Cursor.Stage);
+    end;
+    5: begin
+      if Cursor.Root >= Min(FPythonFolders.Count, SpiderRootLimit) then Exit(True);
+      P := TPythonFolder(FPythonFolders[Cursor.Root]);
+      if Cursor.Index = 0 then Cursor.RootId := PythonRoot(P);
+      N := P.Files.Count;
+      if Input.Preview then N := Min(N,4);
+      if (Cursor.Index < N) and (Cursor.RootId >= 0) then begin
+        Item.Kind := siMember;
+        Item.Root := Cursor.RootId;
+        Item.Path := IncludeTrailingPathDelimiter(P.Project.Root) + P.Files[Cursor.Index];
+        Input.Add(Item);
+        Inc(Cursor.Index);
+      end else begin
+        Cursor.Index := 0;
+        Inc(Cursor.Root);
+      end;
+    end;
+  end;
+end;
+
+procedure TMainForm.OpenSpiderSource(const Destination: TSpiderVisual);
+var I: Integer; E: TEditor; Current: TSpiderPathState;
+begin
+  if Destination.State = spUntitled then begin
+    for I := 0 to EditorPageControlLeft.PageCount-1 do begin
+      E := TEditor(EditorPageControlLeft.Pages[I]);
+      if (E.Identity = Destination.Document) and (E.FileName = '') then begin
+        RevealSource;
+        EditorPageControlLeft.ActivePage := E;
+        EditorPageChanged(Self);
+        Exit;
+      end;
+    end;
+    Statusbar.SimpleText := 'This untitled buffer has closed or now has a filename.';
+    Exit;
+  end;
+  Current := SpiderPathState(Destination.Path, True);
+  E := FindEditor(Destination.Path);
+  if not (Current in [spLocal,spMissing]) or ((E = nil) and (Current = spMissing)) or
+     ((E <> nil) and (E.FileName <> Destination.Path)) then begin
+    Statusbar.SimpleText := 'Source is missing or has changed identity. Refresh Spiderweb to check inventory.';
+    Exit;
+  end;
+  FLanguage.OpenLocation(Destination.Path);
 end;
 
 procedure TMainForm.EditorPageChanged(Sender: TObject);
@@ -1772,6 +2014,7 @@ begin
         ProjectView.Items.AddObject(nil, E.Caption, E);
     end;
   finally ProjectView.Items.EndUpdate end;
+  if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
 end;
 
 procedure TMainForm.ProjectViewDblClick(Sender: TObject);
@@ -1791,6 +2034,7 @@ begin
     Exit;
   end;
   if ProjectView.Selected.Data = nil then Exit; // a folder
+  RevealSource;
   EditorPageControlLeft.ActivePage := TEditor(ProjectView.Selected.Data);
   EditorPageChanged(Self);
 end;
@@ -1833,7 +2077,7 @@ begin
   if not SameFilePath(OldPath, Path) then StyleEditor(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
-  FLanguage.DocumentSaved(E.FileName);
+  FLanguage.DocumentSaved(E.FileName, E);
   RefreshTree;
   EditorPageChanged(Self);
   Result := True;
@@ -1874,6 +2118,7 @@ begin
       if (P.Watch = nil) or not P.Watch.Take(Files, Problem) then Continue;
       if Problem <> P.WatchProblem then begin
         P.WatchProblem := Problem;
+        if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
         if Problem <> '' then Statusbar.SimpleText := Problem
         else Statusbar.SimpleText := 'Python folder available: ' + P.Project.Root;
       end;
@@ -2227,6 +2472,7 @@ begin
   RememberFile('', True);
   if FFullScreen then SetFullScreen(False);
   SaveWindowState;
+  ReleaseSpiderweb;
 end;
 
 // Delphi's [Options.WindowState] and panel sizes: the last size and place, if it is still
@@ -2281,6 +2527,7 @@ begin
   N := EditorPageControlLeft.PageCount;
   case TComponent(Sender).Tag of
     0, 1: if N > 1 then begin
+      RevealSource;
       I := EditorPageControlLeft.ActivePageIndex;
       if TComponent(Sender).Tag = 0 then I := (I + 1) mod N else I := (I + N - 1) mod N;
       EditorPageControlLeft.ActivePageIndex := I;
@@ -3188,6 +3435,7 @@ begin
       Folder.Nodes.Insert(I, Node);
     end;
   finally ProjectView.Items.EndUpdate end;
+  if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
 end;
 
 procedure TMainForm.OpenPythonFolder(const Folder: String);
@@ -3340,6 +3588,7 @@ begin
       end end;
     end;
   end;
+  if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
   UpdateLanguageCommands;
 end;
 

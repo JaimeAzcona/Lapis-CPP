@@ -17,6 +17,8 @@ type
   TEditor = class(TTabSheet)
   private
     FName, FEol, FDiskHash: String;
+    FIdentity: Int64;
+    FCMakeContext: String;
     // Size and write time seen at the last open, save or check; a hash is only read when they change.
     FDiskSize, FDiskTime: Int64;
     FDeclinedHash: String;   // disk content the user chose not to load
@@ -74,6 +76,8 @@ type
     // same lines; anything that no longer matches the text is left unfolded.
     property FoldState: String read GetFoldState write SetFoldState;
     property FileName: String read FName;
+    property Identity: Int64 read FIdentity;
+    property CMakeContext: String read FCMakeContext write FCMakeContext;
     property Text: TSynEdit read FText;
     // Assign after SetScheme: the scheme sets the highlight color.
     property HighlightLine: Boolean write SetHighlightLine;
@@ -84,6 +88,8 @@ implementation
 uses Windows, FpcFiles, LConvEncoding, MD5, StrUtils, Math, LclCodeIns;
 
 type TSynEditAccess = class(TSynEdit); // TextBuffer is protected
+
+var EditorIdentity: Int64;
 
 // SynEdit scans fold ranges only once the control has its first size (later in an idle
 // handler otherwise), so folds could not be set on a tab that was never shown.
@@ -98,6 +104,7 @@ end;
 constructor TEditor.Create(AOwner: TComponent);
 begin
   inherited;
+  FIdentity := InterlockedIncrement64(EditorIdentity);
   FEol := #13#10;
   FText := TSynEdit.Create(Self);
   FText.Parent := Self;

@@ -1,0 +1,824 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+unit LclSpiderweb;
+
+{$mode delphi}{$H+}{$codepage utf8}
+
+interface
+
+uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls,
+  SpiderStructure, SpiderWorker;
+
+type
+  TSpiderCursor = record
+    Stage, Root, Index, RootId, DevId, OpenId: Integer;
+  end;
+  TSpiderCaptureStep = function(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean of object;
+  TSpiderNavigate = procedure(const Destination: TSpiderVisual) of object;
+  TSpiderPane = class;
+
+  TSpiderCanvas = class(TCustomControl)
+  private
+    FPane: TSpiderPane;
+    FZoom, FX, FY: Double;
+    FPointer, FStart: TPoint;
+    FDragging, FMoved: Boolean;
+    FDrag: Integer;
+    FDragX, FDragY: Double;
+    FPaints, FPreviewPaints: QWord;
+    function Box(Index: Integer): TRect;
+    function Pixels: Double;
+    function Hit(X, Y: Integer): Integer;
+    procedure Fit(OnlySelection: Boolean);
+    procedure ZoomAt(X, Y: Integer; Ratio: Double);
+  protected
+    procedure Paint; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure DblClick; override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure DoEnter; override;
+    procedure DoExit; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    property Paints: QWord read FPaints;
+    property PreviewPaints: QWord read FPreviewPaints;
+  end;
+
+  TSpiderPane = class(TPanel)
+  private
+    FView: TSpiderView;
+    FScene: TSpiderScene;
+    FWorker: TSpiderWorker;
+    FInput: TSpiderCapture;
+    FCursor: TSpiderCursor;
+    FTimer: TTimer;
+    FCanvas: TSpiderCanvas;
+    FSearch: TEdit;
+    FGrouping: TComboBox;
+    FCoverage, FInspector: TLabel;
+    FHits: TListBox;
+    FOpen, FExplore: TButton;
+    FActive, FInputReady, FMuted: Boolean;
+    FStage: Integer;
+    FSelection: String;
+    FOnCapture: TSpiderCaptureStep;
+    FOnNavigate: TSpiderNavigate;
+    FHistory: array[0..49] of record
+      View: TSpiderView;
+      Selection: String;
+      X, Y, Zoom: Double;
+    end;
+    FHistoryPos, FHistoryCount: Integer;
+    FPins: array[0..31] of record
+      Key: String;
+      DX, DY: Double;
+    end;
+    procedure Tick(Sender: TObject);
+    procedure Reproject;
+    procedure UpdateScene;
+    procedure UpdateInspector;
+    procedure History(Delta: Integer);
+    procedure RecordView;
+    procedure Action(Sender: TObject);
+    procedure SearchChanged(Sender: TObject);
+    procedure GroupingChanged(Sender: TObject);
+    procedure SearchSelected(Sender: TObject; User: Boolean);
+    procedure SearchOpened(Sender: TObject);
+    procedure SearchKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure Navigate;
+    function IsCurrent: Boolean;
+    function Selected: Integer;
+    function Selection(out V: TSpiderVisual): Boolean;
+    procedure SelectIndex(Index: Integer);
+    function PinIndex(const Key: String): Integer;
+  public
+    constructor Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
+      OpenSource: TSpiderNavigate); reintroduce;
+    destructor Destroy; override;
+    procedure SetActive(Value: Boolean);
+    procedure InventoryChanged;
+    procedure FocusCanvas;
+    procedure FocusSearch;
+    property Scene: TSpiderScene read FScene;
+    property GraphCanvas: TSpiderCanvas read FCanvas;
+  end;
+
+implementation
+
+uses Math, LCLType, LCLIntf, Windows;
+
+const
+  FitAll = 0;
+  FitSelected = 1;
+  Explore = 2;
+  Workspace = 3;
+  OpenFile = 4;
+  RefreshInventory = 5;
+  Back = 6;
+  Forward = 7;
+  ResetLayout = 8;
+  Pin = 9;
+
+constructor TSpiderCanvas.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  TabStop := True;
+  DoubleBuffered := True;
+  FZoom := 1;
+  FX := 20;
+  FY := 20;
+  FDrag := -1;
+end;
+
+function TSpiderCanvas.Pixels: Double;
+begin
+  Result := FZoom * Scale96ToForm(100) / 100;
+end;
+
+function TSpiderCanvas.Box(Index: Integer): TRect;
+var World: TRect; P: Double; PinId: Integer; DX, DY: Double;
+begin
+  World := FPane.FScene.Nodes[Index].Bounds;
+  DX := 0;
+  DY := 0;
+  PinId := FPane.PinIndex(FPane.FScene.Nodes[Index].Key);
+  if PinId >= 0 then begin
+    DX := FPane.FPins[PinId].DX;
+    DY := FPane.FPins[PinId].DY;
+  end;
+  if FDragging and (Index = FDrag) then begin
+    DX := DX + FDragX;
+    DY := DY + FDragY;
+  end;
+  P := Pixels;
+  Result := Types.Rect(Round(FX + (World.Left+DX)*P), Round(FY + (World.Top+DY)*P),
+    Round(FX + (World.Right+DX)*P), Round(FY + (World.Bottom+DY)*P));
+end;
+
+function TSpiderCanvas.Hit(X, Y: Integer): Integer;
+var I: Integer; R: TRect;
+begin
+  if FPane.FScene <> nil then
+    for I := High(FPane.FScene.Nodes) downto 0 do begin
+      R := Box(I);
+      InflateRect(R, 3, 3);
+      if PtInRect(R, Types.Point(X,Y)) then Exit(I);
+    end;
+  Result := -1;
+end;
+
+procedure TSpiderCanvas.Fit(OnlySelection: Boolean);
+var I, SelectedIndex: Integer; R, B: TRect; Margin, P, Q: Double;
+begin
+  if (FPane.FScene = nil) or (Length(FPane.FScene.Nodes) = 0) then Exit;
+  SelectedIndex := FPane.Selected;
+  if OnlySelection and (SelectedIndex < 0) then Exit;
+  FZoom := 1;
+  FX := 0;
+  FY := 0;
+  if OnlySelection then R := Box(SelectedIndex)
+  else begin
+    R := Box(0);
+    for I := 1 to High(FPane.FScene.Nodes) do begin
+      B := Box(I);
+      R.Left := Min(R.Left, B.Left);
+      R.Top := Min(R.Top, B.Top);
+      R.Right := Max(R.Right, B.Right);
+      R.Bottom := Max(R.Bottom, B.Bottom);
+    end;
+  end;
+  Margin := Scale96ToForm(20);
+  P := (ClientWidth - 2*Margin) / Max(1,R.Right-R.Left);
+  Q := (ClientHeight - 2*Margin) / Max(1,R.Bottom-R.Top);
+  if Q < P then P := Q;
+  FZoom := EnsureRange(P, 0.025, 1.25);
+  FX := (ClientWidth - (R.Right+R.Left)*FZoom) / 2;
+  FY := (ClientHeight - (R.Bottom+R.Top)*FZoom) / 2;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.ZoomAt(X, Y: Integer; Ratio: Double);
+var Zoom: Double;
+begin
+  Zoom := EnsureRange(FZoom * Ratio, 0.025, 4.0);
+  FX := X + (FX-X)*Zoom/FZoom;
+  FY := Y + (FY-Y)*Zoom/FZoom;
+  FZoom := Zoom;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.Paint;
+var I, ParentIndex, SelectedIndex, X, Y, PX, PY, Mid: Integer;
+    A, B, Clip, DrawRect: TRect; Style: TTextStyle; Scene: TSpiderScene;
+    Boxes: array[0..SpiderSceneLimit-1] of TRect;
+begin
+  Canvas.Brush.Color := FPane.Color;
+  Canvas.FillRect(ClientRect);
+  Scene := FPane.FScene;
+  if Scene <> nil then begin
+    Inc(FPaints);
+    if Scene.Preview then Inc(FPreviewPaints);
+    Canvas.Font.Assign(FPane.Font);
+    Canvas.Font.Size := EnsureRange(Round(Font.Size*Sqrt(FZoom)), 7, 16);
+    SelectedIndex := FPane.Selected;
+    Clip := ClientRect;
+    InflateRect(Clip, 4, 4);
+    for I := 0 to High(Scene.Nodes) do Boxes[I] := Box(I);
+    for I := 1 to High(Scene.Nodes) do begin
+      ParentIndex := Scene.Nodes[I].Parent;
+      A := Boxes[ParentIndex];
+      B := Boxes[I];
+      PX := A.Right;
+      PY := (A.Top+A.Bottom) div 2;
+      X := B.Left;
+      Y := (B.Top+B.Bottom) div 2;
+      if (Max(PX,X) < Clip.Left) or (Min(PX,X) > Clip.Right) or
+         (Max(PY,Y) < Clip.Top) or (Min(PY,Y) > Clip.Bottom) then Continue;
+      Canvas.Pen.Color := FPane.Font.Color;
+      Canvas.Pen.Width := 1 + Ord((I = SelectedIndex) or (ParentIndex = SelectedIndex));
+      Mid := (PX+X) div 2;
+      Canvas.Polyline([Types.Point(PX,PY), Types.Point(Mid,PY), Types.Point(Mid,Y), Types.Point(X,Y)]);
+      if X-PX > 8 then Canvas.Polyline([Types.Point(X-4,Y-3), Types.Point(X,Y), Types.Point(X-4,Y+3)]);
+    end;
+    Style := Canvas.TextStyle;
+    Style.Layout := tlCenter;
+    Style.SingleLine := True;
+    Style.EndEllipsis := True;
+    Style.Clipping := True;
+    for I := 0 to High(Scene.Nodes) do begin
+      B := Boxes[I];
+      if not IntersectRect(DrawRect, B, Clip) then Continue;
+      Canvas.Pen.Color := FPane.Font.Color;
+      Canvas.Brush.Color := FPane.Color;
+      Canvas.Font.Color := FPane.Font.Color;
+      Canvas.Pen.Width := 1;
+      if I = SelectedIndex then begin
+        Canvas.Pen.Color := clHighlight;
+        Canvas.Brush.Color := clHighlight;
+        Canvas.Font.Color := clHighlightText;
+        Canvas.Pen.Width := 2;
+      end;
+      if Scene.Nodes[I].State = spMissing then Canvas.Pen.Style := psDash;
+      Canvas.RoundRect(B.Left, B.Top, B.Right, B.Bottom, 5, 5);
+      Canvas.Pen.Style := psSolid;
+      if B.Bottom-B.Top < 13 then Continue;
+      InflateRect(B, -5, 0);
+      Canvas.TextRect(B, B.Left, B.Top, Scene.Nodes[I].Title, Style);
+    end;
+  end;
+  if Focused then begin
+    DrawRect := ClientRect;
+    InflateRect(DrawRect, -2, -2);
+    Canvas.DrawFocusRect(DrawRect);
+  end;
+end;
+
+procedure TSpiderCanvas.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  if Button <> mbLeft then Exit;
+  if CanFocus then SetFocus;
+  FPointer := Types.Point(X,Y);
+  FStart := FPointer;
+  FDrag := Hit(X,Y);
+  FDragging := True;
+  FMoved := False;
+  FDragX := 0;
+  FDragY := 0;
+  MouseCapture := True;
+  if FDrag >= 0 then FPane.SelectIndex(FDrag);
+end;
+
+procedure TSpiderCanvas.MouseMove(Shift: TShiftState; X, Y: Integer);
+begin
+  inherited;
+  if not FDragging then Exit;
+  FMoved := FMoved or (Abs(X-FStart.X)+Abs(Y-FStart.Y) > 3);
+  if FDrag < 0 then begin
+    FX := FX + X-FPointer.X;
+    FY := FY + Y-FPointer.Y;
+  end else begin
+    FDragX := (X-FStart.X)/Pixels;
+    FDragY := (Y-FStart.Y)/Pixels;
+  end;
+  FPointer := Types.Point(X,Y);
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var I: Integer; Key: String;
+begin
+  inherited;
+  if (Button <> mbLeft) or not FDragging then Exit;
+  if FMoved and (FDrag >= 0) and (FPane.FScene <> nil) then begin
+    Key := FPane.FScene.Nodes[FDrag].Key;
+    I := FPane.PinIndex(Key);
+    if I < 0 then begin
+      I := Low(FPane.FPins);
+      while (I <= High(FPane.FPins)) and (FPane.FPins[I].Key <> '') do Inc(I);
+    end;
+    if I <= High(FPane.FPins) then begin
+      FPane.FPins[I].Key := Key;
+      FPane.FPins[I].DX := FPane.FPins[I].DX + FDragX;
+      FPane.FPins[I].DY := FPane.FPins[I].DY + FDragY;
+    end;
+  end;
+  FDragging := False;
+  MouseCapture := False;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.DblClick;
+begin
+  inherited;
+  if FPane.Selected < 0 then Exit;
+  if FPane.FOpen.Enabled then FPane.Navigate
+  else if FPane.FExplore.Enabled then FPane.Action(FPane.FExplore);
+end;
+
+function TSpiderCanvas.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+var P: TPoint;
+begin
+  P := ScreenToClient(MousePos);
+  ZoomAt(P.X, P.Y, Power(1.2, WheelDelta / 120));
+  Result := True;
+end;
+
+procedure TSpiderCanvas.KeyDown(var Key: Word; Shift: TShiftState);
+var I: Integer;
+begin
+  if FPane.FScene <> nil then begin
+    I := FPane.Selected;
+    case Key of
+      VK_LEFT: if (I >= 0) and (FPane.FScene.Nodes[I].Parent >= 0) then
+        FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
+      VK_RIGHT, VK_DOWN: FPane.SelectIndex(Min(I+1, High(FPane.FScene.Nodes)));
+      VK_UP: FPane.SelectIndex(Max(0,I-1));
+      VK_HOME: Fit(False);
+      VK_END: Fit(True);
+      VK_ADD, VK_OEM_PLUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1.2);
+      VK_SUBTRACT, VK_OEM_MINUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1/1.2);
+      VK_RETURN: if FPane.FOpen.Enabled then FPane.Navigate
+        else if FPane.FExplore.Enabled then FPane.Action(FPane.FExplore);
+      VK_ESCAPE: begin
+        FDragging := False;
+        MouseCapture := False;
+        FPane.SelectIndex(-1);
+      end;
+      else begin inherited; Exit end;
+    end;
+    Key := 0;
+  end;
+end;
+
+procedure TSpiderCanvas.DoEnter;
+begin
+  inherited;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.DoExit;
+begin
+  inherited;
+  Invalidate;
+end;
+
+constructor TSpiderPane.Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
+  OpenSource: TSpiderNavigate);
+var Tools, Side, SearchBar: TPanel;
+  function Button(const Caption: String; Width, Id: Integer): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Parent := Tools;
+    Result.Left := Tools.ControlCount * Scale96ToForm(120);
+    Result.Align := alLeft;
+    Result.Width := Scale96ToForm(Width);
+    Result.Caption := Caption;
+    Result.Tag := Id;
+    Result.OnClick := Action;
+  end;
+begin
+  inherited Create(AOwner);
+  Name := 'StructuralSpiderweb';
+  Parent := Container;
+  Align := alClient;
+  BevelOuter := bvNone;
+  FOnCapture := Capture;
+  FOnNavigate := OpenSource;
+  FView.Epoch := 1;
+  FView.Layout := 1;
+  FHistoryPos := -1;
+  Tools := TPanel.Create(Self);
+  Tools.Parent := Self;
+  Tools.Align := alTop;
+  Tools.Height := Scale96ToForm(30);
+  Tools.BevelOuter := bvNone;
+  Button('Fit all', 52, FitAll);
+  Button('Fit selection', 83, FitSelected);
+  FExplore := Button('Explore group', 95, Explore);
+  Button('Workspace', 76, Workspace);
+  Button('Back', 48, Back);
+  Button('Forward', 53, Forward);
+  Button('Reset layout', 79, ResetLayout);
+  Button('Refresh', 57, RefreshInventory);
+  Button('Pin / unpin', 76, Pin);
+  FOpen := Button('Open file', 72, OpenFile);
+  Side := TPanel.Create(Self);
+  Side.Parent := Self;
+  Side.Align := alRight;
+  Side.Width := Scale96ToForm(235);
+  Side.BevelOuter := bvLowered;
+  SearchBar := TPanel.Create(Self);
+  SearchBar.Parent := Side;
+  SearchBar.Align := alTop;
+  SearchBar.Height := Scale96ToForm(62);
+  SearchBar.BevelOuter := bvNone;
+  FGrouping := TComboBox.Create(Self);
+  FGrouping.Parent := SearchBar;
+  FGrouping.Align := alTop;
+  FGrouping.Style := csDropDownList;
+  FGrouping.Items.Add('Virtual folders');
+  FGrouping.Items.Add('Physical folders');
+  FGrouping.Items.Add('Project membership');
+  FGrouping.ItemIndex := Ord(sgVirtual);
+  FGrouping.OnChange := GroupingChanged;
+  FSearch := TEdit.Create(Self);
+  FSearch.Name := 'SpiderwebSearch';
+  FSearch.Parent := SearchBar;
+  FSearch.Top := Scale96ToForm(28);
+  FSearch.Align := alTop;
+  FSearch.TextHint := 'Find files by name or path';
+  FSearch.MaxLength := 160;
+  FSearch.OnChange := SearchChanged;
+  FSearch.OnKeyDown := SearchKey;
+  FInspector := TLabel.Create(Self);
+  FInspector.Parent := Side;
+  FInspector.Align := alBottom;
+  FInspector.AutoSize := False;
+  FInspector.Height := Scale96ToForm(105);
+  FInspector.WordWrap := True;
+  FInspector.BorderSpacing.Around := Scale96ToForm(5);
+  FHits := TListBox.Create(Self);
+  FHits.Name := 'SpiderwebResults';
+  FHits.Parent := Side;
+  FHits.Align := alClient;
+  FHits.OnSelectionChange := SearchSelected;
+  FHits.OnDblClick := SearchOpened;
+  FHits.OnKeyDown := SearchKey;
+  FCoverage := TLabel.Create(Self);
+  FCoverage.Parent := Self;
+  FCoverage.Align := alBottom;
+  FCoverage.AutoSize := False;
+  FCoverage.Height := Scale96ToForm(44);
+  FCoverage.WordWrap := True;
+  FCoverage.BorderSpacing.Around := Scale96ToForm(4);
+  FCoverage.Caption := 'Collecting workspace inventory…';
+  FCanvas := TSpiderCanvas.Create(Self);
+  FCanvas.Name := 'SpiderwebCanvas';
+  FCanvas.FPane := Self;
+  FCanvas.Parent := Self;
+  FCanvas.Align := alClient;
+  FTimer := TTimer.Create(Self);
+  FTimer.Enabled := False;
+  FTimer.Interval := 12;
+  FTimer.OnTimer := Tick;
+  UpdateInspector;
+end;
+
+destructor TSpiderPane.Destroy;
+begin
+  if FTimer <> nil then FTimer.Enabled := False;
+  if FWorker <> nil then FWorker.Close(FScene, FInput);
+  FWorker := nil;
+  inherited Destroy;
+end;
+
+procedure TSpiderPane.SetActive(Value: Boolean);
+begin
+  if FActive = Value then Exit;
+  FActive := Value;
+  if Value and ((FStage < 2) or (FScene = nil) or FScene.Preview) then InventoryChanged;
+  if FWorker <> nil then FWorker.SetView(FView, Value);
+  FTimer.Enabled := Value;
+end;
+
+procedure TSpiderPane.InventoryChanged;
+begin
+  Inc(FView.Epoch);
+  FStage := 0;
+  if FWorker <> nil then FWorker.SetView(FView, FActive);
+  if FActive then begin
+    FCoverage.Caption := 'Collecting workspace inventory…';
+    FTimer.Enabled := True;
+  end;
+  UpdateInspector;
+end;
+
+procedure TSpiderPane.Tick(Sender: TObject);
+var Start: QWord; I: Integer; Busy, ErrorText: String;
+begin
+  if not FActive then Exit;
+  if FWorker = nil then begin
+    FWorker := TSpiderWorker.StartWorker;
+    if FWorker = nil then Exit;
+    FWorker.SetView(FView, True);
+  end;
+  if FWorker.Take(FScene,FView,Busy,ErrorText) then UpdateScene;
+  if ErrorText <> '' then begin
+    FCoverage.Caption := 'Structural inventory unavailable. ' + ErrorText;
+    FTimer.Enabled := False;
+    Exit;
+  end;
+  if (FInput <> nil) and (FInput.Epoch <> FView.Epoch) then begin
+    if not FWorker.Submit(FInput) then Exit;
+    FInputReady := False;
+  end;
+  if FStage >= 2 then begin
+    if (Busy = '') and IsCurrent and not FScene.Preview then FTimer.Enabled := False;
+    Exit;
+  end;
+  if FInput = nil then begin
+    FInput := TSpiderCapture.Create;
+    FInput.Epoch := FView.Epoch;
+    FInput.Preview := FStage = 0;
+    FCursor := Default(TSpiderCursor);
+    FInputReady := False;
+  end;
+  if not FInputReady then begin
+    Start := GetTickCount64;
+    for I := 1 to 128 do begin
+      FInputReady := FOnCapture(FInput, FCursor);
+      if FInputReady or (GetTickCount64-Start >= 4) then Break;
+    end;
+  end;
+  if FInputReady and FWorker.Submit(FInput) then begin
+    Inc(FStage);
+    FInputReady := False;
+  end;
+end;
+
+function TSpiderPane.IsCurrent: Boolean;
+begin
+  Result := FActive and (FScene <> nil) and (FScene.View.Epoch = FView.Epoch) and
+    (FScene.View.Layout = FView.Layout);
+end;
+
+procedure TSpiderPane.Reproject;
+begin
+  Inc(FView.Layout);
+  if FWorker <> nil then FWorker.SetView(FView, FActive);
+  FTimer.Enabled := FActive;
+  UpdateInspector;
+end;
+
+procedure TSpiderPane.UpdateScene;
+var I: Integer; WasEmpty: Boolean; S: String;
+begin
+  WasEmpty := FCanvas.Paints = 0;
+  FCanvas.FDragging := False;
+  FCanvas.MouseCapture := False;
+  FMuted := True;
+  FHits.Items.BeginUpdate;
+  try
+    FHits.Items.Clear;
+    if FView.Search <> '' then begin
+      for I := 0 to High(FScene.Hits) do FHits.Items.Add(FScene.Hits[I].Path);
+    end else
+      for I := 0 to High(FScene.Nodes) do FHits.Items.Add(FScene.Nodes[I].Title);
+  finally
+    FHits.Items.EndUpdate;
+    FMuted := False;
+  end;
+  S := Format('Snapshot %d · %d roots · %d files · %d missing · %d omitted',
+    [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Missing,FScene.Omitted]);
+  if FScene.Preview then S := S + ' · inventory in progress';
+  if FScene.NodesHidden > 0 then S := S + Format(' · %d hidden branches', [FScene.NodesHidden]);
+  if FView.Search <> '' then S := S + Format(' · %d/%d search results', [Length(FScene.Hits),FScene.Matches]);
+  FCoverage.Caption := S + LineEnding + 'Structural membership · semantic relationships unavailable';
+  FCoverage.Hint := Trim(FScene.Gaps);
+  FCoverage.ShowHint := True;
+  UpdateInspector;
+  if WasEmpty then FCanvas.Fit(False);
+  FCanvas.Invalidate;
+end;
+
+function TSpiderPane.Selected: Integer;
+var I: Integer;
+begin
+  if (FSelection <> '') and (FScene <> nil) then
+    for I := 0 to High(FScene.Nodes) do
+      if FScene.Nodes[I].Key = FSelection then Exit(I);
+  Result := -1;
+end;
+
+function TSpiderPane.Selection(out V: TSpiderVisual): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if not IsCurrent then Exit;
+  I := Selected;
+  if I >= 0 then begin
+    V := FScene.Nodes[I];
+    Exit(True);
+  end;
+  for I := 0 to High(FScene.Hits) do
+    if FScene.Hits[I].Key = FSelection then begin
+      V := FScene.Hits[I];
+      Exit(True);
+    end;
+end;
+
+procedure TSpiderPane.UpdateInspector;
+var V: TSpiderVisual;
+begin
+  FOpen.Enabled := False;
+  FExplore.Enabled := False;
+  if not Selection(V) then begin
+    FInspector.Caption := 'Select a file or group to inspect its membership.';
+    Exit;
+  end;
+  FInspector.Caption := V.Kind + ' · ' + V.Title;
+  if V.State = spNone then begin
+    FExplore.Enabled := V.Children > 0;
+    FInspector.Caption := FInspector.Caption + Format('%s%d direct members', [LineEnding,V.Children]);
+  end else begin
+    FOpen.Enabled := V.State in [spLocal,spUntitled,spMissing];
+    FInspector.Caption := FInspector.Caption + LineEnding + V.Path;
+    if V.State = spMissing then FInspector.Caption := FInspector.Caption + LineEnding + 'Missing on disk';
+  end;
+end;
+
+procedure TSpiderPane.SelectIndex(Index: Integer);
+begin
+  if (FScene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
+    FSelection := FScene.Nodes[Index].Key
+  else FSelection := '';
+  UpdateInspector;
+  FCanvas.Invalidate;
+end;
+
+function TSpiderPane.PinIndex(const Key: String): Integer;
+var I: Integer;
+begin
+  for I := Low(FPins) to High(FPins) do
+    if FPins[I].Key = Key then Exit(I);
+  Result := -1;
+end;
+
+procedure TSpiderPane.RecordView;
+var I: Integer;
+begin
+  if FHistoryPos = High(FHistory) then begin
+    for I := Low(FHistory) to High(FHistory)-1 do FHistory[I] := FHistory[I+1];
+  end else Inc(FHistoryPos);
+  FHistoryCount := FHistoryPos+1;
+  with FHistory[FHistoryPos] do begin
+    View := FView;
+    Selection := FSelection;
+    X := FCanvas.FX;
+    Y := FCanvas.FY;
+    Zoom := FCanvas.FZoom;
+  end;
+end;
+
+procedure TSpiderPane.History(Delta: Integer);
+var Target: Integer;
+begin
+  if Delta < 0 then begin
+    if (FHistoryPos < 0) or (FHistoryPos >= FHistoryCount) then Exit;
+    if FHistoryPos = FHistoryCount-1 then begin
+      RecordView;
+      Dec(FHistoryPos);
+      Target := FHistoryPos;
+    end else Target := FHistoryPos-1;
+  end else Target := FHistoryPos+1;
+  if (Target < 0) or (Target >= FHistoryCount) then Exit;
+  FHistoryPos := Target;
+  with FHistory[Target] do begin
+    FView.Grouping := View.Grouping;
+    FView.Scope := View.Scope;
+    FView.Search := View.Search;
+    FSelection := Selection;
+    FCanvas.FX := X;
+    FCanvas.FY := Y;
+    FCanvas.FZoom := Zoom;
+  end;
+  FMuted := True;
+  try
+    FSearch.Text := FView.Search;
+    FGrouping.ItemIndex := Ord(FView.Grouping);
+  finally FMuted := False end;
+  Reproject;
+end;
+
+procedure TSpiderPane.Action(Sender: TObject);
+var V: TSpiderVisual; I: Integer;
+begin
+  case TComponent(Sender).Tag of
+    FitAll: FCanvas.Fit(False);
+    FitSelected: FCanvas.Fit(True);
+    Explore: if Selection(V) and (V.State = spNone) then begin
+      RecordView;
+      FView.Scope := V.Key;
+      Reproject;
+    end;
+    Workspace: if FView.Scope <> '' then begin
+      RecordView;
+      FView.Scope := '';
+      Reproject;
+    end;
+    OpenFile: Navigate;
+    RefreshInventory: InventoryChanged;
+    Back: History(-1);
+    Forward: History(1);
+    ResetLayout: begin
+      for I := Low(FPins) to High(FPins) do begin
+        FPins[I].Key := '';
+        FPins[I].DX := 0;
+        FPins[I].DY := 0;
+      end;
+      FCanvas.Fit(False);
+    end;
+    Pin: if FSelection <> '' then begin
+      I := PinIndex(FSelection);
+      if I >= 0 then begin
+        FPins[I].Key := '';
+        FPins[I].DX := 0;
+        FPins[I].DY := 0;
+      end else begin
+        I := Low(FPins);
+        while (I <= High(FPins)) and (FPins[I].Key <> '') do Inc(I);
+        if I <= High(FPins) then FPins[I].Key := FSelection;
+      end;
+      FCanvas.Invalidate;
+    end;
+  end;
+end;
+
+procedure TSpiderPane.SearchChanged(Sender: TObject);
+begin
+  if FMuted then Exit;
+  FView.Search := Trim(FSearch.Text);
+  Reproject;
+end;
+
+procedure TSpiderPane.GroupingChanged(Sender: TObject);
+begin
+  if FMuted or (FGrouping.ItemIndex < 0) then Exit;
+  RecordView;
+  FView.Grouping := TSpiderGrouping(FGrouping.ItemIndex);
+  FView.Scope := '';
+  Reproject;
+end;
+
+procedure TSpiderPane.SearchSelected(Sender: TObject; User: Boolean);
+var I: Integer;
+begin
+  if FMuted or not IsCurrent then Exit;
+  I := FHits.ItemIndex;
+  if FView.Search = '' then SelectIndex(I)
+  else if (I >= 0) and (I <= High(FScene.Hits)) then begin
+    FSelection := FScene.Hits[I].Key;
+    UpdateInspector;
+    FCanvas.Invalidate;
+  end;
+end;
+
+procedure TSpiderPane.SearchOpened(Sender: TObject);
+begin
+  SearchSelected(Sender, True);
+  Navigate;
+end;
+
+procedure TSpiderPane.SearchKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_DOWN) and (Sender = FSearch) and (FHits.Items.Count > 0) then begin
+    FHits.ItemIndex := 0;
+    SearchSelected(FHits, True);
+    if FHits.CanFocus then FHits.SetFocus;
+    Key := 0;
+  end else if Key = VK_RETURN then begin
+    Navigate;
+    Key := 0;
+  end;
+end;
+
+procedure TSpiderPane.Navigate;
+var V: TSpiderVisual;
+begin
+  if Selection(V) and (V.State in [spLocal,spUntitled,spMissing]) then FOnNavigate(V);
+end;
+
+procedure TSpiderPane.FocusCanvas;
+begin
+  if FCanvas.CanFocus then FCanvas.SetFocus;
+end;
+
+procedure TSpiderPane.FocusSearch;
+begin
+  if FSearch.CanFocus then FSearch.SetFocus;
+end;
+
+end.

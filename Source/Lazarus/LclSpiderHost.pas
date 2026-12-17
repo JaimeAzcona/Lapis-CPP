@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+unit LclSpiderHost;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, Controls, ComCtrls, ExtCtrls, StdCtrls;
+
+type
+  TSpiderHost = class(TPanel)
+  private
+    FSource: TPageControl;
+    FOriginalSpacing: Integer;
+    FSelector, FSurface: TPanel;
+    FSourceButton, FGraphButton, FCloseButton: TButton;
+    FShowingGraph: Boolean;
+    procedure SelectorResized(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent; Source: TPageControl;
+      OnSource, OnGraph, OnClose: TNotifyEvent); reintroduce;
+    destructor Destroy; override;
+    procedure SwitchToGraph(Value: Boolean);
+    procedure FocusGraph;
+    property ShowingGraph: Boolean read FShowingGraph;
+    property Surface: TPanel read FSurface;
+  end;
+
+implementation
+
+constructor TSpiderHost.Create(AOwner: TComponent; Source: TPageControl;
+  OnSource, OnGraph, OnClose: TNotifyEvent);
+  function Button(const AName, Title: String; Left, ButtonWidth: Integer;
+    Handler: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Name := AName;
+    Result.Parent := FSelector;
+    Result.SetBounds(Scale96ToForm(Left), Scale96ToForm(3),
+      Scale96ToForm(ButtonWidth), Scale96ToForm(26));
+    Result.Caption := Title;
+    Result.OnClick := Handler;
+  end;
+begin
+  inherited Create(AOwner);
+  FSource := Source;
+  FOriginalSpacing := FSource.BorderSpacing.Top;
+  Name := 'SpiderwebHost';
+  Visible := False;
+  Parent := FSource.Parent;
+  Align := alClient;
+  BevelOuter := bvNone;
+  SendToBack;
+  FSelector := TPanel.Create(Self);
+  FSelector.Parent := Self;
+  FSelector.Align := alTop;
+  FSelector.Height := Scale96ToForm(32);
+  FSelector.BevelOuter := bvNone;
+  FSourceButton := Button('SpiderwebSource', '&Source', 4, 72, OnSource);
+  FGraphButton := Button('SpiderwebGraph', 'Spider&web', 80, 96, OnGraph);
+  FCloseButton := Button('SpiderwebClose', 'Close Spiderweb', 180, 120, OnClose);
+  FSurface := TPanel.Create(Self);
+  FSurface.Parent := Self;
+  FSurface.Align := alClient;
+  FSurface.BevelOuter := bvNone;
+  FSurface.Visible := False;
+  FSelector.OnResize := SelectorResized;
+  SelectorResized(FSelector);
+  Visible := True;
+end;
+
+destructor TSpiderHost.Destroy;
+begin
+  if FSelector <> nil then FSelector.OnResize := nil;
+  if FSource <> nil then begin
+    Visible := False;
+    FSource.BorderSpacing.Top := FOriginalSpacing;
+    FSource.Visible := True;
+  end;
+  inherited Destroy;
+end;
+
+procedure TSpiderHost.SelectorResized(Sender: TObject);
+begin
+  FSource.BorderSpacing.Top := FOriginalSpacing + FSelector.Height;
+end;
+
+procedure TSpiderHost.SwitchToGraph(Value: Boolean);
+begin
+  if FShowingGraph = Value then Exit;
+  FShowingGraph := Value;
+  FSurface.Visible := Value;
+  FSource.Visible := not Value;
+end;
+
+procedure TSpiderHost.FocusGraph;
+begin
+  if FGraphButton.CanFocus then FGraphButton.SetFocus;
+end;
+
+end.

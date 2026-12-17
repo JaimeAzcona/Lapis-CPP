@@ -340,3 +340,5 @@ Each phase builds on the previous one. Require focused build/test evidence, a cl
 | M8.7 · Stabilization and release review | Fix regressions, repeat performance and both full M0–M7 matrices, rebuild portable package, verify notices, SHA-256, offline portability, help, roadmap and handoff. | Publish evidence, skips, known gaps and audit dispositions. No promotion until independent implementation review and explicit approval. |
 
 Visualize, Explore, Trace and Analyze impact remain required. Static analysis cannot guarantee exhaustive coverage across configurations, server-index convergence or runtime behavior. The isolation decision and cost of independent validation are open engineering questions. M8.0.R authorizes no production work.
+
+The [M8.2 work-in-progress handoff](M8_2_HANDOFF.md) records the native integration checkpoint and the remaining verification gates.

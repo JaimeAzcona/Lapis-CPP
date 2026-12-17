@@ -46,6 +46,7 @@ type
     // folder goes in front of PATH and Env (NAME=value) applies to the child only.
     procedure RunPython(const Interpreter, Script, Args, Dir: String; const Env: array of String);
     procedure Cancel;
+    function CMakeRootFor(const FileName: String): String;
     property Target: String read FExe;
     property WorkDir: String read FWork;
     property Profile: TdevCompilerSet read FProfile;
@@ -58,6 +59,13 @@ type
 implementation
 
 uses CMakeSupport, VcpkgSupport, StrUtils, PythonEnvironment;
+
+function TBuild.CMakeRootFor(const FileName: String): String;
+begin
+  Result := '';
+  if UseCMake and (FileName <> '') and SameFileName(FileName, FFile) and (FProject = nil) then
+    Result := FRoot;
+end;
 
 function Q(const S: String): String;
 begin

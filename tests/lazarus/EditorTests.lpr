@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions;
+uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker;
 
 var
   Host: TForm;
@@ -4587,6 +4587,165 @@ begin
   Check(Rejected, 'invalid virtual environment reported');
 end;
 
+procedure TestSpiderHost(const Dir: String);
+var A, B, Untitled, Active: TEditor; Tabs: TPageControl; OriginalParent: TWinControl;
+    PageHandle, FileHandle: THandle; Saved, Main, Other, ProjectFile: String;
+    CanClose, SaveFailed: Boolean; OldPrompt: TSavePrompt; Timer: UINT_PTR;
+    Spider: TWinControl; Terminal: TWinControl; I: Integer;
+    Pane: TSpiderPane; Deadline: QWord;
+
+  procedure ShowGraph;
+  begin
+    MenuPath('View|Spiderweb').Click;
+    Spider := MainForm.FindComponent('SpiderwebHost') as TWinControl;
+    Check((Spider <> nil) and (Spider.Parent = OriginalParent) and not Tabs.Visible,
+      'Spiderweb uses a sibling surface');
+  end;
+
+  procedure CheckTabs(const Description: String);
+  begin
+    Check((Tabs.Parent = OriginalParent) and Tabs.HandleAllocated and
+      (Tabs.Handle = PageHandle) and (Tabs.PageCount = 3) and
+      (Tabs.Pages[0] = A) and (Tabs.Pages[1] = B) and (Tabs.Pages[2] = Untitled) and
+      (MainForm.Editor = Active), Description);
+  end;
+
+  procedure SaveAll(const Name: String);
+  begin
+    DialogSeen := False;
+    DialogFile := Name;
+    Timer := SetTimer(0, 0, 150, @CancelDialogs);
+    try MenuPath('File|Save All').Click
+    finally
+      KillTimer(0, Timer);
+      DialogFile := '';
+    end;
+  end;
+
+begin
+  ForceDirectories(Dir);
+  Main := Dir + 'main.cpp';
+  Other := Dir + 'geometry.cpp';
+  Saved := Dir + 'saved.cpp';
+  ProjectFile := Dir + 'LegacyProject.dev';
+  TFile.WriteAllBytes(ProjectFile, TFile.ReadAllBytes('tests\toolchain\devproject\LegacyProject.dev'));
+  TFile.WriteAllText(Main, 'int main() { return 0; }'#13#10);
+  TFile.WriteAllText(Other, 'int geometry;'#13#10);
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    Tabs := MainForm.EditorPageControlLeft;
+    OriginalParent := Tabs.Parent;
+    PageHandle := Tabs.Handle;
+    ShowGraph;
+    TButton(Spider.FindComponent('SpiderwebClose')).Click;
+    Check(Tabs.Visible and (Tabs.PageCount = 0) and (Tabs.Handle = PageHandle),
+      'closing Spiderweb restores an empty native source host');
+
+    MainForm.OpenFile(ProjectFile);
+    A := MainForm.Editor;
+    MainForm.OpenFile(Other);
+    B := MainForm.Editor;
+    MainForm.OpenFile('');
+    Untitled := MainForm.Editor;
+    Active := Untitled;
+    A.Text.Lines[0] := 'int main() { return 1; }';
+    B.Text.Lines[0] := 'int geometry = 1;';
+    Untitled.Text.Lines[0] := 'int saved;';
+    A.Text.Modified := True;
+    B.Text.Modified := True;
+    Untitled.Text.Modified := True;
+    ShowGraph;
+    CheckTabs('graph open preserves original editor parent, HWND, order and active page');
+    Check(A.Text.Modified and B.Text.Modified and Untitled.Text.Modified,
+      'graph open preserves all unsaved buffers');
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Deadline := GetTickCount64 + 8000;
+    repeat
+      Application.ProcessMessages;
+      Pane.GraphCanvas.Update;
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview then Break;
+      Sleep(1);
+    until GetTickCount64 >= Deadline;
+    Check(Pane.GraphCanvas.PreviewPaints > 0, 'the native canvas paints a preview before settled inventory');
+    Check((Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.Files = 5) and
+      (Pane.Scene.Missing = 2) and (Pane.Scene.Omitted = 0),
+      'settled project and open-document inventory preserves explicit membership and missing files');
+    Check((MainForm.Language.SessionFor(Dir + 'geometry.h') = nil) and
+      (MainForm.Language.SessionFor(Dir + 'util.c') = nil), 'inventory creates no bindings for closed project files');
+    Check(not MenuPath('Edit').Enabled, 'graph view disables source edit commands');
+    OldPrompt := SavePrompt;
+    SavePrompt := CancelFolderClose;
+    try
+      MenuPath('File|Close Project').Click;
+      Check(Assigned(MainForm.Project) and not Tabs.Visible and (MainForm.FindComponent('SpiderwebHost') = Spider),
+        'cancelled project close preserves the graph and root');
+      if not Assigned(MainForm.Project) then raise Exception.Create('Project fixture closed unexpectedly');
+      MainForm.FormCloseQuery(MainForm, CanClose);
+      Check(not CanClose and not Tabs.Visible and (MainForm.FindComponent('SpiderwebHost') = Spider),
+        'cancelled IDE exit preserves the graph');
+      CheckTabs('close vetoes preserve editor identities and ordering');
+    finally SavePrompt := OldPrompt end;
+
+    SaveAll('');
+    Check(DialogSeen and (Untitled.FileName = '') and Untitled.Text.Modified and
+      not A.Text.Modified and not B.Text.Modified and not Tabs.Visible,
+      'Save All retains IDE save order and cancels the untitled filename prompt');
+    Check((TFile.ReadAllText(Main) = 'int main() { return 1; }'#13#10) and
+      (TFile.ReadAllText(Other) = 'int geometry = 1;'#13#10), 'Save All writes exact named buffer bytes');
+    A.Text.Lines[0] := 'int main() { return 2; }';
+    A.Text.Modified := True;
+    FileHandle := CreateFileW(PWideChar(UTF8Decode(Main)), GENERIC_READ, FILE_SHARE_READ,
+      nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if FileHandle = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      SaveFailed := False;
+      try
+        MenuPath('File|Save All').Click;
+      except
+        on E: Exception do SaveFailed := True;
+      end;
+      Check(SaveFailed and A.Text.Modified and Untitled.Text.Modified and not Tabs.Visible and
+        (TFile.ReadAllText(Main) = 'int main() { return 1; }'#13#10), 'failed Save All leaves the blocked and later buffers dirty');
+    finally CloseHandle(FileHandle) end;
+    SaveAll(Saved);
+    Check(DialogSeen and SameFileName(Untitled.FileName, Saved) and not Untitled.Text.Modified and
+      (TFile.ReadAllText(Saved) = 'int saved;') and not Tabs.Visible,
+      'successful Save All saves an untitled buffer without selecting Source');
+    CheckTabs('Save All leaves native pages in place');
+
+    MainForm.OpenFile(Other);
+    Active := B;
+    Check(Tabs.Visible and (MainForm.Editor = B) and B.Text.Focused,
+      'opening an already-open destination reveals and focuses Source');
+    TButton(Spider.FindComponent('SpiderwebGraph')).Click;
+    CheckTabs('selector switch preserves the last source context');
+    TButton(Spider.FindComponent('SpiderwebSource')).Click;
+    Check(Tabs.Visible and B.Text.Focused, 'Source selector restores editor focus');
+    Terminal := nil;
+    for I := 0 to MainForm.MessageControl.PageCount - 1 do
+      with MainForm.MessageControl.Pages[I] do
+        if Caption = 'Terminal' then begin
+          TabVisible := True;
+          MainForm.MessageControl.ActivePage := MainForm.MessageControl.Pages[I];
+          Terminal := TWinControl(Controls[0]);
+          Break;
+        end;
+    if Terminal = nil then raise Exception.Create('Terminal control not found');
+    Terminal.SetFocus;
+    ShowGraph;
+    Check(Terminal.Focused, 'graph-only switch preserves terminal focus');
+    TButton(Spider.FindComponent('SpiderwebClose')).Click;
+    Check(Terminal.Focused, 'graph close preserves terminal focus');
+    CheckTabs('graph close restores the editor host with multiple named editors');
+    Deadline := GetTickCount64 + 2000;
+    while TSpiderWorker.Running and (GetTickCount64 < Deadline) do Pump;
+    Check(not TSpiderWorker.Running, 'closing the native tab drains the worker and its snapshot leases');
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 procedure RunSuite;
 var ArgCount: Integer; Argv: PPWideChar; Live: Boolean; InterpreterA, InterpreterB: String;
 begin
@@ -4603,6 +4762,12 @@ begin
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   Application.Initialize;
+  if ParamStr(1) = '--spider-host' then begin
+    if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
+      raise Exception.Create('Pass -c and an isolated test directory');
+    TestSpiderHost(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'host\');
+    Exit;
+  end;
   if ParamStr(1) = '--python-debug' then begin
     if (ParamStr(2)<>'-c') or (ParamStr(3)='') then
       raise Exception.Create('Pass -c and an isolated test directory');

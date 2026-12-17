@@ -76,7 +76,7 @@ type
     procedure CancelPending;
     procedure Setup(Session: TLspSession);
     procedure HoverText(const Text: String);
-    function Bind(const Path: String): TLspSession;
+    function Bind(const Path: String; E: TEditor = nil): TLspSession;
     procedure BindEditors;
     procedure BeforeCommand(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
     procedure Processed(Sender: TObject; var Command: TSynEditorCommand; var AChar: TUTF8Char; Data: Pointer);
@@ -118,7 +118,9 @@ type
     function SessionFor(const Path: String): TLspSession;
     procedure Configure(Enabled, UseCMake, Index: Boolean; const Path: String);
     procedure SettingsChanged(const Root: String = '');
-    procedure DocumentSaved(const Path: String);
+    procedure DocumentSaved(const Path: String; E: TEditor = nil);
+    procedure OpenLocation(const FileName: String; Line: Integer = 0; Column: Integer = 0;
+      Encoding: TLspEncoding = lpeUtf16; WithRange: Boolean = False);
     procedure DocumentClosed(const Path: String);
   end;
 
@@ -180,10 +182,11 @@ begin
   end;
 end;
 
-function TLanguageActions.Bind(const Path: String): TLspSession;
+function TLanguageActions.Bind(const Path: String; E: TEditor): TLspSession;
 var Root: String;
 begin
   Result := nil;
+  if E <> nil then E.CMakeContext := '';
   if PythonFile(Path) then begin
     if not FPythonDisabled then Result := FManager.Bind(Path, PythonRoot(Path), TPyright);
     Exit;
@@ -193,16 +196,20 @@ begin
   if (ProjectDir <> '') and (StartsText(IncludeTrailingPathDelimiter(ProjectDir), Path) or
      (Assigned(MainForm.Project) and SameFileName(ProjectDir, MainForm.Project.Root) and
       MainForm.Project.HasFile(Path))) then Root := ProjectDir;
-  if (Root = '') and FUseCMake then Root := FindCMakeRoot(Path);
+  if (Root = '') and FUseCMake then begin
+    Root := FindCMakeRoot(Path);
+    if E <> nil then E.CMakeContext := Root;
+  end;
   Result := FManager.Bind(Path, Root, TClangd);
 end;
 
 procedure TLanguageActions.BindEditors;
-var I: Integer;
+var I: Integer; E: TEditor;
 begin
-  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
-    if not TEditor(MainForm.EditorPageControlLeft.Pages[I]).IsPython then
-      Bind(TEditor(MainForm.EditorPageControlLeft.Pages[I]).FileName);
+  for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
+    if not E.IsPython then Bind(E.FileName, E);
+  end;
 end;
 
 function TLanguageActions.SessionFor(const Path: String): TLspSession;
@@ -273,11 +280,11 @@ begin
   Refresh;
 end;
 
-procedure TLanguageActions.DocumentSaved(const Path: String);
+procedure TLanguageActions.DocumentSaved(const Path: String; E: TEditor);
 var Session: TLspSession;
 begin
   Session := FManager.Find(Path);
-  if Assigned(Session) then Session.DocumentSaved(Path) else Bind(Path);
+  if Assigned(Session) then Session.DocumentSaved(Path) else Bind(Path, E);
 end;
 
 procedure TLanguageActions.DocumentClosed(const Path: String);
@@ -318,7 +325,7 @@ begin
   E.Text.OnCommandProcessed := Processed;
   E.Text.OnKeyDown := KeyDown;
   E.Text.OnClick := Dismiss;
-  Bind(E.FileName);
+  Bind(E.FileName, E);
 end;
 
 procedure TLanguageActions.Edited(Sender: TObject);
@@ -785,22 +792,26 @@ end;
 
 procedure TLanguageActions.GoTo1(I: Integer);
 begin
+  with FLocations[I] do OpenLocation(FileName, Line, Char, FLocationsEncoding, True);
+end;
+
+procedure TLanguageActions.OpenLocation(const FileName: String; Line, Column: Integer;
+  Encoding: TLspEncoding; WithRange: Boolean);
+begin
   Remember(MainForm.Editor);
-  with FLocations[I] do begin
-    if not FileExists(FileName) and (MainForm.FindEditor(FileName) = nil) then begin
-      MainForm.Statusbar.SimpleText := 'The file no longer exists: ' + FileName;
-      Exit;
-    end;
-    MainForm.OpenFile(FileName);
-    if not Assigned(MainForm.Editor) or not SameFileName(MainForm.Editor.FileName, ExpandFileName(FileName)) then begin
-      MainForm.Statusbar.SimpleText := 'Cannot open ' + FileName;
-      Exit;
-    end;
-    if not MainForm.Editor.SetLspCaret(Line - 1, Char - 1, FLocationsEncoding) then
-      MainForm.Statusbar.SimpleText := Format('%s changed: line %d, column %d is no longer there.',
-        [ExtractFileName(FileName), Line, Char]);
-    Remember(MainForm.Editor);
+  if not FileExists(FileName) and (MainForm.FindEditor(FileName) = nil) then begin
+    MainForm.Statusbar.SimpleText := 'The file no longer exists: ' + FileName;
+    Exit;
   end;
+  MainForm.OpenFile(FileName);
+  if not Assigned(MainForm.Editor) or not SameFileName(MainForm.Editor.FileName, ExpandFileName(FileName)) then begin
+    MainForm.Statusbar.SimpleText := 'Cannot open ' + FileName;
+    Exit;
+  end;
+  if WithRange and not MainForm.Editor.SetLspCaret(Line - 1, Column - 1, Encoding) then
+    MainForm.Statusbar.SimpleText := Format('%s changed: line %d, column %d is no longer there.',
+      [ExtractFileName(FileName), Line, Column]);
+  Remember(MainForm.Editor);
 end;
 
 procedure TLanguageActions.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);

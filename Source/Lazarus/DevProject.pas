@@ -55,6 +55,8 @@ type
     // differs from the loaded project, so unknown keys and formatting survive.
     procedure SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
     function Units: TArray<TUnitInfo>;
+    function UnitCount: Integer;
+    function UnitAt(Index: Integer): TUnitInfo;
     procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
     // Execute > Syntax Check Current File for a unit: its compiler, the project's include
     // folders and options, and -fsyntax-only.
@@ -191,6 +193,16 @@ end;
 function TDevProject.Units: TArray<TUnitInfo>;
 begin
   Result := Copy(FUnits);
+end;
+
+function TDevProject.UnitCount: Integer;
+begin
+  Result := Length(FUnits);
+end;
+
+function TDevProject.UnitAt(Index: Integer): TUnitInfo;
+begin
+  Result := FUnits[Index];
 end;
 
 procedure TDevProject.SaveOptions(const NewName: String; New: TProjOptions; const NewUnits: array of TUnitInfo);
