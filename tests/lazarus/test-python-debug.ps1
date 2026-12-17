@@ -70,7 +70,9 @@ Write-Host $output
 Get-Content -LiteralPath $stderr | Write-Host
 if (!$finished) { throw "Debugger $Mode timed out." }
 if ($child.ExitCode -ne 0) { throw "Debugger $Mode exited $($child.ExitCode)." }
-if ($output -notmatch $completed) { throw "Debugger $Mode did not report live completion." }
+if ([string]::IsNullOrWhiteSpace($output) -or ![regex]::IsMatch($output,$completed)) {
+    throw "Debugger $Mode did not report live completion."
+}
 if ($Mode -eq 'widgets') {
     $physical = [regex]::Matches($output,'(?m)^INPUT physical ').Count
     $physicalSkips = [regex]::Matches($output,'(?m)^SKIP physical ').Count
