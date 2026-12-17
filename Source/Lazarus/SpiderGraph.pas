@@ -78,6 +78,7 @@ type
     Src, Dst, Start, Count: Integer; // contiguous range in sorted origins
     Kind: TRelation;
     Best: TGrade;
+    Witness: Integer; // evidence offset of a strongest site, -1 for excluded edges
     Sites: array[TGrade] of Integer; // unique sites by strongest witness
   end;
 
@@ -484,7 +485,8 @@ begin
 end;
 
 procedure TWebGraph.ResolveSites;
-var I,J,K,Target,Owner,S,D,P,Possible,Denied: Integer; Ambiguous,Several: Boolean;
+var I,J,K,Target,Owner,S,D,P,Possible,Denied,ReportedOwner: Integer;
+    Ambiguous,Several,OwnerConflict: Boolean;
 begin
   SetLength(FOrder,FCount);
   SetLength(FGrades,FCount);
@@ -506,6 +508,7 @@ begin
     if not (FFacts[FOrder[I]].Kind in [wrAlias,wrContains]) then begin
       Target := -1; Owner := -1; Ambiguous := False;
       Possible := -1; Denied := -1; Several := False;
+      ReportedOwner := -1; OwnerConflict := False;
       for K := I to J-1 do begin
         CheckBuild(K);
         P := FOrder[K];
@@ -519,6 +522,10 @@ begin
           if FGrades[P]<>wgExcluded then begin
             if (Possible>=0) and (Possible<>D) then Several := True;
             Possible := D;
+            if FNodes[S].IsSymbol then begin
+              if (ReportedOwner>=0) and (ReportedOwner<>S) then OwnerConflict := True;
+              ReportedOwner := S;
+            end;
           end;
           if FGrades[P]<>wgValidated then Continue;
           if (Target>=0) and (Target<>D) then Ambiguous := True;
@@ -535,6 +542,7 @@ begin
         with FFacts[P] do
           if Ambiguous or (FCanonical[Dst]=Denied) or (Several and (Target<0)) or
              ((Target>=0) and (FCanonical[Dst]<>Target)) or
+             ((Owner<0) and OwnerConflict and FNodes[Src].IsSymbol) or
              ((Owner>=0) and (FCanonical[Src]<>Owner)) then FGrades[P] := wgExcluded;
       end;
     end;
@@ -587,13 +595,16 @@ begin
     E := FEdgeCount;
     FEdges[E] := Default(TWebEdge);
     with FEdges[E] do begin
-      Src := S; Dst := D; Kind := K; Start := I; Best := wgExcluded;
+      Src := S; Dst := D; Kind := K; Start := I; Best := wgExcluded; Witness := -1;
     end;
     repeat
       // Strongest grade comes first within each site. Never combine fields
       // from different proofs to make one eligible witness.
       Grade := FGrades[FOrder[I]];
-      if Grade<FEdges[E].Best then FEdges[E].Best := Grade;
+      if Grade<FEdges[E].Best then begin
+        FEdges[E].Best := Grade;
+        FEdges[E].Witness := I-FEdges[E].Start;
+      end;
       Inc(FEdges[E].Sites[Grade]);
       J := I;
       repeat

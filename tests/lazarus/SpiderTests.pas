@@ -35,6 +35,7 @@ type
     procedure Diamond(Shuffle: Integer);
     procedure Limits;
     procedure Layers;
+    procedure Witnesses;
   end;
 
 procedure TFixture.Reset;
@@ -103,7 +104,7 @@ begin
     Result := Result+G.Nodes[V].Qualified;
     for J := 0 to Length-1 do begin
       E := G.Edges[Steps[J].Edge];
-      W := G.Evidence(Steps[J].Edge,0,Grade);
+      W := G.Evidence(Steps[J].Edge,E.Witness,Grade);
       Check((Grade=E.Best) and (W.Kind=E.Kind),'step evidence');
       if Steps[J].Reversed then begin
         Check(V=E.Dst,'reverse endpoint');
@@ -246,7 +247,7 @@ begin
   N.Qualified := 'wrap'; N.Source := 'caller.cpp'; A := G.Intern(N);
   N.Source := 'choice.h'; N.Qualified := 'Red.leaf'; B := G.Intern(N);
   N.Qualified := 'Blu.leaf'; C := G.Intern(N);
-  W := Fact(A,B,wrCalls,20); W.Site.Limit := 24;
+  W := Fact(A,B,wrCalls,20); W.Site.Limit := 24; W.Site.OriginalRange := '1:20-1:24';
   SetLength(W.Inputs,1);
   W.Inputs[0].Key := 'choice.h'; W.Inputs[0].Fingerprint := 'H1';
   Old := G.Fence; G.Add(W,Old);
@@ -264,6 +265,8 @@ begin
   R := Search(wmImpact,C,A); Expect(R.Validated,'');
   R := Search(wmImpact,S,D); Expect(R.Validated,'');
   R := Search(wmImpact,Y,X); Expect(R.Validated,'X:1');
+  Check((G.Observation(0).InputState=wfStale) and
+    (G.Observation(0).Inputs[0].Fingerprint='H1'),'old proof retained and stale');
   G.Thaw; W.Inputs[0].Key := 'choice.h';
   W.Support := wsReport; W.InputState := wfUnknown;
   W.Origin := 'newRed'; G.Add(W,G.Fence);
@@ -280,9 +283,16 @@ begin
   R := Search(wmImpact,C,A); Expect(R.Validated,'wrap:1');
   R := Search(wmImpact,B,A); Expect(R.Validated,'');
   G.Thaw; G.Invalidate('','app');
+  N := G.Nodes[A]; N.Config := 'two'; W.Src := G.Intern(N);
+  N := G.Nodes[C]; N.Config := 'two'; W.Dst := G.Intern(N);
   W.Applies := waUnknown; W.Origin := 'newProfile'; G.Add(W,G.Fence);
   R := Search(wmTrace,A,C); Expect(R.Validated,'');
+  R := Search(wmTrace,W.Src,W.Dst); Expect(R.Validated,'');
   G.Thaw; G.Invalidate('');
+  W.Src := A; W.Dst := B; W.Applies := waApplicable;
+  W.Origin := 'reopen-v1'; W.Inputs[0].Fingerprint := 'H1';
+  W.Support := wsReport; W.InputState := wfUnknown;
+  Check(G.Add(W,G.Fence),'reopen v1 report');
   R := Search(wmImpact,Y,X); Expect(R.Validated,'');
   R := Search(wmTrace,A,B); Expect(R.Validated,'');
 end;
@@ -414,6 +424,8 @@ begin
   Opt.EdgeLimit := 4; R := Walk(G,[A],[D],Opt);
   Expect(R.Validated,'B:1,C:1,D:2');
   Check((R.CoverageGaps=2) and (Routes(R.Validated,D)='A>1B>3D,A>2C>4D'),'snapshot only with provider gap');
+  Check((G.CoverageGaps=2) and (Walk(G,[D],[],WebOptions(wmImpact)).CoverageGaps=2),
+    'same frontier on global and impact');
   Opt.PathLimit := 1; R := Walk(G,[A],[D],Opt);
   Check((Routes(R.Validated,D)='A>1B>3D') and R.Validated.Hits[2].Proven and
     (wlPaths in R.Validated.Limits),'alternatives limited only');
@@ -478,6 +490,41 @@ begin
   end;
 end;
 
+procedure TFixture.Witnesses;
+var I,J: Integer; R: TWebResult; Opt: TWebOptions; W: TWebFact;
+begin
+  Opt := WebOptions(wmImpact);
+  Opt.Candidates := True;
+  for I := 0 to 4 do begin
+    Reset;
+    A := Node('A'); B := Node('B'); S := Node('S'); F := Node('F',nkFile);
+    for J := 0 to 4 do begin
+      case (I+J*3) mod 5 of
+        0: begin W := Fact(A,S,wrReferences,1); W.SiteState := wfStale end;
+        1: W := Fact(A,S,wrReferences,2);
+        2: begin W := Fact(A,S,wrReferences,3); W.Support := wsReport end;
+        3: begin W := Fact(B,S,wrReferences,3); W.Support := wsReport end;
+        4: W := Fact(F,S,wrReferences,3);
+      end;
+      Check(G.Add(W,G.Fence),'shuffled witness');
+    end;
+    G.Freeze;
+    R := Walk(G,[S],[],Opt);
+    Expect(R.Validated,'A:1,F:1'); Expect(R.Mixed,'A:1,F:1');
+    Check((G.EdgeCount=3) and (G.Edges[0].Sites[wgValidated]=1) and
+      (G.Edges[0].Sites[wgExcluded]=2) and (G.Edges[1].Witness=-1),
+      'ambiguous owners never displace file fallback');
+    Check(Routes(R.Validated,A)='S<2A','qualifying site after stale site');
+    G.Thaw; G.RemoveOrigin('query3');
+    W := Fact(A,S,wrReferences,4); W.Support := wsReport; G.Add(W,G.Fence);
+    W.Src := B; W.Origin := 'other owner'; G.Add(W,G.Fence);
+    G.Freeze;
+    R := Walk(G,[S],[],Opt);
+    Expect(R.Mixed,'A:1');
+    Check(G.Edges[0].Sites[wgCandidate]=0,'ambiguous owners without fallback');
+  end;
+end;
+
 procedure TFixture.Limits;
 var R: TWebResult; Opt: TWebOptions;
 begin
@@ -522,6 +569,7 @@ begin
     for I := 0 to 11 do Fixture.Diamond(I);
     Fixture.Limits;
     Fixture.Layers;
+    Fixture.Witnesses;
   finally
     Fixture.G.Free;
     Fixture.Free;

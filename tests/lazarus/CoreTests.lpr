@@ -1683,13 +1683,20 @@ begin
   Check(TerminalPaste('a'#13#10'b', True) = #27'[200~a'#10'b'#27'[201~', 'bracketed paste framing');
 end;
 
+procedure SpiderChecks;
+var Before: Integer;
+begin
+  Before := Checks;
+  RunSpiderTests(Check);
+  WriteLn(Checks-Before, ' Spiderweb checks passed');
+end;
+
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
   SetMultiByteFileSystemCodePage(CP_UTF8);
   SetMultiByteRTLFileSystemCodePage(CP_UTF8);
   if ParamStr(1) = '--spider' then begin
-    RunSpiderTests(Check);
-    WriteLn(Checks, ' Spiderweb checks passed');
+    SpiderChecks;
     Exit;
   end;
   if ParamStr(1) = '--requirements-fixture' then begin RequirementsFixture; Halt(0) end;
@@ -1705,7 +1712,7 @@ begin
   if (ParamStr(1) = '--output') or (ParamStr(1) = '--wait') then Child;
   RunnerTests(Check);
   if ParamStr(1) = '--rpc-peer' then begin RpcPeer; Halt(0) end;
-  RunSpiderTests(Check);
+  SpiderChecks;
   SyncOptions;
   FeatureNegotiation;
   Transport;
