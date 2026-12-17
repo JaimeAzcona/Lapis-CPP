@@ -295,6 +295,16 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     Bp := MainForm.PythonDebugger.Point(Imported,1);
     Check(Assigned(Bp) and not Bp.Verified,'imported breakpoint starts unverified');
     MenuItem('Debug|Pause Python').Click;
+    Check(not MenuItem('Debug|Pause Python').Enabled,'Pause disabled while waiting for threads');
+    WaitText('threads timed out while requesting Pause.');
+    Check((MainForm.PythonDebugger.State=dsRunning) and MenuItem('Debug|Pause Python').Enabled,
+      'missing threads reply permits Pause retry');
+    MenuItem('Debug|Pause Python').Click;
+    Check(not MenuItem('Debug|Pause Python').Enabled,'Pause disabled while waiting for its reply');
+    WaitText('pause timed out while requesting Pause.');
+    Check((MainForm.PythonDebugger.State=dsRunning) and MenuItem('Debug|Pause Python').Enabled,
+      'missing Pause reply permits retry');
+    MenuItem('Debug|Pause Python').Click;
     Check(not MenuItem('Debug|Pause Python').Enabled,'Pause disabled while waiting for stopped');
     WaitText('Pause timed out waiting for the program to stop.');
     Check((MainForm.PythonDebugger.State=dsRunning) and MenuItem('Debug|Pause Python').Enabled,
@@ -349,11 +359,12 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       (MainForm.PythonDebugger.Watches.Items.Count=1) and
       (MainForm.PythonDebugger.Watches.Items[0]='slow = <evaluation timed out>'),
       'slow watch reports timeout and leaves the session paused');
+    // Ask the peer to release the old reply only after observing the timeout.
+    MainForm.PythonDebugger.Evaluate('retry',False);
     WaitText('late evaluation reply sent');
     Check((MainForm.PythonDebugger.Watches.Items.Count=1) and
       (MainForm.PythonDebugger.Watches.Items[0]='slow = <evaluation timed out>'),
       'late evaluation cannot overwrite its timeout');
-    MainForm.PythonDebugger.Evaluate('retry',False);
     WaitText('Evaluate: 42');
     MenuItem('Debug|Stop Debugging').Click;
     WaitState(dsEnded);
@@ -409,6 +420,29 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       WaitState(dsEnded);
       Check((Child<>0) and (WaitForSingleObject(Child,2000)=WAIT_OBJECT_0),
         'closing owner ends the owned debuggee and its console');
+    finally if Child<>0 then CloseHandle(Child) end;
+  end;
+  procedure IDECloseLive;
+  var Folder, Path, PidFile: String; Child: THandle;
+  begin
+    Folder := Base+'\ide-close'; ForceDirectories(Folder);
+    Path := Folder+'\close.py'; PidFile := Folder+'\debuggee.pid';
+    TFile.WriteAllText(Path,'import os'#10'from pathlib import Path'#10+
+      'Path("debuggee.pid").write_text(str(os.getpid()))'#10'stop_here = True'#10);
+    S.Load(Base,Folder); S.Interpreter := InterpreterA; S.Save;
+    MainForm.OpenFile(Path); MainForm.Editor.Text.CaretY := 4;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Path,4);
+    Child := OpenProcess(SYNCHRONIZE,False,StrToIntDef(Trim(TFile.ReadAllText(PidFile)),0));
+    Check(Child<>0,'opened handle of the debuggee before IDE exit');
+    try
+      MenuItem('File|Exit').Click;
+      Check(MainForm.PythonDebugger.State=dsClosing,'IDE exit initiates debugger shutdown');
+      WaitState(dsEnded);
+      Check((Child<>0) and (WaitForSingleObject(Child,2000)=WAIT_OBJECT_0),
+        'IDE exit shuts down the owned debuggee');
+      Check(MainForm.CloseQuery,'IDE can close after debugger shutdown');
     finally if Child<>0 then CloseHandle(Child) end;
   end;
   procedure ConsoleLive;
@@ -782,6 +816,7 @@ begin
     if Live then begin
       MainForm.OpenPythonFolder(A);
       MixedNative;
+      IDECloseLive;
     end;
   finally
     if MainForm.PythonDebugger.Active then begin

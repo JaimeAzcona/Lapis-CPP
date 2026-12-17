@@ -46,6 +46,8 @@ event("lapisAdapter", version="1.8.22", contract="lapis-stdio-v1", build="native
 attach = None
 point = None
 pauses = 0
+thread_requests = 0
+slow_evaluate = None
 point_updates = 0
 variable_requests = 0
 while header := stdin.readline():
@@ -77,11 +79,15 @@ while header := stdin.readline():
             reply(request, breakpoints=[dict(point, verified=True, line=2, id=1)])
             event("output", output="breakpoint retry accepted")
     elif command == "threads":
-        reply(request, threads=[dict(id=1, name="MainThread")])
+        thread_requests += 1
+        if thread_requests != 1:
+            reply(request, threads=[dict(id=1, name="MainThread")])
     elif command == "pause":
         pauses += 1
+        if pauses == 1:
+            continue
         reply(request)
-        if pauses == 2:
+        if pauses == 3:
             event("breakpoint", reason="changed", breakpoint=dict(point, verified=True, line=2))
             event("stopped", reason="pause", threadId=1)
     elif command == "stackTrace":
@@ -102,8 +108,11 @@ while header := stdin.readline():
                                       for i in range(3000)])
     elif command == "evaluate":
         if args["expression"] == "slow":
-            late(request, "late evaluation reply sent", result="obsolete evaluated value")
+            slow_evaluate = request
         else:
+            assert args["expression"] == "retry" and slow_evaluate is not None
+            reply(slow_evaluate, result="obsolete evaluated value")
+            event("output", output="late evaluation reply sent")
             reply(request, result="42")
     elif command == "disconnect":
         reply(request)
