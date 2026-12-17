@@ -909,6 +909,38 @@ verify npm SHA-512 integrity and Node SHA-256 against the release manifest,
 repeat licensing, mixed-server, regression and performance checks before
 changing pins. Keep previous known-good versions available for rollback.
 
+## M7 native Python debugging
+
+M7 adds native debugging for Python files and folders in the Lazarus
+IDE. It uses the approved offline **debugpy 1.8.22** kit with standard
+CPython. The IDE selects the project's Run interpreter, arguments,
+environment and working directory at launch. Debug Current Python File
+follows the current-file Run root and uses the editor's captured
+breakpoint store. The launch confirmation names the target and
+interpreter. Explicit Evaluate and watches can execute code in the
+debuggee. Python debugging supports start, stop, continue, pause, step,
+source breakpoints, threads, frames, variables, watches and exception
+filters. C/C++ retains its GDB workflow and persistence.
+
+`DapProtocol` and `DapTransport` handle framed JSON over isolated stdio
+and drain adapter stderr separately. `PythonDebugRunner` holds the
+interpreter and launch snapshot. `PythonDebugModel`,
+`PythonDebugInspection` and `LclPythonDebug` maintain Python breakpoint
+state and implement the Lazarus debugger panes. The pinned isolated
+adapter is started with `-I -S -B`. Its internal debugpy connection uses an
+authenticated, ephemeral loopback endpoint for the owned debuggee.
+The adapter verifies the pinned wheel and extracted import tree. Windows
+job containment shuts down the owned processes on Stop, owner or IDE
+close, and failure. The debuggee gets a dedicated Windows console for
+stdin, stdout and stderr.
+
+The optional ZIP is built separately from the base portable IDE. Offline
+verification used the extracted ZIP with both adapter builds, isolated
+interpreters and the fake peer for deterministic debugger UI behavior.
+The complete result, exact counts, artifact hashes and input skips are in
+the [M7 resume point](LSP_HANDOFF.md#m7-resume-point). Setup and build
+commands are in [Python debugging in the Lazarus IDE](BUILDING.md#python-debugging-in-the-lazarus-ide).
+
 ## Product roadmap
 
 | Milestone | Status and scope |
@@ -920,7 +952,7 @@ changing pins. Keep previous known-good versions available for rollback.
 | M4 | Complete (formerly M5). Productivity and legacy functionality: configurable shortcuts, quick open, snippets and selected legacy commands. |
 | M5 | Complete. Native interactive Windows ConPTY terminal with a custom Lazarus cell-grid renderer. |
 | M6 | Complete. Native package management through each selected Python interpreter; offline package tests and full regression passed. [M6 verification](#m60-python-package-manager-audit-and-design). |
-| M7 | Outstanding (formerly M8). Python DAP debugging using debugpy, subject to dependency approval. Preserve GDB. See the [M7 execution prompt](milestones/M7_PROMPT.md). |
+| M7 | Implementation and verification complete on `m7-wip`. Final independent review pending. [Native Python debugging and verification](#m7-native-python-debugging). |
 | M8 | Outstanding (formerly M4). Native Spiderweb dependency and function graphs with interactive navigation. |
 
 Reordered on 2026-12-15; scopes, requirements and deferred items are

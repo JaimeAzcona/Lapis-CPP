@@ -25,6 +25,13 @@ selected interpreter for the active Python project, supports installed
 package inspection and explicit pip operations, and keeps package installs
 out of the integrated terminal. See [Python package management in the IDE](docs/BUILDING.md#python-packages-in-the-lazarus-ide).
 
+The Lazarus M7 review build adds native Python debugging with the optional
+offline debugpy 1.8.22 kit. Select your Python interpreter, unpack the kit
+beside the IDE under `Tools/PythonDebug/1.8.22`, and use the Debug menu for
+breakpoints, stepping, variables, watches, and explicit evaluation. Program
+input and output use a dedicated console.
+[Python debugger setup and verification](docs/BUILDING.md#python-debugging-in-the-lazarus-ide).
+
 Lapis++ is distributed under the GNU GPL v2, like Dev-C++. The original README follows unchanged.
 
 ---

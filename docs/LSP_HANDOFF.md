@@ -2,6 +2,103 @@
 
 ## M7 resume point
 
+M7.6 was verified in the existing linked worktree on `m7-wip`, starting
+clean at `d75f5c039c0a1cbf83c6ba610fa81b795f38af4d`. The origin and
+upstream remotes matched the earlier handoff. Local and remote
+`lazarus-migration` were verified at `c7c541cd9c8d98728ccdf62dee538c4ccc1ba3c0`.
+The FPC 3.2.2 and Lazarus 4.6 binaries matched the recorded SDK hashes.
+The Windows host used WinLibs GCC 16.2.0, GDB 18.1, Clang 23.1.7,
+CMake 4.5.1 and standard x64 CPython 3.14.3.
+
+### Follow-up audit
+
+| Finding | Resolution and evidence |
+| --- | --- |
+| Rejected breakpoint replacement | Confirmed. The debugger now tracks submitted breakpoint identities separately from the adapter's accepted verification. A rejection leaves surviving markers and adapter IDs intact and reports that saved changes may differ from active breakpoints. The fake peer rejected a replacement, sent a change for the old ID and accepted a retry with a new ID. Live toggles also exercised consecutive replacements for the same file. |
+| Rejected variable expansion | Confirmed. Explicit rejection and timeout now reset the pending node and collapse it. The fake peer rejected the first expansion and returned all 3,000 entries on retry. |
+| Mid-session nested folder opening | Confirmed. Breakpoint operations in the launch root use the captured store until teardown. The live test opened the nested folder while paused, moved the next stop to line 4 and verified that the parent retained the changes while the child store stayed independent. |
+| Evaluate and Pause coverage | The late Evaluate reply is released by a retry after the test observes the timeout. The peer also withheld the `threads` reply, withheld the `pause` reply and acknowledged Pause without sending `stopped`. The test verified recovery after each and stopped on the final retry. The widget suite exercised IDE Exit during a live session and checked owned process shutdown. |
+| Release execution gate | The Python migration matrix requires the live widget completion marker and the security and direct-live completion summaries. Missing arguments, a missing kit, widgets with live mode disabled and a zero-exit child with empty output each caused exit **1**. The first empty-output probe exposed a PowerShell false green, which the final guard corrected. |
+
+- `5273f3ad39436bc9320059fc16da06acf4d410bb` — debugger corrections and targeted regressions.
+- `057a724d4ea807486da39b8c716eafa8d389e4e7` — deterministic Evaluate, Pause and IDE-close coverage.
+- `07401dfb23f0ef60a648fd8dddf6add69ed1c985` — mandatory live release scenarios and input evidence.
+- `369c23497f2142d06b17174c1685f6c79830cfc5` — fail closed on empty live-test output.
+
+### Verification and packaging
+
+The development matrix passed **29/29** scenarios and the portable matrix
+passed **28/28**, both with exit **0**, on the verification commit
+`369c23497f2142d06b17174c1685f6c79830cfc5`. Both used `-IncludeVcpkg
+-IncludePython` with the pinned interpreter and the kit extracted from
+the generated ZIP. The [build guide](BUILDING.md#python-debugging-in-the-lazarus-ide)
+has the reproducible command. The portable matrix adds `-Portable` and
+uses the staged executable in place of the development build step.
+
+| Suite | Passed in each matrix |
+| --- | ---: |
+| CoreTests with toolchains | 426 |
+| EditorTests with toolchains | 533 |
+| Terminal backend / terminal UI | 44 / 9 |
+| GDB standalone / CMake | 16 / 16 |
+| Python editor, projects, Run, Pyright and usability | 190 |
+| Offline Python package manager | 13 |
+| Live debugger widgets and deterministic peer | 196 |
+| Debugger security | 21 |
+| Direct live debugpy, both builds | 62 |
+
+Logs for the final development and portable matrices are in
+`third_party/out/regression-70d7ee497d7e4eb4847489403ec681bc/` and
+`third_party/out/regression-7917051935a9446bad4dfe8708d625df/`.
+`third_party/out/m76/verification-summary.txt` records per-scenario
+counts and exit codes. The production follow-up run passed **184** focused
+checks before the release coverage additions. The first integrated
+development run also passed **29/29** with exit **0**. The release
+negative probes and packaging logs are alongside the summary.
+
+In each final run, the host did not give the IDE foreground input.
+The terminal UI recorded **one** OS keyboard skip. The debugger
+recorded **seven** physical shortcut skips and **two** physical gutter
+click skips. It exercised **nine** LCL or Win32-message fallback paths
+and passed all functional assertions. The dedicated-console test
+entered text through the Windows console input buffer and inspected
+the value at the second breakpoint. Windows 7 and other CPython minors
+remain unverified. Unpaged adapter replies remain subject to the
+8 MiB DAP message cap.
+
+`scripts/make-python-debug.ps1` assembled the optional
+`Lapis-Python-Debug-1.8.22.zip` from the pinned offline wheels and source
+with exit **0**. The ZIP has **682 entries** and **23,246,298 bytes**.
+Its SHA-256 is
+`D980E484F604B7D9CF99E7CEFB0B10A2D4CE846D6312BF95DB48E2DDC265D8C6`.
+The release suites used its extracted contents.
+
+`scripts/make-portable.ps1 -Lazarus -IncludeVcpkg` staged the
+matrix-tested copy `dist/Lapis++-Lazarus.m76-113befd161c8` with exit **0**.
+The portable tests populated vcpkg working folders in that copy. The clean
+delivery folder `dist/Lapis++-Lazarus.m76-clean-9c638d032422` was restaged
+with exit **0** and includes the final README and migration guide. It
+contains **43,100 files** and **1,818,797,745 bytes** after smoke testing.
+The IDE's SHA-256 in development, in the matrix-tested copy and in
+the clean folder is
+`1C7EEFCA0FD176C2F9F4EA34898CD5685094B65EB60C2A5BA255A0BF579A5CC7`.
+The pre-existing default portable folder was restored after both builds.
+
+The packaged IDE loaded the produced optional ZIP, hit a real Python
+breakpoint and continued to exit code **0**. The first smoke attempt
+on the clean copy saw normal debuggee exit but timed out waiting for IDE
+close (exit **1**). The smoke driver was adjusted to handle the IDE's
+second-close prompt if session teardown is still pending. The clean
+copy then passed both smoke checks with exit **0**. The optional kit
+was removed from the base folder after verification and remains
+available as the separate ZIP. The `packaged-smoke*.log` and
+`portable-artifact*.txt` evidence is in `third_party/out/m76/`.
+
+The final review should use `m7-wip`. Promotion to `lazarus-migration` and
+M8 await approval.
+
+### Previous M7.5 checkpoint
+
 M7.5 stabilization was performed in the existing linked
 `.codex\worktrees\lazarus-migration\Lapis-CPP` worktree on `m7-wip`.
 The worktree started clean at `40b39c91574dd27a5942ffaeb9663572bda3016e`,

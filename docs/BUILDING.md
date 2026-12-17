@@ -250,3 +250,57 @@ package list is refreshed afterwards. Missing pip is reported and disables
 pip operations; the IDE does not bootstrap pip or bypass externally managed
 environment protections. The manager does not search PyPI or manage Conda,
 Poetry or uv environments.
+
+## Python debugging in the Lazarus IDE
+
+Install regular x64 CPython 3.14 and select it under **Tools > Python
+Interpreter** for the project or file. Unpack the optional Lapis++
+debugpy **1.8.22** ZIP beside the Lazarus IDE. Keep its
+`Tools\PythonDebug\1.8.22` directory layout intact. The kit is offline
+and shared across selected virtual environments on that IDE installation.
+
+Use **Debug > Start Debugging** (F5) for a project's entry point, or
+**Debug > Debug Current Python File** for the editor's file. Confirm the
+target, selected interpreter and working directory in the trust dialog.
+Use **Toggle Breakpoint** (F4) or the gutter to set a breakpoint. Continue,
+Pause, step, inspect threads, frames and variables, and manage
+session-local watches from the Debug menu. Evaluate and watches execute
+expressions in the paused process and can change its state. Uncaught
+exceptions pause by default. Break on raised exceptions is available
+when the adapter advertises it.
+
+Program output and interactive input use the separate debuggee console.
+The IDE's Python Debug pane shows adapter diagnostics and the exit code.
+The Python Inspection pane displays the selected paused frame. Breakpoints
+are stored in personal Python debugger settings. During a session, edits
+to breakpoints inside the launch root use the captured breakpoint store.
+A rejected update is reported in the debugger log.
+
+For offline maintainer packaging, place the approved native and universal
+wheels, source archive and EPL notice in
+`third_party\out\python-debug-1.8.22\artifacts`. Run
+`scripts\make-python-debug.ps1` with the local artifacts staged.
+Maintainers can acquire the approved pins with `-Acquire` before offline
+verification. The script checks the pinned hashes and stages the ZIP with the
+MIT and EPL notices, corresponding debugpy source, wheels and Lapis++
+launch scripts. Build the portable IDE separately with
+`scripts\make-portable.ps1 -Lazarus -IncludeVcpkg` into a fresh
+`dist\Lapis++-Lazarus` directory.
+
+For the full Windows verification, stage the Pyright kit used by
+`test-python.ps1` and use the root of the extracted optional debugpy kit.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File tests\lazarus\test-migration.ps1 -IncludeVcpkg -IncludePython -PythonDebugInterpreter C:\path\to\python.exe -PythonDebugKit C:\stage\Tools\PythonDebug\1.8.22
+```
+
+Add `-Portable` to exercise the staged portable IDE. The Python matrix
+requires actual completion of the live widget, debugger security and
+direct live adapter suites. It builds disposable virtual environments
+without pip. The result records physical foreground input separately
+from LCL and Win32-message fallbacks.
+
+Release verification used CPython 3.14.3 on Windows with both shipped
+adapter builds. Other CPython minors and Windows 7 remain unverified.
+The adapter's unpaged variable replies are subject to the 8 MiB DAP
+message cap. [Architecture and M7 verification](LAZARUS_MIGRATION.md#m7-native-python-debugging).
