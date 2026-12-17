@@ -34,12 +34,13 @@ type
     FConfig, FOutput: String;
     FHandshake, FInitialize, FConfigured, FSupportsDone, FUncaught,
       FExited, FResumePending, FDirty: Boolean;
-    FThread: Integer;
+    FThread, FNextPointRequest: Integer;
     FPauseDeadline: QWord;
     procedure PauseFailed(const Text: String);
     procedure ClearInspection;
     procedure InvalidateInspection;
     procedure RequestTimeout(const P: TDapPending);
+    procedure InspectionFailed(const P: TDapPending; const Diagnostic, EvaluationStatus: String);
     function PendingVariable(Reference, Offset: Integer): TTreeNode;
     procedure RequestInspection;
     procedure InspectReply(O: TJSONObject; const P: TDapPending);
@@ -60,6 +61,7 @@ type
     FTimer: TTimer;
     function Store(const Root: String): TPythonPoints;
     function Owner(const Path: String): TPythonPoints;
+    function BoundOwner(const Path: String): TPythonPoints;
     procedure Log(const Text: String);
     procedure Tick(Sender: TObject);
     procedure Message(O: TJSONObject);
@@ -67,6 +69,7 @@ type
     procedure Event(const Name: String; Body: TJSONObject);
     procedure Configure;
     procedure SendPoints(const Path: String);
+    procedure PointsReply(const Tag: String; Response: TJSONObject);
     procedure Attach;
     procedure UpdateEditors;
     function GetState: TDapState;
@@ -105,6 +108,12 @@ type
 implementation
 uses Windows, LclMain, PythonPackages, Dialogs, StrUtils;
 
+type
+  TPendingBreakpoints = class(TList)
+    Path: String;
+    Superseded: Boolean;
+  end;
+
 destructor TPythonVariableNode.Destroy;
 begin
   Cached.Free;
@@ -126,6 +135,7 @@ begin
   FOwners.CaseSensitive := False;
   FRequests := TStringList.Create;
   FRequests.CaseSensitive := False;
+  FRequests.OwnsObjects := True;
   Previous := Bottom.ActivePage;
   FPanel := TTabSheet.Create(Bottom);
   FPanel.Caption := 'Python Debug';
@@ -216,6 +226,12 @@ begin
 end;
 
 function TPythonDebugger.Owner(const Path: String): TPythonPoints;
+begin
+  if InDebugRoot(Root,Path) then Exit(FPoints);
+  Result := BoundOwner(Path);
+end;
+
+function TPythonDebugger.BoundOwner(const Path: String): TPythonPoints;
 var I: Integer;
 begin
   Result := nil;
@@ -262,25 +278,30 @@ begin
 end;
 
 procedure TPythonDebugger.Edited(const Path: String; Line, Column, Delta: Integer);
-var Points: TPythonPoints;
+var Points, Bound: TPythonPoints;
 begin
-  Points := Owner(Path);
+  Points := Owner(Path); Bound := BoundOwner(Path);
   if Assigned(Points) then Points.Edit(Path,Line,Column,Delta);
+  if Assigned(Bound) and (Bound<>Points) then Bound.Edit(Path,Line,Column,Delta);
 end;
 
 procedure TPythonDebugger.Saved(const Path: String);
-var Points: TPythonPoints;
+var Points, Bound: TPythonPoints;
 begin
-  Points := Owner(Path);
-  if Assigned(Points) then
-    try Points.SaveFile(Path) except on E: Exception do MainForm.Statusbar.SimpleText := E.Message end;
+  Points := Owner(Path); Bound := BoundOwner(Path);
+  try
+    if Assigned(Points) then Points.SaveFile(Path);
+    if Assigned(Bound) and (Bound<>Points) then Bound.SaveFile(Path);
+  except on E: Exception do MainForm.Statusbar.SimpleText := E.Message end;
 end;
 
 procedure TPythonDebugger.Reloaded(const Path: String);
-var Points: TPythonPoints;
+var Points, Bound: TPythonPoints;
 begin
-  Points := Owner(Path);
-  if Assigned(Points) then begin Points.ReloadFile(Path); UpdateEditors end;
+  Points := Owner(Path); Bound := BoundOwner(Path);
+  if Assigned(Points) then Points.ReloadFile(Path);
+  if Assigned(Bound) and (Bound<>Points) then Bound.ReloadFile(Path);
+  if Assigned(Points) then UpdateEditors;
 end;
 
 procedure TPythonDebugger.Start(const Settings: TPythonSettings; const Script, Dir, Kit: String; Capture: Boolean;
@@ -292,6 +313,7 @@ begin
   FHandshake := False; FInitialize := False; FConfigured := False;
   FSupportsDone := False; FUncaught := False; FExited := False;
   FResumePending := False; FPauseDeadline := 0; FThread := 0; FRequests.Clear;
+  FNextPointRequest := 0;
   FExceptionPending := False; FRaised := False; FClosingLog := ''; FWatchRevision := 0;
   FCapabilities := Default(TPythonCapabilities); FWatchExpressions.Clear;
   ClearInspection;
@@ -341,6 +363,7 @@ begin
       if not FExited and not Closing then Log('Python debugger closed.');
       FreeAndNil(FRunner);
       FPoints.ClearVerification; FPoints := nil;
+      FRequests.Clear;
       UpdateEditors;
       FStatus.Caption := 'Ended';
       MainForm.UpdateLanguageCommands;
@@ -363,14 +386,46 @@ begin
 end;
 
 procedure TPythonDebugger.SendPoints(const Path: String);
-var I: Integer;
+var I: Integer; Pending: TPendingBreakpoints; Tag: String;
 begin
   if not InDebugRoot(Root,Path) then Exit;
-  FPoints.ClearVerification(Path);
-  I := FRequests.IndexOf(Path);
-  if I<0 then I := FRequests.Add(Path);
-  FRequests.Objects[I] := TObject(PtrInt(FPoints.Revision+1));
-  FRunner.Send('setBreakpoints',FPoints.Request(Path),IntToStr(FPoints.Revision)+'|'+Path);
+  Inc(FNextPointRequest);
+  Tag := IntToStr(FNextPointRequest);
+  Pending := TPendingBreakpoints.Create;
+  Pending.Path := Path;
+  I := FRequests.AddObject(Tag,Pending);
+  try
+    FRunner.Send('setBreakpoints',FPoints.Request(Path,Pending),Tag);
+  except
+    FRequests.Delete(I);
+    raise;
+  end;
+end;
+
+procedure TPythonDebugger.PointsReply(const Tag: String; Response: TJSONObject);
+var I, J, Unverified: Integer; Pending, Older: TPendingBreakpoints; Path, ErrorText: String;
+begin
+  I := FRequests.IndexOf(Tag);
+  if I<0 then Exit;
+  Pending := TPendingBreakpoints(FRequests.Objects[I]);
+  Path := Pending.Path;
+  try
+    if Pending.Superseded then Exit;
+    if not Response.Get('success',False) then begin
+      ErrorText := 'Breakpoint update failed for '+Path+'. Saved changes may differ from active breakpoints.';
+      Log(ErrorText+' '+Response.Get('message','Adapter rejected the request.'));
+      MainForm.Statusbar.SimpleText := ErrorText;
+      Exit;
+    end;
+    // Only acceptance supersedes earlier replies and replaces confirmed adapter IDs.
+    for J := 0 to I-1 do begin
+      Older := TPendingBreakpoints(FRequests.Objects[J]);
+      if SameFileName(Older.Path,Path) then Older.Superseded := True;
+    end;
+    Unverified := FPoints.Verify(Path,DapArray(DapObject(Response.Find('body')).Find('breakpoints')),Pending);
+    if Unverified>0 then Log(IntToStr(Unverified)+' unverified breakpoint(s) in '+Path);
+    UpdateEditors;
+  finally FRequests.Delete(I) end;
 end;
 
 procedure TPythonDebugger.Configure;
@@ -448,7 +503,7 @@ begin
 end;
 
 procedure TPythonDebugger.Reply(O: TJSONObject; const P: TDapPending);
-var B: TJSONObject; A: TJSONArray; I,N,Index: Integer; Path,S: String;
+var B: TJSONObject; A: TJSONArray; I: Integer;
 begin
   if P.Tag='pause-thread' then begin
     if O.Get('success',False) then begin
@@ -473,11 +528,12 @@ begin
   end;
   if StartsStr('inspect:',P.Tag) then begin
     if O.Get('success',False) then InspectReply(O,P)
-    else if (State=dsStopped) and StartsStr('inspect:'+IntToStr(FInspect.Generation)+':',P.Tag) then begin
-      Log(P.Command+' failed. '+O.Get('message','Adapter rejected the request.'));
-      if (P.Command='evaluate') and (StrToIntDef(ExtractWord(5,P.Tag,[':']),-1)=FWatchRevision) then
-        RefreshWatch(StrToIntDef(ExtractWord(4,P.Tag,[':']),0)-1,'<evaluation failed>');
-    end;
+    else InspectionFailed(P,P.Command+' failed. '+O.Get('message','Adapter rejected the request.'),
+      '<evaluation failed>');
+    Exit;
+  end;
+  if P.Command='setBreakpoints' then begin
+    PointsReply(P.Tag,O);
     Exit;
   end;
   if not O.Get('success',False) then begin
@@ -504,15 +560,6 @@ begin
     if State=dsConfiguring then begin
       FRunner.Session.Transition(dsRunning,GetTickCount64);
       FStatus.Caption := 'Running'; MainForm.UpdateLanguageCommands;
-    end;
-  end else if P.Command='setBreakpoints' then begin
-    I := Pos('|',P.Tag); Path := Copy(P.Tag,I+1,MaxInt);
-    Index := FRequests.IndexOf(Path);
-    if (I>0) and (Index>=0) and
-      (PtrInt(FRequests.Objects[Index])-1=StrToIntDef(Copy(P.Tag,1,I-1),-1)) then begin
-      N := FPoints.Verify(Path,DapArray(DapObject(O.Find('body')).Find('breakpoints')));
-      if N>0 then Log(IntToStr(N)+' unverified breakpoint(s) in '+Path);
-      UpdateEditors;
     end;
   end else if ((P.Command='continue') or (P.Command='next') or
     (P.Command='stepIn') or (P.Command='stepOut')) and (State=dsStopped) and
@@ -709,25 +756,27 @@ begin
 end;
 
 procedure TPythonDebugger.RequestTimeout(const P: TDapPending);
+begin
+  if P.Kind=drPause then PauseFailed(P.Command+' timed out while requesting Pause.')
+  else InspectionFailed(P,P.Command+' timed out.','<evaluation timed out>');
+end;
+
+procedure TPythonDebugger.InspectionFailed(const P: TDapPending; const Diagnostic, EvaluationStatus: String);
 var Ref, Offset: Integer; Node: TTreeNode;
 begin
-  if P.Kind=drPause then begin
-    PauseFailed(P.Command+' timed out while requesting Pause.');
-    Exit;
-  end;
   if (State<>dsStopped) or not StartsStr('inspect:'+IntToStr(FInspect.Generation)+':',P.Tag) then Exit;
-  Log(P.Command+' timed out.');
+  Log(Diagnostic);
   Ref := StrToIntDef(ExtractWord(4,P.Tag,[':']),0);
   Offset := StrToIntDef(ExtractWord(5,P.Tag,[':']),0);
   if P.Command='evaluate' then begin
-    if (Ref>0) and (Offset=FWatchRevision) then RefreshWatch(Ref-1,'<evaluation timed out>');
+    if (Ref>0) and (Offset=FWatchRevision) then RefreshWatch(Ref-1,EvaluationStatus);
   end else if P.Command='variables' then begin
     Node := PendingVariable(Ref,Offset);
     if Assigned(Node) then begin
       TPythonVariableNode(Node.Data).Loaded := False;
       Node.Collapse(False);
     end;
-  end else FInspectStatus.Caption := P.Command+' timed out.';
+  end else FInspectStatus.Caption := Diagnostic;
 end;
 
 procedure TPythonDebugger.InspectReply(O: TJSONObject; const P: TDapPending);

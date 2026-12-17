@@ -182,7 +182,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     ForceDirectories(Folder);
     TFile.WriteAllText(Folder+'\pyproject.toml','[project]'#10'name = "nested"'#10);
     Path := Folder+'\current.py';
-    TFile.WriteAllText(Path,'value = 1'#10'print(value)'#10'print("done")'#10);
+    TFile.WriteAllText(Path,'value = 1'#10'print(value)'#10'print("third")'#10'print("fourth")'#10);
     S.Load(Base,Folder); S.Interpreter := InterpreterB; S.Save;
     MainForm.OpenFile(Path);
     MainForm.Editor.Text.CaretY := 2;
@@ -193,17 +193,28 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     WaitLine(Path,2);
     Check((MainForm.PythonDebugger.Root=Folder) and
       (Pos(InterpreterB,MainForm.PythonDebugger.Output)>0),'nested current file uses its Run settings');
+    MainForm.OpenPythonFolder(Folder);
+    MainForm.OpenFile(Path);
     MainForm.Editor.Text.CaretY := 3;
     MenuItem('Debug|Toggle Breakpoint').Click;
+    MainForm.Editor.Text.CaretY := 4;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    MenuItem('Debug|Continue').Click;
+    WaitLine(Path,4);
     MenuItem('Debug|Continue').Click;
     WaitState(dsEnded);
     MenuItem('File|Close').Click;
     MainForm.OpenFile(Path);
-    Check(Assigned(MainForm.PythonDebugger.Point(Path,2)) and
-      not Assigned(MainForm.PythonDebugger.Point(Path,3)),'nested breakpoint changes survive reopening');
+    Check(not Assigned(MainForm.PythonDebugger.Point(Path,2)) and
+      not Assigned(MainForm.PythonDebugger.Point(Path,4)),'nested folder retains an independent store after debug ends');
+    MenuItem('File|Close Folder').Click;
+    MainForm.OpenFile(Path);
+    Check(Assigned(MainForm.PythonDebugger.Point(Path,2)) and Assigned(MainForm.PythonDebugger.Point(Path,4)) and
+      not Assigned(MainForm.PythonDebugger.Point(Path,3)),'nested breakpoint changes survive reopening under the parent');
     Persisted := TPythonPoints.Create(Base,A);
     try
-      Check(Assigned(Persisted.Find(Path,2)) and not Assigned(Persisted.Find(Path,3)),
+      Check(Assigned(Persisted.Find(Path,2)) and Assigned(Persisted.Find(Path,4)) and
+        not Assigned(Persisted.Find(Path,3)),
         'nested breakpoint changes persisted in the parent breakpoint store');
     finally Persisted.Free end;
   end;
@@ -272,7 +283,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     Folder := Base+'\delayed'; Kit := Folder+'\kit'; ForceDirectories(Kit);
     Script := Folder+'\run.py'; Imported := Folder+'\imported.py';
     TFile.WriteAllText(Script,'a = 1'#10'b = 2'#10);
-    TFile.WriteAllText(Imported,'# preceding line'#10'value = 42'#10);
+    TFile.WriteAllText(Imported,'# preceding line'#10'value = 42'#10'other = 3'#10'last = 4'#10);
     TFile.WriteAllText(Kit+'\adapter.py',TFile.ReadAllText(TestAsset('python-debug-peer.py')));
     TFile.WriteAllText(Kit+'\debuggee.py','# unused by the test peer');
     S.Load(Base,Folder); S.Interpreter := InterpreterA;
@@ -298,6 +309,22 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     MainForm.OpenFile(Imported);
     Bp := MainForm.PythonDebugger.Point(Imported,2);
     Check(Assigned(Bp) and Bp.Verified,'relocated marker remains verified after closing and reopening its live tab');
+    MainForm.Editor.Text.CaretY := 3;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    Bp := MainForm.PythonDebugger.Point(Imported,2);
+    Check(Assigned(Bp) and Bp.Verified,'pending replacement keeps the confirmed marker');
+    WaitText('fixture rejected breakpoint replacement');
+    WaitText('old breakpoint event sent');
+    Bp := MainForm.PythonDebugger.Point(Imported,4);
+    Check(Assigned(Bp) and Bp.Verified and (Bp.AdapterId=0),'rejected replacement retains the old adapter ID');
+    Bp := MainForm.PythonDebugger.Point(Imported,3);
+    Check(Assigned(Bp) and not Bp.Verified,'rejected replacement leaves the new breakpoint unverified');
+    MainForm.Editor.Text.CaretY := 3;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    WaitText('breakpoint retry accepted');
+    Bp := MainForm.PythonDebugger.Point(Imported,2);
+    Check(Assigned(Bp) and Bp.Verified and (Bp.AdapterId=1) and
+      not Assigned(MainForm.PythonDebugger.Point(Imported,3)),'accepted retry replaces the confirmed breakpoint set');
     MainForm.PythonDebugger.SelectInspectionFrame(1);
     WaitLine(Script,2);
     WaitText('obsolete scope reply sent');
@@ -306,6 +333,10 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       (Node.GetNextSibling=nil) and (Pos('scopes timed out',MainForm.PythonDebugger.Output)=0),
       'late scope after frame switch and deadline leaves active frame intact');
     if Assigned(Node) then begin
+      Node.Expand(False);
+      WaitText('fixture rejected variables');
+      Check(not Node.Expanded and Assigned(Node.GetFirstChild) and (Node.GetFirstChild.Text='...'),
+        'failed variable expansion can be reopened');
       for PageIndex := 0 to 29 do begin
         Next := ScopePage(Node,PageIndex*100,PageIndex<29);
         if Next=nil then Break;

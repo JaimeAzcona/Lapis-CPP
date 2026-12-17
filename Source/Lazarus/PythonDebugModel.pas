@@ -6,6 +6,9 @@ uses Classes, SysUtils, fpjson, Contnrs;
 
 type
   TPythonPoint = class
+  private
+    FId: PtrInt;
+  public
     Path: String;
     Line, DiskLine, SavedLine, VerifiedLine, AdapterId, AdapterLine: Integer;
     Verified: Boolean;
@@ -19,7 +22,7 @@ type
     FRoot, FStore: String;
     FList: TObjectList;
     FEdits, FSavedEdits, FDirtyEdits: array of TSourceEdit;
-    FRevision: Integer;
+    FNextId: PtrInt;
     function Point(I: Integer): TPythonPoint;
     procedure ApplyVerification(B: TPythonPoint; Value: TJSONObject);
   public
@@ -36,10 +39,9 @@ type
     procedure ClearVerification(const Path: String = '');
     function ChangeVerification(const Path: String; Value: TJSONObject): Boolean;
     procedure Paths(List: TStrings);
-    function Request(const Path: String): TJSONObject;
-    function Verify(const Path: String; Values: TJSONArray): Integer;
+    function Request(const Path: String; Submitted: TList = nil): TJSONObject;
+    function Verify(const Path: String; Values: TJSONArray; Submitted: TList = nil): Integer;
     property Root: String read FRoot;
-    property Revision: Integer read FRevision;
   end;
   TPythonDebugFrame = record
     Id, Line: Integer;
@@ -82,6 +84,7 @@ begin
       Path := ExpandFileName(IncludeTrailingPathDelimiter(Root)+Copy(S,I+1,MaxInt));
       if not InDebugRoot(Root,Path) or not FileExists(Path) or Assigned(Find(Path,Line)) then Continue;
       B := TPythonPoint.Create;
+      Inc(FNextId); B.FId := FNextId;
       B.Path := Path; B.Line := Line; B.DiskLine := Line; B.SavedLine := Line; B.AdapterId := -1;
       FList.Add(B);
       if FList.Count>=4096 then Break;
@@ -139,6 +142,7 @@ begin
   if not Removed then begin
     if FList.Count>=4096 then raise EDapError.Create('Python breakpoint limit reached.');
     B := TPythonPoint.Create;
+    Inc(FNextId); B.FId := FNextId;
     B.Path := Path;
     B.AdapterId := -1;
     B.Line := Line;
@@ -158,7 +162,6 @@ begin
     end;
     FList.Add(B);
   end;
-  Inc(FRevision);
   Save;
 end;
 
@@ -267,13 +270,15 @@ begin
     if List.IndexOf(Point(I).Path)<0 then List.Add(Point(I).Path);
 end;
 
-function TPythonPoints.Request(const Path: String): TJSONObject;
+function TPythonPoints.Request(const Path: String; Submitted: TList): TJSONObject;
 var A: TJSONArray; I: Integer;
 begin
   A := TJSONArray.Create;
   Result := TJSONObject.Create(['source',TJSONObject.Create(['path',Path]),'breakpoints',A]);
-  for I := 0 to FList.Count-1 do if SameFileName(Point(I).Path,Path) then
+  for I := 0 to FList.Count-1 do if SameFileName(Point(I).Path,Path) then begin
     A.Add(TJSONObject.Create(['line',Point(I).DiskLine]));
+    if Assigned(Submitted) then Submitted.Add(Pointer(Point(I).FId));
+  end;
 end;
 
 procedure TPythonPoints.ApplyVerification(B: TPythonPoint; Value: TJSONObject);
@@ -298,8 +303,8 @@ begin
   Result := False;
 end;
 
-function TPythonPoints.Verify(const Path: String; Values: TJSONArray): Integer;
-var B: TPythonPoint; I,J: Integer; V: TJSONObject;
+function TPythonPoints.Verify(const Path: String; Values: TJSONArray; Submitted: TList): Integer;
+var B: TPythonPoint; I,J,Index: Integer; V: TJSONObject;
 begin
   Result := 0; J := 0;
   for I := 0 to FList.Count-1 do begin
@@ -307,8 +312,11 @@ begin
     if not SameFileName(B.Path,Path) then Continue;
     B.Verified := False;
     B.AdapterId := -1;
-    if J<Values.Count then begin
-      V := DapObject(Values[J]);
+    if Assigned(Submitted) then Index := Submitted.IndexOf(Pointer(B.FId))
+    else Index := J;
+    if Index<0 then Continue;
+    if Index<Values.Count then begin
+      V := DapObject(Values[Index]);
       B.AdapterId := V.Get('id',-1);
       ApplyVerification(B,V);
     end;

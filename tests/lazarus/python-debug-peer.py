@@ -18,6 +18,11 @@ def send(**message):
         stdout.flush()
 
 
+def reject(request, message):
+    send(type="response", request_seq=request["seq"], command=request["command"],
+         success=False, message=message)
+
+
 def reply(request, **body):
     send(type="response", request_seq=request["seq"], command=request["command"],
          success=True, body=body)
@@ -41,6 +46,8 @@ event("lapisAdapter", version="1.8.22", contract="lapis-stdio-v1", build="native
 attach = None
 point = None
 pauses = 0
+point_updates = 0
+variable_requests = 0
 while header := stdin.readline():
     size = int(header.split(b":")[1])
     assert stdin.readline() == b"\r\n"
@@ -56,8 +63,19 @@ while header := stdin.readline():
         reply(request)
         reply(attach)
     elif command == "setBreakpoints":
-        point = dict(id=0, line=1, verified=False, source=args["source"])
-        reply(request, breakpoints=[point] if args["breakpoints"] else [])
+        point_updates += 1
+        if point_updates == 1:
+            point = dict(id=0, line=1, verified=False, source=args["source"])
+            reply(request, breakpoints=[point])
+        elif point_updates == 2:
+            assert [p["line"] for p in args["breakpoints"]] == [1, 3]
+            reject(request, "fixture rejected breakpoint replacement")
+            event("breakpoint", reason="changed", breakpoint=dict(point, verified=True, line=4))
+            event("output", output="old breakpoint event sent")
+        else:
+            assert [p["line"] for p in args["breakpoints"]] == [1]
+            reply(request, breakpoints=[dict(point, verified=True, line=2, id=1)])
+            event("output", output="breakpoint retry accepted")
     elif command == "threads":
         reply(request, threads=[dict(id=1, name="MainThread")])
     elif command == "pause":
@@ -76,8 +94,12 @@ while header := stdin.readline():
         else:
             reply(request, scopes=[dict(name="Locals", variablesReference=2)])
     elif command == "variables":
-        reply(request, variables=[dict(name=f"item{i:04}", value=str(i), variablesReference=0)
-                                  for i in range(3000)])
+        variable_requests += 1
+        if variable_requests == 1:
+            reject(request, "fixture rejected variables")
+        else:
+            reply(request, variables=[dict(name=f"item{i:04}", value=str(i), variablesReference=0)
+                                      for i in range(3000)])
     elif command == "evaluate":
         if args["expression"] == "slow":
             late(request, "late evaluation reply sent", result="obsolete evaluated value")
