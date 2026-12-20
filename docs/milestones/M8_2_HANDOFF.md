@@ -74,7 +74,77 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
-The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. Paired native large-graph private bytes, rendering buffer bytes and process-tree peaks are part of the outstanding active performance gate.
+The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Audit follow-up from `5549eb6`
+
+### Slow filesystem shutdown remains open
+
+The worker’s Windows drive and file-attribute queries are synchronous. A thread already inside one of those calls cannot reach a cancellation poll until the call returns. Closing the pane still transfers ownership to the worker, and shutdown waits for the native thread before finalizing the RTL. A wait timeout alone would leave worker-owned state live during finalization.
+
+The regression substitutes a blocking Windows pipe read at the file-attribute call boundary. The test holds the reply for 750 ms after the close request, then lets the worker return normally. The worker acknowledged cancellation and exited after **766 ms** in the verified run, outside the respective 100 ms and 250 ms limits. The reservation stayed held during the wait and the cancelled epoch published no scene. The child returned exit 2. A separate run behind a 250 ms watchdog returned exit 124 and later drained independently. Returning a timeout to the caller never terminates the worker or frees its data. A deadline-capable metadata path or an I/O lifetime that can be isolated from IDE shutdown is still required.
+
+Run from the checkout root. Raw output and watchdog status for the verified runs are in `third_party/out/m82/audit/verified-slow/` and `third_party/out/m82/audit/verified-watchdog-control/`. Earlier runs under `slow-io/`, `watchdog-control/` and `final-slow/` preserve the timing observations. The corrected watchdog retains its process handle before waiting to obtain the child exit status.
+
+```powershell
+$audit = 'third_party/out/m82/audit'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests -Toolchains *> "$audit/slow-build.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -OutputDir "$audit/verified-slow" -TimeoutMs 15000 *> "$audit/verified-slow.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -OutputDir "$audit/verified-watchdog-control" -TimeoutMs 250 *> "$audit/verified-watchdog-control.log"
+```
+
+### Paired native memory measurements
+
+The audit build adds paint, store and retirement markers to the actual Win64 IDE. The same 4,200-entry `.dev` fixture and startup editor are used in each condition, with fresh profiles and language servers disabled. The project contains a real entry file and generated references to missing members with deep physical paths to bring each settled graph to its store limit. The external sampler assigns the IDE to a Windows job before resuming it and measures the whole job until it is empty. It records concurrent private bytes and working set, per-IDE handles and GUI objects, job member names and the kernel job commit peak. It records actual QPC intervals and fails the measurement if any interval exceeds 20 ms.
+
+The ordinary run exercises the product’s preview and settled refresh. The audit-only direct rebuild schedules a second settled capture while the previous large model stays alive. It uses the existing capture, build, freeze, publication and teardown paths and supplies the full-store overlap case. The paint trace reads the bitmap selected in the actual canvas DC and records its stride times height times planes. The reaping and shutdown markers check whether the last observed canvas bitmap is still a live GDI object. Those pixel bytes and the store accounting are reported separately from process memory.
+
+```powershell
+$audit = 'third_party/out/m82/audit'
+$root = (Get-Location).Path
+$sdk = "$root/third_party/lazarus/sdk/{app}"
+$bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
+$out = "$root/third_party/out/IDE-spider-audit"
+New-Item -ItemType Directory -Force "$out/units" | Out-Null
+$env:Path = "$bin;$sdk;$env:Path"
+& "$sdk/lazbuild.exe" "--pcp=$root/third_party/lazarus/config" "--lazarusdir=$sdk" "--compiler=$bin/fpc.exe" --os=win64 --cpu=x86_64 --widgetset=win32 --build-all --no-write-project "--opt=-dSPIDER_MEMORY_AUDIT -o$out/devcpp.exe -FU$out/units" Source/Lazarus/Lapis.lpi *> "$audit/memory-audit-build.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$audit/native-ordinary" -Pairs 1 -Units 4200 -BuildMs 6000 *> "$audit/native-ordinary.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$audit/native-overlap" -Pairs 1 -Units 4200 -BuildMs 6000 -DirectRebuild *> "$audit/native-overlap.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$audit/native-ordinary-buffered" -Pairs 1 -Units 4200 -BuildMs 6000 *> "$audit/native-ordinary-buffered.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$audit/native-overlap-buffered" -Pairs 1 -Units 4200 -BuildMs 6000 -DirectRebuild *> "$audit/native-overlap-buffered.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$audit/native-verified-overlap" -Pairs 2 -Units 4200 -BuildMs 6000 -DirectRebuild *> "$audit/native-verified-overlap.log"
+```
+
+Each pair directory holds `summary.csv`. Each condition holds `samples.csv`, `members.csv`, `phase-peaks.csv`, `marks.csv` and `trace.csv`. The first successful two-condition launch, under `native-final/`, had 27.243 ms and 21.998 ms sampling gaps, so those counts are exploratory. Earlier launcher attempts left raw startup and shutdown traces in `native-pair*/`. The final runner uses the main form’s reported HWND and waits on the original process handle.
+
+The buffered ordinary pair recorded 15,904,768 versus 48,222,208 peak sampled IDE private bytes and 29,323,264 versus 61,353,984 peak sampled IDE working-set bytes (no tab versus active). The maximum job working sets were 45,899,776 and 61,353,984 bytes, and kernel job commit peaks were 15,904,768 and 48,271,360 bytes. The old large store overlapped the following small preview during ordinary refresh. The no-tab control had a 26.610 ms gap during startup. From the matched graph-open mark through process exit, its longest interval was 3.454 ms versus 8.640 ms active. The active allocation high-water mark was 49,761,174 accounted bytes.
+
+The two direct-rebuild pairs under `native-verified-overlap/` ran in alternating order and exited 0. The run with delayed PowerShell window discovery and buffered samples recorded every interval below 20 ms through launch, build, overlapping stores, teardown and process exit. All memory values in the table are bytes. Job working set is the simultaneous sum for members of the job.
+
+| Pair | Condition | IDE private peak | IDE WS peak | Job private peak | Job WS peak | Kernel job commit peak | IDE handles / GDI / USER peaks | Max sample gap |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| 1 | No tab | 15,581,184 | 29,110,272 | 15,581,184 | 45,801,472 | 15,859,712 | 181 / 63 / 293 | 17.111 ms |
+| 1 | Active | 69,849,088 | 83,419,136 | 69,849,088 | 83,419,136 | 69,926,912 | 182 / 68 / 317 | 7.611 ms |
+| 2 | No tab | 15,482,880 | 29,118,464 | 15,482,880 | 45,854,720 | 15,900,672 | 184 / 64 / 293 | 6.682 ms |
+| 2 | Active | 69,959,680 | 83,456,000 | 69,959,680 | 83,456,000 | 69,976,064 | 182 / 68 / 317 | 7.003 ms |
+
+The largest paired IDE private-peak difference was 54,476,800 bytes (51.95 MiB). Both active runs showed 39,845,561 bytes in each store at the same time and a combined high-water of 89,595,345 accounted bytes including capture charges and the fixed auxiliary allowance. In both runs the sampled process peaks occurred during refresh. After the five-second teardown window, the active IDEs were at 15,065,088 private bytes each versus 14,802,944 and 14,811,136 for the two controls. All reported 180 handles at that point. The active IDEs showed 65 GDI objects and 290 USER objects versus 59 and 289 in both controls. Compiler version probes and console hosts appear in job startup. The job member logs show no language servers.
+
+The selected Win32 canvas bitmap had 1,082 × 638 pixels at 32 bits per pixel and 2,761,264 stride bytes over its height. It was still live when the worker was reaped and when the application had drained before RTL finalization, consistent with Win32 LCL retaining a reusable widgetset bitmap. The trace measures that observed DDB and the sampled GUI object counts. Kernel GDI backing overhead and unrelated widgetset surfaces are outside the individual bitmap measurement.
+
+### Search and regression commands
+
+Scope lookup now locates only the requested group. The separate search pass still scans the workspace. The regression compares scoped and unscoped case-insensitive search, ordered hits capped at 100, and the full count of 103 matches.
+
+```powershell
+$audit = 'third_party/out/m82/audit'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$audit/final-Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$audit/final-IDE.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$audit/final-Editor.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$audit/verified-host" -TimeoutMs 105000 *> "$audit/verified-host.log"
+```
+
+The pinned Core rerun passed 2,046 checks including 1,724 Spiderweb checks. The ordinary IDE build exited 0. The regular EditorTests rerun logged 457 passes with zero failures or skips. These final builds and runs used the default suites. The earlier `slow-build.log` also records the existing toolchain-enabled Editor suite with 533 passes before the scoped-search cleanup. The fresh host profile disabled live language servers. The watchdog recorded exit 0 for 66 focused passes with zero failures or skips, including the scoped search assertion. The raw child output is in `verified-host/stdout.log`.
 
 ## Executed controls and evidence
 
@@ -100,7 +170,7 @@ Prototype runs under `prototype/` exercised the real Windows filename dialog. Ea
 
 1. Rebuild and rerun the focused host and existing regressions on this checkpoint. Complete the host gate with exact source Back/Forward and graph history independence, Ctrl+Tab, project/search jumps, Git refresh counts, terminal keyboard delivery and live GDB and Python stops to already-open and closed files. Verify normal source commands and focus with both host views. Compare source and graph controls under identical fixtures.
 2. Freeze exact structural manifests for .dev virtual folders, physical groups, nested Python roots, loose documents and available CMake contexts. Verify membership tuples, stable identity, exclusions, unsafe paths, missing/capped input and first useful paint across all roots. Improve root-level coverage, limit reporting, and native navigation and accessibility where the fixtures expose gaps. Compile-database hints remain optional.
-3. Carry the lifecycle fixture forward. Extend the native gates to in-flight navigation and independently mutated project and Python inventories. Include paired native large-graph measurements with process-tree and rendering data in step 5.
+3. Replace or isolate synchronous inventory metadata I/O and rerun the slow-shutdown watchdog against the 100 ms and 250 ms limits. Extend the native gates to in-flight navigation and independently mutated project and Python inventories.
 4. Finish and check the hierarchical projection and interaction requirements. In particular, check layout stability, search selection outside the projection, history branching, edge/adjacency interaction, focus, keyboard equivalents, and clipping. The current scene uses simple layered placement and bounded scans for paint and hit testing. It has no spatial grid or measured DPI/theme coverage yet.
 5. Run the paired unused and active native measurements from the architecture, with raw timings, process sampling, and physical-input limitations. Baseline shortfalls or variability need paired analysis. Verify zero graph semantic requests, ingestion, capability changes and hidden bindings using protocol controls. Keep the deferred binding-competition finding separate. Update the handoff and stop for independent M8.2 review only once its gates pass.
 

@@ -258,7 +258,8 @@ implementation
 
 uses Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker
+  {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 procedure TMainForm.CreateMenus;
 var
@@ -1727,6 +1728,9 @@ end;
 
 procedure TMainForm.ReleaseSpiderweb;
 begin
+  {$IFDEF SPIDER_MEMORY_AUDIT}
+  if FSpiderPane <> nil then TraceSpiderMemory('tab_detaching');
+  {$ENDIF}
   FreeAndNil(FSpiderPane);
   FreeAndNil(FSpiderHost);
 end;

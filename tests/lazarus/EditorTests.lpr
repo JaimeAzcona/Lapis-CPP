@@ -4843,6 +4843,10 @@ begin
   end;
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
+  if ParamStr(1) = '--spider-slow-io' then begin
+    if not TestSpiderSlowIO(Check) then ExitCode := 2;
+    Exit;
+  end;
   Application.Initialize;
   if ParamStr(1) = '--spider-host' then begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then

@@ -25,6 +25,7 @@ type
     FDrag: Integer;
     FDragX, FDragY: Double;
     FPaints, FPreviewPaints: QWord;
+    {$IFDEF SPIDER_MEMORY_AUDIT}FTracedEpoch: LongInt;{$ENDIF}
     function Box(Index: Integer): TRect;
     function Pixels: Double;
     function Hit(X, Y: Integer): Integer;
@@ -108,7 +109,8 @@ type
 
 implementation
 
-uses Math, LCLType, LCLIntf, Windows;
+uses Math, LCLType, LCLIntf, Windows
+  {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 const
   FitAll = 0;
@@ -217,10 +219,17 @@ var I, ParentIndex, SelectedIndex, X, Y, PX, PY, Mid: Integer;
 begin
   Canvas.Brush.Color := FPane.Color;
   Canvas.FillRect(ClientRect);
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderBitmap(Canvas.Handle);{$ENDIF}
   Scene := FPane.Scene;
   if Scene <> nil then begin
     Inc(FPaints);
     if Scene.Preview then Inc(FPreviewPaints);
+    {$IFDEF SPIDER_MEMORY_AUDIT}
+    if not Scene.Preview and (FTracedEpoch <> Scene.View.Epoch) then begin
+      FTracedEpoch := Scene.View.Epoch;
+      TraceSpiderMemory('settled_paint', FTracedEpoch, Scene.Accounted, Scene.PeakAccounted, Scene.PeakCapture);
+    end;
+    {$ENDIF}
     Canvas.Font.Assign(FPane.Font);
     Canvas.Font.Size := EnsureRange(Round(Font.Size*Sqrt(FZoom)), 7, 16);
     SelectedIndex := FPane.Selected;
@@ -509,6 +518,11 @@ procedure TSpiderPane.InventoryChanged;
 begin
   Inc(FView.Epoch);
   FStage := 0;
+  {$IFDEF SPIDER_MEMORY_AUDIT}
+  // Exercise the normal settled capture/build with the prior full model still
+  // alive. Ordinary refresh publishes a small preview before this stage.
+  if SpiderAuditDirectRebuild and (FScene <> nil) and not FScene.Preview then FStage := 1;
+  {$ENDIF}
   if FWorker <> nil then FWorker.SetView(FView, FActive);
   if FActive then begin
     FCoverage.Caption := 'Collecting workspace inventory…';

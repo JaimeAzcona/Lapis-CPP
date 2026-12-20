@@ -40,6 +40,7 @@ type
   TSpiderItemKind = (siFolder, siMember, siDocument);
   TSpiderGrouping = (sgVirtual, sgPhysical, sgProject);
   TSpiderPathState = (spNone, spLocal, spMissing, spBlocked, spUntitled);
+  TSpiderFileAttributes = function(const Path: UnicodeString): LongWord of object;
 
   TSpiderRoot = record
     Kind: TSpiderRootKind;
@@ -104,6 +105,7 @@ type
   private
     FGraph: TWebGraph;
     FMemory: TSpiderMemory;
+    FFileAttributes: TSpiderFileAttributes;
     FCharged: Integer;
     FRootIds: array[0..SpiderRootLimit-1] of Integer;
     FRoots: TSpiderRoots;
@@ -121,7 +123,7 @@ type
     function Visual(Id: Integer): TSpiderVisual;
     procedure Account(Bytes: Integer);
   public
-    constructor Create(Memory: TSpiderMemory);
+    constructor Create(Memory: TSpiderMemory; FileAttributes: TSpiderFileAttributes = nil);
     destructor Destroy; override;
     function Build(Input: TSpiderCapture; Cancel, CancelFreeze: TWebCancel): Boolean;
     function Project(const View: TSpiderView; Cancel: TWebCancel): TSpiderScene;
@@ -129,7 +131,8 @@ type
     property Epoch: LongInt read FEpoch;
   end;
 
-function SpiderPathState(const Path: String; CheckParents: Boolean): TSpiderPathState;
+function SpiderPathState(const Path: String; CheckParents: Boolean;
+  FileAttributes: TSpiderFileAttributes = nil): TSpiderPathState;
 function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
 
 implementation
@@ -282,8 +285,16 @@ begin
   Inc(FCount);
 end;
 
-function SpiderPathState(const Path: String; CheckParents: Boolean): TSpiderPathState;
+function SpiderPathState(const Path: String; CheckParents: Boolean;
+  FileAttributes: TSpiderFileAttributes): TSpiderPathState;
 var I, Start, Stop: Integer; Base, Piece, Stem: String; Attr: DWORD;
+
+  function Attributes(const Name: UnicodeString): DWORD;
+  begin
+    if Assigned(FileAttributes) then Result := FileAttributes(Name)
+    else Result := GetFileAttributesW(PWideChar(Name));
+  end;
+
 begin
   Result := spBlocked;
   if (Length(Path) < 4) or (Length(Path) > SpiderTextLimit) or
@@ -315,22 +326,23 @@ begin
     I := PosEx('\', Path, 4);
     while I > 0 do begin
       Base := Copy(Path, 1, I-1);
-      Attr := GetFileAttributesW(PWideChar(UTF8Decode(Base)));
+      Attr := Attributes(UTF8Decode(Base));
       if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
       if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Exit;
       I := PosEx('\', Path, I+1);
     end;
   end;
-  Attr := GetFileAttributesW(PWideChar(UTF8Decode(Path)));
+  Attr := Attributes(UTF8Decode(Path));
   if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
   if (Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0 then Exit;
   Result := spLocal;
 end;
 
-constructor TSpiderStructure.Create(Memory: TSpiderMemory);
+constructor TSpiderStructure.Create(Memory: TSpiderMemory; FileAttributes: TSpiderFileAttributes);
 begin
   inherited Create;
   FMemory := Memory;
+  FFileAttributes := FileAttributes;
   FGraph := TWebGraph.Create(SpiderStoreLimit);
   FGraph.OnAccount := Account;
   SetLength(FState, MaxWebNodes);
@@ -426,7 +438,7 @@ begin
     State := spUntitled;
   end else begin
     N.Qualified := SafeText(ExtractFileName(Item.Path));
-    State := SpiderPathState(Item.Path, True);
+    State := SpiderPathState(Item.Path, True, FFileAttributes);
   end;
   if State = spBlocked then begin Inc(FOmitted); Exit end;
   Id := FGraph.Intern(N);
@@ -609,8 +621,6 @@ begin
           Start := I;
           Break;
         end;
-        if (FindText = '') or not Item.IsFile or
-           (Pos(FindText, UTF8LowerCase(Item.Source + ' ' + Item.Qualified)) = 0) then Continue;
       end;
     case View.Grouping of
       sgVirtual: Origin := VirtualLink;

@@ -17,6 +17,7 @@ type
 function SpiderResources: TSpiderResources;
 procedure ReportSpiderResources(const LabelText: String; const R: TSpiderResources);
 procedure TestSpiderWorker(Check: TSpiderCheck);
+function TestSpiderSlowIO(Check: TSpiderCheck): Boolean;
 
 implementation
 
@@ -45,6 +46,18 @@ type
     Count: Integer;
     MaxGapMs: Double;
     procedure Execute; override;
+  end;
+
+  TSlowFileProbe = class(TThread)
+  private
+    FRead, FWrite: THandle;
+    FBlocked: Boolean;
+  public
+    Entered, Closing: TEvent;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Execute; override;
+    function Attributes(const Path: UnicodeString): LongWord;
   end;
 
 function ProcessMemory(Process: THandle; var Info: TProcessMemory; Size: DWORD): LongBool;
@@ -357,12 +370,155 @@ begin
   end;
 end;
 
+constructor TSlowFileProbe.Create;
+begin
+  inherited Create(True);
+  Entered := TEvent.Create(nil, True, False, '');
+  Closing := TEvent.Create(nil, True, False, '');
+  if not CreatePipe(FRead, FWrite, nil, 0) then RaiseLastOSError;
+  Start;
+end;
+
+destructor TSlowFileProbe.Destroy;
+begin
+  if Closing <> nil then Closing.SetEvent;
+  inherited Destroy;
+  if FRead <> 0 then CloseHandle(FRead);
+  if FWrite <> 0 then CloseHandle(FWrite);
+  Entered.Free;
+  Closing.Free;
+end;
+
+procedure TSlowFileProbe.Execute;
+var ByteValue: Byte; Bytes: DWORD;
+begin
+  Closing.WaitFor(INFINITE);
+  Sleep(750);
+  ByteValue := 1;
+  if not WriteFile(FWrite, ByteValue, 1, Bytes, nil) then RaiseLastOSError;
+end;
+
+function TSlowFileProbe.Attributes(const Path: UnicodeString): LongWord;
+var ByteValue: Byte; Bytes: DWORD;
+begin
+  if not FBlocked then begin
+    FBlocked := True;
+    Entered.SetEvent;
+    // A real synchronous kernel wait at the file-stat boundary. The pipe
+    // substitutes for a stalled filesystem and is released independently.
+    if not ReadFile(FRead, ByteValue, 1, Bytes, nil) then RaiseLastOSError;
+    if Bytes <> 1 then raise Exception.Create('Slow I/O fixture lost its reply');
+  end;
+  Result := GetFileAttributesW(PWideChar(Path));
+end;
+
+function TestSpiderSlowIO(Check: TSpiderCheck): Boolean;
+var Probe: TSlowFileProbe; Gate: TWorkerGate; Worker: TSpiderWorker;
+    Scene: TSpiderScene; Input: TSpiderCapture; View: TSpiderView; Item: TSpiderItem;
+    Started, AckMs, ExitMs: QWord;
+begin
+  Worker := nil;
+  Input := nil;
+  Scene := nil;
+  Probe := TSlowFileProbe.Create;
+  Gate := TWorkerGate.Create(scReady, 1, 0);
+  try
+    View := Default(TSpiderView);
+    View.Epoch := 1;
+    Worker := TSpiderWorker.StartWorker(Gate.Observe, Probe.Attributes);
+    if Worker = nil then raise Exception.Create('Cannot start slow I/O test worker');
+    Worker.SetView(View, True);
+    Input := Worker.NewCapture;
+    CaptureRoot(Input, View.Epoch, False);
+    Item := Default(TSpiderItem);
+    Item.Kind := siMember;
+    Item.Root := 0;
+    Item.Path := ExpandFileName('tests\toolchain\devproject\main.cpp');
+    Input.Add(Item);
+    SendCapture(Worker, Input);
+    if Probe.Entered.WaitFor(8000) <> wrSignaled then raise Exception.Create('File stat was not reached');
+    WriteLn('SLOW_IO entered synchronous file-stat substitute');
+    Flush(Output);
+    Started := GetTickCount64;
+    DisposeWorker(Worker, Scene, Input);
+    Probe.Closing.SetEvent;
+    Check(TSpiderWorker.StartWorker = nil, 'slow I/O retains the worker reservation through shutdown');
+    TSpiderWorker.WaitForShutdown;
+    ExitMs := GetTickCount64 - Started;
+    if Gate.Acknowledged.WaitFor(0) <> wrSignaled then raise Exception.Create('Shutdown never acknowledged cancellation');
+    AckMs := Gate.AcknowledgedAt - Started;
+    Check(not TSpiderWorker.Running and (Scene = nil) and (Gate.ReadyCount = 0),
+      'slow I/O shutdown drains the native worker and publishes no stale scene');
+    WriteLn('SLOW_IO ack_ms=', AckMs, ' exit_ms=', ExitMs, ' limits_ms=100,250');
+    Result := (AckMs <= 100) and (ExitMs <= 250);
+    if Result then WriteLn('PASS slow I/O shutdown meets both deadlines')
+    else WriteLn('BLOCKED slow I/O shutdown misses its deadlines');
+  finally
+    Probe.Closing.SetEvent;
+    DisposeWorker(Worker, Scene, Input);
+    TSpiderWorker.WaitForShutdown;
+    Gate.Free;
+    Probe.Free;
+  end;
+end;
+
+procedure TestScopedSearch(Check: TSpiderCheck);
+var Memory: TSpiderMemory; Capture: TSpiderCapture; Model: TSpiderStructure;
+    Workspace, Scoped: TSpiderScene; View: TSpiderView; Item: TSpiderItem;
+    I: Integer; SameHits: Boolean;
+begin
+  Memory := TSpiderMemory.Create;
+  Capture := nil;
+  Model := nil;
+  Workspace := nil;
+  Scoped := nil;
+  try
+    Capture := TSpiderCapture.Create(Memory);
+    Model := TSpiderStructure.Create(Memory);
+    CaptureRoot(Capture, 1, False);
+    Item := Default(TSpiderItem);
+    Item.Kind := siDocument;
+    for I := 1 to SpiderHitLimit + 4 do begin
+      if I = 1 then Item.Folder := 'First' else Item.Folder := 'Other';
+      if I = SpiderHitLimit + 4 then Item.Caption := 'Unrelated'
+      else Item.Caption := 'Needle ' + IntToStr(I);
+      Item.Document := I;
+      Capture.Add(Item);
+    end;
+    if not Model.Build(Capture, nil, nil) then raise Exception.Create('Cannot build scope search fixture');
+    View := Default(TSpiderView);
+    View.Epoch := 1;
+    View.Search := 'nEEDLE';
+    Workspace := Model.Project(View, nil);
+    if Workspace = nil then raise Exception.Create('Cannot project workspace search');
+    for I := 0 to High(Workspace.Nodes) do
+      if Workspace.Nodes[I].Title = 'First' then View.Scope := Workspace.Nodes[I].Key;
+    Scoped := Model.Project(View, nil);
+    if Scoped = nil then raise Exception.Create('Cannot project scoped search');
+    SameHits := Length(Scoped.Hits) = Length(Workspace.Hits);
+    if SameHits then
+      for I := 0 to High(Scoped.Hits) do
+        SameHits := SameHits and (Scoped.Hits[I].Key = Workspace.Hits[I].Key);
+    Check((Scoped.Nodes[0].Title = 'First') and SameHits and
+      (Scoped.Matches = SpiderHitLimit + 3) and (Workspace.Matches = Scoped.Matches) and
+      (Length(Scoped.Hits) = SpiderHitLimit),
+      'scoped projection preserves case-insensitive search order, capped hits and the total count');
+  finally
+    Scoped.Free;
+    Workspace.Free;
+    Model.Free;
+    Capture.Free;
+    Memory.Free;
+  end;
+end;
+
 procedure TestSpiderWorker(Check: TSpiderCheck);
 begin
   TestCancellation(Check, scBuild, False);
   TestCancellation(Check, scFreeze, True);
   TestStaleReady(Check);
   TestOverlap(Check);
+  TestScopedSearch(Check);
 end;
 
 end.

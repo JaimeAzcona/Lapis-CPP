@@ -20,6 +20,7 @@ type
     FLockReady: Boolean;
     FMemory: TSpiderMemory;
     FObserver: TSpiderObserver;
+    FFileAttributes: TSpiderFileAttributes;
     FModel: TSpiderStructure;
     FInput: TSpiderCapture;
     FClosingInput: TSpiderCapture;
@@ -29,7 +30,7 @@ type
     FBuildingEpoch, FBuildingLayout: LongInt;
     FNeedView: Boolean;
     FBusy, FError: String;
-    constructor Create(Observer: TSpiderObserver);
+    constructor Create(Observer: TSpiderObserver; FileAttributes: TSpiderFileAttributes);
     function CancelBuild: Boolean;
     function PollBuild: Boolean;
     function PollFreeze: Boolean;
@@ -40,7 +41,8 @@ type
     procedure RunMailbox;
   public
     destructor Destroy; override;
-    class function StartWorker(Observer: TSpiderObserver = nil): TSpiderWorker; static;
+    class function StartWorker(Observer: TSpiderObserver = nil;
+      FileAttributes: TSpiderFileAttributes = nil): TSpiderWorker; static;
     class procedure ReapRetired; static;
     class function Running: Boolean; static;
     class procedure WaitForShutdown; static;
@@ -53,13 +55,14 @@ type
 
 implementation
 
-uses Windows;
+uses Windows
+  {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 // The UI owns this slot until the native thread has exited. The worker
 // releases graph data before exit, and the UI then closes the thread handle.
 var CurrentWorker: TSpiderWorker;
 
-constructor TSpiderWorker.Create(Observer: TSpiderObserver);
+constructor TSpiderWorker.Create(Observer: TSpiderObserver; FileAttributes: TSpiderFileAttributes);
 begin
   inherited Create(True);
   InitCriticalSection(FLock);
@@ -67,6 +70,7 @@ begin
   FWake := TEvent.Create(nil, False, False, '');
   FMemory := TSpiderMemory.Create;
   FObserver := Observer;
+  FFileAttributes := FileAttributes;
   Priority := tpLower;
 end;
 
@@ -78,11 +82,12 @@ begin
   inherited Destroy;
 end;
 
-class function TSpiderWorker.StartWorker(Observer: TSpiderObserver): TSpiderWorker;
+class function TSpiderWorker.StartWorker(Observer: TSpiderObserver;
+  FileAttributes: TSpiderFileAttributes): TSpiderWorker;
 begin
   Result := nil;
   if Running or not SpiderFitsReservation(SpiderStoreLimit, SpiderStoreLimit) then Exit;
-  CurrentWorker := TSpiderWorker.Create(Observer);
+  CurrentWorker := TSpiderWorker.Create(Observer, FileAttributes);
   try
     CurrentWorker.Start;
   except
@@ -95,8 +100,13 @@ end;
 class procedure TSpiderWorker.ReapRetired;
 begin
   if (CurrentWorker <> nil) and (CurrentWorker.FStop <> 0) and
-     (WaitForSingleObject(CurrentWorker.Handle, 0) = WAIT_OBJECT_0) then
+     (WaitForSingleObject(CurrentWorker.Handle, 0) = WAIT_OBJECT_0) then begin
     FreeAndNil(CurrentWorker);
+    {$IFDEF SPIDER_MEMORY_AUDIT}
+    TraceSpiderMemory('worker_reaped');
+    TraceRetainedSpiderBitmap('bitmap_at_reap');
+    {$ENDIF}
+  end;
 end;
 
 class function TSpiderWorker.Running: Boolean;
@@ -109,6 +119,8 @@ class procedure TSpiderWorker.WaitForShutdown;
 begin
   if CurrentWorker = nil then Exit;
   Assert(CurrentWorker.FStop <> 0);
+  // The worker can still own the graph and be inside synchronous filesystem
+  // I/O. A deadline cannot make it safe to release the worker or finalize RTL.
   if WaitForSingleObject(CurrentWorker.Handle, INFINITE) <> WAIT_OBJECT_0 then
     RaiseLastOSError;
   ReapRetired;
@@ -228,9 +240,15 @@ begin
   // The unused part of the lease remains reserved during freeze and resize.
   // Reclaim the retired store here, before taking another input from the queue.
   if not SpiderFitsReservation(OldBytes, SpiderStoreLimit) then Exit;
-  Candidate := TSpiderStructure.Create(FMemory);
+  {$IFDEF SPIDER_MEMORY_AUDIT}
+  TraceSpiderMemory('build', Input.Epoch, Ord(Input.Preview), OldBytes, Input.Count);
+  {$ENDIF}
+  Candidate := TSpiderStructure.Create(FMemory, FFileAttributes);
   try
     if not Candidate.Build(Input, PollBuild, PollFreeze) then Exit;
+    {$IFDEF SPIDER_MEMORY_AUDIT}
+    TraceSpiderMemory('stores', Input.Epoch, Ord(Input.Preview), OldBytes, Candidate.Graph.AccountedBytes);
+    {$ENDIF}
     EnterCriticalSection(FLock);
     try
       if CancelBuild then Exit;
