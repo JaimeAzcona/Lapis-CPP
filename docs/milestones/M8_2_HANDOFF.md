@@ -2,27 +2,31 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified commit is `fbe1aa6`, *Freeze an exact Spiderweb structural membership manifest*, which changes only tests. The last product change is `38bb45a`, *Add View > Show File in Spiderweb*. It follows `2cf36e6`, *Make Spiderweb structural navigation follow the tree*, and `514d05e`, which committed the previously uncommitted audit edits. Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/resume/`.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Assert the native Spiderweb capture and in-flight inventory changes* on top of `2fc7660`. It adds the native manifest and in-flight tests, the graph history fix and the host history, Git, terminal and protocol checks described in [the native section](#native-manifest-in-flight-inventory-and-host-controls-from-2fc7660). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
 
-**What you can try in the IDE.** Open a project and choose View → Spiderweb.
+**What to try in the IDE.** Items marked *manual* have no automated equivalent yet.
 
-- Groups now sit centred beside their members, and one folder's subtree never interleaves with another's.
-- Each group's box shows its total member count, for example `src · 12`. A capped group also shows how many members are not displayed, and the inspector says to explore the group to see them.
-- Click the canvas and use the arrow keys. Left goes to the containing group, Right to the first member, and Up or Down to the neighbouring member of the same group. The view pans to keep the selection visible. Pointer clicks never pan.
-- Type in the search box and select a result. A result outside the current scope enables **Show in group**. That focuses the result's containing folder or root and keeps the result selected. **Back** returns to the previous scope.
-- In an editor, choose **View → Show File in Spiderweb**. Spiderweb opens with that file or untitled buffer selected. A file outside the current scope is shown in its containing group, and Back undoes the scope change. A source missing from the inventory, such as a blocked file type, is reported below the graph.
+1. Open a project and choose View → Spiderweb. Switch the grouping box between virtual folders, physical folders and project membership. Two roots with a folder of the same name, such as a project `src` and a CMake `src`, show as separate groups.
+2. Change the grouping twice, press graph **Back**, then **Forward**, then **Back** again. Each press moves one step. After Back, choose another grouping. Forward then does nothing, and Back returns to the view you left. Before this checkpoint the first Back after Forward did nothing.
+3. Open a file from a graph search result, then use Search → Navigate Back and Forward. Source history holds only that jump, and graph Back/Forward are unaffected.
+4. With the graph shown, press Ctrl+Tab. Source appears on the next page.
+5. While the graph is shown, add a unit with Project → New Unit or create a `.py` file in an open Python folder. The graph clears and then shows the new member. *Manual:* try this with a large project while the graph is still collecting.
+6. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
+7. *Manual:* stop in GDB and in the Python debugger with the graph shown, at an open file and at a closed file. Source should appear at the stop line. The automated check calls the same two methods but does not run a live debugger.
 
-**Verified through `fbe1aa6`.** The IDE, the audit IDE (`-dSPIDER_MEMORY_AUDIT`) and Core built with exit 0. Core passed **2,046** checks including **1,724** Spiderweb checks. Default EditorTests passed **457**. The fresh-profile watchdog host run passed **84** with zero failures or skips at `38bb45a`, up from 70 at `a17f1a4`, and **86** with the manifest at `fbe1aa6`. The five child-exit sampler checks passed at `2cf36e6`, and the sampler is unchanged since. See [structural navigation](#structural-navigation-from-2cf36e6) for the new assertions and commands.
+**Verified at this checkpoint.** EditorTests 457 PASS. Fresh-profile watchdog host 122 PASS with no FAIL or SKIP, up from 86. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE (`-dSPIDER_MEMORY_AUDIT`) exit 0. The optional `-Toolchains` suites were not run.
 
-**Still open in M8.2. None of these gates is passed.**
+**Still open in M8.2. None of these gates is passed, and the phase is not complete.**
 
 - **Ordinary sampler cadence.** The 20 ms full-run limit was missed in IDE exit at 20.428 and 32.499 ms, and in the cleanup pair. No new measurement ran this session. See [the earlier diagnosis](#ordinary-cadence-and-post-close-audit-from-27752c4).
-- **Post-close cleanup.** No graph-owned retention was confirmed. Revisit it only if new evidence identifies some.
-- **Remaining continuation steps.** Steps 1–5 below still apply. This session advanced step 2 with a frozen pure manifest, and step 4 for layout stability, search selection outside the projection, keyboard equivalents and history. Steps 1, 3 and 5 are unchanged.
+- **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
+- **Host controls still needing live runs.** GDB and Python stops with the graph shown, in the `-Toolchains` live debugger fixtures. Physical keyboard input to the terminal.
+- **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
+- **Step 5.** Paired unused and active native measurements against the architecture's budgets, including first paint. The protocol control covers the clangd peers only. A Python control needs a deterministic Pyright-side peer.
 
-**Next action.** Continue step 2 with the native capture. The pure manifest is frozen, and the native host still checks only counts. Drive the real IDE with a `.dev` fixture that has virtual folders, a nested Python folder and a CMake context, and compare its capture against an exact manifest. CMake contexts are not yet in any manifest. Then continue with step 3, mutating project and Python inventories while a build is in flight. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Run the `-Toolchains` EditorTests and add a graph-shown variant of the live GDB and Python stop fixtures, for an already-open and a closed file. Then continue step 5 with the paired unused-graph startup and idle measurements from the architecture, since they need no new product code. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
-M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. This checkpoint preserves the native integration for continuation. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
+M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
 The lifecycle and memory follow-up started from a clean `m8-wip` at `f620a8ce4cb1bae8bfdbb5cb75093f13c5b8865f`, which matched the local `origin/m8-wip` ref. Astra’s committed changes were preserved.
 
@@ -97,6 +101,64 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Native manifest, in-flight inventory and host controls from `2fc7660`
+
+### Changes
+
+- `TestSpiderNativeManifest` in `EditorTests.lpr` drives a real `TMainForm` with a fixture under the fresh profile's `native\m\`.
+  - A `.dev` project `App` has virtual folders `Core`, `Core/Inner` and the empty `Empty`, an outside member `..\other\ext.cpp`, a blocked `run.bat` and the reserved name `aux.c`.
+  - Python folder `py` has the nested folder `py\pkg`, opened second. `py\.venv` and `pkg\__pycache__` hold sources that must stay out.
+  - `cm\CMakeLists.txt` with `cm\src\tool.cpp` open in an editor gives a CMake context through the ordinary clangd binding. For this phase only, the test turns clangd and CMake on and points clangd at the test executable's local stdio peer, so no real language server runs. Spiderweb reads only the context that binding chose.
+  - A loose `loose\note.txt`, the open project member `main.cpp` and an untitled buffer complete the open documents.
+- The test runs the IDE's own capture adapter, `TMainForm.CaptureSpiderStep`, to completion and builds it as the worker does. It compares all 45 containment lines with a predeclared list, after checking and removing the two absolute physical chains from the drive to the fixture folder. Paths are written relative to `<F>` and the untitled identity as `<U>`. It then compares the native pane's published tree in each of the three groupings with the same lines.
+- Folder names in both manifests now carry their owning root, for example `src [Physical folder @ src] in 2:<F>\cm`. The first native run printed the project's `src` and the CMake context's `src` with the same name. They were always distinct nodes, because node keys include the root, so this was a naming ambiguity in the test, not a merge. The pure manifest in `SpiderLifecycleTests.pas` was re-frozen with the same 42 facts and qualified names.
+- `SpiderPaneObserver` in `LclSpiderweb.pas` is a nil-by-default hook that the pane passes to its worker. `TSpiderPane.Epoch` exposes the current inventory epoch. The test gate holds the first build after a known epoch at a named checkpoint and is released only after the test has changed the inventory again.
+- **Graph history fix.** After Forward reached the newest entry, Back recorded the current view a second time, so the first Back did nothing. A new view after Back also duplicated the entry it left. `RecordView` and `History` now treat the view at the history position as current. Back and Forward step once, and a new view after Back branches like a browser.
+- `TGitTab.Refreshes` counts status refreshes requested while the Git tab is visible, and `TMainForm.Git` exposes the tab. `TMainForm.CaptureSpiderStep` moved to the public section unchanged.
+- `LspTestPeer` appends every received method to `<LAPIS_PEER_LOG>\<pid>.log` when that variable is set. This is test-only.
+- No production language-server, file-system or semantic request was added. The structural inventory, worker and lifecycle code are unchanged apart from the nil observer hook.
+
+### New assertions
+
+All run in the fresh-profile watchdog host. `h3-host/stdout.log` has 122 PASS lines and no FAIL or SKIP lines.
+
+| Area | Assertion | Result |
+| --- | --- | --- |
+| Native manifest | Nested Python folders list three and two sources, skipping `.venv` and `__pycache__` | PASS |
+| | The ordinary binding path selects `cm` as the CMake context | PASS |
+| | The 45 captured lines and both drive-to-fixture chains match exactly. `tool.cpp` belongs to the CMake context only. `main.cpp` belongs to the project only. `pkg\b.py` and `pkg\sub\c.py` belong to `py\pkg` only. `run.bat` and `aux.c` are omitted | PASS |
+| | Counts are 5 roots, 10 files, 9 unverified paths and 2 omitted members | PASS |
+| | Virtual, physical and project groupings each publish exactly the captured tree | PASS |
+| | No closed project or Python file gets a language binding | PASS |
+| Protocol control | Graph open, three groupings, a search and Show File in Spiderweb send no message to either peer. A `didSave` on each bound editor is the FIFO barrier, and 8 earlier messages (initialization and opens) are the positive control | PASS |
+| In-flight, project first | Project > New Unit starts a build that the gate holds at its first poll. The old scene is hidden. A search and Workspace are applied while held. A new `pkg\fresh.py` advances the inventory | PASS |
+| | The held epoch acknowledges cancellation and never publishes. The search result is `fresh.py`. The replacement has `added.cpp` and has `fresh.py` under `py\pkg` only, and every grouping publishes it exactly | PASS |
+| In-flight, Python first | A new `py\late.py` starts a build held at freeze. New Unit `late.cpp` advances the inventory. The held epoch never publishes and the replacement has both | PASS |
+| Host history | A graph result opens a closed file in a new editor. Graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source | PASS |
+| | Source Back/Forward hold exactly the graph jump. Graph Back/Forward are unaffected by source Back/Forward. A new view after graph Back branches | PASS |
+| | Ctrl+Tab from the graph reveals Source, switches one page and refreshes Git once, like Ctrl+Tab from Source. It adds no history entry | PASS |
+| | A graph jump and an ordinary source jump each refresh Git once | PASS |
+| | The debuggers' stop calls, `OpenFile` then `SetLspCaret`, from the graph reveal Source at the line for open and closed files | PASS |
+| Terminal | Posted `a`, Return and Ctrl+F reach the focused terminal while the graph is shown. The graph search does not take focus | PASS |
+
+Failing controls before the fixes or freezes: `n3-host/` and `n4-host/` ran against an empty expectation and printed the actual lines. `h1-host/` failed `graph Back/Forward are unaffected by source Back/Forward` before the history fix, and `h2-host/` passed both history assertions after it.
+
+**Not covered here.** Live GDB and Python stops were not run with the graph visible. The stop assertion calls the same two methods the debuggers call. Terminal keys were posted to the window, not typed. Physical input is unverified. Pyright stays off in the host profile, so the protocol control covers the clangd peers only.
+
+### Commands and raw logs
+
+Run serially from the checkout root. Logs are under `third_party/out/m82/native/`. The host now needs a longer watchdog because the suite grew.
+
+```powershell
+$e = 'third_party/out/m82/native'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$e/h3-EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$e/h3-host" -TimeoutMs 180000 *> "$e/h3-host.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$e/h3-Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$e/h3-IDE.log"
+```
+
+The audit IDE used the windres and lazbuild commands from [close-audit](#close-audit-commands-and-raw-evidence) with output logs `audit-resource.log` and `audit-IDE.log` in the same directory. Results: EditorTests 457 PASS lines and no FAIL or SKIP. Host watchdog exit 0 with 122 PASS lines. Core `2046 checks passed` including `1724 Spiderweb checks passed`. IDE and audit IDE exit 0. The optional `-Toolchains` suites were not run. No memory or cadence measurement was run.
 
 ## Structural navigation from `2cf36e6`
 

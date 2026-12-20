@@ -198,7 +198,6 @@ type
     procedure CloseSpiderweb(Sender: TObject);
     procedure RevealSource;
     procedure FocusSource;
-    function CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
     procedure OpenSpiderSource(const Destination: TSpiderVisual);
     procedure StyleEditor(E: TEditor);
     procedure FormVisible(Sender: TObject; Form: TCustomForm);
@@ -238,6 +237,7 @@ type
     property SettingsFile: String read FSettings;
     property Messages: TBuildMessages read FMessages;
     property Debugger: TDebugController read FDebug;
+    property Git: TGitTab read FGit;
     // Remove units from the project and close their editors. Modified editors ask first;
     // Cancel (or a failed save) leaves every editor and the project unchanged.
     function RemoveProjectUnits(const Files: TArray<String>): Boolean;
@@ -245,6 +245,9 @@ type
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
     procedure ReleaseSpiderweb;
+    // One bounded step of the structural inventory capture that Spiderweb runs on
+    // its timer. It reads existing IDE records only; tests drive it to a manifest.
+    function CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
     procedure WorkspaceFiles(Files, OpenFiles: TStrings);
     procedure SetFullScreen(Value: Boolean);
     property FullScreen: Boolean read FFullScreen;

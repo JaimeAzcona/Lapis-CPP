@@ -34,6 +34,7 @@ type
     FWorker: TGitWorker;
     FPending: Boolean;
     FAfterRefresh: TObject;
+    FRefreshes: Integer;
     procedure Open(Sender: TObject);
     procedure TabChanged(Sender: TObject);
     procedure ShowStatus;
@@ -50,6 +51,8 @@ type
     procedure RefreshIfVisible;
     procedure Execute(Sender: TObject);
     property Running: Boolean read Busy;
+    // Status refreshes requested while the Git tab was visible.
+    property Refreshes: Integer read FRefreshes;
   end;
 
 const
@@ -304,6 +307,7 @@ end;
 procedure TGitTab.RefreshIfVisible;
 begin
   if FSheet.PageControl.ActivePage <> FSheet then Exit;
+  Inc(FRefreshes);
   if Busy then FPending := True else Start(Directory, '');
 end;
 

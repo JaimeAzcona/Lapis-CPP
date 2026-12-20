@@ -82,6 +82,7 @@ type
     procedure UpdateScene;
     procedure UpdateInspector;
     procedure History(Delta: Integer);
+    function OnHistoryEntry: Boolean;
     procedure RecordView;
     procedure Action(Sender: TObject);
     procedure SearchChanged(Sender: TObject);
@@ -111,7 +112,12 @@ type
     property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
     property SelectionKey: String read FSelection;
+    // The current inventory epoch. A scene is current only when it matches.
+    property Epoch: LongInt read FView.Epoch;
   end;
+
+// Test hook: observes the pane worker's build checkpoints. Nil in the IDE.
+var SpiderPaneObserver: TSpiderObserver = nil;
 
 implementation
 
@@ -580,7 +586,7 @@ var Start: QWord; I: Integer; Busy, ErrorText: String;
 begin
   if not FActive then Exit;
   if FWorker = nil then begin
-    FWorker := TSpiderWorker.StartWorker;
+    FWorker := TSpiderWorker.StartWorker(SpiderPaneObserver);
     if FWorker = nil then Exit;
     FWorker.SetView(FView, True);
   end;
@@ -797,9 +803,31 @@ begin
   Result := -1;
 end;
 
+// True after Back or Forward until the view changes: the current view is then
+// the entry at FHistoryPos rather than a view not yet recorded.
+function TSpiderPane.OnHistoryEntry: Boolean;
+begin
+  Result := (FHistoryPos >= 0) and (FHistoryPos < FHistoryCount) and
+    (FHistory[FHistoryPos].View.Grouping = FView.Grouping) and
+    (FHistory[FHistoryPos].View.Scope = FView.Scope) and
+    (FHistory[FHistoryPos].View.Search = FView.Search);
+end;
+
+// Called before the view changes. Leaving a history entry branches there:
+// later entries are dropped and the entry is kept once.
 procedure TSpiderPane.RecordView;
 var I: Integer;
 begin
+  if OnHistoryEntry then begin
+    FHistoryCount := FHistoryPos+1;
+    with FHistory[FHistoryPos] do begin
+      Selection := FSelection;
+      X := FCanvas.FX;
+      Y := FCanvas.FY;
+      Zoom := FCanvas.FZoom;
+    end;
+    Exit;
+  end;
   if FHistoryPos = High(FHistory) then begin
     for I := Low(FHistory) to High(FHistory)-1 do FHistory[I] := FHistory[I+1];
   end else Inc(FHistoryPos);
@@ -818,7 +846,7 @@ var Target: Integer;
 begin
   if Delta < 0 then begin
     if (FHistoryPos < 0) or (FHistoryPos >= FHistoryCount) then Exit;
-    if FHistoryPos = FHistoryCount-1 then begin
+    if (FHistoryPos = FHistoryCount-1) and not OnHistoryEntry then begin
       RecordView;
       Dec(FHistoryPos);
       Target := FHistoryPos;

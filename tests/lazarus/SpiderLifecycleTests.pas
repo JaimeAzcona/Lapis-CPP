@@ -5,7 +5,7 @@ unit SpiderLifecycleTests;
 
 interface
 
-uses Windows;
+uses Windows, Classes, SpiderStructure;
 
 type
   TSpiderCheck = procedure(OK: Boolean; const Name: String);
@@ -18,10 +18,12 @@ function SpiderResources: TSpiderResources;
 procedure ReportSpiderResources(const LabelText: String; const R: TSpiderResources);
 procedure TestSpiderWorker(Check: TSpiderCheck);
 procedure TestSpiderRecordedPaths(Check: TSpiderCheck);
+// Sorted "container -origin-> member" lines for every containment fact.
+function StructuralManifest(Model: TSpiderStructure): TStringList;
 
 implementation
 
-uses Classes, SysUtils, Math, MMSystem, SyncObjs, SpiderGraph, SpiderStructure, SpiderWorker;
+uses SysUtils, Math, MMSystem, SyncObjs, SpiderGraph, SpiderWorker;
 
 type
   TProcessMemory = record
@@ -634,6 +636,9 @@ var I, K: Integer; E: TWebEdge; Grade: TGrade;
     N := Model.Graph.Nodes[Id];
     if N.IsFile then Result := N.Source
     else Result := N.Qualified + ' [' + N.Config + ' @ ' + N.Source + ']';
+    // Folders are per root, so equal titles under two roots stay distinct.
+    if (N.Config = 'Virtual folder') or (N.Config = 'Physical folder') then
+      Result := Result + ' in ' + N.Root;
   end;
 
 begin
@@ -650,33 +655,33 @@ end;
 procedure TestStructuralManifest(Check: TSpiderCheck);
 const Expected: array[0..41] of String = (
     'App [.dev project @ C:\M\app.dev] -Physical grouping-> C:\M\main.cpp',
-    'App [.dev project @ C:\M\app.dev] -Physical grouping-> Outside project [Physical folder @ Outside project]',
-    'App [.dev project @ C:\M\app.dev] -Physical grouping-> src [Physical folder @ src]',
+    'App [.dev project @ C:\M\app.dev] -Physical grouping-> Outside project [Physical folder @ Outside project] in 0:C:\M\app.dev',
+    'App [.dev project @ C:\M\app.dev] -Physical grouping-> src [Physical folder @ src] in 0:C:\M\app.dev',
     'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\main.cpp',
     'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\src\core.cpp',
     'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\src\inner\deep.h',
     'App [.dev project @ C:\M\app.dev] -Project membership-> C:\Other\ext.cpp',
     'App [.dev project @ C:\M\app.dev] -Virtual grouping-> C:\M\main.cpp',
     'App [.dev project @ C:\M\app.dev] -Virtual grouping-> C:\Other\ext.cpp',
-    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Core [Virtual folder @ Core]',
-    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Empty [Virtual folder @ Empty]',
-    'C: [Physical folder @ C:] -Physical grouping-> Loose [Physical folder @ C:\Loose]',
-    'C: [Physical folder @ Outside project\C:] -Physical grouping-> Other [Physical folder @ Outside project\C:\Other]',
-    'Core [Virtual folder @ Core] -Virtual grouping-> C:\M\src\core.cpp',
-    'Core [Virtual folder @ Core] -Virtual grouping-> Inner [Virtual folder @ Core/Inner]',
-    'inner [Physical folder @ src\inner] -Physical grouping-> C:\M\src\inner\deep.h',
-    'Inner [Virtual folder @ Core/Inner] -Virtual grouping-> C:\M\src\inner\deep.h',
-    'Loose [Physical folder @ C:\Loose] -Physical grouping-> C:\Loose\note.txt',
-    'Open documents [Open documents @ open-documents] -Physical grouping-> C: [Physical folder @ C:]',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Core [Virtual folder @ Core] in 0:C:\M\app.dev',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Empty [Virtual folder @ Empty] in 0:C:\M\app.dev',
+    'C: [Physical folder @ C:] in 3:open-documents -Physical grouping-> Loose [Physical folder @ C:\Loose] in 3:open-documents',
+    'C: [Physical folder @ Outside project\C:] in 0:C:\M\app.dev -Physical grouping-> Other [Physical folder @ Outside project\C:\Other] in 0:C:\M\app.dev',
+    'Core [Virtual folder @ Core] in 0:C:\M\app.dev -Virtual grouping-> C:\M\src\core.cpp',
+    'Core [Virtual folder @ Core] in 0:C:\M\app.dev -Virtual grouping-> Inner [Virtual folder @ Core/Inner] in 0:C:\M\app.dev',
+    'inner [Physical folder @ src\inner] in 0:C:\M\app.dev -Physical grouping-> C:\M\src\inner\deep.h',
+    'Inner [Virtual folder @ Core/Inner] in 0:C:\M\app.dev -Virtual grouping-> C:\M\src\inner\deep.h',
+    'Loose [Physical folder @ C:\Loose] in 3:open-documents -Physical grouping-> C:\Loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Physical grouping-> C: [Physical folder @ C:] in 3:open-documents',
     'Open documents [Open documents @ open-documents] -Physical grouping-> untitled:7',
     'Open documents [Open documents @ open-documents] -Project membership-> C:\Loose\note.txt',
     'Open documents [Open documents @ open-documents] -Project membership-> untitled:7',
     'Open documents [Open documents @ open-documents] -Virtual grouping-> C:\Loose\note.txt',
     'Open documents [Open documents @ open-documents] -Virtual grouping-> untitled:7',
-    'Other [Physical folder @ Outside project\C:\Other] -Physical grouping-> C:\Other\ext.cpp',
-    'Outside project [Physical folder @ Outside project] -Physical grouping-> C: [Physical folder @ Outside project\C:]',
+    'Other [Physical folder @ Outside project\C:\Other] in 0:C:\M\app.dev -Physical grouping-> C:\Other\ext.cpp',
+    'Outside project [Physical folder @ Outside project] in 0:C:\M\app.dev -Physical grouping-> C: [Physical folder @ Outside project\C:] in 0:C:\M\app.dev',
     'Python: pkg [Python folder @ C:\Py\pkg] -Physical grouping-> C:\Py\pkg\b.py',
-    'Python: pkg [Python folder @ C:\Py\pkg] -Physical grouping-> sub [Physical folder @ sub]',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Physical grouping-> sub [Physical folder @ sub] in 1:C:\Py\pkg',
     'Python: pkg [Python folder @ C:\Py\pkg] -Project membership-> C:\Py\pkg\b.py',
     'Python: pkg [Python folder @ C:\Py\pkg] -Project membership-> C:\Py\pkg\sub\c.py',
     'Python: pkg [Python folder @ C:\Py\pkg] -Virtual grouping-> C:\Py\pkg\b.py',
@@ -684,9 +689,9 @@ const Expected: array[0..41] of String = (
     'Python: Py [Python folder @ C:\Py] -Physical grouping-> C:\Py\a.py',
     'Python: Py [Python folder @ C:\Py] -Project membership-> C:\Py\a.py',
     'Python: Py [Python folder @ C:\Py] -Virtual grouping-> C:\Py\a.py',
-    'src [Physical folder @ src] -Physical grouping-> C:\M\src\core.cpp',
-    'src [Physical folder @ src] -Physical grouping-> inner [Physical folder @ src\inner]',
-    'sub [Physical folder @ sub] -Physical grouping-> C:\Py\pkg\sub\c.py',
+    'src [Physical folder @ src] in 0:C:\M\app.dev -Physical grouping-> C:\M\src\core.cpp',
+    'src [Physical folder @ src] in 0:C:\M\app.dev -Physical grouping-> inner [Physical folder @ src\inner] in 0:C:\M\app.dev',
+    'sub [Physical folder @ sub] in 1:C:\Py\pkg -Physical grouping-> C:\Py\pkg\sub\c.py',
     'Workspace [Workspace @ workspace] -Workspace membership-> App [.dev project @ C:\M\app.dev]',
     'Workspace [Workspace @ workspace] -Workspace membership-> Open documents [Open documents @ open-documents]',
     'Workspace [Workspace @ workspace] -Workspace membership-> Python: pkg [Python folder @ C:\Py\pkg]',

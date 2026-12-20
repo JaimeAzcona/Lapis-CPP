@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderLifecycleTests;
+uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests;
 
 var
   Host: TForm;
@@ -4721,6 +4721,384 @@ begin
   Check(AwaitSpiderView(Pane, '', ''), 'Workspace restores the full projection after locating');
 end;
 
+// Blocks the pane worker at one checkpoint of the first build after Base, and
+// counts what that blocked epoch later reaches. Worker thread calls Observe.
+type
+  TPaneGate = class
+    Arrived, Resume: TEvent;
+    Stage: TSpiderCheckpoint;
+    Base, Fired, Ready, Cancelled: LongInt;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Arm(AStage: TSpiderCheckpoint; ABase: LongInt);
+    procedure Observe(AtStage: TSpiderCheckpoint; AtEpoch: LongInt);
+  end;
+
+constructor TPaneGate.Create;
+begin
+  Arrived := TEvent.Create(nil, True, False, '');
+  Resume := TEvent.Create(nil, True, True, '');
+  Base := High(LongInt);
+end;
+
+destructor TPaneGate.Destroy;
+begin
+  Resume.Free;
+  Arrived.Free;
+  inherited Destroy;
+end;
+
+procedure TPaneGate.Arm(AStage: TSpiderCheckpoint; ABase: LongInt);
+begin
+  Stage := AStage;
+  Arrived.ResetEvent;
+  Resume.ResetEvent;
+  InterlockedExchange(Fired, 0);
+  InterlockedExchange(Ready, 0);
+  InterlockedExchange(Cancelled, 0);
+  InterlockedExchange(Base, ABase);
+end;
+
+procedure TPaneGate.Observe(AtStage: TSpiderCheckpoint; AtEpoch: LongInt);
+var F: LongInt;
+begin
+  F := InterlockedCompareExchange(Fired, 0, 0);
+  if (F <> 0) and (AtEpoch = F) then begin
+    if AtStage = scReady then InterlockedIncrement(Ready);
+    if AtStage = scCancelAcknowledged then InterlockedIncrement(Cancelled);
+    Exit;
+  end;
+  if (F <> 0) or (AtStage <> Stage) or (AtEpoch <= InterlockedCompareExchange(Base, 0, 0)) then Exit;
+  InterlockedExchange(Fired, AtEpoch);
+  Arrived.SetEvent;
+  if Resume.WaitFor(30000) <> wrSignaled then raise Exception.Create('Pane worker gate timed out');
+end;
+
+// Paths under the fixture become <F> and the untitled buffer's identity <U>,
+// so the frozen lines do not depend on where the profile lives.
+function NormalizedLines(Lines: TStrings; const Dir: String; Untitled: QWord): TStringList;
+var I: Integer;
+begin
+  Result := TStringList.Create;
+  for I := 0 to Lines.Count-1 do
+    Result.Add(StringReplace(StringReplace(Lines[I], ExcludeTrailingPathDelimiter(Dir), '<F>',
+      [rfReplaceAll, rfIgnoreCase]), 'untitled:' + IntToStr(Untitled), 'untitled:<U>', [rfReplaceAll]));
+  Result.Sort;
+end;
+
+type
+  TSpiderCounts = record
+    Roots, Files, Unverified, Omitted: Integer;
+  end;
+
+// Runs the IDE's own capture adapter to completion and builds it the way the
+// worker does, without the pane, so the frozen lines name what the IDE records.
+function CaptureManifest(const Dir: String; Untitled: QWord; out Counts: TSpiderCounts): TStringList;
+var Memory: TSpiderMemory; Input: TSpiderCapture; Cursor: TSpiderCursor; Model: TSpiderStructure;
+    Lines: TStringList; View: TSpiderView; Scene: TSpiderScene; Steps: Integer;
+begin
+  Memory := TSpiderMemory.Create;
+  Input := nil; Model := nil; Lines := nil; Scene := nil;
+  try
+    Input := TSpiderCapture.Create(Memory);
+    Input.Epoch := 1;
+    Cursor := Default(TSpiderCursor);
+    Steps := 0;
+    while not MainForm.CaptureSpiderStep(Input, Cursor) do begin
+      Inc(Steps);
+      if Steps > 100000 then raise Exception.Create('IDE capture did not finish');
+    end;
+    Model := TSpiderStructure.Create(Memory);
+    if not Model.Build(Input, nil, nil) then raise Exception.Create('Cannot build the native capture');
+    Lines := StructuralManifest(Model);
+    Result := NormalizedLines(Lines, Dir, Untitled);
+    View := Default(TSpiderView);
+    View.Epoch := 1;
+    Scene := Model.Project(View, nil);
+    Counts.Roots := Scene.RootCount;
+    Counts.Files := Scene.Files;
+    Counts.Unverified := Scene.Unverified;
+    Counts.Omitted := Scene.Omitted;
+  finally
+    Scene.Free; Lines.Free; Model.Free; Input.Free; Memory.Free;
+  end;
+end;
+
+// The published scene's tree in the same line form: each placed node under
+// its projected parent, by the grouping's origin or workspace membership.
+function SceneManifest(Scene: TSpiderScene; const Origin, Dir: String; Untitled: QWord): TStringList;
+  function Name(const V: TSpiderVisual): String;
+  begin
+    if V.Kind = 'File' then Result := V.Path
+    else Result := V.Title + ' [' + V.Kind + ' @ ' + V.Path + ']';
+    // Folders are per root, so equal titles under two roots stay distinct.
+    if (V.Kind = 'Virtual folder') or (V.Kind = 'Physical folder') then
+      Result := Result + ' in ' + Copy(V.Key, 1, Pos(#0, V.Key) - 1);
+  end;
+var I: Integer; Raw: TStringList; O: String;
+begin
+  Raw := TStringList.Create;
+  try
+    for I := 0 to High(Scene.Nodes) do
+      if Scene.Nodes[I].Parent >= 0 then begin
+        if Scene.Nodes[Scene.Nodes[I].Parent].Kind = 'Workspace' then O := 'Workspace membership'
+        else O := Origin;
+        Raw.Add(Name(Scene.Nodes[Scene.Nodes[I].Parent]) + ' -' + O + '-> ' + Name(Scene.Nodes[I]));
+      end;
+    Result := NormalizedLines(Raw, Dir, Untitled);
+  finally Raw.Free end;
+end;
+
+function OriginLines(Lines: TStrings; const Origin: String): TStringList;
+var I: Integer;
+begin
+  Result := TStringList.Create;
+  for I := 0 to Lines.Count-1 do
+    if (Pos(' -' + Origin + '-> ', Lines[I]) > 0) or (Pos(' -Workspace membership-> ', Lines[I]) > 0) then
+      Result.Add(Lines[I]);
+  Result.Sort;
+end;
+
+function SpiderGroupingBox(Pane: TSpiderPane): TComboBox;
+var I: Integer;
+begin
+  for I := 0 to Pane.ComponentCount-1 do
+    if Pane.Components[I] is TComboBox then Exit(TComboBox(Pane.Components[I]));
+  raise Exception.Create('Spiderweb grouping box not found');
+end;
+
+function AwaitSettled(Pane: TSpiderPane; Grouping: TSpiderGrouping; const Search: String): Boolean;
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 15000;
+  repeat
+    Application.ProcessMessages;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Grouping = Grouping) and
+       (Pane.Scene.View.Scope = '') and (Pane.Scene.View.Search = Search) then Exit(True);
+    Sleep(1);
+  until GetTickCount64 >= Deadline;
+  Result := False;
+end;
+
+// Waits on a condition the IDE reaches by itself; the deadline only bounds a failure.
+function AwaitPythonFiles(const Root: String; Count: Integer): Boolean;
+var Deadline: QWord; I: Integer; P: TPythonFolder;
+begin
+  Deadline := GetTickCount64 + 15000;
+  repeat
+    for I := 0 to MainForm.PythonFolders.Count-1 do begin
+      P := TPythonFolder(MainForm.PythonFolders[I]);
+      if SameFileName(P.Project.Root, Root) and (P.Files.Count = Count) then Exit(True);
+    end;
+    Pump;
+  until GetTickCount64 >= Deadline;
+  Result := False;
+end;
+
+function SameLines(Got: TStrings; const Want: array of String): Boolean;
+var I: Integer;
+begin
+  Result := Got.Count = Length(Want);
+  if Result then
+    for I := 0 to Got.Count-1 do Result := Result and (Got[I] = Want[I]);
+end;
+
+function SameList(A, B: TStrings): Boolean;
+begin
+  Result := A.Text = B.Text;
+end;
+
+procedure DumpLines(const Prefix: String; Lines: TStrings);
+var I: Integer;
+begin
+  for I := 0 to Lines.Count-1 do WriteLn(Prefix, ' ', Lines[I]);
+end;
+
+// Source history, graph history, Ctrl+Tab and Git refreshes stay independent.
+// Only real source page changes refresh Git; graph-only switches and graph
+// history add no source location. Home is a named editor; Restore is the page
+// to leave active.
+procedure TestSpiderSourceHistory(Pane: TSpiderPane; const Dir: String; Home, Restore: TEditor);
+var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Control, Index: Integer;
+    Util, Header: TEditor; Hits: TListBox; Search: TEdit; Box: TComboBox; OK: Boolean;
+    BackView, LastView: TSpiderView;
+
+  procedure Selector(const Name: String);
+  begin
+    TButton(Host.FindComponent(Name)).Click;
+  end;
+
+  function Status: String;
+  begin
+    Result := MainForm.Statusbar.SimpleText;
+  end;
+
+  function SameView(const A, B: TSpiderView): Boolean;
+  begin
+    Result := (A.Scope = B.Scope) and (A.Search = B.Search) and (A.Grouping = B.Grouping);
+  end;
+
+  function AwaitView(const V: TSpiderView): Boolean;
+  var Deadline: QWord;
+  begin
+    Deadline := GetTickCount64 + 8000;
+    repeat
+      Application.ProcessMessages;
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and SameView(Pane.Scene.View, V) then Exit(True);
+      Sleep(1);
+    until GetTickCount64 >= Deadline;
+    Result := False;
+    if Pane.Scene = nil then WriteLn('VIEW none')
+    else WriteLn(Format('VIEW want %d "%s" "%s" got %d "%s" "%s"', [Ord(V.Grouping), V.Scope, V.Search,
+      Ord(Pane.Scene.View.Grouping), Pane.Scene.View.Scope, Pane.Scene.View.Search]));
+  end;
+
+  procedure Group(G: TSpiderGrouping);
+  begin
+    Box.ItemIndex := Ord(G);
+    Box.OnChange(Box);
+  end;
+
+begin
+  Host := MainForm.FindComponent('SpiderwebHost');
+  Tabs := MainForm.EditorPageControlLeft;
+  Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+  Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+  Box := SpiderGroupingBox(Pane);
+  TFile.WriteAllText(Dir + 'util.c', 'int util;'#13#10'int more;'#13#10);
+  TFile.WriteAllText(Dir + 'geometry.h', 'int geometry_h;'#13#10);
+  Git := nil;
+  for I := 0 to MainForm.LeftPageControl.PageCount-1 do
+    if MainForm.LeftPageControl.Pages[I].Caption = 'Git' then Git := MainForm.LeftPageControl.Pages[I];
+  if Git = nil then raise Exception.Create('Git sheet not found');
+  MainForm.LeftPageControl.ActivePage := Git;
+
+  // Start from line 1 of Home in Source, then open a closed project file from
+  // a search result in the graph.
+  MainForm.OpenFile(Home.FileName);
+  Home.Text.LogicalCaretXY := Point(1, 1);
+  MenuPath('View|Spiderweb').Click;
+  Search.Text := 'util.c';
+  OK := AwaitSpiderView(Pane, '', 'util.c') and (Length(Pane.Scene.Hits) = 1);
+  if OK then begin
+    Hits.ItemIndex := 0;
+    Hits.OnSelectionChange(Hits, True);
+  end;
+  Before := MainForm.Git.Refreshes;
+  SpiderButton(Pane, 4).Click;
+  Opened := MainForm.Git.Refreshes - Before;
+  Util := MainForm.Editor;
+  Check(OK and Tabs.Visible and (Util <> nil) and SameFileName(Util.FileName, Dir + 'util.c') and
+    (Tabs.PageCount = 4), 'opening a closed file from a graph result reveals Source with a new editor');
+
+  // Graph-only switches and graph history: no Git refresh, no source change.
+  Before := MainForm.Git.Refreshes;
+  Selector('SpiderwebGraph');
+  Search.Text := '';
+  OK := AwaitSpiderView(Pane, '', '');
+  Group(sgPhysical);
+  OK := OK and AwaitSettled(Pane, sgPhysical, '');
+  Group(sgProject);
+  OK := OK and AwaitSettled(Pane, sgProject, '');
+  SpiderButton(Pane, 6).Click;
+  OK := OK and AwaitSettled(Pane, sgPhysical, '');
+  BackView := Pane.Scene.View;
+  SpiderButton(Pane, 7).Click;
+  OK := OK and AwaitSettled(Pane, sgProject, '');
+  LastView := Pane.Scene.View;
+  Selector('SpiderwebSource');
+  MenuPath('View|Spiderweb').Click;
+  Selector('SpiderwebSource');
+  Check(OK and (MainForm.Git.Refreshes = Before) and (MainForm.Editor = Util) and (Tabs.PageCount = 4),
+    'graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source');
+
+  // Source history holds exactly the graph jump.
+  MenuPath('Search|Navigate Back').Click;
+  OK := (MainForm.Editor = Home) and (Home.Text.CaretY = 1);
+  MenuPath('Search|Navigate Back').Click;
+  OK := OK and (MainForm.Editor = Home) and ContainsText(Status, 'No earlier location');
+  MenuPath('Search|Navigate Forward').Click;
+  OK := OK and (MainForm.Editor = Util);
+  MenuPath('Search|Navigate Forward').Click;
+  Check(OK and (MainForm.Editor = Util) and ContainsText(Status, 'No later location'),
+    'source Back/Forward hold exactly the graph jump and nothing from graph navigation');
+
+  // Graph history is unchanged by source navigation.
+  MenuPath('View|Spiderweb').Click;
+  OK := AwaitView(LastView);
+  SpiderButton(Pane, 6).Click;
+  OK := OK and AwaitView(BackView);
+  SpiderButton(Pane, 7).Click;
+  Check(OK and AwaitView(LastView), 'graph Back/Forward are unaffected by source Back/Forward');
+
+  // Branching: a new view after Back drops the later entry, as in a browser.
+  SpiderButton(Pane, 6).Click;
+  OK := AwaitView(BackView);
+  Group(sgVirtual);
+  OK := OK and AwaitSettled(Pane, sgVirtual, '');
+  SpiderButton(Pane, 7).Click;
+  OK := OK and AwaitSettled(Pane, sgVirtual, '');
+  SpiderButton(Pane, 6).Click;
+  OK := OK and AwaitView(BackView);
+  SpiderButton(Pane, 7).Click;
+  Check(OK and AwaitSettled(Pane, sgVirtual, ''),
+    'a new graph view after Back branches history: Forward has no old entry and Back returns once');
+
+  // Ctrl+Tab from the graph reveals Source and switches one page, with the
+  // Git refreshes of the same command from Source.
+  Selector('SpiderwebSource');
+  Before := MainForm.Git.Refreshes;
+  MenuPath('Window|Next').Click;
+  Control := MainForm.Git.Refreshes - Before;
+  MenuPath('Window|Previous').Click;
+  MenuPath('View|Spiderweb').Click;
+  Index := Tabs.ActivePageIndex;
+  Before := MainForm.Git.Refreshes;
+  MenuPath('Window|Next').Click;
+  Check(Tabs.Visible and (Tabs.ActivePageIndex = (Index + 1) mod Tabs.PageCount) and
+    (MainForm.Git.Refreshes - Before = Control) and (Control > 0),
+    Format('Ctrl+Tab from the graph reveals Source and switches one page (%d refreshes)', [Control]));
+  MenuPath('Search|Navigate Forward').Click;
+  Check(ContainsText(Status, 'No later location'), 'Ctrl+Tab adds no source history entry');
+
+  // Control: an ordinary source jump to another closed file costs the same
+  // Git refreshes as the graph jump.
+  Before := MainForm.Git.Refreshes;
+  MainForm.Language.OpenLocation(Dir + 'geometry.h');
+  Control := MainForm.Git.Refreshes - Before;
+  Header := MainForm.Editor;
+  Check(SameFileName(Header.FileName, Dir + 'geometry.h') and (Opened = Control) and (Opened > 0),
+    Format('a graph jump refreshes Git exactly like an ordinary source jump (%d, %d)', [Opened, Control]));
+
+  // The debuggers' stop path, OpenFile then caret, from the graph, for an
+  // already-open and a closed file.
+  MenuPath('View|Spiderweb').Click;
+  MainForm.OpenFile(Util.FileName);
+  MainForm.Editor.SetLspCaret(1, 0);
+  OK := Tabs.Visible and (MainForm.Editor = Util) and (Util.Text.CaretY = 2);
+  MainForm.Editor.Text.Modified := False;
+  MenuPath('File|Close').Click;
+  MenuPath('View|Spiderweb').Click;
+  MainForm.OpenFile(Dir + 'util.c');
+  MainForm.Editor.SetLspCaret(1, 0);
+  Util := MainForm.Editor;
+  Check(OK and Tabs.Visible and SameFileName(Util.FileName, Dir + 'util.c') and (Util.Text.CaretY = 2),
+    'a stop location from the graph reveals Source at the line for open and closed files');
+
+  Tabs.ActivePage := Util;
+  MainForm.EditorPageChanged(nil);
+  MenuPath('File|Close').Click;
+  Tabs.ActivePage := Header;
+  MainForm.EditorPageChanged(nil);
+  MenuPath('File|Close').Click;
+  Tabs.ActivePage := Restore;
+  MainForm.EditorPageChanged(nil);
+  MainForm.LeftPageControl.ActivePage := MainForm.LeftProjectSheet;
+  Group(sgVirtual);
+  MenuPath('View|Spiderweb').Click;
+  Check(AwaitSettled(Pane, sgVirtual, '') and (Tabs.PageCount = 3), 'history fixture restores the three editors');
+end;
+
 procedure AwaitSpiderScene(Pane: TSpiderPane);
 var Deadline: QWord;
 begin
@@ -4786,6 +5164,52 @@ begin
   Check(not TSpiderWorker.Running and (GetTickCount64 - Started <= 250),
     'IDE shutdown drain waits for the Windows worker to exit');
   WriteLn('TIMING native_shutdown_ms=', GetTickCount64 - Started);
+end;
+
+type
+  TTerminalRecorder = class
+    Data: RawByteString;
+    procedure Input(const S: RawByteString);
+  end;
+
+procedure TTerminalRecorder.Input(const S: RawByteString);
+begin
+  Data := Data + S;
+end;
+
+// Keys posted to the focused terminal's window while Spiderweb is shown go
+// through the form's key preview, as typed keys do, and reach the terminal.
+procedure TestTerminalKeys(Terminal: TWinControl; Pane: TSpiderPane);
+var Recorder: TTerminalRecorder; Keys, Saved: TKeyboardState; Search: TEdit;
+begin
+  Recorder := TTerminalRecorder.Create;
+  TTerminalControl(Terminal).OnInput := Recorder.Input;
+  Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+  try
+    PostMessage(Terminal.Handle, WM_CHAR, Ord('a'), 0);
+    PostMessage(Terminal.Handle, WM_KEYDOWN, VK_RETURN, 0);
+    PostMessage(Terminal.Handle, WM_KEYUP, VK_RETURN, LPARAM($C0000000));
+    Application.ProcessMessages;
+    Application.ProcessMessages;
+    GetKeyboardState(Saved);
+    Keys := Saved;
+    Keys[VK_CONTROL] := $80;
+    SetKeyboardState(Keys);
+    try
+      PostMessage(Terminal.Handle, WM_KEYDOWN, Ord('F'), 0);
+      Application.ProcessMessages;
+      Application.ProcessMessages;
+    finally SetKeyboardState(Saved) end;
+    PostMessage(Terminal.Handle, WM_KEYUP, Ord('F'), LPARAM($C0000000));
+    Application.ProcessMessages;
+    Check((Pos('a', Recorder.Data) = 1) and (Pos(#13, Recorder.Data) > 0) and (Pos(#6, Recorder.Data) > 0) and
+      Terminal.Focused and not Search.Focused,
+      'terminal keys, including Ctrl+F, reach the focused terminal while Spiderweb is shown ' +
+      StringReplace(StringReplace(String(Recorder.Data), #13, '<CR>', [rfReplaceAll]), #6, '<^F>', [rfReplaceAll]));
+  finally
+    TTerminalControl(Terminal).OnInput := nil;
+    Recorder.Free;
+  end;
 end;
 
 procedure TestSpiderHost(const Dir: String);
@@ -4877,6 +5301,7 @@ begin
     Check((MainForm.Language.SessionFor(Dir + 'geometry.h') = nil) and
       (MainForm.Language.SessionFor(Dir + 'util.c') = nil), 'inventory creates no bindings for closed project files');
     TestSpiderNavigation(Pane, 'untitled:' + IntToStr(Untitled.Identity));
+    TestSpiderSourceHistory(Pane, Dir, A, Untitled);
     Check(not MenuPath('Edit').Enabled, 'graph view disables source edit commands');
     OldPrompt := SavePrompt;
     SavePrompt := CancelFolderClose;
@@ -4939,6 +5364,7 @@ begin
     Terminal.SetFocus;
     ShowGraph;
     Check(Terminal.Focused, 'graph-only switch preserves terminal focus');
+    TestTerminalKeys(Terminal, MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane);
     TButton(Spider.FindComponent('SpiderwebClose')).Click;
     Check(Terminal.Focused, 'graph close preserves terminal focus');
     CheckTabs('graph close restores the editor host with multiple named editors');
@@ -4961,6 +5387,415 @@ begin
     MenuPath('File|Close All').Click;
     TestSpiderCycles;
   finally MainForm.Free; MainForm := nil end;
+end;
+
+// Every message the local peers received, as "<pid> <method>" in file order.
+function PeerTraffic(const Folder: String): TStringList;
+var Info: TSearchRec; Lines: TStringList; I: Integer; Stream: TFileStream;
+begin
+  Result := TStringList.Create;
+  Lines := TStringList.Create;
+  try
+    if FindFirst(Folder + '*.log', faAnyFile, Info) = 0 then
+      try
+        repeat
+          Stream := TFileStream.Create(Folder + Info.Name, fmOpenRead or fmShareDenyNone);
+          try Lines.LoadFromStream(Stream) finally Stream.Free end;
+          for I := 0 to Lines.Count-1 do Result.Add(ChangeFileExt(Info.Name, '') + ' ' + Lines[I]);
+        until FindNext(Info) <> 0;
+      finally FindClose(Info) end;
+  finally Lines.Free end;
+end;
+
+function CountText(Lines: TStrings; const Text: String): Integer;
+var I: Integer;
+begin
+  Result := 0;
+  for I := 0 to Lines.Count-1 do
+    if ContainsText(Lines[I], Text) then Inc(Result);
+end;
+
+// A real IDE session with a .dev project (virtual folders, an outside member,
+// a blocked and a reserved unit), nested Python folders with environment and
+// cache exclusions, a CMake context, a loose document and an untitled buffer.
+procedure TestSpiderNativeManifest(const Profile, Dir: String);
+const
+  // Every containment fact the IDE captures, apart from the physical chains
+  // from the drive to the fixture folder, which ChainLines adds. Folders name
+  // their owning root after "in": the root kind's ordinal and its path.
+  Expected: array[0..44] of String = (
+    'App [.dev project @ <F>\app\app.dev] -Physical grouping-> <F>\app\main.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Physical grouping-> Outside project [Physical folder @ Outside project] in 0:<F>\app\app.dev',
+    'App [.dev project @ <F>\app\app.dev] -Physical grouping-> src [Physical folder @ src] in 0:<F>\app\app.dev',
+    'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\app\main.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\app\src\core.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\app\src\inner\deep.h',
+    'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\other\ext.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Virtual grouping-> <F>\app\main.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Virtual grouping-> <F>\other\ext.cpp',
+    'App [.dev project @ <F>\app\app.dev] -Virtual grouping-> Core [Virtual folder @ Core] in 0:<F>\app\app.dev',
+    'App [.dev project @ <F>\app\app.dev] -Virtual grouping-> Empty [Virtual folder @ Empty] in 0:<F>\app\app.dev',
+    'CMake: cm [CMake context @ <F>\cm] -Physical grouping-> src [Physical folder @ src] in 2:<F>\cm',
+    'CMake: cm [CMake context @ <F>\cm] -Project membership-> <F>\cm\src\tool.cpp',
+    'CMake: cm [CMake context @ <F>\cm] -Virtual grouping-> <F>\cm\src\tool.cpp',
+    'Core [Virtual folder @ Core] in 0:<F>\app\app.dev -Virtual grouping-> <F>\app\src\core.cpp',
+    'Core [Virtual folder @ Core] in 0:<F>\app\app.dev -Virtual grouping-> Inner [Virtual folder @ Core/Inner] in 0:<F>\app\app.dev',
+    'inner [Physical folder @ src\inner] in 0:<F>\app\app.dev -Physical grouping-> <F>\app\src\inner\deep.h',
+    'Inner [Virtual folder @ Core/Inner] in 0:<F>\app\app.dev -Virtual grouping-> <F>\app\src\inner\deep.h',
+    'loose [Physical folder @ <F>\loose] in 3:open-documents -Physical grouping-> <F>\loose\note.txt',
+    'm [Physical folder @ <F>] in 3:open-documents -Physical grouping-> loose [Physical folder @ <F>\loose] in 3:open-documents',
+    'm [Physical folder @ Outside project\<F>] in 0:<F>\app\app.dev -Physical grouping-> other [Physical folder @ Outside project\<F>\other] in 0:<F>\app\app.dev',
+    'Open documents [Open documents @ open-documents] -Physical grouping-> untitled:<U>',
+    'Open documents [Open documents @ open-documents] -Project membership-> <F>\loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Project membership-> untitled:<U>',
+    'Open documents [Open documents @ open-documents] -Virtual grouping-> <F>\loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Virtual grouping-> untitled:<U>',
+    'other [Physical folder @ Outside project\<F>\other] in 0:<F>\app\app.dev -Physical grouping-> <F>\other\ext.cpp',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Physical grouping-> <F>\py\pkg\b.py',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Physical grouping-> sub [Physical folder @ sub] in 1:<F>\py\pkg',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Project membership-> <F>\py\pkg\b.py',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Project membership-> <F>\py\pkg\sub\c.py',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Virtual grouping-> <F>\py\pkg\b.py',
+    'Python: pkg [Python folder @ <F>\py\pkg] -Virtual grouping-> <F>\py\pkg\sub\c.py',
+    'Python: py [Python folder @ <F>\py] -Physical grouping-> <F>\py\a.py',
+    'Python: py [Python folder @ <F>\py] -Project membership-> <F>\py\a.py',
+    'Python: py [Python folder @ <F>\py] -Virtual grouping-> <F>\py\a.py',
+    'src [Physical folder @ src] in 0:<F>\app\app.dev -Physical grouping-> <F>\app\src\core.cpp',
+    'src [Physical folder @ src] in 0:<F>\app\app.dev -Physical grouping-> inner [Physical folder @ src\inner] in 0:<F>\app\app.dev',
+    'src [Physical folder @ src] in 2:<F>\cm -Physical grouping-> <F>\cm\src\tool.cpp',
+    'sub [Physical folder @ sub] in 1:<F>\py\pkg -Physical grouping-> <F>\py\pkg\sub\c.py',
+    'Workspace [Workspace @ workspace] -Workspace membership-> App [.dev project @ <F>\app\app.dev]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> CMake: cm [CMake context @ <F>\cm]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Open documents [Open documents @ open-documents]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Python: pkg [Python folder @ <F>\py\pkg]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Python: py [Python folder @ <F>\py]');
+var App, Py, Pkg, Cm, Dev, Units, Template: String; Untitled, Tool: TEditor;
+    Got, Chain, Rest, Want, Seen: TStringList; Counts: TSpiderCounts; Pane: TSpiderPane;
+    Gate: TPaneGate; G: TSpiderGrouping; I, Missing: Integer; OK: Boolean; Epoch: LongInt;
+    Host: TComponent; Box: TComboBox;
+const
+  Origins: array[TSpiderGrouping] of String = ('Virtual grouping', 'Physical grouping', 'Project membership');
+
+  procedure Put(const Path, Text: String);
+  begin
+    ForceDirectories(ExtractFileDir(Path));
+    TFile.WriteAllText(Path, Text);
+  end;
+
+  procedure AddUnit(var Index: Integer; const Name, Folder: String);
+  begin
+    Inc(Index);
+    Units := Units + Format('[Unit%d]'#13#10'FileName=%s'#13#10'CompileCpp=1'#13#10'Folder=%s'#13#10 +
+      'Compile=1'#13#10'Link=1'#13#10'Priority=1000'#13#10'OverrideBuildCmd=0'#13#10'BuildCmd='#13#10#13#10,
+      [Index, Name, Folder]);
+  end;
+
+  // The absolute physical chain from the drive down to the fixture folder,
+  // under Head, for members outside every root directory.
+  procedure ChainLines(const Head, Prefix, Root: String);
+  var Parts: TStringArray; I: Integer; Path, Last, Next: String;
+    function Node(const Title, P: String): String;
+    begin
+      Result := Title + ' [Physical folder @ ' + Prefix + P + '] in ' + Root;
+    end;
+  begin
+    Path := ExcludeTrailingPathDelimiter(Dir);
+    Parts := Path.Split(['\']);
+    Path := Parts[0];
+    Last := Node(Parts[0], Path);
+    Chain.Add(Head + ' -Physical grouping-> ' + Last);
+    for I := 1 to High(Parts) do begin
+      Path := Path + '\' + Parts[I];
+      if I = High(Parts) then Next := Node(Parts[I], '<F>') else Next := Node(Parts[I], Path);
+      Chain.Add(Last + ' -Physical grouping-> ' + Next);
+      Last := Next;
+    end;
+  end;
+
+  // Got without the chains, after checking every chain line is present.
+  function WithoutChains(Lines: TStrings): TStringList;
+  var I, J: Integer;
+  begin
+    Result := TStringList.Create;
+    Result.Assign(Lines);
+    Missing := 0;
+    for I := 0 to Chain.Count-1 do begin
+      J := Result.IndexOf(Chain[I]);
+      if J < 0 then begin Inc(Missing); WriteLn('MISSING-CHAIN ', Chain[I]) end
+      else Result.Delete(J);
+    end;
+  end;
+
+  procedure CheckScenes(const Description: String; Lines: TStrings);
+  var G: TSpiderGrouping; Box: TComboBox; Scene, Want: TStringList; OK: Boolean;
+  begin
+    Box := SpiderGroupingBox(Pane);
+    OK := True;
+    for G := Low(TSpiderGrouping) to High(TSpiderGrouping) do begin
+      Box.ItemIndex := Ord(G);
+      Box.OnChange(Box);
+      if not AwaitSettled(Pane, G, '') then begin
+        WriteLn('SCENE ', Origins[G], ' did not settle');
+        OK := False;
+        Continue;
+      end;
+      Scene := SceneManifest(Pane.Scene, Origins[G], Dir, Untitled.Identity);
+      Want := OriginLines(Lines, Origins[G]);
+      try
+        if not SameList(Scene, Want) then begin
+          OK := False;
+          DumpLines('SCENE-' + IntToStr(Ord(G)), Scene);
+          DumpLines('WANT-' + IntToStr(Ord(G)), Want);
+        end;
+      finally Scene.Free; Want.Free end;
+    end;
+    Box.ItemIndex := Ord(sgVirtual);
+    Box.OnChange(Box);
+    OK := AwaitSettled(Pane, sgVirtual, '') and OK;
+    Check(OK, Description);
+  end;
+
+  function Has(Lines: TStrings; const Line: String): Boolean;
+  begin
+    Result := Lines.IndexOf(Line) >= 0;
+    if not Result then WriteLn('ABSENT ', Line);
+  end;
+
+  // A project unit through Project > New Unit, as the IDE adds one.
+  procedure NewProjectUnit(const Path: String);
+  begin
+    MainForm.ProjectView.Selected := nil;
+    NewUnitChoice := Path;
+    MenuPath('Project|New Unit').Click;
+    if not MainForm.Project.HasFile(Path) then raise Exception.Create('New Unit did not add ' + Path);
+    // New Unit opens the file in Source, which suspends the hidden graph.
+    TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebGraph')).Click;
+  end;
+
+  function AwaitGate: Boolean;
+  var Deadline: QWord;
+  begin
+    Deadline := GetTickCount64 + 15000;
+    while Gate.Arrived.WaitFor(0) <> wrSignaled do begin
+      if GetTickCount64 >= Deadline then Exit(False);
+      Pump;
+    end;
+    Result := True;
+  end;
+
+  function AwaitEpochAfter(Epoch: LongInt): Boolean;
+  var Deadline: QWord;
+  begin
+    Deadline := GetTickCount64 + 15000;
+    while Pane.Epoch <= Epoch do begin
+      if GetTickCount64 >= Deadline then Exit(False);
+      Pump;
+    end;
+    Result := True;
+  end;
+
+var Index: Integer; OldFile: TNewUnitFile; Blocked: LongInt; Search: TEdit; Ini: TIniFile;
+    Settings: TBytes; SettingsPath, PeerDir: String; Traffic, Before: TStringList;
+
+  function AwaitTraffic(const Text: String; Count: Integer): Boolean;
+  var Deadline: QWord; Lines: TStringList;
+  begin
+    Deadline := GetTickCount64 + 15000;
+    repeat
+      Lines := PeerTraffic(PeerDir);
+      try Result := CountText(Lines, Text) >= Count finally Lines.Free end;
+      if Result then Exit;
+      Pump;
+    until GetTickCount64 >= Deadline;
+  end;
+
+begin
+  App := Dir + 'app\';
+  Py := Dir + 'py';
+  Pkg := Py + '\pkg';
+  Cm := Dir + 'cm';
+  Put(App + 'main.cpp', 'int main() { return 0; }'#13#10);
+  Put(App + 'src\core.cpp', 'int core;'#13#10);
+  Put(App + 'src\inner\deep.h', 'int deep;'#13#10);
+  Put(Dir + 'other\ext.cpp', 'int ext;'#13#10);
+  Put(App + 'run.bat', '@echo off'#13#10);
+  Put(Py + '\a.py', 'a = 1'#10);
+  Put(Pkg + '\b.py', 'b = 1'#10);
+  Put(Pkg + '\sub\c.py', 'c = 1'#10);
+  Put(Py + '\.venv\Scripts\hidden.py', 'hidden = 1'#10);
+  Put(Py + '\.venv\pyvenv.cfg', 'home = C:\Python'#10);
+  Put(Pkg + '\__pycache__\cached.py', 'cached = 1'#10);
+  Put(Cm + '\CMakeLists.txt', 'cmake_minimum_required(VERSION 3.20)'#10'project(cm CXX)'#10'add_executable(cm src/tool.cpp)'#10);
+  Put(Cm + '\src\tool.cpp', 'int tool;'#13#10);
+  Put(Dir + 'loose\note.txt', 'note'#13#10);
+  Template := TFile.ReadAllText('tests\toolchain\devproject\LegacyProject.dev');
+  Template := Copy(Template, 1, Pos('[Unit1]', Template) - 1);
+  Template := StringReplace(Template, 'FileName=LegacyProject.dev', 'FileName=app.dev', []);
+  Template := StringReplace(Template, #10'Name=LegacyProject', #10'Name=App', []);
+  Template := StringReplace(Template, 'Folders=' + #13#10, 'Folders=Core,Core/Inner,Empty' + #13#10, []);
+  Template := StringReplace(Template, 'UnitCount=4', 'UnitCount=6', []);
+  Units := '';
+  Index := 0;
+  AddUnit(Index, 'main.cpp', '');
+  AddUnit(Index, 'src\core.cpp', 'Core');
+  AddUnit(Index, 'src\inner\deep.h', 'Core/Inner');
+  AddUnit(Index, '..\other\ext.cpp', '');
+  AddUnit(Index, 'run.bat', '');
+  AddUnit(Index, 'aux.c', 'Core');
+  Dev := App + 'app.dev';
+  TFile.WriteAllText(Dev, Template + Units);
+
+  // The ordinary editor binding selects a CMake context only with clangd and
+  // CMake enabled. The server is this executable's local stdio test peer, so
+  // no real language server runs; Spiderweb itself issues no requests.
+  SettingsPath := Profile + 'devcpp.ini';
+  Settings := TFile.ReadAllBytes(SettingsPath);
+  Ini := TIniFile.Create(SettingsPath);
+  try
+    Ini.WriteInteger('Options', 'UseClangd', 1);
+    Ini.WriteInteger('Options', 'UseCMake', 1);
+    Ini.WriteString('Options', 'ClangdPath', '"' + ParamStr(0) + '"');
+  finally Ini.Free end;
+  PeerDir := Dir + 'peer\';
+  ForceDirectories(PeerDir);
+  SetEnvironmentVariable('LAPIS_PEER_LOG', PChar(PeerDir));
+  Traffic := nil; Before := nil;
+  Gate := TPaneGate.Create;
+  SpiderPaneObserver := Gate.Observe;
+  OldFile := NewUnitFile;
+  NewUnitFile := TestNewUnitFile;
+  Chain := TStringList.Create;
+  Got := nil; Rest := nil; Want := nil; Seen := nil;
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    MainForm.OpenFile(Dev);
+    Check(Assigned(MainForm.Project) and (MainForm.Project.UnitCount = 6), 'native fixture opens the .dev project');
+    MainForm.OpenPythonFolder(Py);
+    MainForm.OpenPythonFolder(Pkg);
+    Check(AwaitPythonFiles(Py, 3) and AwaitPythonFiles(Pkg, 2),
+      'nested Python folders enumerate their sources, skipping .venv and __pycache__');
+    MainForm.OpenFile(App + 'main.cpp');
+    MainForm.OpenFile(Dir + 'loose\note.txt');
+    MainForm.OpenFile(Cm + '\src\tool.cpp');
+    Tool := MainForm.Editor;
+    MainForm.OpenFile('');
+    Untitled := MainForm.Editor;
+    Check(SameFileName(Tool.CMakeContext, Cm), 'the ordinary binding path selects the CMake context ' + Tool.CMakeContext);
+    // Both C++ editors reach their peers before the graph is opened.
+    Check(AwaitTraffic('textDocument/didOpen', 2), 'the project and CMake editors are bound to local peers');
+    Before := PeerTraffic(PeerDir);
+
+    ChainLines('Outside project [Physical folder @ Outside project] in 0:<F>\app\app.dev', 'Outside project\',
+      '0:<F>\app\app.dev');
+    ChainLines('Open documents [Open documents @ open-documents]', '', '3:open-documents');
+    Chain.Sort;
+    Got := CaptureManifest(Dir, Untitled.Identity, Counts);
+    Rest := WithoutChains(Got);
+    OK := (Missing = 0) and SameLines(Rest, Expected);
+    if not OK then DumpLines('NATIVE', Rest);
+    Check(OK, 'native capture matches the predeclared manifest, ownership and exclusions');
+    Check((Counts.Roots = 5) and (Counts.Files = 10) and (Counts.Omitted = 2),
+      Format('native capture counts roots, files and omitted members (%d %d %d %d)',
+        [Counts.Roots, Counts.Files, Counts.Unverified, Counts.Omitted]));
+
+    MenuPath('View|Spiderweb').Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Check(AwaitSettled(Pane, sgVirtual, ''), 'native pane settles the fixture');
+    CheckScenes('every grouping publishes exactly the captured containment tree', Got);
+    Check((MainForm.Language.SessionFor(App + 'src\core.cpp') = nil) and
+      (MainForm.Language.SessionFor(Pkg + '\b.py') = nil),
+      'the native inventory binds no closed project or Python file');
+    Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+    Search.Text := 'core';
+    OK := AwaitSettled(Pane, sgVirtual, 'core');
+    Search.Text := '';
+    OK := OK and AwaitSettled(Pane, sgVirtual, '');
+    MainForm.OpenFile(App + 'main.cpp');
+    MenuPath('View|Show File in Spiderweb').Click;
+    OK := OK and AwaitSettled(Pane, sgVirtual, '');
+    // Protocol control: a didSave on each bound editor is a FIFO barrier, so
+    // anything the graph had sent to either peer would precede it.
+    MainForm.Language.SessionFor(App + 'main.cpp').DocumentSaved(App + 'main.cpp');
+    MainForm.Language.SessionFor(Cm + '\src\tool.cpp').DocumentSaved(Cm + '\src\tool.cpp');
+    OK := OK and AwaitTraffic('textDocument/didSave', 2);
+    Traffic := PeerTraffic(PeerDir);
+    for I := Before.Count-1 downto 0 do Traffic.Delete(Traffic.IndexOf(Before[I]));
+    for I := Traffic.Count-1 downto 0 do
+      if ContainsText(Traffic[I], 'textDocument/didSave') then Traffic.Delete(I);
+    if Traffic.Count > 0 then DumpLines('PEER', Traffic);
+    Check(OK and (Traffic.Count = 0) and (CountText(Before, 'initialize') >= 2),
+      Format('graph open, groupings, search and Show File send no message to either peer (%d before)', [Before.Count]));
+
+    // Project change first: the build of the new epoch is held at its first
+    // poll, then a Python file arrives and the view changes while it waits.
+    Epoch := Pane.Epoch;
+    Gate.Arm(scBuild, Epoch);
+    NewProjectUnit(App + 'src\added.cpp');
+    Check(AwaitGate, 'a project change starts a build that the gate holds');
+    Blocked := Gate.Fired;
+    Check(Pane.Scene = nil, 'the old scene is hidden while the replacement builds');
+    Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+    Search.Text := 'fresh';
+    SpiderButton(Pane, 3).Click;
+    Put(Pkg + '\fresh.py', 'fresh = 1'#10);
+    Check(AwaitPythonFiles(Pkg, 3) and AwaitPythonFiles(Py, 4) and AwaitEpochAfter(Blocked),
+      'a Python change during the held build advances the inventory');
+    Gate.Resume.SetEvent;
+    OK := AwaitSettled(Pane, sgVirtual, 'fresh') and (Length(Pane.Scene.Hits) = 1) and
+      SameFileName(Pane.Scene.Hits[0].Path, Pkg + '\fresh.py');
+    Check(OK, 'in-flight search applies to the replacement and finds the new Python file');
+    Check((InterlockedCompareExchange(Gate.Ready, 0, 0) = 0) and (InterlockedCompareExchange(Gate.Cancelled, 0, 0) > 0),
+      'the held epoch is cancelled and never publishes');
+    Search.Text := '';
+    Check(AwaitSettled(Pane, sgVirtual, ''), 'clearing the search settles the replacement');
+    Got.Free;
+    Got := CaptureManifest(Dir, Untitled.Identity, Counts);
+    Check(Has(Got, 'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\app\src\added.cpp') and
+      Has(Got, 'Python: pkg [Python folder @ <F>\py\pkg] -Project membership-> <F>\py\pkg\fresh.py') and
+      (Got.IndexOf('Python: py [Python folder @ <F>\py] -Project membership-> <F>\py\pkg\fresh.py') < 0),
+      'the replacement inventory has both changes, with the new file owned by the nested root');
+    CheckScenes('the replacement publishes exactly the changed containment tree', Got);
+
+    // Python change first, held during freeze, then a project change.
+    Epoch := Pane.Epoch;
+    Gate.Arm(scFreeze, Epoch);
+    Put(Py + '\late.py', 'late = 1'#10);
+    Check(AwaitGate, 'a Python change starts a build that the gate holds at freeze');
+    Blocked := Gate.Fired;
+    Check(Pane.Scene = nil, 'the old scene stays hidden during the held freeze');
+    NewProjectUnit(App + 'late.cpp');
+    Check(AwaitEpochAfter(Blocked), 'a project change during the held freeze advances the inventory');
+    Gate.Resume.SetEvent;
+    Check(AwaitPythonFiles(Py, 5) and AwaitSettled(Pane, sgVirtual, ''), 'the second replacement settles');
+    Check((InterlockedCompareExchange(Gate.Ready, 0, 0) = 0) and (InterlockedCompareExchange(Gate.Cancelled, 0, 0) > 0),
+      'the epoch held at freeze is cancelled and never publishes');
+    Got.Free;
+    Got := CaptureManifest(Dir, Untitled.Identity, Counts);
+    Check(Has(Got, 'App [.dev project @ <F>\app\app.dev] -Project membership-> <F>\app\late.cpp') and
+      Has(Got, 'Python: py [Python folder @ <F>\py] -Project membership-> <F>\py\late.py'),
+      'the second replacement inventory has both changes');
+    CheckScenes('the second replacement publishes exactly the changed containment tree', Got);
+
+    Host := MainForm.FindComponent('SpiderwebHost');
+    TButton(Host.FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+    MenuPath('File|Close All').Click;
+  finally
+    Gate.Resume.SetEvent;
+    MainForm.Free;
+    MainForm := nil;
+    TSpiderWorker.WaitForShutdown;
+    SpiderPaneObserver := nil;
+    NewUnitFile := OldFile;
+    TFile.WriteAllBytes(SettingsPath, Settings);
+    SetEnvironmentVariable('LAPIS_PEER_LOG', nil);
+    Traffic.Free; Before.Free;
+    Got.Free; Rest.Free; Want.Free; Seen.Free; Chain.Free;
+    Gate.Free;
+  end;
 end;
 
 procedure RunSuite;
@@ -4987,6 +5822,8 @@ begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
     TestSpiderHost(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'host\');
+    TestSpiderNativeManifest(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))),
+      IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'native\m\');
     TestSpiderWorker(Check);
     Exit;
   end;

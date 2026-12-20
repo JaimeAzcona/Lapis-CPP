@@ -24,6 +24,10 @@ var
   Incremental: Boolean;
   Asking: Integer;
   Answers: String;
+  // With LAPIS_PEER_LOG naming a folder, each received method is appended to
+  // <folder>\<pid>.log, so a test can count client traffic exactly.
+  LogPath, Line: String;
+  Log: TFileStream;
 
   procedure Send(Message: TJSONObject);
   var Frame: String;
@@ -129,6 +133,11 @@ begin
   Opens := 0;
   Closes := 0;
   Version := 0;
+  LogPath := GetEnvironmentVariable('LAPIS_PEER_LOG');
+  Log := nil;
+  if LogPath <> '' then
+    Log := TFileStream.Create(IncludeTrailingPathDelimiter(LogPath) + IntToStr(GetCurrentProcessId) + '.log',
+      fmCreate or fmShareDenyNone);
   try
     repeat
       Header := '';
@@ -141,6 +150,10 @@ begin
       Msg := GetJSON(Body) as TJSONObject;
       try
         Method := Msg.Get('method', '');
+        if Log <> nil then begin
+          if Method = '' then Line := '(response)'#13#10 else Line := Method + #13#10;
+          Log.WriteBuffer(Line[1], Length(Line));
+        end;
         if Method = 'ask' then begin
           Asking := Msg.Get('id',0);
           Answers := '';
@@ -182,6 +195,7 @@ begin
       finally Msg.Free end;
     until False;
   finally
+    Log.Free;
     PipeOut.Free;
     PipeIn.Free;
   end;
