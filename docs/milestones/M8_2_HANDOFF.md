@@ -1,5 +1,22 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
+## Resume here
+
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last committed code SHA is `27752c4ffa7bc2d840e060ce307f5db7e1e2e92b`. The handoff commit records the investigation. Preserve the tested audit edits that remain uncommitted in W8.
+
+- `tests/lazarus/SpiderMemorySampler.cs` omits the extra sleep after a slow read and records `gui_ticks` separately.
+- `tests/lazarus/measure-spider-memory.ps1` adds a separate matched 20-cycle cleanup run with 5 s and 60 s snapshots.
+- `Source/Lazarus/LclMain.pas` and `Source/Lazarus/SpiderMemoryTrace.pas` add audit-build-only resource snapshots and read the LCL cache handle counts. Production cleanup behavior stayed as before.
+- Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence is local under `third_party/out/m82/close-audit/`, and the populated project is under `third_party/out/m82/native-memory/ordinary/fixture/`.
+
+**Ordinary cadence is open.** Both new alternating pairs verified normal Open → Refresh → Close → IDE exit and the final empty-job record. Against the 20 ms limit, the maxima were **19.036 ms control / 20.428 ms active** and **17.099 ms control / 32.499 ms active**. Both misses occurred during IDE exit. The first spent 20.413 ms outside its query sequence. The second spent 32.482 ms in the two `GetGuiResources` calls. All prior and current misses are retained in `cadence-misses-all.csv`. The earlier forced-overlap stress evidence is separate under `third_party/out/m82/native-memory/full-overlap/`. This pass ran ordinary measurements and a cleanup pair. No new forced-overlap run was made.
+
+**Cleanup was measured, with historical attribution limited.** The active IDE completed 20 settled opens, closes and worker reaps, and the matched no-tab IDE completed 20 idle windows. Both recorded 5 s and 60 s snapshots after the final close request. The late active/control counts were **65/59 GDI objects** and **181/181 process handles**. The corresponding GDI counts were **61/59** before the first open. There was no sustained resource growth across 20 cycles. The Win32 LCL source identifies the 2,761,264-byte bitmap as the widgetset's shared paint buffer. The audit observed a live handle at worker reap, 5 s, 60 s and the pre-finalization marker. The active IDE also had one extra font and two extra pens with zero references in the shared LCL caches. These observations match the active IDE's four-object increase over its own baseline. The earlier five-object aggregate lacked per-object evidence. No graph-owned retention was confirmed. The cleanup invocation completed every snapshot and exited 1 at its separate cadence check.
+
+**Verified tests.** The pinned audit IDE built. The child-exit regression passed **5**, default EditorTests passed **457**, recorded inventory passed **3** with zero stat callbacks, and the fresh-profile Spider host passed **70**. Both watchdog runs returned exit 0. Build and freeze cancellation were acknowledged in the same measured tick as close, workers exited in that tick and 16 ms respectively, and neither cancelled epoch published. Core and the optional live-toolchain suites were outside this pass. See the [exact commands and raw logs](#close-audit-commands-and-raw-evidence) and [audit results](#ordinary-cadence-and-post-close-audit-from-27752c4).
+
+**Next session.** Finish only ordinary sampler cadence and post-close cleanup. Keep the 20 ms full-run threshold, the same fixture and alternating fresh profiles, and the final empty-job sample. Preserve the child-exit, shutdown and stale-publication regressions. Keep forced-overlap evidence separate. Revisit cleanup only where new evidence identifies graph-owned retention. Broader navigation and inventory, semantic LSP traffic, M8.3 and branch promotion remain outside this scope.
+
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. This checkpoint preserves the native integration for continuation. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
 The lifecycle and memory follow-up started from a clean `m8-wip` at `f620a8ce4cb1bae8bfdbb5cb75093f13c5b8865f`, which matched the local `origin/m8-wip` ref. Astra’s committed changes were preserved.
@@ -251,6 +268,66 @@ The active private peak exceeded the no-tab peak by **52,965,376 bytes**. At wor
 ### Checkpoint verification
 
 The final sampler source also passed the five child-exit checks with `powershell.exe -NoProfile -File third_party/out/m82/native-memory/run-child-exit-checkpoint.ps1`. The raw result is `child-exit-checkpoint.log` under the same directory. With the matched default flags, Core passed **2,046** checks including **1,724** Spiderweb checks, and EditorTests passed **457**. The recorded-path test passed **3** with zero stat callbacks, and the fresh-profile host passed **70**. Both watchdog runs exited 0. In-flight build and freeze acknowledged in the same measured tick as close. Worker exits were in the same tick for build and 32 ms for freeze. Neither cancelled epoch published. Broader navigation and structural inventory checks remain for the next pass.
+
+## Ordinary cadence and post-close audit from `27752c4`
+
+### Cadence diagnosis and repeat
+
+The retained QPC traces contain seven intervals over 20 ms. Five spent 20.383–33.125 ms between query sequences. The other two spent 19.712 and 23.886 ms inside a query sequence. The harness now skips its additional 1 ms sleep when a read already took at least 1 ms. Each row also records the QPC duration of the two `GetGuiResources` calls as `gui_ticks`. The 20 ms check still covers the full run through the final empty-job record.
+
+Two ordinary pairs ran with fresh profiles on the same physical 4,200-file fixture, first no-tab then active and then active followed by no-tab. Both observed the normal Open, Refresh, tab detach, worker reap, and IDE exit phases. The repeat exited 1 at the cadence check after writing all four condition summaries.
+
+| Pair | No-tab max gap | Active max gap | Active IDE private peak delta |
+| --- | ---: | ---: | ---: |
+| 1 | 19.036 ms | 20.428 ms | 31,223,808 B |
+| 2 | 17.099 ms | 32.499 ms | 29,007,872 B |
+
+Both new misses occurred during IDE exit while the job still had one process. The 20.428 ms interval spent 20.413 ms outside the query sequence. The 32.499 ms interval spent 32.482 ms in `GetGuiResources`. Ordinary cadence remains open. All eight prior ordinary traces and the four new traces remain in their original directories. The derived miss list for the ordinary and cleanup runs is `third_party/out/m82/close-audit/cadence-misses-all.csv`. It includes QPC, phase, preceding query duration, time outside that query, and GUI query duration where available.
+
+### Post-close ownership and growth
+
+The matched cleanup pair verified 20 settled opens, closes and worker reaps in the active IDE. The control kept the same populated project and had no graph events. Both jobs reached an empty final sample. The diagnostic snapshots measured GDI resources on the IDE thread and paired them with the immediately preceding process sample. Each condition had 23 snapshots including its pre-open baseline.
+
+| Snapshot | No-tab GDI / process handles / USER | Active GDI / process handles / USER | No-tab / active private bytes |
+| --- | --- | --- | --- |
+| Before first open | 59 / 180 / 291 | 61 / 180 / 292 | 14,684,160 / 14,639,104 |
+| About 5 s after close 20 | 59 / 181 / 290 | 65 / 181 / 291 | 14,655,488 / 15,319,040 |
+| About 60 s after close 20 | 59 / 181 / 290 | 65 / 181 / 290 | 14,655,488 / 15,319,040 |
+
+The active GDI series began at 64 for the first two post-close snapshots, settled at 65, and briefly reached 67 at cycles 9, 12 and 16 before returning to 65. The no-tab series stayed at 59. Process handles changed from 180 to 181 at cycle 11 in both conditions. Private bytes varied across the cycles and were flat from 5 s to 60 s in both conditions. There was no sustained resource accumulation over the 20 cycles.
+
+The bitmap belongs to the pinned Win32 LCL widgetset. In `lcl/interfaces/win32/win32callback.inc`, `PrepareDoubleBuffer` selects the shared `CurDoubleBuffer.Bitmap` into the paint DC. `TCustomControl.PaintWindow` in `lcl/include/customcontrol.inc` lends that DC to the canvas for the call. The widgetset restores the selected object and deletes the paint DC after painting. The top-level backing bitmap stays in the widgetset cache until it is replaced or released by Win32Int finalization. The same **2,761,264-byte** bitmap was live at each worker reap and both late snapshots, with a stable handle through the pre-finalization marker. The canvas probe and these ownership paths establish the lifetime of the bitmap.
+
+The GDI comparison reproduced a five-object gap at closes 1 and 2 and showed six at both late snapshots. The late active IDE was four objects above its own pre-open count. The LCL graphics caches contained exactly one new font and two new pens at zero references. Brush count was unchanged. These three cache entries and the shared bitmap account for the four-object increase within the active IDE. The other two objects of the late cross-process difference were already present before the graph opened. Earlier traces only had aggregate counts, so they cannot identify each object in the historical five-object snapshot. No graph-owned retention was confirmed, and production cleanup was left intact.
+
+The cleanup pair also reported cadence misses. The no-tab gaps were 33.172 ms after close 20 and 28.698 ms during exit. Active gaps were 24.660 ms at open 3, 33.951 ms after close 5, 24.810 ms after close 9 and 65.960 ms at open 11. The timed UI snapshots and cycle verification are separate from these cadence misses.
+
+### Close-audit commands and raw evidence
+
+Use the pinned Win64 SDK and run the native commands serially from the checkout root. The cleanup mode uses separate no-tab and active IDEs. Each condition has 20 matched open/close windows and post-close snapshots at five and 60 seconds after the final close request.
+
+```powershell
+$gate = 'third_party/out/m82/close-audit'
+$root = (Get-Location).Path
+$sdk = "$root/third_party/lazarus/sdk/{app}"
+$bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
+$out = "$root/third_party/out/IDE-spider-audit"
+New-Item -ItemType Directory -Force $gate | Out-Null
+$env:Path = "$bin;$sdk;$env:Path"
+& "$bin/windres.exe" --preprocessor=cpp.exe -I Source/Lazarus -O res -o third_party/out/LapisPalette.res Source/Lazarus/LapisPalette.rc *> "$gate/audit-resource.log"
+& "$sdk/lazbuild.exe" "--pcp=$root/third_party/lazarus/config" "--lazarusdir=$sdk" "--compiler=$bin/fpc.exe" --os=win64 --cpu=x86_64 --widgetset=win32 --build-all --no-write-project "--opt=-dSPIDER_MEMORY_AUDIT -o$out/devcpp.exe -FU$out/units" Source/Lazarus/Lapis.lpi *> "$gate/audit-IDE.log"
+$fixture = 'third_party/out/m82/native-memory/ordinary/fixture'
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/ordinary" -FixtureDir $fixture -Pairs 2 -Units 4200 -BuildMs 6000 *> "$gate/ordinary.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/cleanup" -FixtureDir $fixture -Pairs 1 -Units 4200 -Cleanup *> "$gate/cleanup.log"
+powershell.exe -NoProfile -File "$gate/analyze-cadence.ps1" *> "$gate/cadence-analysis-host.log"
+& "$gate/analyze-all-cadence.ps1" *> "$gate/cadence-analysis-all.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$gate/EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -OutputDir "$gate/recorded-paths" -TimeoutMs 15000 *> "$gate/recorded-paths.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$gate/host" -TimeoutMs 105000 *> "$gate/host.log"
+powershell.exe -NoProfile -File "$gate/run-child-exit.ps1" *> "$gate/child-exit.log"
+```
+
+The ordinary condition directories retain `samples.csv`, `marks.csv`, `phase-peaks.csv`, `trace.csv` and `members.csv`. Pair summaries and deltas are in the parent directory. The cleanup condition directories also record `cleanup.csv`. The derived timelines and cache handle differences are `cleanup-timeline.csv` and `cache-new-handles.csv` under `$gate`. `analyze-all-cadence.ps1` extends the retained-interval analysis to the cleanup pair and writes `cadence-misses-all.csv`. The audit bitmap and resource snapshots are read-only and are compiled only in the `SPIDER_MEMORY_AUDIT` build.
 
 ## Executed controls and evidence
 
