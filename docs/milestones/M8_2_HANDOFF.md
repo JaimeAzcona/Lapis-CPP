@@ -175,6 +175,83 @@ Core passed **2,046 checks** including **1,724 Spiderweb checks**. The IDE built
 
 In `host/stdout.log`, both in-flight shutdowns acknowledged cancellation in the same measured tick as the close request. The worker exited in that same tick during construction and in 15 ms during freeze. Neither cancelled epoch published a scene. The root-change control delivered the replacement in 15 ms with no obsolete publication. Raw watchdog exit status and child streams are under `recorded-paths/` and `host/`. The native memory sampler follow-ups remain for a separate pass.
 
+## Native memory gate from `1c75b5d`
+
+Child process handles now include `SYNCHRONIZE`. The sampler requires a signaled handle before accepting an access-denied or partial-copy memory query as an exit race. It propagates other memory errors and propagates those two errors for a live process. The regression releases a real short-lived job child between handle open and memory read. Because PSAPI can return counters even after process exit, the fixture injects the partial-copy result at that point. It also checks that access denied on a live handle and an unrelated error on an exited handle remain failures. The old-mask negative control exited 1 with the partial-copy exception, and the corrected regression passed five checks. Raw logs are `third_party/out/m82/native-memory/child-exit-verified.log` and `child-exit-old-mask.log` under that directory. The first probe without error injection is retained in `child-exit.log`.
+
+The native harness writes all 4,200 member files and uses the same physical files and project bytes within each paired run. Each condition gets a fresh profile and a separate project layout filename. Live language servers are disabled. The ordinary condition must record preview and full stores followed by settled paint after Open and again after Refresh, with a new epoch and the previous full store still alive during the refresh preview. Close must detach the tab and reap the worker before IDE exit. The separate forced-overlap condition requires both full stores during refresh. The no-tab condition must record startup and shutdown with no graph events.
+
+### Commands and raw evidence
+
+Run from the checkout root in Win64 Windows PowerShell. The child-exit regression uses the sampler source directly.
+
+```powershell
+$gate = 'third_party/out/m82/native-memory'
+New-Item -ItemType Directory -Force $gate | Out-Null
+Add-Type -Path @('tests/lazarus/SpiderMemorySampler.cs','tests/lazarus/SpiderMemorySamplerTests.cs') -OutputAssembly "$gate/ChildExitVerified.exe" -OutputType ConsoleApplication
+& "$gate/ChildExitVerified.exe" "$gate/child-exit-verified" *> "$gate/child-exit-verified.log"
+(Get-Content -Raw tests/lazarus/SpiderMemorySampler.cs).Replace('0x1010 | 0x00100000', '0x1010') | Set-Content "$gate/SpiderMemorySamplerOldMask.cs"
+Add-Type -Path @("$gate/SpiderMemorySamplerOldMask.cs",'tests/lazarus/SpiderMemorySamplerTests.cs') -OutputAssembly "$gate/ChildExitOldMask.exe" -OutputType ConsoleApplication
+& "$gate/ChildExitOldMask.exe" "$gate/child-exit-old-mask" *> "$gate/child-exit-old-mask.log"
+```
+
+Run each `Add-Type` build in a fresh PowerShell process. The old-mask executable is the deliberately failing control. Next build the audited IDE with the staged Win64 SDK and run the ordinary pairs and stress pair serially.
+
+```powershell
+$gate = 'third_party/out/m82/native-memory'
+$root = (Get-Location).Path
+$sdk = "$root/third_party/lazarus/sdk/{app}"
+$bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
+$out = "$root/third_party/out/IDE-spider-audit"
+New-Item -ItemType Directory -Force "$out/units" | Out-Null
+$env:Path = "$bin;$sdk;$env:Path"
+& "$bin/windres.exe" --preprocessor=cpp.exe -I Source/Lazarus -O res -o third_party/out/LapisPalette.res Source/Lazarus/LapisPalette.rc *> "$gate/audit-resource.log"
+& "$sdk/lazbuild.exe" "--pcp=$root/third_party/lazarus/config" "--lazarusdir=$sdk" "--compiler=$bin/fpc.exe" --os=win64 --cpu=x86_64 --widgetset=win32 --build-all --no-write-project "--opt=-dSPIDER_MEMORY_AUDIT -o$out/devcpp.exe -FU$out/units" Source/Lazarus/Lapis.lpi *> "$gate/audit-IDE.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/ordinary" -Pairs 2 -Units 4200 -BuildMs 6000 *> "$gate/ordinary.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/ordinary-repeat" -FixtureDir "$gate/ordinary/fixture" -Pairs 2 -Units 4200 -BuildMs 6000 *> "$gate/ordinary-repeat.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/full-overlap" -FixtureDir "$gate/ordinary/fixture" -Pairs 1 -Units 4200 -BuildMs 6000 -DirectRebuild *> "$gate/full-overlap.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$gate/Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$gate/EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -OutputDir "$gate/recorded-paths" -TimeoutMs 15000 *> "$gate/recorded-paths.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$gate/host" -TimeoutMs 105000 *> "$gate/host.log"
+```
+
+The ordinary commands alternate control then active and active then control. The pair directories retain `summary.csv` and `paired-deltas.csv` even if the cadence gate fails. Each condition has the original `samples.csv`, `members.csv`, `phase-peaks.csv`, `marks.csv` and `trace.csv`.
+
+### Ordinary results
+
+All four ordinary pairs completed the intended phases. The first full stores in each active run grew to about 38 MiB accounted. Refresh held that store while constructing a small preview, then built the next full store while holding the preview. The worker reaped after tab close and before IDE exit. One pair met the 20 ms target through the empty-job sample. Three pairs missed it and remain in the evidence. Peak values and deltas below are sampled bytes. Working set for the job is the concurrent sum of its members, which can count shared pages more than once.
+
+| Run and pair | Max gap no tab / active | IDE private peak no tab / active | IDE private peak delta | IDE WS peak no tab / active | Job WS peak no tab / active | Kernel job commit peak no tab / active | Peak IDE GDI / handles no tab → active |
+| --- | --- | --- | ---: | --- | --- | --- | --- |
+| Ordinary 1 | 16.503 / 28.668 ms | 15,728,640 / 46,661,632 | 30,932,992 | 28,966,912 / 58,474,496 | 45,858,816 / 58,474,496 | 15,872,000 / 46,694,400 | 64 / 184 → 68 / 182 |
+| Ordinary 2 | 15.944 / 33.401 ms | 15,761,408 / 46,440,448 | 30,679,040 | 28,946,432 / 59,699,200 | 45,858,816 / 59,699,200 | 15,900,672 / 46,485,504 | 63 / 181 → 67 / 182 |
+| Repeat 1 | 13.041 / 13.379 ms | 15,896,576 / 48,070,656 | 32,174,080 | 28,995,584 / 61,108,224 | 45,850,624 / 61,108,224 | 15,896,576 / 48,095,232 | 63 / 181 → 67 / 184 |
+| Repeat 2 | 20.420 / 24.933 ms | 15,691,776 / 48,160,768 | 32,468,992 | 29,073,408 / 59,412,480 | 45,854,720 / 59,412,480 | 15,900,672 / 48,214,016 | 64 / 181 → 68 / 184 |
+
+Sampled job private peaks equaled the IDE private peaks in these runs. Five seconds after tab close, private bytes were 233,472–1,056,768 higher than the matched controls. All eight IDEs then reported 180 handles. The active IDEs reported 64 GDI objects versus 59 in the controls. The observed Spiderweb DDB was 1,082 × 638 at 32 bits per pixel and 2,761,264 pixel bytes. It was still live at worker reap and at the pre-finalization shutdown marker in each active run. This probe sizes the selected canvas bitmap and cannot account for unrelated surfaces or kernel backing overhead. The largest ordinary allocation high-water was **49,719,048 accounted bytes** including the fixed auxiliary allowance.
+
+The ordinary cadence gate remains open for repeatable coverage. Both ordinary invocations exited 1 at the cadence check after writing all pair results. The two initial active maxima were during IDE exit. The repeat's 24.933 ms active interval was also during exit and included 23.886 ms inside one sample's query sequence. The repeat's 20.420 ms control interval was in the matched open window and followed a 0.037 ms query sequence. The measurements preserve both time spent within queries and time between them. The timestamps establish these gaps without identifying the exact OS cause.
+
+### Forced-overlap stress result
+
+The separate stress pair met the cadence target with maxima of **13.216 ms** no tab and **15.223 ms** active. Its trace shows both **39,845,835-byte** stores alive together during refresh. The separate allocation high-water was **89,558,083 accounted bytes**.
+
+| Metric | No tab | Active |
+| --- | ---: | ---: |
+| IDE and sampled job private peak | 15,896,576 B | 68,861,952 B |
+| IDE working-set peak | 28,958,720 B | 81,879,040 B |
+| Job working-set peak | 45,850,624 B | 81,879,040 B |
+| Kernel job commit peak | 15,896,576 B | 68,923,392 B |
+| Peak IDE GDI / handles | 64 / 181 | 68 / 182 |
+| IDE private bytes just before exit | 14,675,968 B | 15,171,584 B |
+
+The active private peak exceeded the no-tab peak by **52,965,376 bytes**. At worker reap and at the shutdown marker, the same 2,761,264-byte canvas bitmap was live. The ordinary and stress jobs included compiler version probes and console hosts. The member logs showed no language servers. Kernel job commit captures brief job peaks independently of the sampled process totals. This stress pair provides separate evidence for full-store overlap.
+
+### Checkpoint verification
+
+The final sampler source also passed the five child-exit checks with `powershell.exe -NoProfile -File third_party/out/m82/native-memory/run-child-exit-checkpoint.ps1`. The raw result is `child-exit-checkpoint.log` under the same directory. With the matched default flags, Core passed **2,046** checks including **1,724** Spiderweb checks, and EditorTests passed **457**. The recorded-path test passed **3** with zero stat callbacks, and the fresh-profile host passed **70**. Both watchdog runs exited 0. In-flight build and freeze acknowledged in the same measured tick as close. Worker exits were in the same tick for build and 32 ms for freeze. Neither cancelled epoch published. Broader navigation and structural inventory checks remain for the next pass.
+
 ## Executed controls and evidence
 
 The preflight confirmed the expected clean worktree and SHA. Lazarus 4.6 and FPC 3.2.2 matched the recorded SHA-256 values. Their host version checks passed after the documented sandbox DLL relocation error. GCC 16.2.0 r3, GDB 18.1, clangd 23.1.7, CMake 4.5.1, Ninja 1.13.2, Node 24.24.0, Pyright 1.1.414 and CPython 3.14.3 reported the expected versions.

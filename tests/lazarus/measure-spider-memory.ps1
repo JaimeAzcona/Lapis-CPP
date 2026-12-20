@@ -5,6 +5,7 @@ param(
     [ValidateRange(1000,20000)][int]$Units = 4200,
     [ValidateRange(2000,30000)][int]$BuildMs = 7000,
     [string]$Exe,
+    [string]$FixtureDir,
     [switch]$DirectRebuild
 )
 $ErrorActionPreference = 'Stop'
@@ -18,14 +19,19 @@ Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
 Add-Type -Path (Join-Path $PSScriptRoot 'SpiderMemorySampler.cs')
 $freq = [Diagnostics.Stopwatch]::Frequency
 
-function New-Fixture([string]$Path) {
-    $writer = [IO.StreamWriter]::new($Path)
+function New-Fixture([string]$Directory) {
+    [void][IO.Directory]::CreateDirectory($Directory)
+    $writer = [IO.StreamWriter]::new((Join-Path $Directory 'Large.dev'))
     try {
         $writer.WriteLine("[Project]`r`nName=Spider memory`r`nUnitCount=$Units`r`nType=1")
         for ($i = 1; $i -le $Units; $i++) {
             $entry = if ($i -eq 1) { 'main.cpp' } else {
                 'modules\u{0:00000}\src\parts\generated\schema\metadata\runtime\compat\platform\staging\objects\links\parents\units\member.txt' -f $i
             }
+            $member = Join-Path $Directory $entry
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($member))
+            $content = if ($i -eq 1) { 'int main() { return 0; }' } else { "Recorded fixture member $i" }
+            [IO.File]::WriteAllText($member, $content)
             $writer.WriteLine("`r`n[Unit$i]`r`nFileName=$entry`r`nCompile=1`r`nLink=1`r`nFolder=Generated")
         }
     } finally { $writer.Dispose() }
@@ -54,11 +60,68 @@ function Get-Peaks($Rows) {
     $peaks
 }
 
+function Assert-Phases($Trace, $Marks, [string]$Mode, [string]$Dir) {
+    $ready = @($Trace | Where-Object event -eq 'form_ready')
+    $drained = @($Trace | Where-Object event -eq 'shutdown_drained')
+    if ($ready.Count -ne 1 -or [long]$ready[0].qpc -ge $Marks.Open -or
+        $drained.Count -ne 1 -or [long]$drained[0].qpc -lt $Marks.Exit) {
+        throw "Native startup or shutdown marker missing or out of order in $Dir"
+    }
+    if ($Mode -eq 'no-tab') {
+        if ($Trace.Count -ne 2) { throw "Unexpected Spiderweb events in $Dir" }
+        return
+    }
+
+    $settled = @($Trace | Where-Object event -eq 'settled_paint')
+    if ($settled.Count -ne 2 -or [long]$settled[1].a -le [long]$settled[0].a) {
+        throw "Expected two distinct settled epochs in $Dir"
+    }
+    $phases = @(
+        @{Start=$Marks.Open; End=$Marks.Refresh; Paint=$settled[0]; Preview=$true},
+        @{Start=$Marks.Refresh; End=$Marks.CloseTab; Paint=$settled[1]; Preview=(!$DirectRebuild)}
+    )
+    foreach ($phase in $phases) {
+        $paintAt = [long]$phase.Paint.qpc
+        if ($paintAt -lt $phase.Start -or $paintAt -ge $phase.End -or [long]$phase.Paint.b -lt 30MB) {
+            throw "Settled paint is outside its phase or its store is too small in $Dir"
+        }
+        $work = @($Trace | Where-Object {
+            $_.event -in @('build','stores') -and $_.a -eq $phase.Paint.a -and
+                [long]$_.qpc -ge $phase.Start -and [long]$_.qpc -le $paintAt
+        } | Sort-Object { [long]$_.qpc })
+        $expected = if ($phase.Preview) { 'build:1 stores:1 build:0 stores:0' } else { 'build:0 stores:0' }
+        $actual = ($work | ForEach-Object { "$($_.event):$($_.b)" }) -join ' '
+        $fullBuild = $work | Where-Object { $_.event -eq 'build' -and $_.b -eq '0' }
+        if ($actual -ne $expected -or [long]$fullBuild.d -lt $Units -or $work[-1].d -ne $phase.Paint.b) {
+            throw "Missing or out-of-order construction events ($actual) in $Dir"
+        }
+    }
+
+    $replacement = @($Trace | Where-Object { $_.event -eq 'stores' -and $_.a -eq $settled[1].a })
+    $overlap = $replacement[0]
+    if ($overlap.c -ne $settled[0].b -or
+        ($DirectRebuild -and [long]$overlap.d -lt 30MB) -or
+        (!$DirectRebuild -and ([long]$overlap.d -ge 30MB -or $replacement[1].c -ne $overlap.d))) {
+        throw "Refresh did not exhibit the intended old/new store overlap in $Dir"
+    }
+    $detach = @($Trace | Where-Object event -eq 'tab_detaching')
+    $reap = @($Trace | Where-Object event -eq 'worker_reaped')
+    if ($detach.Count -ne 1 -or $reap.Count -ne 1 -or [long]$detach[0].qpc -lt $Marks.CloseTab -or
+        [long]$reap[0].qpc -lt [long]$detach[0].qpc -or [long]$reap[0].qpc -ge $Marks.Exit) {
+        throw "Native tab close or worker reap was not observed before IDE exit in $Dir"
+    }
+}
+
 function Measure-Condition([int]$Pair, [string]$Mode) {
-    $dir = Join-Path $output ('{0:00}-{1}' -f $Pair, $Mode)
+    $label = '{0:00}-{1}' -f $Pair, $Mode
+    $dir = Join-Path $output $label
     [void][IO.Directory]::CreateDirectory("$dir\profile")
-    Copy-Item -LiteralPath "$output\Large.dev" -Destination "$dir\Large.dev"
-    [IO.File]::WriteAllText("$dir\main.cpp", 'int main() { return 0; }')
+    # Identical project bytes and the same physical files. Distinct project
+    # names keep the IDE's per-project layout files fresh too.
+    $projectLabel = if ($FixtureDir) { "$(Split-Path -Leaf $output)-$label" } else { $label }
+    $projectFile = Join-Path $fixture "$projectLabel.dev"
+    if (Test-Path -LiteralPath $projectFile) { throw "Project layout would no longer be fresh: $projectFile" }
+    Copy-Item -LiteralPath "$fixture\Large.dev" -Destination $projectFile
     [IO.File]::WriteAllLines("$dir\profile\devcpp.ini", @(
         '[Options]', 'UseClangd=0', 'UseCMake=0', '[Python]', 'UsePyright=0',
         '[Options.WindowState]', 'Left=40', 'Top=40', 'Right=1140', 'Bottom=750', 'ShowCmd=1', 'Flags=0'))
@@ -69,8 +132,8 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         $env:LAPIS_SPIDER_MEMORY_TRACE = "$dir\trace.csv"
         $env:LAPIS_SPIDER_DIRECT_REBUILD = if ($DirectRebuild) { '1' } else { '0' }
         $env:GIT_CEILING_DIRECTORIES = $output
-        $args = '-c "' + $dir + '\profile" "' + $dir + '\Large.dev"'
-        $sample = [SpiderMemorySampler]::new($Exe, $args, $dir, "$dir\samples.csv")
+        $ideArguments = '-c "' + $dir + '\profile" "' + $projectFile + '"'
+        $sample = [SpiderMemorySampler]::new($Exe, $ideArguments, $dir, "$dir\samples.csv")
     } finally {
         $env:LAPIS_SPIDER_MEMORY_TRACE = $oldTrace
         $env:LAPIS_SPIDER_DIRECT_REBUILD = $oldRebuild
@@ -109,6 +172,7 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         $code = $sample.WaitForExit(8000)
         if ($code -ne 0) { throw "IDE exited with code $code, PID $($p.Id)" }
         $jobPeak = $sample.Finish()
+        $exitedQueries = $sample.ExitedChildQueries
     } catch {
         if ($null -ne $p -and !$p.HasExited -and $p.CloseMainWindow()) {
             [void]$p.WaitForExit(8000)
@@ -122,24 +186,20 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     }
 
     $trace = @(Read-Trace $dir)
+    Assert-Phases $trace $marks $Mode $dir
     $settled = @($trace | Where-Object event -eq 'settled_paint')
-    $overlaps = @($trace | Where-Object { $_.event -eq 'stores' -and [long]$_.c -gt 0 })
-    $render = ($trace | Where-Object event -eq 'canvas_bitmap_peak' | ForEach-Object { [long]$_.a } |
-        Measure-Object -Maximum).Maximum
-    if (!($trace | Where-Object event -eq 'shutdown_drained')) { throw "Missing shutdown marker in $dir" }
-    if ($Mode -eq 'active' -and ($settled.Count -ne 2 -or !$render -or !$overlaps -or
-        [long]$settled[0].b -lt 30MB -or [long]$settled[1].b -lt 30MB -or
-        !($trace | Where-Object event -eq 'worker_reaped'))) { throw "Did not observe two large native paints and retirement in $dir" }
-    if ($Mode -eq 'active' -and $DirectRebuild -and
-        !($overlaps | Where-Object { [long]$_.c -ge 30MB -and [long]$_.d -ge 30MB })) {
-        throw "Did not observe both large models alive together in $dir"
+    $render = $trace | Where-Object event -eq 'canvas_bitmap_peak' | Sort-Object { [long]$_.a } -Descending | Select-Object -First 1
+    $bitmapAtReap = @($trace | Where-Object event -eq 'bitmap_at_reap')
+    $bitmapAtShutdown = @($trace | Where-Object event -eq 'bitmap_at_shutdown')
+    if ($Mode -eq 'active' -and (!$render -or $bitmapAtReap.Count -ne 1 -or $bitmapAtShutdown.Count -ne 1)) {
+        throw "Incomplete canvas bitmap trace in $dir"
     }
-    if ($Mode -eq 'no-tab' -and ($settled -or $render -or $overlaps)) { throw "Unexpected Spiderweb work in $dir" }
     if (Import-Csv -LiteralPath "$dir\members.csv" | Where-Object image -Match '^(clangd|node|pyright)(\.exe)?$') {
         throw "Unexpected language-server process in $dir"
     }
 
     $rows = @(Import-Csv -LiteralPath "$dir\samples.csv")
+    if ($rows.Count -lt 2 -or [int]$rows[-1].members -ne 0) { throw "Missing final empty-job sample in $dir" }
     $gap = 0L
     $graphGap = 0L
     for ($i = 1; $i -lt $rows.Count; $i++) {
@@ -164,21 +224,55 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     $peaks.Mode = $Mode
     $peaks.KernelJobPeakCommit = $jobPeak
     $peaks.MaxGapMs = [Math]::Round($gap * 1000.0 / $freq, 3)
+    $peaks.CadenceMet = ($gap * 1000.0 -le 20 * $freq)
     $peaks.GraphThroughExitMaxGapMs = [Math]::Round($graphGap * 1000.0 / $freq, 3)
     $peaks.Samples = $rows.Count
-    $peaks.CanvasBitmapBytes = [long]$render
+    $peaks.ExitedChildQueries = $exitedQueries
+    $peaks.CanvasBitmapBytes = [long]$render.a
+    $peaks.CanvasBitmapWidth = [long]$render.b
+    $peaks.CanvasBitmapHeight = [long]$render.c
+    $peaks.CanvasBitmapBits = [long]$render.d
+    $peaks.BitmapAtReap = [long]($bitmapAtReap | Select-Object -ExpandProperty a)
+    $peaks.BitmapAtShutdown = [long]($bitmapAtShutdown | Select-Object -ExpandProperty a)
+    $late = $rows | Where-Object { [long]$_.qpc -lt $marks.Exit } | Select-Object -Last 1
+    foreach ($field in 'ide_private','ide_ws','ide_handles','ide_gdi','ide_user') {
+        $peaks["Late_$field"] = [long]$late.$field
+    }
     $peaks.AccountedPeak = [long](($settled | ForEach-Object { [long]$_.c } | Measure-Object -Maximum).Maximum)
     [pscustomobject]$peaks
 }
 
-New-Fixture "$output\Large.dev"
+$fixture = if ($FixtureDir) { (Resolve-Path -LiteralPath $FixtureDir).Path } else { Join-Path $output 'fixture' }
+if ($FixtureDir) {
+    $entries = @([IO.File]::ReadLines("$fixture\Large.dev") | Where-Object { $_.StartsWith('FileName=') })
+    if ($entries.Count -ne $Units) { throw "Fixture must contain $Units recorded members" }
+    foreach ($entry in $entries) {
+        if (![IO.File]::Exists((Join-Path $fixture $entry.Substring(9)))) { throw "Missing fixture member: $entry" }
+    }
+} else { New-Fixture $fixture }
 "IDE SHA256 $((Get-FileHash -LiteralPath $Exe).Hash)"
-"Fixture SHA256 $((Get-FileHash -LiteralPath "$output\Large.dev").Hash)"
+"Fixture SHA256 $((Get-FileHash -LiteralPath "$fixture\Large.dev").Hash), populated files=$Units"
 "QPC frequency $freq"
-$summary = foreach ($pair in 1..$Pairs) {
+$summary = @(foreach ($pair in 1..$Pairs) {
     $order = if ($pair % 2 -eq 1) { 'no-tab','active' } else { 'active','no-tab' }
-    foreach ($mode in $order) { Measure-Condition $pair $mode }
-}
-$summary | Export-Csv -LiteralPath "$output\summary.csv" -NoTypeInformation
+    foreach ($mode in $order) {
+        $result = Measure-Condition $pair $mode
+        $result | Export-Csv -LiteralPath "$output\summary.csv" -Append -NoTypeInformation
+        $result
+    }
+})
 $summary | Format-List
-if ($summary | Where-Object MaxGapMs -gt 20) { throw "A sampling interval exceeded 20 ms in $output" }
+$paired = foreach ($pair in 1..$Pairs) {
+    $control = $summary | Where-Object { $_.Pair -eq $pair -and $_.Mode -eq 'no-tab' }
+    $active = $summary | Where-Object { $_.Pair -eq $pair -and $_.Mode -eq 'active' }
+    [pscustomobject]@{
+        Pair = $pair
+        CadenceMet = ($active.CadenceMet -and $control.CadenceMet)
+        IdePrivatePeakDelta = $active.ide_private - $control.ide_private
+        IdeWorkingSetPeakDelta = $active.ide_ws - $control.ide_ws
+        IdePrivateLateDelta = $active.Late_ide_private - $control.Late_ide_private
+    }
+}
+$paired | Export-Csv -LiteralPath "$output\paired-deltas.csv" -NoTypeInformation
+$paired | Format-Table
+if ($summary | Where-Object { !$_.CadenceMet }) { throw "A sampling interval exceeded 20 ms in $output" }

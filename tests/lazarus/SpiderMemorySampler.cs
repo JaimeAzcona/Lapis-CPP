@@ -12,6 +12,11 @@ using System.Threading;
 // The job has no kill-on-close policy and places no limit on the IDE.
 public sealed class SpiderMemorySampler : IDisposable
 {
+    const uint ChildAccess = 0x1010 | 0x00100000; // QUERY_LIMITED_INFORMATION, VM_READ, SYNCHRONIZE
+    const int ErrorAccessDenied = 5;
+    const int ErrorInvalidParameter = 87;
+    const int ErrorPartialCopy = 299;
+
     [StructLayout(LayoutKind.Sequential)]
     struct Startup
     {
@@ -98,14 +103,23 @@ public sealed class SpiderMemorySampler : IDisposable
     readonly IntPtr job;
     readonly ProcessInfo ide;
     readonly Thread sampler;
+    readonly Action<int, IntPtr> beforeChildMemoryQuery;
     readonly ManualResetEventSlim firstSample = new ManualResetEventSlim();
     volatile bool stop;
     Exception sampleError;
 
     public int Id { get { return ide.Pid; } }
+    public int ExitedChildQueries { get; private set; }
 
     public SpiderMemorySampler(string exe, string args, string cwd, string samples)
+        : this(exe, args, cwd, samples, null)
     {
+    }
+
+    internal SpiderMemorySampler(string exe, string args, string cwd, string samples,
+        Action<int, IntPtr> beforeChildMemoryQuery)
+    {
+        this.beforeChildMemoryQuery = beforeChildMemoryQuery;
         job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
         if (job == IntPtr.Zero) throw new Win32Exception();
         var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)) };
@@ -144,6 +158,14 @@ public sealed class SpiderMemorySampler : IDisposable
         return memory;
     }
 
+    internal static bool ExitedDuringMemoryQuery(IntPtr process, int error)
+    {
+        // These reads can fail when the address space is torn down. Require
+        // the same handle to be signaled and preserve any other query error.
+        return (error == ErrorAccessDenied || error == ErrorPartialCopy) &&
+            WaitForSingleObject(process, 0) == 0;
+    }
+
     void Sample(string path)
     {
         const int BufferSize = 8 + 1024 * 8;
@@ -172,11 +194,12 @@ public sealed class SpiderMemorySampler : IDisposable
                     {
                         int pid = Marshal.ReadIntPtr(list, 8 + i * IntPtr.Size).ToInt32();
                         bool root = pid == ide.Pid;
-                        IntPtr process = root ? ide.Process : OpenProcess(0x1010, false, pid);
+                        IntPtr process = root ? ide.Process : OpenProcess(ChildAccess, false, pid);
                         if (process == IntPtr.Zero)
                         {
-                            if (Marshal.GetLastWin32Error() == 87) continue; // exited after the job snapshot
-                            throw new Win32Exception();
+                            int error = Marshal.GetLastWin32Error();
+                            if (error == ErrorInvalidParameter) continue; // exited after the job snapshot
+                            throw new Win32Exception(error);
                         }
                         try
                         {
@@ -190,12 +213,18 @@ public sealed class SpiderMemorySampler : IDisposable
                                 }
                             }
                             Memory memory;
-                            try { memory = ReadMemory(process); }
-                            catch (Win32Exception)
+                            try
+                            {
+                                if (!root && beforeChildMemoryQuery != null)
+                                    beforeChildMemoryQuery(pid, process);
+                                memory = ReadMemory(process);
+                            }
+                            catch (Win32Exception error)
                             {
                                 // A child can exit between the job snapshot and memory query.
-                                if (WaitForSingleObject(process, 0) == 0) continue;
-                                throw;
+                                if (!ExitedDuringMemoryQuery(process, error.NativeErrorCode)) throw;
+                                if (!root) ExitedChildQueries++;
+                                continue;
                             }
                             treePrivate += memory.Private.ToUInt64();
                             treeWS += memory.WS.ToUInt64();
