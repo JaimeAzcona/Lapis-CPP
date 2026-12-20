@@ -62,7 +62,7 @@ type
     FCoverage, FInspector: TLabel;
     FHits: TListBox;
     FOpen, FExplore: TButton;
-    FActive, FInputReady, FMuted, FRevealPending: Boolean;
+    FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
@@ -97,6 +97,7 @@ type
     function FirstMember(Index: Integer): Integer;
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
     procedure ShowInGroup(const V: TSpiderVisual);
+    procedure LocateInScene;
     function PinIndex(const Key: String): Integer;
   public
     constructor Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
@@ -104,6 +105,7 @@ type
     destructor Destroy; override;
     procedure SetActive(Value: Boolean);
     procedure InventoryChanged;
+    procedure Locate(const Source: String);
     procedure FocusCanvas;
     procedure FocusSearch;
     property Scene: TSpiderScene read CurrentScene;
@@ -667,7 +669,37 @@ begin
     FRevealPending := False;
     FCanvas.Reveal(Selected);
   end;
+  if FLocatePending and IsCurrent and not FScene.Preview then LocateInScene;
   FCanvas.Invalidate;
+end;
+
+// Select a file node requested from Source in the settled scene. A node
+// outside the projection is shown in its containing group instead.
+procedure TSpiderPane.LocateInScene;
+var I: Integer; V: TSpiderVisual;
+begin
+  FLocatePending := False;
+  FView.Target := '';
+  if not FScene.HasLocated then begin
+    FCoverage.Caption := FCoverage.Caption + LineEnding +
+      'The active source is not part of the structural inventory.';
+    Exit;
+  end;
+  V := FScene.Located;
+  for I := 0 to High(FScene.Nodes) do
+    if FScene.Nodes[I].Key = V.Key then begin
+      SelectIndex(I);
+      Exit;
+    end;
+  ShowInGroup(V);
+end;
+
+procedure TSpiderPane.Locate(const Source: String);
+begin
+  if Source = '' then Exit;
+  FView.Target := Source;
+  FLocatePending := True;
+  Reproject;
 end;
 
 function TSpiderPane.Selected: Integer;

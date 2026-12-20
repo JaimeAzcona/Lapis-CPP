@@ -4622,9 +4622,23 @@ end;
 
 // Arrow keys follow the tree, and a search result outside the current scope
 // can be shown in its containing group and undone with Back.
-procedure TestSpiderNavigation(Pane: TSpiderPane);
-var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose: Integer; OK: Boolean;
-    Hits: TListBox; Explore: TButton; LooseKey, HitKey, Container: String;
+procedure TestSpiderNavigation(Pane: TSpiderPane; const ActiveSource: String);
+var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose, Dev: Integer; OK: Boolean;
+    Hits: TListBox; Explore: TButton; LooseKey, HitKey, Container, DevKey: String;
+
+  function AwaitLocated(const Scope: String): Boolean;
+  var Deadline: QWord; Index: Integer;
+  begin
+    Deadline := GetTickCount64 + 8000;
+    repeat
+      Application.ProcessMessages;
+      Index := SpiderNode(Pane, Pane.SelectionKey);
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
+         (Index >= 0) and (Pane.Scene.Nodes[Index].Path = ActiveSource) then Exit(True);
+      Sleep(1);
+    until GetTickCount64 >= Deadline;
+    Result := False;
+  end;
 
   procedure Press(Value: Word);
   begin
@@ -4683,6 +4697,28 @@ begin
   TEdit(Pane.FindComponent('SpiderwebSearch')).Text := '';
   SpiderButton(Pane, 3).Click;
   Check(AwaitSpiderView(Pane, '', ''), 'Workspace and an empty search restore the full projection');
+
+  // View > Show File in Spiderweb selects the active source, here an untitled
+  // buffer, in place or in its containing group.
+  Press(VK_ESCAPE);
+  MenuPath('View|Show File in Spiderweb').Click;
+  Check(AwaitLocated(''), 'Show File in Spiderweb selects the active buffer in the workspace projection');
+  Dev := -1;
+  for I := 0 to High(Pane.Scene.Nodes) do
+    if Pane.Scene.Nodes[I].Kind = '.dev project' then Dev := I;
+  if Dev < 0 then raise Exception.Create('Project root not projected');
+  DevKey := Pane.Scene.Nodes[Dev].Key;
+  Hits.ItemIndex := Dev;
+  Hits.OnSelectionChange(Hits, True);
+  Explore.Click;
+  OK := AwaitSpiderView(Pane, DevKey, '') and (SpiderNode(Pane, LooseKey) < 0);
+  MenuPath('View|Show File in Spiderweb').Click;
+  Check(OK and AwaitLocated(LooseKey),
+    'Show File in Spiderweb moves from another root to the buffer''s containing group');
+  SpiderButton(Pane, 6).Click;
+  Check(AwaitSpiderView(Pane, DevKey, ''), 'Back returns from a located file to the previous scope');
+  SpiderButton(Pane, 3).Click;
+  Check(AwaitSpiderView(Pane, '', ''), 'Workspace restores the full projection after locating');
 end;
 
 procedure AwaitSpiderScene(Pane: TSpiderPane);
@@ -4840,7 +4876,7 @@ begin
       'settled project and open-document inventory preserves membership and labels named paths unverified');
     Check((MainForm.Language.SessionFor(Dir + 'geometry.h') = nil) and
       (MainForm.Language.SessionFor(Dir + 'util.c') = nil), 'inventory creates no bindings for closed project files');
-    TestSpiderNavigation(Pane);
+    TestSpiderNavigation(Pane, 'untitled:' + IntToStr(Untitled.Identity));
     Check(not MenuPath('Edit').Enabled, 'graph view disables source edit commands');
     OldPrompt := SavePrompt;
     SavePrompt := CancelFolderClose;

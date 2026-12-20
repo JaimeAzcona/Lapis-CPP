@@ -605,6 +605,18 @@ begin
       Check(Placed and (Scoped.Nodes[0].Title = 'Inner'),
         'scoping to the containing group projects the selected search result');
     end;
+    FreeAndNil(Scoped);
+    View.Scope := '';
+    View.Search := '';
+    View.Target := 'C:\LapisLayout\NEEDLE.CPP';
+    Scoped := Forward.Project(View, nil);
+    Placed := (Scoped <> nil) and Scoped.HasLocated and (Inner >= 0) and (Length(Scene.Hits) = 1) and
+      (Scoped.Located.Key = Scene.Hits[0].Key) and (Scoped.Located.Container = Scene.Nodes[Inner].Key);
+    FreeAndNil(Scoped);
+    View.Target := 'C:\LapisLayout\absent.cpp';
+    Scoped := Forward.Project(View, nil);
+    Check(Placed and (Scoped <> nil) and not Scoped.HasLocated and (Scoped.Located.Key = ''),
+      'a requested source is located with its container by case-insensitive path, and an absent one is not');
   finally
     Scoped.Free; Again.Free; Scene.Free;
     Backward.Free; Forward.Free; Memory.Free;

@@ -193,6 +193,7 @@ type
     procedure DebugNote(const S: String);
     procedure ApplyTheme;
     procedure ShowSpiderweb(Sender: TObject);
+    procedure ShowFileInSpiderweb(Sender: TObject);
     procedure SelectSource(Sender: TObject);
     procedure CloseSpiderweb(Sender: TObject);
     procedure RevealSource;
@@ -418,6 +419,7 @@ begin
   Item('Navigate Forward', 'Alt+Right', 9, FLanguage.Execute);
   Category('&View');
   Item('&Spiderweb', '', 0, ShowSpiderweb);
+  Item('Show File in Spiderweb', '', 0, ShowFileInSpiderweb);
   Item('&Full Screen', 'Shift+F11', 0, FullScreenAction);
   FFullItem := Group.Items[Group.Count - 1];
   Item('Integrated Terminal', '', 0, TerminalAction);
@@ -1701,6 +1703,19 @@ begin
   FSpiderPane.SetActive(True);
   FSourceEditMenu.Enabled := False;
   if not KeepTerminalFocus then FSpiderPane.FocusCanvas;
+end;
+
+// Locate the active editor's file, or its untitled buffer identity, among the
+// structural members. The graph reads only the existing inventory.
+procedure TMainForm.ShowFileInSpiderweb(Sender: TObject);
+var Target: String;
+begin
+  Target := '';
+  if Assigned(Editor) then
+    if Editor.FileName <> '' then Target := Editor.FileName
+    else Target := 'untitled:' + IntToStr(Editor.Identity);
+  ShowSpiderweb(Sender);
+  FSpiderPane.Locate(Target);
 end;
 
 procedure TMainForm.RevealSource;

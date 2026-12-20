@@ -81,7 +81,9 @@ type
   TSpiderView = record
     Epoch, Layout: LongInt;
     Grouping: TSpiderGrouping;
-    Search, Scope, Selection: String;
+    // Target names a file node's source, a path or untitled:<identity>, for
+    // the projection to locate whether or not it is placed.
+    Search, Scope, Selection, Target: String;
   end;
 
   TSpiderVisual = record
@@ -99,6 +101,8 @@ type
     View: TSpiderView;
     Preview: Boolean;
     Nodes, Hits: array of TSpiderVisual;
+    Located: TSpiderVisual;
+    HasLocated: Boolean;
     RootCount, Files, Unverified, Omitted, NodesHidden, Matches: Integer;
     Accounted, PeakAccounted, PeakCapture: Integer;
     Problem, Gaps: String;
@@ -640,7 +644,8 @@ begin
     if FGraph.Capped then Scene.Gaps := Scene.Gaps + LineEnding + 'Graph storage limit reached.';
     // Include both arrays during a resize. Admit visible nodes before search hits.
     Bytes := Scene.InstanceSize + 2 * (SpiderSceneLimit + SpiderHitLimit) * SizeOf(TSpiderVisual) +
-      TextBytes(Scene.Gaps) + TextBytes(View.Search) + TextBytes(View.Scope) + TextBytes(View.Selection);
+      TextBytes(Scene.Gaps) + TextBytes(View.Search) + TextBytes(View.Scope) + TextBytes(View.Selection) +
+      TextBytes(View.Target);
     if Bytes > SpiderSceneByteLimit then Exit;
     FindText := UTF8LowerCase(View.Search);
     Start := 0;
@@ -699,6 +704,17 @@ begin
         else Scene.Hits[H] := Default(TSpiderVisual);
       end;
     SetLength(Scene.Hits, H);
+    if View.Target <> '' then
+      for I := 0 to FGraph.NodeCount-1 do begin
+        if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+        Item := FGraph.Nodes[I];
+        if not Item.IsFile or not SameFileName(Item.Source, View.Target) then Continue;
+        Scene.Located := Visual(I);
+        Scene.Located.Container := ContainerOf(I);
+        Scene.HasLocated := ChargeVisual(Scene.Located);
+        if not Scene.HasLocated then Scene.Located := Default(TSpiderVisual);
+        Break;
+      end;
     Result := Scene;
     Scene := nil;
   finally Scene.Free end;
