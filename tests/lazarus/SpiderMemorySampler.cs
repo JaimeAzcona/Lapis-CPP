@@ -62,7 +62,7 @@ public sealed class SpiderMemorySampler : IDisposable
 
     struct SampleRow
     {
-        public long Stamp, ReadTicks;
+        public long Stamp, ReadTicks, GuiTicks;
         public ulong IdePrivate, IdeWS, TreePrivate, TreeWS;
         public uint Handles, Gdi, User;
         public int Members;
@@ -190,6 +190,7 @@ public sealed class SpiderMemorySampler : IDisposable
                     int members = Marshal.ReadInt32(list, 4);
                     ulong treePrivate = 0, treeWS = 0, idePrivate = 0, ideWS = 0;
                     uint handles = 0, gdi = 0, user = 0;
+                    long guiTicks = 0;
                     for (int i = 0; i < members; i++)
                     {
                         int pid = Marshal.ReadIntPtr(list, 8 + i * IntPtr.Size).ToInt32();
@@ -233,21 +234,25 @@ public sealed class SpiderMemorySampler : IDisposable
                                 idePrivate = memory.Private.ToUInt64();
                                 ideWS = memory.WS.ToUInt64();
                                 GetProcessHandleCount(process, out handles);
+                                long guiStart = Stopwatch.GetTimestamp();
                                 gdi = GetGuiResources(process, 0);
                                 user = GetGuiResources(process, 1);
+                                guiTicks = Stopwatch.GetTimestamp() - guiStart;
                             }
                         }
                         finally { if (!root) CloseHandle(process); }
                     }
                     if (count == samples.Length) throw new InvalidOperationException("Memory sample buffer exhausted");
+                    long readTicks = Stopwatch.GetTimestamp() - stamp;
                     samples[count++] = new SampleRow {
                         Stamp = stamp, IdePrivate = idePrivate, IdeWS = ideWS, Handles = handles, Gdi = gdi,
                         User = user, TreePrivate = treePrivate, TreeWS = treeWS, Members = members,
-                        ReadTicks = Stopwatch.GetTimestamp() - stamp
+                        ReadTicks = readTicks, GuiTicks = guiTicks
                     };
                     if (count == 1) firstSample.Set();
                     if (members == 0) break;
-                    Thread.Sleep(1);
+                    // A slow read has already used this interval's wait budget.
+                    if (readTicks < Stopwatch.Frequency / 1000) Thread.Sleep(1);
                 } while (!stop);
             }
         }
@@ -259,12 +264,12 @@ public sealed class SpiderMemorySampler : IDisposable
             Marshal.FreeHGlobal(list);
             using (var csv = new StreamWriter(path))
             {
-                csv.WriteLine("qpc,ide_private,ide_ws,ide_handles,ide_gdi,ide_user,tree_private,tree_ws,members,read_ticks");
+                csv.WriteLine("qpc,ide_private,ide_ws,ide_handles,ide_gdi,ide_user,tree_private,tree_ws,members,read_ticks,gui_ticks");
                 for (int i = 0; i < count; i++)
                 {
                     var row = samples[i];
                     csv.WriteLine(string.Join(",", row.Stamp, row.IdePrivate, row.IdeWS, row.Handles,
-                        row.Gdi, row.User, row.TreePrivate, row.TreeWS, row.Members, row.ReadTicks));
+                        row.Gdi, row.User, row.TreePrivate, row.TreeWS, row.Members, row.ReadTicks, row.GuiTicks));
                 }
             }
         }

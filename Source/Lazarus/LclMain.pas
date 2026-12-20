@@ -8,7 +8,8 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure;
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
+  {$IFDEF SPIDER_MEMORY_AUDIT}, LMessages{$ENDIF};
 
 type
   // Answer for a file changed or removed outside the IDE: mrYes reloads (or closes a
@@ -53,6 +54,10 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EditorPageChanged(Sender: TObject);
     procedure ProjectViewDblClick(Sender: TObject);
+  {$IFDEF SPIDER_MEMORY_AUDIT}
+  protected
+    procedure WndProc(var TheMessage: TLMessage); override;
+  {$ENDIF}
   private
     FProject: TDevProject;
     FFind: TFindFiles;
@@ -2110,6 +2115,16 @@ begin
   CheckDiskChanges;
   if Sender = FDiskTimer then RefreshPythonFolder;
 end;
+
+{$IFDEF SPIDER_MEMORY_AUDIT}
+procedure TMainForm.WndProc(var TheMessage: TLMessage);
+begin
+  if TheMessage.Msg = SpiderResourceMessage then
+    TraceSpiderResources(TheMessage.WParam, TheMessage.LParam)
+  else
+    inherited WndProc(TheMessage);
+end;
+{$ENDIF}
 
 function TMainForm.RefreshPythonFolder: Boolean;
 var Files: TStringList; P: TPythonFolder; I: Integer; Problem: String;

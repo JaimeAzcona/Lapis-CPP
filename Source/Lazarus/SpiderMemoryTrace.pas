@@ -8,15 +8,25 @@ interface
 
 uses Windows;
 
+const SpiderResourceMessage = WM_APP + $532;
+
 procedure TraceSpiderMemory(const Event: String; A: Int64 = 0; B: Int64 = 0;
   C: Int64 = 0; D: Int64 = 0);
 procedure TraceSpiderBitmap(DC: HDC);
 procedure TraceRetainedSpiderBitmap(const Event: String);
+procedure TraceSpiderResources(Stage, Cycle: Integer);
 function SpiderAuditDirectRebuild: Boolean;
 
 implementation
 
-uses SysUtils;
+uses SysUtils, Graphics, LCLResCache, AVL_Tree;
+
+type
+  // The pinned LCL exports these caches. This read-only probe enumerates the
+  // native entries and their reference counts while holding the cache lock.
+  TResourceCacheProbe = class(TResourceCache)
+    procedure TraceEntries(const Kind: String; Stage, Cycle: Integer);
+  end;
 
 var
   Trace: THandle;
@@ -59,7 +69,46 @@ begin
   Bytes := 0;
   if GetObjectW(LastBitmap, SizeOf(Bitmap), @Bitmap) = SizeOf(Bitmap) then
     Bytes := Int64(Bitmap.bmWidthBytes) * Abs(Bitmap.bmHeight) * Bitmap.bmPlanes;
-  TraceSpiderMemory(Event, Bytes);
+  TraceSpiderMemory(Event, Bytes, LastBitmap);
+end;
+
+procedure TResourceCacheProbe.TraceEntries(const Kind: String; Stage, Cycle: Integer);
+var Node: TAVLTreeNode; Item: TResourceCacheItem; LiveCount, UnusedCount: Integer;
+begin
+  LiveCount := 0;
+  UnusedCount := 0;
+  Self.Lock;
+  try
+    Node := FItems.FindLowest;
+    while Node <> nil do begin
+      Item := TResourceCacheItem(Node.Data);
+      if GetObjectType(Item.Handle) <> 0 then begin
+        Inc(LiveCount);
+        if Item.ReferenceCount = 0 then Inc(UnusedCount);
+        if Stage <> 1 then
+          TraceSpiderMemory(Kind + '_handle', Stage, Cycle, Item.Handle, Item.ReferenceCount);
+      end;
+      Node := FItems.FindSuccessor(Node);
+    end;
+  finally
+    Self.Unlock;
+  end;
+  TraceSpiderMemory(Kind, Stage, Cycle, LiveCount, UnusedCount);
+end;
+
+procedure TraceSpiderResources(Stage, Cycle: Integer);
+var Bitmap: Windows.TBitmap; Bytes: Int64;
+begin
+  if Trace = INVALID_HANDLE_VALUE then Exit;
+  TraceSpiderMemory('cleanup_resources', Stage, Cycle,
+    GetGuiResources(GetCurrentProcess, 0), GetGuiResources(GetCurrentProcess, 1));
+  TResourceCacheProbe(FontResourceCache).TraceEntries('cleanup_fonts', Stage, Cycle);
+  TResourceCacheProbe(PenResourceCache).TraceEntries('cleanup_pens', Stage, Cycle);
+  TResourceCacheProbe(BrushResourceCache).TraceEntries('cleanup_brushes', Stage, Cycle);
+  Bytes := 0;
+  if (LastBitmap <> 0) and (GetObjectW(LastBitmap, SizeOf(Bitmap), @Bitmap) = SizeOf(Bitmap)) then
+    Bytes := Int64(Bitmap.bmWidthBytes) * Abs(Bitmap.bmHeight) * Bitmap.bmPlanes;
+  TraceSpiderMemory('cleanup_bitmap', Stage, Cycle, Bytes, LastBitmap);
 end;
 
 function SpiderAuditDirectRebuild: Boolean;

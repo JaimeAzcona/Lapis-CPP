@@ -6,9 +6,11 @@ param(
     [ValidateRange(2000,30000)][int]$BuildMs = 7000,
     [string]$Exe,
     [string]$FixtureDir,
-    [switch]$DirectRebuild
+    [switch]$DirectRebuild,
+    [switch]$Cleanup
 )
 $ErrorActionPreference = 'Stop'
+if ($Cleanup -and $DirectRebuild) { throw 'Use ordinary Open and Close for cleanup cycles' }
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (!$Exe) { $Exe = Join-Path $root 'third_party\out\IDE-spider-audit\devcpp.exe' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -112,6 +114,74 @@ function Assert-Phases($Trace, $Marks, [string]$Mode, [string]$Dir) {
     }
 }
 
+function Request-Resources([IntPtr]$Main, [int]$Stage, [int]$Cycle) {
+    if (![LapisIde]::PostMessage($Main, 0x8532, [IntPtr]$Stage, [IntPtr]$Cycle)) {
+        throw 'Could not request a native resource snapshot'
+    }
+}
+
+function Invoke-CleanupCycles([IntPtr]$Main, [string]$Mode, $Marks) {
+    Request-Resources $Main 0 0
+    for ($cycle=1; $cycle -le 20; $cycle++) {
+        $Marks["Open$cycle"] = [Diagnostics.Stopwatch]::GetTimestamp()
+        if ($Mode -eq 'active') { Invoke-IdeMenu $Main '^View > Spiderweb$' | Out-Null }
+        Start-Sleep -Milliseconds 1500
+        $Marks["Close$cycle"] = [Diagnostics.Stopwatch]::GetTimestamp()
+        if ($Mode -eq 'active') { Click-Control $Main 'Close Spiderweb' }
+        Start-Sleep -Milliseconds 1250
+        Request-Resources $Main 1 $cycle
+    }
+    foreach ($seconds in 5,60) {
+        $elapsed = ([Diagnostics.Stopwatch]::GetTimestamp() - $Marks.Close20) * 1000.0 / $freq
+        Start-Sleep -Milliseconds ([int][Math]::Max(0, [Math]::Ceiling($seconds*1000 - $elapsed)))
+        Request-Resources $Main $seconds 20
+    }
+}
+
+function Write-CleanupResults($Trace, $Marks, $Rows, [string]$Mode, [string]$Dir) {
+    $snapshots = @($Trace | Where-Object event -eq 'cleanup_resources')
+    if ($snapshots.Count -ne 23 -or $snapshots[0].a -ne '0' -or
+        $snapshots[21].a -ne '5' -or $snapshots[22].a -ne '60') {
+        throw "Missing cleanup snapshots in $Dir"
+    }
+    $paint = @($Trace | Where-Object event -eq 'settled_paint')
+    $detach = @($Trace | Where-Object event -eq 'tab_detaching')
+    $reap = @($Trace | Where-Object event -eq 'worker_reaped')
+    if ($Mode -eq 'active' -and ($paint.Count -ne 20 -or $detach.Count -ne 20 -or $reap.Count -ne 20)) {
+        throw "Cleanup did not settle, detach and reap each of the 20 tabs in $Dir"
+    }
+    if ($Mode -eq 'no-tab' -and ($paint -or $detach -or $reap)) { throw "Unexpected graph work in $Dir" }
+    for ($cycle=1; $cycle -le 20; $cycle++) {
+        $snap = $snapshots[$cycle]
+        $close = $Marks["Close$cycle"]
+        if ($snap.a -ne '1' -or [int]$snap.b -ne $cycle -or [long]$snap.qpc -lt $close) {
+            throw "Missing post-close snapshot for cycle $cycle in $Dir"
+        }
+        if ($Mode -eq 'active') {
+            $i = $cycle - 1
+            if ([long]$paint[$i].qpc -lt $Marks["Open$cycle"] -or [long]$paint[$i].qpc -ge $close -or
+                [long]$detach[$i].qpc -lt $close -or [long]$reap[$i].qpc -lt [long]$detach[$i].qpc -or
+                [long]$reap[$i].qpc -gt [long]$snap.qpc) {
+                throw "Misordered open, close or worker reap for cycle $cycle in $Dir"
+            }
+        }
+    }
+    $result = foreach ($snap in $snapshots) {
+        $near = $Rows | Where-Object { [long]$_.qpc -le [long]$snap.qpc } | Select-Object -Last 1
+        $entry = [ordered]@{stage=$snap.a; cycle=$snap.b; qpc=$snap.qpc; gdi=$snap.c; user=$snap.d
+            handles=$near.ide_handles; private_bytes=$near.ide_private; ws=$near.ide_ws; process_qpc=$near.qpc}
+        foreach ($kind in 'fonts','pens','brushes','bitmap') {
+            $cache = @($Trace | Where-Object { $_.event -eq "cleanup_$kind" -and $_.a -eq $snap.a -and $_.b -eq $snap.b })
+            if ($cache.Count -ne 1) { throw "Missing $kind snapshot in $Dir" }
+            $entry[$kind] = $cache[0].c
+            $detail = if ($kind -eq 'bitmap') { 'handle' } else { 'unused' }
+            $entry["${kind}_$detail"] = $cache[0].d
+        }
+        [pscustomobject]$entry
+    }
+    $result | Export-Csv -LiteralPath "$Dir\cleanup.csv" -NoTypeInformation
+}
+
 function Measure-Condition([int]$Pair, [string]$Mode) {
     $label = '{0:00}-{1}' -f $Pair, $Mode
     $dir = Join-Path $output $label
@@ -158,15 +228,20 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         } while ($deadline.ElapsedMilliseconds -lt 45000)
         if ($main -eq [IntPtr]::Zero) { throw 'IDE did not report its native main form handle' }
         Start-Sleep -Milliseconds 750
-        $marks.Open = [Diagnostics.Stopwatch]::GetTimestamp()
-        if ($Mode -eq 'active') { Invoke-IdeMenu $main '^View > Spiderweb$' | Out-Null }
-        Start-Sleep -Milliseconds $BuildMs
-        $marks.Refresh = [Diagnostics.Stopwatch]::GetTimestamp()
-        if ($Mode -eq 'active') { Click-Control $main 'Refresh' }
-        Start-Sleep -Milliseconds $BuildMs
-        $marks.CloseTab = [Diagnostics.Stopwatch]::GetTimestamp()
-        if ($Mode -eq 'active') { Click-Control $main 'Close Spiderweb' }
-        Start-Sleep -Milliseconds 5000
+        if ($Cleanup) {
+            Invoke-CleanupCycles $main $Mode $marks
+            $marks.Open = $marks.Open1
+        } else {
+            $marks.Open = [Diagnostics.Stopwatch]::GetTimestamp()
+            if ($Mode -eq 'active') { Invoke-IdeMenu $main '^View > Spiderweb$' | Out-Null }
+            Start-Sleep -Milliseconds $BuildMs
+            $marks.Refresh = [Diagnostics.Stopwatch]::GetTimestamp()
+            if ($Mode -eq 'active') { Click-Control $main 'Refresh' }
+            Start-Sleep -Milliseconds $BuildMs
+            $marks.CloseTab = [Diagnostics.Stopwatch]::GetTimestamp()
+            if ($Mode -eq 'active') { Click-Control $main 'Close Spiderweb' }
+            Start-Sleep -Milliseconds 5000
+        }
         $marks.Exit = [Diagnostics.Stopwatch]::GetTimestamp()
         if (![LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Cannot close the native IDE window' }
         $code = $sample.WaitForExit(8000)
@@ -186,12 +261,13 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     }
 
     $trace = @(Read-Trace $dir)
-    Assert-Phases $trace $marks $Mode $dir
+    if (!$Cleanup) { Assert-Phases $trace $marks $Mode $dir }
     $settled = @($trace | Where-Object event -eq 'settled_paint')
     $render = $trace | Where-Object event -eq 'canvas_bitmap_peak' | Sort-Object { [long]$_.a } -Descending | Select-Object -First 1
     $bitmapAtReap = @($trace | Where-Object event -eq 'bitmap_at_reap')
     $bitmapAtShutdown = @($trace | Where-Object event -eq 'bitmap_at_shutdown')
-    if ($Mode -eq 'active' -and (!$render -or $bitmapAtReap.Count -ne 1 -or $bitmapAtShutdown.Count -ne 1)) {
+    $expectedReaps = if ($Cleanup) { 20 } else { 1 }
+    if ($Mode -eq 'active' -and (!$render -or $bitmapAtReap.Count -ne $expectedReaps -or $bitmapAtShutdown.Count -ne 1)) {
         throw "Incomplete canvas bitmap trace in $dir"
     }
     if (Import-Csv -LiteralPath "$dir\members.csv" | Where-Object image -Match '^(clangd|node|pyright)(\.exe)?$') {
@@ -200,6 +276,7 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
 
     $rows = @(Import-Csv -LiteralPath "$dir\samples.csv")
     if ($rows.Count -lt 2 -or [int]$rows[-1].members -ne 0) { throw "Missing final empty-job sample in $dir" }
+    if ($Cleanup) { Write-CleanupResults $trace $marks $rows $Mode $dir }
     $gap = 0L
     $graphGap = 0L
     for ($i = 1; $i -lt $rows.Count; $i++) {
@@ -208,18 +285,20 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         if ([long]$rows[$i].qpc -ge $marks.Open) { $graphGap = [Math]::Max($graphGap, $interval) }
     }
     $peaks = Get-Peaks $rows
-    $peakRows = foreach ($phase in @(
-        @{Name='launch'; Start=0; End=$marks.Open},
-        @{Name='build'; Start=$marks.Open; End=$marks.Refresh},
-        @{Name='refresh'; Start=$marks.Refresh; End=$marks.CloseTab},
-        @{Name='teardown'; Start=$marks.CloseTab; End=$marks.Exit},
-        @{Name='shutdown'; Start=$marks.Exit; End=[long]::MaxValue}
-    )) {
-        $phasePeaks = Get-Peaks @($rows | Where-Object { [long]$_.qpc -ge $phase.Start -and [long]$_.qpc -lt $phase.End })
-        $phasePeaks.Phase = $phase.Name
-        [pscustomobject]$phasePeaks
+    if (!$Cleanup) {
+        $peakRows = foreach ($phase in @(
+            @{Name='launch'; Start=0; End=$marks.Open},
+            @{Name='build'; Start=$marks.Open; End=$marks.Refresh},
+            @{Name='refresh'; Start=$marks.Refresh; End=$marks.CloseTab},
+            @{Name='teardown'; Start=$marks.CloseTab; End=$marks.Exit},
+            @{Name='shutdown'; Start=$marks.Exit; End=[long]::MaxValue}
+        )) {
+            $phasePeaks = Get-Peaks @($rows | Where-Object { [long]$_.qpc -ge $phase.Start -and [long]$_.qpc -lt $phase.End })
+            $phasePeaks.Phase = $phase.Name
+            [pscustomobject]$phasePeaks
+        }
+        $peakRows | Export-Csv -LiteralPath "$dir\phase-peaks.csv" -NoTypeInformation
     }
-    $peakRows | Export-Csv -LiteralPath "$dir\phase-peaks.csv" -NoTypeInformation
     $peaks.Pair = $Pair
     $peaks.Mode = $Mode
     $peaks.KernelJobPeakCommit = $jobPeak
@@ -232,7 +311,7 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     $peaks.CanvasBitmapWidth = [long]$render.b
     $peaks.CanvasBitmapHeight = [long]$render.c
     $peaks.CanvasBitmapBits = [long]$render.d
-    $peaks.BitmapAtReap = [long]($bitmapAtReap | Select-Object -ExpandProperty a)
+    $peaks.BitmapAtReap = [long]($bitmapAtReap | Select-Object -Last 1 -ExpandProperty a)
     $peaks.BitmapAtShutdown = [long]($bitmapAtShutdown | Select-Object -ExpandProperty a)
     $late = $rows | Where-Object { [long]$_.qpc -lt $marks.Exit } | Select-Object -Last 1
     foreach ($field in 'ide_private','ide_ws','ide_handles','ide_gdi','ide_user') {
