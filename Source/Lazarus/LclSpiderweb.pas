@@ -30,6 +30,7 @@ type
     function Pixels: Double;
     function Hit(X, Y: Integer): Integer;
     procedure Fit(OnlySelection: Boolean);
+    procedure Reveal(Index: Integer);
     procedure ZoomAt(X, Y: Integer; Ratio: Double);
   protected
     procedure Paint; override;
@@ -61,7 +62,7 @@ type
     FCoverage, FInspector: TLabel;
     FHits: TListBox;
     FOpen, FExplore: TButton;
-    FActive, FInputReady, FMuted: Boolean;
+    FActive, FInputReady, FMuted, FRevealPending: Boolean;
     FStage: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
@@ -93,7 +94,9 @@ type
     function IsCurrent: Boolean;
     function Selected: Integer;
     function Selection(out V: TSpiderVisual): Boolean;
-    procedure SelectIndex(Index: Integer);
+    function FirstMember(Index: Integer): Integer;
+    procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
+    procedure ShowInGroup(const V: TSpiderVisual);
     function PinIndex(const Key: String): Integer;
   public
     constructor Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
@@ -105,6 +108,7 @@ type
     procedure FocusSearch;
     property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
+    property SelectionKey: String read FSelection;
   end;
 
 implementation
@@ -202,6 +206,23 @@ begin
   Invalidate;
 end;
 
+// Pan without zooming so the box is fully visible, centring it when it was
+// outside the client area.
+procedure TSpiderCanvas.Reveal(Index: Integer);
+var R, Inner: TRect; Margin: Integer;
+begin
+  if (FPane.Scene = nil) or (Index < 0) or (Index > High(FPane.FScene.Nodes)) then Exit;
+  R := Box(Index);
+  Margin := Scale96ToForm(12);
+  Inner := ClientRect;
+  InflateRect(Inner, -Margin, -Margin);
+  if (R.Left >= Inner.Left) and (R.Right <= Inner.Right) and
+     (R.Top >= Inner.Top) and (R.Bottom <= Inner.Bottom) then Exit;
+  FX := FX + ClientWidth div 2 - (R.Left + R.Right) div 2;
+  FY := FY + ClientHeight div 2 - (R.Top + R.Bottom) div 2;
+  Invalidate;
+end;
+
 procedure TSpiderCanvas.ZoomAt(X, Y: Integer; Ratio: Double);
 var Zoom: Double;
 begin
@@ -210,6 +231,15 @@ begin
   FY := Y + (FY-Y)*Zoom/FZoom;
   FZoom := Zoom;
   Invalidate;
+end;
+
+function NodeLabel(const V: TSpiderVisual): String;
+begin
+  Result := V.Title;
+  if (V.State = spNone) and (V.Children > 0) then begin
+    Result := Result + ' · ' + IntToStr(V.Children);
+    if V.Hidden > 0 then Result := Result + ' (' + IntToStr(V.Hidden) + ' not shown)';
+  end;
 end;
 
 procedure TSpiderCanvas.Paint;
@@ -273,7 +303,7 @@ begin
       Canvas.RoundRect(B.Left, B.Top, B.Right, B.Bottom, 5, 5);
       if B.Bottom-B.Top < 13 then Continue;
       InflateRect(B, -5, 0);
-      Canvas.TextRect(B, B.Left, B.Top, Scene.Nodes[I].Title, Style);
+      Canvas.TextRect(B, B.Left, B.Top, NodeLabel(Scene.Nodes[I]), Style);
     end;
   end;
   if Focused then begin
@@ -296,7 +326,7 @@ begin
   FDragX := 0;
   FDragY := 0;
   MouseCapture := True;
-  if FDrag >= 0 then FPane.SelectIndex(FDrag);
+  if FDrag >= 0 then FPane.SelectIndex(FDrag, False);
 end;
 
 procedure TSpiderCanvas.MouseMove(Shift: TShiftState; X, Y: Integer);
@@ -360,10 +390,19 @@ begin
   if FPane.Scene <> nil then begin
     I := FPane.Selected;
     case Key of
-      VK_LEFT: if (I >= 0) and (FPane.FScene.Nodes[I].Parent >= 0) then
-        FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
-      VK_RIGHT, VK_DOWN: FPane.SelectIndex(Min(I+1, High(FPane.FScene.Nodes)));
-      VK_UP: FPane.SelectIndex(Max(0,I-1));
+      // Tree moves: Left to the containing group, Right to the first shown
+      // member, Up and Down between members of the same group.
+      VK_LEFT: if I < 0 then FPane.SelectIndex(0)
+        else if FPane.FScene.Nodes[I].Parent >= 0 then FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
+      VK_RIGHT: if I < 0 then FPane.SelectIndex(0)
+        else if FPane.FirstMember(I) >= 0 then FPane.SelectIndex(FPane.FirstMember(I));
+      VK_DOWN: if I < 0 then FPane.SelectIndex(0)
+        else if (I < High(FPane.FScene.Nodes)) and (FPane.FScene.Nodes[I+1].Parent = FPane.FScene.Nodes[I].Parent) then
+          FPane.SelectIndex(I+1);
+      VK_UP: if I < 0 then FPane.SelectIndex(0)
+        else if (I > 0) and (FPane.FScene.Nodes[I-1].Parent = FPane.FScene.Nodes[I].Parent) then
+          FPane.SelectIndex(I-1)
+        else if FPane.FScene.Nodes[I].Parent >= 0 then FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
       VK_HOME: Fit(False);
       VK_END: Fit(True);
       VK_ADD, VK_OEM_PLUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1.2);
@@ -624,6 +663,10 @@ begin
   FCoverage.ShowHint := True;
   UpdateInspector;
   if WasEmpty then FCanvas.Fit(False);
+  if FRevealPending and IsCurrent then begin
+    FRevealPending := False;
+    FCanvas.Reveal(Selected);
+  end;
   FCanvas.Invalidate;
 end;
 
@@ -663,10 +706,18 @@ begin
     Exit;
   end;
   FInspector.Caption := V.Kind + ' · ' + V.Title;
+  FExplore.Caption := 'Explore group';
   if V.State = spNone then begin
     FExplore.Enabled := V.Children > 0;
     FInspector.Caption := FInspector.Caption + Format('%s%d direct members', [LineEnding,V.Children]);
+    if V.Hidden > 0 then
+      FInspector.Caption := FInspector.Caption + Format(' · %d not shown. Explore the group to show them.', [V.Hidden]);
   end else begin
+    if (Selected < 0) and (V.Container <> '') then begin
+      // A search result outside the projection can be shown in its group.
+      FExplore.Caption := 'Show in group';
+      FExplore.Enabled := True;
+    end;
     FOpen.Enabled := V.State in [spUnverified,spUntitled];
     FInspector.Caption := FInspector.Caption + LineEnding + V.Path;
     if V.State = spUnverified then
@@ -674,13 +725,36 @@ begin
   end;
 end;
 
-procedure TSpiderPane.SelectIndex(Index: Integer);
+procedure TSpiderPane.SelectIndex(Index: Integer; Scroll: Boolean);
 begin
   if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
   else FSelection := '';
   UpdateInspector;
+  // Pointer selection never pans under the cursor.
+  if Scroll and (FSelection <> '') then FCanvas.Reveal(Index);
   FCanvas.Invalidate;
+end;
+
+function TSpiderPane.FirstMember(Index: Integer): Integer;
+var I: Integer;
+begin
+  if Scene <> nil then
+    for I := Index+1 to High(FScene.Nodes) do
+      if FScene.Nodes[I].Parent = Index then Exit(I);
+  Result := -1;
+end;
+
+// Scope the graph to the result's containing group and keep it selected. The
+// view is recorded so Back returns to the previous scope.
+procedure TSpiderPane.ShowInGroup(const V: TSpiderVisual);
+begin
+  if V.Container = '' then Exit;
+  RecordView;
+  FView.Scope := V.Container;
+  FSelection := V.Key;
+  FRevealPending := True;
+  Reproject;
 end;
 
 function TSpiderPane.PinIndex(const Key: String): Integer;
@@ -743,10 +817,12 @@ begin
   case TComponent(Sender).Tag of
     FitAll: FCanvas.Fit(False);
     FitSelected: FCanvas.Fit(True);
-    Explore: if Selection(V) and (V.State = spNone) then begin
-      RecordView;
-      FView.Scope := V.Key;
-      Reproject;
+    Explore: if Selection(V) then begin
+      if V.State = spNone then begin
+        RecordView;
+        FView.Scope := V.Key;
+        Reproject;
+      end else if Selected < 0 then ShowInGroup(V);
     end;
     Workspace: if FView.Scope <> '' then begin
       RecordView;
@@ -806,6 +882,7 @@ begin
   else if (I >= 0) and (I <= High(FScene.Hits)) then begin
     FSelection := FScene.Hits[I].Key;
     UpdateInspector;
+    FCanvas.Reveal(Selected);
     FCanvas.Invalidate;
   end;
 end;

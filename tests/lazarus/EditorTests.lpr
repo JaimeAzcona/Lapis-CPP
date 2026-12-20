@@ -4587,6 +4587,104 @@ begin
   Check(Rejected, 'invalid virtual environment reported');
 end;
 
+type
+  TSpiderCanvasAccess = class(TSpiderCanvas);
+
+function AwaitSpiderView(Pane: TSpiderPane; const Scope, Search: String): Boolean;
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 8000;
+  repeat
+    Application.ProcessMessages;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
+       (Pane.Scene.View.Search = Search) then Exit(True);
+    Sleep(1);
+  until GetTickCount64 >= Deadline;
+  Result := False;
+end;
+
+function SpiderNode(Pane: TSpiderPane; const Key: String): Integer;
+begin
+  if Pane.Scene <> nil then
+    for Result := 0 to High(Pane.Scene.Nodes) do
+      if Pane.Scene.Nodes[Result].Key = Key then Exit;
+  Result := -1;
+end;
+
+function SpiderButton(Pane: TSpiderPane; Tag: Integer): TButton;
+var I: Integer;
+begin
+  for I := 0 to Pane.ComponentCount-1 do
+    if (Pane.Components[I] is TButton) and (Pane.Components[I].Tag = Tag) then
+      Exit(TButton(Pane.Components[I]));
+  raise Exception.CreateFmt('Spiderweb button %d not found', [Tag]);
+end;
+
+// Arrow keys follow the tree, and a search result outside the current scope
+// can be shown in its containing group and undone with Back.
+procedure TestSpiderNavigation(Pane: TSpiderPane);
+var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose: Integer; OK: Boolean;
+    Hits: TListBox; Explore: TButton; LooseKey, HitKey, Container: String;
+
+  procedure Press(Value: Word);
+  begin
+    Key := Value;
+    Canvas.KeyDown(Key, []);
+  end;
+
+begin
+  Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
+  Press(VK_ESCAPE);
+  Press(VK_DOWN);
+  OK := Pane.SelectionKey = Pane.Scene.Nodes[0].Key;
+  Press(VK_RIGHT);
+  I := SpiderNode(Pane, Pane.SelectionKey);
+  OK := OK and (I > 0) and (Pane.Scene.Nodes[I].Parent = 0);
+  Press(VK_DOWN);
+  J := SpiderNode(Pane, Pane.SelectionKey);
+  OK := OK and (J = I+1) and (Pane.Scene.Nodes[J].Parent = 0);
+  Press(VK_UP);
+  OK := OK and (SpiderNode(Pane, Pane.SelectionKey) = I);
+  Press(VK_LEFT);
+  OK := OK and (Pane.SelectionKey = Pane.Scene.Nodes[0].Key);
+  Check(OK, 'canvas arrow keys move between a group, its first member and sibling members');
+
+  Loose := -1;
+  for I := 0 to High(Pane.Scene.Nodes) do
+    if Pane.Scene.Nodes[I].Kind = 'Open documents' then Loose := I;
+  if Loose < 0 then raise Exception.Create('Open documents root not projected');
+  LooseKey := Pane.Scene.Nodes[Loose].Key;
+  Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+  Explore := SpiderButton(Pane, 2);
+  Hits.ItemIndex := Loose;
+  Hits.OnSelectionChange(Hits, True);
+  Explore.Click;
+  OK := AwaitSpiderView(Pane, LooseKey, '');
+  TEdit(Pane.FindComponent('SpiderwebSearch')).Text := 'util.c';
+  OK := OK and AwaitSpiderView(Pane, LooseKey, 'util.c') and (Length(Pane.Scene.Hits) = 1) and
+    (SpiderNode(Pane, Pane.Scene.Hits[0].Key) < 0);
+  HitKey := '';
+  Container := '';
+  if OK then begin
+    HitKey := Pane.Scene.Hits[0].Key;
+    Container := Pane.Scene.Hits[0].Container;
+    Hits.ItemIndex := 0;
+    Hits.OnSelectionChange(Hits, True);
+    OK := (Pane.SelectionKey = HitKey) and Explore.Enabled and (Explore.Caption = 'Show in group');
+  end;
+  if OK then begin
+    Explore.Click;
+    OK := AwaitSpiderView(Pane, Container, 'util.c') and (Pane.SelectionKey = HitKey) and
+      (SpiderNode(Pane, HitKey) > 0) and (Pane.Scene.Nodes[SpiderNode(Pane, HitKey)].Container = Container);
+  end;
+  Check(OK, 'a search result outside the scope is shown and selected in its containing group');
+  SpiderButton(Pane, 6).Click;
+  Check(AwaitSpiderView(Pane, LooseKey, 'util.c'), 'Back returns from the containing group to the previous scope');
+  TEdit(Pane.FindComponent('SpiderwebSearch')).Text := '';
+  SpiderButton(Pane, 3).Click;
+  Check(AwaitSpiderView(Pane, '', ''), 'Workspace and an empty search restore the full projection');
+end;
+
 procedure AwaitSpiderScene(Pane: TSpiderPane);
 var Deadline: QWord;
 begin
@@ -4742,6 +4840,7 @@ begin
       'settled project and open-document inventory preserves membership and labels named paths unverified');
     Check((MainForm.Language.SessionFor(Dir + 'geometry.h') = nil) and
       (MainForm.Language.SessionFor(Dir + 'util.c') = nil), 'inventory creates no bindings for closed project files');
+    TestSpiderNavigation(Pane);
     Check(not MenuPath('Edit').Enabled, 'graph view disables source edit commands');
     OldPrompt := SavePrompt;
     SavePrompt := CancelFolderClose;

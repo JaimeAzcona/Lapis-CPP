@@ -85,10 +85,12 @@ type
   end;
 
   TSpiderVisual = record
-    Key, Title, Path, Kind: String;
+    // Container is the parent group key under the projected grouping. Hidden
+    // counts direct members that the bounded projection could not place.
+    Key, Title, Path, Kind, Container: String;
     State: TSpiderPathState;
     Bounds: TRect;
-    Parent, Children: Integer;
+    Parent, Children, Hidden: Integer;
     Document: QWord;
   end;
 
@@ -556,25 +558,53 @@ end;
 function TSpiderStructure.Project(const View: TSpiderView; Cancel: TWebCancel): TSpiderScene;
 var Scene: TSpiderScene; Ids: array[0..SpiderSceneLimit-1] of Integer;
     Depth: array[0..SpiderSceneLimit-1] of Integer;
-    Rows: array[0..SpiderSceneLimit-1] of Integer;
-    I, J, Id, Start, N, H, Level, Y, Bytes: Integer; Edge: TWebEdge; Item: TWebNode;
+    FirstKid, KidCount: array[0..SpiderSceneLimit-1] of Integer;
+    I, J, Id, Start, N, H, Leaves, EdgeId, Bytes: Integer; Edge: TWebEdge; Item: TWebNode;
     FindText, Origin: String;
 
-  function Allowed(const E: TWebEdge): Boolean;
-  var K: Integer; Grade: TGrade; F: TWebFact;
+  function Allowed(Index: Integer): Boolean;
+  var K: Integer; Grade: TGrade; F: TWebFact; E: TWebEdge;
   begin
+    E := FGraph.Edges[Index];
     if E.Kind <> wrContains then Exit(False);
     for K := 0 to E.Count-1 do begin
-      F := FGraph.Evidence(FGraph.Adjacent(J, False), K, Grade);
+      F := FGraph.Evidence(Index, K, Grade);
       if (F.Origin = Origin) or (F.Origin = RootLink) then Exit(True);
     end;
     Result := False;
   end;
 
+  // The first containing group in stable reverse adjacency order.
+  function ContainerOf(Child: Integer): String;
+  var K: Integer;
+  begin
+    for K := FGraph.First(Child, True) to FGraph.AfterLast(Child, True)-1 do
+      if Allowed(FGraph.Adjacent(K, True)) then
+        Exit(FGraph.Nodes[FGraph.Edges[FGraph.Adjacent(K, True)].Src].Key);
+    Result := '';
+  end;
+
+  // Leaves take consecutive rows in depth-first order and each group is
+  // centred on its first and last placed member, so subtrees never interleave.
+  procedure Place(Index: Integer);
+  var K, Y: Integer;
+  begin
+    if KidCount[Index] = 0 then begin
+      Y := Leaves * 45;
+      Inc(Leaves);
+    end else begin
+      for K := FirstKid[Index] to FirstKid[Index] + KidCount[Index] - 1 do Place(K);
+      Y := (Scene.Nodes[FirstKid[Index]].Bounds.Top +
+        Scene.Nodes[FirstKid[Index] + KidCount[Index] - 1].Bounds.Top) div 2;
+    end;
+    Scene.Nodes[Index].Bounds := Types.Rect(Depth[Index] * 220, Y, Depth[Index] * 220 + 186, Y + 32);
+  end;
+
   function ChargeVisual(const V: TSpiderVisual): Boolean;
   var Extra: Integer;
   begin
-    Extra := TextBytes(V.Key) + TextBytes(V.Title) + TextBytes(V.Path) + TextBytes(V.Kind);
+    Extra := TextBytes(V.Key) + TextBytes(V.Title) + TextBytes(V.Path) + TextBytes(V.Kind) +
+      TextBytes(V.Container);
     Result := Bytes + Extra <= SpiderSceneByteLimit;
     if Result then Inc(Bytes, Extra);
   end;
@@ -630,28 +660,31 @@ begin
       sgProject: Origin := ProjectLink;
     end;
     N := 0;
-    FillChar(Rows, SizeOf(Rows), 0);
     SetLength(Scene.Nodes, SpiderSceneLimit);
     AddNode(Start, -1, 0);
     I := 0;
     while I < N do begin
       if Assigned(Cancel) and Cancel() then Exit;
       Id := Ids[I];
-      Level := Depth[I];
-      Y := Rows[Level] * 45;
-      Inc(Rows[Level]);
-      Scene.Nodes[I].Bounds := Types.Rect(Level * 220, Y, Level * 220 + 186, Y + 32);
+      FirstKid[I] := N;
       for J := FGraph.First(Id, False) to FGraph.AfterLast(Id, False)-1 do begin
         if (J and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
-        Edge := FGraph.Edges[FGraph.Adjacent(J, False)];
-        if not Allowed(Edge) then Continue;
+        EdgeId := FGraph.Adjacent(J, False);
+        if not Allowed(EdgeId) then Continue;
+        Edge := FGraph.Edges[EdgeId];
         Inc(Scene.Nodes[I].Children);
-        if N < SpiderSceneLimit then AddNode(Edge.Dst, I, Level+1)
+        if N < SpiderSceneLimit then AddNode(Edge.Dst, I, Depth[I]+1)
         else Inc(Scene.NodesHidden);
       end;
+      // Members of one group are admitted contiguously in breadth-first order.
+      KidCount[I] := N - FirstKid[I];
+      Scene.Nodes[I].Hidden := Scene.Nodes[I].Children - KidCount[I];
       Inc(I);
     end;
     SetLength(Scene.Nodes, N);
+    Leaves := 0;
+    if N > 0 then Place(0);
+    for I := 1 to N-1 do Scene.Nodes[I].Container := Scene.Nodes[Scene.Nodes[I].Parent].Key;
     SetLength(Scene.Hits, SpiderHitLimit);
     if FindText <> '' then
       for I := 0 to FGraph.NodeCount-1 do begin
@@ -661,6 +694,7 @@ begin
         Inc(Scene.Matches);
         if H = SpiderHitLimit then Continue;
         Scene.Hits[H] := Visual(I);
+        Scene.Hits[H].Container := ContainerOf(I);
         if ChargeVisual(Scene.Hits[H]) then Inc(H)
         else Scene.Hits[H] := Default(TSpiderVisual);
       end;

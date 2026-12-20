@@ -479,6 +479,138 @@ begin
   end;
 end;
 
+type
+  TLayoutMember = record
+    Folder, Name: String;
+  end;
+  TLayoutMembers = array of TLayoutMember;
+
+function LayoutMembers: TLayoutMembers;
+var I: Integer;
+  procedure Put(const Folder, Name: String);
+  begin
+    SetLength(Result, Length(Result)+1);
+    Result[High(Result)].Folder := Folder;
+    Result[High(Result)].Name := Name;
+  end;
+begin
+  Result := nil;
+  Put('A', 'a1.cpp'); Put('A', 'a2.cpp'); Put('A', 'a3.cpp');
+  Put('B', 'b1.cpp'); Put('B\Inner', 'needle.cpp'); Put('B', 'b2.cpp');
+  Put('', 'main.cpp');
+  for I := 1 to SpiderSceneLimit + 5 do Put('Wide', 'w' + IntToStr(1000 + I) + '.cpp');
+end;
+
+function BuildLayout(Memory: TSpiderMemory; Reverse: Boolean): TSpiderStructure;
+var Capture: TSpiderCapture; Root: TSpiderRoot; Item: TSpiderItem;
+    Members: TLayoutMembers; I, K: Integer;
+begin
+  Capture := TSpiderCapture.Create(Memory);
+  try
+    Capture.Epoch := 1;
+    Root := Default(TSpiderRoot);
+    Root.Kind := srDev;
+    Root.Path := 'C:\LapisLayout\layout.dev';
+    Root.Directory := 'C:\LapisLayout';
+    Root.Title := 'Layout';
+    Item := Default(TSpiderItem);
+    Item.Kind := siMember;
+    Item.Root := Capture.AddRoot(Root);
+    Members := LayoutMembers;
+    for K := 0 to High(Members) do begin
+      if Reverse then I := High(Members) - K else I := K;
+      Item.Folder := Members[I].Folder;
+      Item.Path := 'C:\LapisLayout\' + Members[I].Name;
+      Capture.Add(Item);
+    end;
+    Result := TSpiderStructure.Create(Memory);
+    if not Result.Build(Capture, nil, nil) then begin
+      Result.Free;
+      raise Exception.Create('Cannot build layout fixture');
+    end;
+  finally Capture.Free end;
+end;
+
+function FindTitle(Scene: TSpiderScene; const Title: String): Integer;
+begin
+  for Result := 0 to High(Scene.Nodes) do
+    if Scene.Nodes[Result].Title = Title then Exit;
+  Result := -1;
+end;
+
+procedure TestStructuralLayout(Check: TSpiderCheck);
+var Memory: TSpiderMemory; Forward, Backward: TSpiderStructure;
+    Scene, Again, Scoped: TSpiderScene; View: TSpiderView;
+    I, J, First, Last, Wide, Inner: Integer; Tidy, Ordered, Same, Placed: Boolean;
+begin
+  Memory := TSpiderMemory.Create;
+  Forward := nil; Backward := nil; Scene := nil; Again := nil; Scoped := nil;
+  try
+    Forward := BuildLayout(Memory, False);
+    Backward := BuildLayout(Memory, True);
+    View := Default(TSpiderView);
+    View.Epoch := 1;
+    View.Search := 'needle';
+    Scene := Forward.Project(View, nil);
+    Again := Backward.Project(View, nil);
+    if (Scene = nil) or (Again = nil) then raise Exception.Create('Cannot project layout fixture');
+
+    // Every shown group is centred on its first and last shown member, and
+    // boxes in one column keep strictly increasing rows in index order.
+    Tidy := True;
+    Ordered := True;
+    for I := 0 to High(Scene.Nodes) do begin
+      First := -1;
+      Last := -1;
+      for J := I+1 to High(Scene.Nodes) do
+        if Scene.Nodes[J].Parent = I then begin
+          if First < 0 then First := J;
+          Last := J;
+        end;
+      if First >= 0 then
+        Tidy := Tidy and (Scene.Nodes[I].Bounds.Top =
+          (Scene.Nodes[First].Bounds.Top + Scene.Nodes[Last].Bounds.Top) div 2) and
+          (Last - First + 1 + Scene.Nodes[I].Hidden = Scene.Nodes[I].Children);
+      for J := I+1 to High(Scene.Nodes) do
+        if Scene.Nodes[J].Bounds.Left = Scene.Nodes[I].Bounds.Left then
+          Ordered := Ordered and (Scene.Nodes[J].Bounds.Top >= Scene.Nodes[I].Bounds.Top + 45);
+    end;
+    Check(Tidy and Ordered, 'hierarchical layout centres groups on their members without overlapping subtrees');
+
+    Same := Length(Scene.Nodes) = Length(Again.Nodes);
+    if Same then
+      for I := 0 to High(Scene.Nodes) do
+        Same := Same and (Scene.Nodes[I].Key = Again.Nodes[I].Key) and
+          EqualRect(Scene.Nodes[I].Bounds, Again.Nodes[I].Bounds) and
+          (Scene.Nodes[I].Hidden = Again.Nodes[I].Hidden);
+    Check(Same, 'reversed inventory order projects identical keys, bounds and hidden counts');
+
+    Wide := FindTitle(Scene, 'Wide');
+    Check((Wide >= 0) and (Scene.Nodes[Wide].Children = SpiderSceneLimit + 5) and
+      (Scene.Nodes[Wide].Hidden > 0) and (Scene.NodesHidden > 0),
+      'a capped group reports its total members and how many are not shown');
+
+    Inner := FindTitle(Scene, 'Inner');
+    Placed := (Length(Scene.Hits) = 1) and (Inner >= 0) and
+      (Scene.Hits[0].Container = Scene.Nodes[Inner].Key);
+    Check(Placed, 'a search result names its containing virtual folder');
+    if Placed then begin
+      View.Scope := Scene.Hits[0].Container;
+      Scoped := Forward.Project(View, nil);
+      Placed := False;
+      if Scoped <> nil then
+        for I := 0 to High(Scoped.Nodes) do
+          Placed := Placed or ((Scoped.Nodes[I].Key = Scene.Hits[0].Key) and
+            (Scoped.Nodes[I].Container = Scoped.Nodes[0].Key));
+      Check(Placed and (Scoped.Nodes[0].Title = 'Inner'),
+        'scoping to the containing group projects the selected search result');
+    end;
+  finally
+    Scoped.Free; Again.Free; Scene.Free;
+    Backward.Free; Forward.Free; Memory.Free;
+  end;
+end;
+
 procedure TestSpiderWorker(Check: TSpiderCheck);
 begin
   TestCancellation(Check, scBuild, False);
@@ -487,6 +619,7 @@ begin
   TestStaleReady(Check);
   TestOverlap(Check);
   TestScopedSearch(Check);
+  TestStructuralLayout(Check);
 end;
 
 end.
