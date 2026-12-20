@@ -1892,11 +1892,11 @@ begin
     Statusbar.SimpleText := 'This untitled buffer has closed or now has a filename.';
     Exit;
   end;
-  Current := SpiderPathState(Destination.Path, True);
+  Current := SpiderPathState(Destination.Path, spCheckOpen);
   E := FindEditor(Destination.Path);
   if not (Current in [spLocal,spMissing]) or ((E = nil) and (Current = spMissing)) or
      ((E <> nil) and (E.FileName <> Destination.Path)) then begin
-    Statusbar.SimpleText := 'Source is missing or has changed identity. Refresh Spiderweb to check inventory.';
+    Statusbar.SimpleText := 'Spiderweb could not validate this source for opening.';
     Exit;
   end;
   FLanguage.OpenLocation(Destination.Path);

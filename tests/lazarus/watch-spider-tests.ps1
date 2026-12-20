@@ -2,14 +2,16 @@
 param(
     [Parameter(Mandatory)][ValidateSet('SlowIO','Host')][string]$Scenario,
     [Parameter(Mandatory)][string]$OutputDir,
-    [ValidateRange(1,180000)][int]$TimeoutMs = 105000
+    [ValidateRange(1,180000)][int]$TimeoutMs = 105000,
+    [string]$Exe
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $output = [IO.Path]::GetFullPath($OutputDir)
 if (Test-Path -LiteralPath $output) { throw "Use a fresh output directory: $output" }
 [void][IO.Directory]::CreateDirectory($output)
-$exe = Join-Path $root 'third_party\out\EditorTests\EditorTests.exe'
+if (!$Exe) { $Exe = Join-Path $root 'third_party\out\EditorTests\EditorTests.exe' }
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
 $arguments = if ($Scenario -eq 'SlowIO') { '--spider-slow-io' } else {
     [void][IO.Directory]::CreateDirectory("$output\profile")
     [IO.File]::WriteAllLines("$output\profile\devcpp.ini", @(

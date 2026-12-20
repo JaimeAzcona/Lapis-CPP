@@ -270,9 +270,7 @@ begin
         Canvas.Font.Color := clHighlightText;
         Canvas.Pen.Width := 2;
       end;
-      if Scene.Nodes[I].State = spMissing then Canvas.Pen.Style := psDash;
       Canvas.RoundRect(B.Left, B.Top, B.Right, B.Bottom, 5, 5);
-      Canvas.Pen.Style := psSolid;
       if B.Bottom-B.Top < 13 then Continue;
       InflateRect(B, -5, 0);
       Canvas.TextRect(B, B.Left, B.Top, Scene.Nodes[I].Title, Style);
@@ -616,8 +614,8 @@ begin
     FHits.Items.EndUpdate;
     FMuted := False;
   end;
-  S := Format('Snapshot %d · %d roots · %d files · %d missing · %d omitted',
-    [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Missing,FScene.Omitted]);
+  S := Format('Snapshot %d · %d roots · %d files · %d paths unverified · %d omitted',
+    [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Unverified,FScene.Omitted]);
   if FScene.Preview then S := S + ' · inventory in progress';
   if FScene.NodesHidden > 0 then S := S + Format(' · %d hidden branches', [FScene.NodesHidden]);
   if FView.Search <> '' then S := S + Format(' · %d/%d search results', [Length(FScene.Hits),FScene.Matches]);
@@ -669,9 +667,10 @@ begin
     FExplore.Enabled := V.Children > 0;
     FInspector.Caption := FInspector.Caption + Format('%s%d direct members', [LineEnding,V.Children]);
   end else begin
-    FOpen.Enabled := V.State in [spLocal,spUntitled,spMissing];
+    FOpen.Enabled := V.State in [spUnverified,spUntitled];
     FInspector.Caption := FInspector.Caption + LineEnding + V.Path;
-    if V.State = spMissing then FInspector.Caption := FInspector.Caption + LineEnding + 'Missing on disk';
+    if V.State = spUnverified then
+      FInspector.Caption := FInspector.Caption + LineEnding + 'Disk path checked when opened.';
   end;
 end;
 
@@ -833,7 +832,7 @@ end;
 procedure TSpiderPane.Navigate;
 var V: TSpiderVisual;
 begin
-  if Selection(V) and (V.State in [spLocal,spUntitled,spMissing]) then FOnNavigate(V);
+  if Selection(V) and (V.State in [spUnverified,spUntitled]) then FOnNavigate(V);
 end;
 
 procedure TSpiderPane.FocusCanvas;

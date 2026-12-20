@@ -39,7 +39,8 @@ type
   TSpiderRootKind = (srDev, srPython, srCMake, srOpen);
   TSpiderItemKind = (siFolder, siMember, siDocument);
   TSpiderGrouping = (sgVirtual, sgPhysical, sgProject);
-  TSpiderPathState = (spNone, spLocal, spMissing, spBlocked, spUntitled);
+  TSpiderPathState = (spNone, spUnverified, spLocal, spMissing, spBlocked, spUntitled);
+  TSpiderPathCheck = (spCheckRecorded, spCheckOpen);
   TSpiderFileAttributes = function(const Path: UnicodeString): LongWord of object;
 
   TSpiderRoot = record
@@ -96,7 +97,7 @@ type
     View: TSpiderView;
     Preview: Boolean;
     Nodes, Hits: array of TSpiderVisual;
-    RootCount, Files, Missing, Omitted, NodesHidden, Matches: Integer;
+    RootCount, Files, Unverified, Omitted, NodesHidden, Matches: Integer;
     Accounted, PeakAccounted, PeakCapture: Integer;
     Problem, Gaps: String;
   end;
@@ -111,7 +112,7 @@ type
     FRoots: TSpiderRoots;
     FState: array of TSpiderPathState;
     FDocuments: array of QWord;
-    FRootCount, FFiles, FMissing, FOmitted: Integer;
+    FRootCount, FFiles, FUnverified, FOmitted: Integer;
     FEpoch: LongInt;
     FPreview: Boolean;
     FGaps: String;
@@ -131,7 +132,7 @@ type
     property Epoch: LongInt read FEpoch;
   end;
 
-function SpiderPathState(const Path: String; CheckParents: Boolean;
+function SpiderPathState(const Path: String; Check: TSpiderPathCheck;
   FileAttributes: TSpiderFileAttributes = nil): TSpiderPathState;
 function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
 
@@ -285,7 +286,7 @@ begin
   Inc(FCount);
 end;
 
-function SpiderPathState(const Path: String; CheckParents: Boolean;
+function SpiderPathState(const Path: String; Check: TSpiderPathCheck;
   FileAttributes: TSpiderFileAttributes): TSpiderPathState;
 var I, Start, Stop: Integer; Base, Piece, Stem: String; Attr: DWORD;
 
@@ -320,17 +321,18 @@ begin
   Base := LowerCase(ExtractFileExt(Path));
   if MatchText(Base, ['.dev','.exe','.dll','.com','.scr','.msi','.lnk','.url','.bat','.cmd']) or
      SameText(ExtractFileName(Path), 'lapis-project.json') then Exit;
+  // Inventory records membership from the capture. All Windows filesystem
+  // validation belongs to the explicit open path, including drive lookup.
+  if Check = spCheckRecorded then Exit(spUnverified);
   Base := Copy(Path, 1, 3);
   if not (GetDriveTypeW(PWideChar(UTF8Decode(Base))) in [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_RAMDISK]) then Exit;
-  if CheckParents then begin
-    I := PosEx('\', Path, 4);
-    while I > 0 do begin
-      Base := Copy(Path, 1, I-1);
-      Attr := Attributes(UTF8Decode(Base));
-      if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
-      if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Exit;
-      I := PosEx('\', Path, I+1);
-    end;
+  I := PosEx('\', Path, 4);
+  while I > 0 do begin
+    Base := Copy(Path, 1, I-1);
+    Attr := Attributes(UTF8Decode(Base));
+    if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
+    if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Exit;
+    I := PosEx('\', Path, I+1);
   end;
   Attr := Attributes(UTF8Decode(Path));
   if Attr = INVALID_FILE_ATTRIBUTES then Exit(spMissing);
@@ -438,7 +440,7 @@ begin
     State := spUntitled;
   end else begin
     N.Qualified := SafeText(ExtractFileName(Item.Path));
-    State := SpiderPathState(Item.Path, True, FFileAttributes);
+    State := SpiderPathState(Item.Path, spCheckRecorded, FFileAttributes);
   end;
   if State = spBlocked then begin Inc(FOmitted); Exit end;
   Id := FGraph.Intern(N);
@@ -446,7 +448,7 @@ begin
   if FState[Id] = spNone then begin
     FState[Id] := State;
     Inc(FFiles);
-    if State = spMissing then Inc(FMissing);
+    if State = spUnverified then Inc(FUnverified);
   end;
   if Item.Document <> 0 then FDocuments[Id] := Item.Document;
 
@@ -601,7 +603,7 @@ begin
     Scene.Preview := FPreview;
     Scene.RootCount := FRootCount;
     Scene.Files := FFiles;
-    Scene.Missing := FMissing;
+    Scene.Unverified := FUnverified;
     Scene.Omitted := FOmitted;
     Scene.Gaps := FGaps;
     Scene.Accounted := FGraph.AccountedBytes;

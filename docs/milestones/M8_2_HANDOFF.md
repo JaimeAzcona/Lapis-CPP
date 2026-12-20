@@ -8,7 +8,7 @@ The lifecycle and memory follow-up started from a clean `m8-wip` at `f620a8ce4cb
 
 - `LclSpiderHost.pas` and `LclMain.pas` add View → Spiderweb and a closable Source/Spiderweb selector. The graph uses a sibling panel. The original editor page control retains its parent and HWND, and its pages remain real editors. Explicit source opening reveals Source even for an already-open file. Graph switches avoid the editor-page change handler. Save All and close queries still use the original editors.
 - `LclMain.pas` captures existing project, Python folder and editor records in slices. `DevProject.pas` provides indexed reads without copying the unit list. `LclEditor.pas` supplies an editor-lifetime identity for untitled buffers. `LclLanguage.pas` and `LclBuild.pas` expose CMake context already selected by ordinary IDE paths. The adapter does not read compile databases or discover dependencies.
-- `SpiderStructure.pas` builds and freezes structural containment in the existing `TWebGraph`. Explicit, virtual and physical membership use separate origins. Capture includes named loose documents and untitled buffers, and resolves nested Python file ownership to the longest owning root. The model tracks missing and omitted items. Coverage includes the source of inventory and the absence of semantic relationships.
+- `SpiderStructure.pas` builds and freezes structural containment in the existing `TWebGraph`. Explicit, virtual and physical membership use separate origins. Capture includes named loose documents and untitled buffers, and resolves nested Python file ownership to the longest owning root. The model counts unverified paths and omitted items. Coverage includes the source of inventory and the absence of semantic relationships.
 - `SpiderWorker.pas` owns mutable construction and frozen graphs. One low-priority worker accepts input through a bounded mailbox. The UI reads immutable projected scenes and returns its prior scene through a retirement slot. The worker frees retired model and scene storage. Inventory epochs reject obsolete construction and delivery. Layout generations reject obsolete projections, and selection uses durable keys. View hiding suspends work. Graph close detaches the UI before retirement. `Lapis.lpr` drains the worker after the message loop.
 - `LclSpiderweb.pas` provides an initial hierarchical canvas, a capped projection, preview followed by settled publication, file search, grouping, fit, selection, pan, zoom, drag and an inspector. These controls are a first implementation. The shared navigation helper in `LclLanguage.pas` retains the existing source history path. Graph file jumps validate the target path and use ordinary editing entry points.
 - `EditorTests.lpr` adds a focused `--spider-host` fixture and a small live-canvas smoke check. The M8.1 graph core and its fixtures are unchanged.
@@ -78,11 +78,11 @@ The stress fixture measures a real worker with synthetic structural inventory an
 
 ## Audit follow-up from `5549eb6`
 
-### Slow filesystem shutdown remains open
+### Slow filesystem shutdown finding at `207af97`
 
-The worker’s Windows drive and file-attribute queries are synchronous. A thread already inside one of those calls cannot reach a cancellation poll until the call returns. Closing the pane still transfers ownership to the worker, and shutdown waits for the native thread before finalizing the RTL. A wait timeout alone would leave worker-owned state live during finalization.
+The worker’s Windows drive and file-attribute queries at this checkpoint were synchronous. A thread already inside one of those calls could reach its next cancellation poll only after the call returned. Closing the pane transfers ownership to the worker, and shutdown waits for the native thread before finalizing the RTL. A wait timeout alone would leave worker-owned state live during finalization.
 
-The regression substitutes a blocking Windows pipe read at the file-attribute call boundary. The test holds the reply for 750 ms after the close request, then lets the worker return normally. The worker acknowledged cancellation and exited after **766 ms** in the verified run, outside the respective 100 ms and 250 ms limits. The reservation stayed held during the wait and the cancelled epoch published no scene. The child returned exit 2. A separate run behind a 250 ms watchdog returned exit 124 and later drained independently. Returning a timeout to the caller never terminates the worker or frees its data. A deadline-capable metadata path or an I/O lifetime that can be isolated from IDE shutdown is still required.
+The historical regression substitutes a blocking Windows pipe read at the file-attribute call boundary. The test holds the reply for 750 ms after the close request, then lets the worker return normally. The worker acknowledged cancellation and exited after **766 ms** in the verified run, outside the respective 100 ms and 250 ms limits. The reservation stayed held during the wait and the cancelled epoch published no scene. The child returned exit 2. A separate run behind a 250 ms watchdog returned exit 124 and later drained independently. Returning a timeout to the caller never terminates the worker or frees its data. The shutdown fix below removes this dependency from structural construction.
 
 Run from the checkout root. Raw output and watchdog status for the verified runs are in `third_party/out/m82/audit/verified-slow/` and `third_party/out/m82/audit/verified-watchdog-control/`. Earlier runs under `slow-io/`, `watchdog-control/` and `final-slow/` preserve the timing observations. The corrected watchdog retains its process handle before waiting to obtain the child exit status.
 
@@ -146,6 +146,35 @@ powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario H
 
 The pinned Core rerun passed 2,046 checks including 1,724 Spiderweb checks. The ordinary IDE build exited 0. The regular EditorTests rerun logged 457 passes with zero failures or skips. These final builds and runs used the default suites. The earlier `slow-build.log` also records the existing toolchain-enabled Editor suite with 533 passes before the scoped-search cleanup. The fresh host profile disabled live language servers. The watchdog recorded exit 0 for 66 focused passes with zero failures or skips, including the scoped search assertion. The raw child output is in `verified-host/stdout.log`.
 
+## Slow filesystem shutdown fix from `207af97`
+
+Structural construction now uses captured membership and checks only path syntax. Named members remain visible even when their existence has never been verified. The scene counts their disk paths as unverified and the inspector explains when the check runs. The existing explicit Open action still checks the drive, parent and leaf attributes, reparse points and the editor identity before navigation. Graph construction and refresh issue no drive or file-attribute requests. Closing still transfers the model to the worker and waits for its native exit before finalizing the runtime.
+
+The historical pipe-stall fixture remains in commit `207af97` and in the archived baseline executable. Its prior 766 ms result is in `third_party/out/m82/audit/verified-slow/stdout.log`. The archived executable reproduced the same failure with exit 2 and **765 ms** acknowledgement and exit in `third_party/out/m82/slow-shutdown/replay-207af97/`. Exit 124 from the watchdog is always a failure. The current executable uses the same focused switch to verify that the production worker publishes both a present and an absent recorded member as unverified, omits a disallowed executable, and never enters the injected file-stat callback. It also checks that the explicit Open validator still rejects a reparse-point parent. Separate host cases exercise in-flight shutdown during construction and freeze, plus root invalidation during construction.
+
+### Matched flags and reproduction
+
+The earlier count drops compared different suites. Core fell from **2,150 to 2,046** when the optional `-Toolchains` cases for the live language server, compiler builds and project targets were excluded. Both logs report **1,724 Spiderweb checks**. EditorTests fell from **533 to 457** under the same flag change. The toolchain-enabled log includes live diagnostics, completion, definition, references and rename, plus navigation, indexing and formatter checks absent from the default run. The matching controls for this pass are `third_party/out/m82/audit/final-Core.log` and `final-Editor.log`, and the fresh-profile `verified-host/` with live language servers disabled. The earlier toolchain-enabled comparisons are in `third_party/out/m82/lifecycle/final-Core.log` and `third_party/out/m82/audit/slow-build.log`.
+
+Run serially from the checkout root with the staged Win64 SDK. The baseline copy command ran before rebuilding.
+
+```powershell
+$out = 'third_party/out/m82/slow-shutdown'
+New-Item -ItemType Directory -Force "$out/baseline" | Out-Null
+Copy-Item -LiteralPath 'third_party/out/EditorTests/EditorTests.exe' -Destination "$out/baseline/EditorTests.exe"
+Get-FileHash -LiteralPath "$out/baseline/EditorTests.exe" | Format-List | Out-File "$out/baseline/executable-sha256.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -Exe "$out/baseline/EditorTests.exe" -OutputDir "$out/replay-207af97" -TimeoutMs 15000 *> "$out/replay-207af97.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$out/Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$out/IDE.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$out/EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario SlowIO -OutputDir "$out/recorded-paths" -TimeoutMs 15000 *> "$out/recorded-paths.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$out/host" -TimeoutMs 105000 *> "$out/host.log"
+```
+
+Core passed **2,046 checks** including **1,724 Spiderweb checks**. The IDE built successfully and regular EditorTests logged **457 passes**. The recorded-path regression logged **3 passes** and `stat_callbacks=0`. The fresh-profile host logged **70 passes**, up from 66 with the added construction-shutdown assertions. Both candidate watchdog runs recorded exit 0. All three test logs with pass markers had zero failures or skips.
+
+In `host/stdout.log`, both in-flight shutdowns acknowledged cancellation in the same measured tick as the close request. The worker exited in that same tick during construction and in 15 ms during freeze. Neither cancelled epoch published a scene. The root-change control delivered the replacement in 15 ms with no obsolete publication. Raw watchdog exit status and child streams are under `recorded-paths/` and `host/`. The native memory sampler follow-ups remain for a separate pass.
+
 ## Executed controls and evidence
 
 The preflight confirmed the expected clean worktree and SHA. Lazarus 4.6 and FPC 3.2.2 matched the recorded SHA-256 values. Their host version checks passed after the documented sandbox DLL relocation error. GCC 16.2.0 r3, GDB 18.1, clangd 23.1.7, CMake 4.5.1, Ninja 1.13.2, Node 24.24.0, Pyright 1.1.414 and CPython 3.14.3 reported the expected versions.
@@ -170,7 +199,7 @@ Prototype runs under `prototype/` exercised the real Windows filename dialog. Ea
 
 1. Rebuild and rerun the focused host and existing regressions on this checkpoint. Complete the host gate with exact source Back/Forward and graph history independence, Ctrl+Tab, project/search jumps, Git refresh counts, terminal keyboard delivery and live GDB and Python stops to already-open and closed files. Verify normal source commands and focus with both host views. Compare source and graph controls under identical fixtures.
 2. Freeze exact structural manifests for .dev virtual folders, physical groups, nested Python roots, loose documents and available CMake contexts. Verify membership tuples, stable identity, exclusions, unsafe paths, missing/capped input and first useful paint across all roots. Improve root-level coverage, limit reporting, and native navigation and accessibility where the fixtures expose gaps. Compile-database hints remain optional.
-3. Replace or isolate synchronous inventory metadata I/O and rerun the slow-shutdown watchdog against the 100 ms and 250 ms limits. Extend the native gates to in-flight navigation and independently mutated project and Python inventories.
+3. Carry the recorded-inventory and in-flight shutdown checks forward. Extend the native gates to in-flight navigation and independently mutated project and Python inventories.
 4. Finish and check the hierarchical projection and interaction requirements. In particular, check layout stability, search selection outside the projection, history branching, edge/adjacency interaction, focus, keyboard equivalents, and clipping. The current scene uses simple layered placement and bounded scans for paint and hit testing. It has no spatial grid or measured DPI/theme coverage yet.
 5. Run the paired unused and active native measurements from the architecture, with raw timings, process sampling, and physical-input limitations. Baseline shortfalls or variability need paired analysis. Verify zero graph semantic requests, ingestion, capability changes and hidden bindings using protocol controls. Keep the deferred binding-competition finding separate. Update the handoff and stop for independent M8.2 review only once its gates pass.
 

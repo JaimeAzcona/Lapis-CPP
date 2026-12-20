@@ -119,8 +119,7 @@ class procedure TSpiderWorker.WaitForShutdown;
 begin
   if CurrentWorker = nil then Exit;
   Assert(CurrentWorker.FStop <> 0);
-  // The worker can still own the graph and be inside synchronous filesystem
-  // I/O. A deadline cannot make it safe to release the worker or finalize RTL.
+  // The worker owns its graph until it exits. Reap it before finalizing RTL.
   if WaitForSingleObject(CurrentWorker.Handle, INFINITE) <> WAIT_OBJECT_0 then
     RaiseLastOSError;
   ReapRetired;

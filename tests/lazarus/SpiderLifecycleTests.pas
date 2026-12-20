@@ -17,7 +17,7 @@ type
 function SpiderResources: TSpiderResources;
 procedure ReportSpiderResources(const LabelText: String; const R: TSpiderResources);
 procedure TestSpiderWorker(Check: TSpiderCheck);
-function TestSpiderSlowIO(Check: TSpiderCheck): Boolean;
+procedure TestSpiderRecordedPaths(Check: TSpiderCheck);
 
 implementation
 
@@ -48,15 +48,9 @@ type
     procedure Execute; override;
   end;
 
-  TSlowFileProbe = class(TThread)
-  private
-    FRead, FWrite: THandle;
-    FBlocked: Boolean;
+  TFileStatProbe = class
   public
-    Entered, Closing: TEvent;
-    constructor Create;
-    destructor Destroy; override;
-    procedure Execute; override;
+    Calls: Integer;
     function Attributes(const Path: UnicodeString): LongWord;
   end;
 
@@ -207,7 +201,9 @@ begin
   Scene := nil;
   View := Default(TSpiderView);
   View.Epoch := 1;
-  if Close then LabelText := 'shutdown during freeze' else LabelText := 'root change during build';
+  if not Close then LabelText := 'root change during build'
+  else if Stage = scBuild then LabelText := 'shutdown during build'
+  else LabelText := 'shutdown during freeze';
   Gate := TWorkerGate.Create(Stage, View.Epoch, 4);
   try
     Worker := TSpiderWorker.StartWorker(Gate.Observe);
@@ -370,94 +366,65 @@ begin
   end;
 end;
 
-constructor TSlowFileProbe.Create;
+function TFileStatProbe.Attributes(const Path: UnicodeString): LongWord;
 begin
-  inherited Create(True);
-  Entered := TEvent.Create(nil, True, False, '');
-  Closing := TEvent.Create(nil, True, False, '');
-  if not CreatePipe(FRead, FWrite, nil, 0) then RaiseLastOSError;
-  Start;
+  Inc(Calls);
+  Result := FILE_ATTRIBUTE_REPARSE_POINT;
 end;
 
-destructor TSlowFileProbe.Destroy;
-begin
-  if Closing <> nil then Closing.SetEvent;
-  inherited Destroy;
-  if FRead <> 0 then CloseHandle(FRead);
-  if FWrite <> 0 then CloseHandle(FWrite);
-  Entered.Free;
-  Closing.Free;
-end;
-
-procedure TSlowFileProbe.Execute;
-var ByteValue: Byte; Bytes: DWORD;
-begin
-  Closing.WaitFor(INFINITE);
-  Sleep(750);
-  ByteValue := 1;
-  if not WriteFile(FWrite, ByteValue, 1, Bytes, nil) then RaiseLastOSError;
-end;
-
-function TSlowFileProbe.Attributes(const Path: UnicodeString): LongWord;
-var ByteValue: Byte; Bytes: DWORD;
-begin
-  if not FBlocked then begin
-    FBlocked := True;
-    Entered.SetEvent;
-    // A real synchronous kernel wait at the file-stat boundary. The pipe
-    // substitutes for a stalled filesystem and is released independently.
-    if not ReadFile(FRead, ByteValue, 1, Bytes, nil) then RaiseLastOSError;
-    if Bytes <> 1 then raise Exception.Create('Slow I/O fixture lost its reply');
-  end;
-  Result := GetFileAttributesW(PWideChar(Path));
-end;
-
-function TestSpiderSlowIO(Check: TSpiderCheck): Boolean;
-var Probe: TSlowFileProbe; Gate: TWorkerGate; Worker: TSpiderWorker;
+procedure TestSpiderRecordedPaths(Check: TSpiderCheck);
+var Probe: TFileStatProbe; Worker: TSpiderWorker;
     Scene: TSpiderScene; Input: TSpiderCapture; View: TSpiderView; Item: TSpiderItem;
-    Started, AckMs, ExitMs: QWord;
+    ExistingPath, MissingPath: String; Node: TSpiderVisual; ExistingSeen, MissingSeen: Boolean;
 begin
   Worker := nil;
   Input := nil;
   Scene := nil;
-  Probe := TSlowFileProbe.Create;
-  Gate := TWorkerGate.Create(scReady, 1, 0);
+  Probe := TFileStatProbe.Create;
   try
     View := Default(TSpiderView);
     View.Epoch := 1;
-    Worker := TSpiderWorker.StartWorker(Gate.Observe, Probe.Attributes);
-    if Worker = nil then raise Exception.Create('Cannot start slow I/O test worker');
+    View.Grouping := sgProject;
+    Worker := TSpiderWorker.StartWorker(nil, Probe.Attributes);
+    if Worker = nil then raise Exception.Create('Cannot start recorded inventory worker');
     Worker.SetView(View, True);
     Input := Worker.NewCapture;
     CaptureRoot(Input, View.Epoch, False);
+    ExistingPath := ExpandFileName('tests\toolchain\devproject\main.cpp');
+    MissingPath := ExpandFileName('tests\toolchain\devproject\recorded-only.cpp');
+    if not FileExists(ExistingPath) or FileExists(MissingPath) then
+      raise Exception.Create('Recorded inventory fixture requires one existing and one absent file');
     Item := Default(TSpiderItem);
     Item.Kind := siMember;
     Item.Root := 0;
-    Item.Path := ExpandFileName('tests\toolchain\devproject\main.cpp');
+    Item.Path := ExistingPath;
+    Input.Add(Item);
+    Item.Path := MissingPath;
+    Input.Add(Item);
+    Item.Path := ChangeFileExt(ExistingPath, '.exe');
     Input.Add(Item);
     SendCapture(Worker, Input);
-    if Probe.Entered.WaitFor(8000) <> wrSignaled then raise Exception.Create('File stat was not reached');
-    WriteLn('SLOW_IO entered synchronous file-stat substitute');
-    Flush(Output);
-    Started := GetTickCount64;
+    AwaitScene(Worker, Scene, View);
+    ExistingSeen := False;
+    MissingSeen := False;
+    for Node in Scene.Nodes do
+      if (Node.State = spUnverified) and (Node.Parent >= 0) and
+         (Scene.Nodes[Node.Parent].Title = 'Root 1') then begin
+        if Node.Path = ExistingPath then ExistingSeen := True;
+        if Node.Path = MissingPath then MissingSeen := True;
+      end;
+    Check((Scene.RootCount = 1) and (Scene.Files = 2) and (Scene.Unverified = 2) and
+      (Scene.Omitted = 1) and ExistingSeen and MissingSeen,
+      'settled inventory publishes recorded membership as unverified and excludes unsafe paths');
     DisposeWorker(Worker, Scene, Input);
-    Probe.Closing.SetEvent;
-    Check(TSpiderWorker.StartWorker = nil, 'slow I/O retains the worker reservation through shutdown');
     TSpiderWorker.WaitForShutdown;
-    ExitMs := GetTickCount64 - Started;
-    if Gate.Acknowledged.WaitFor(0) <> wrSignaled then raise Exception.Create('Shutdown never acknowledged cancellation');
-    AckMs := Gate.AcknowledgedAt - Started;
-    Check(not TSpiderWorker.Running and (Scene = nil) and (Gate.ReadyCount = 0),
-      'slow I/O shutdown drains the native worker and publishes no stale scene');
-    WriteLn('SLOW_IO ack_ms=', AckMs, ' exit_ms=', ExitMs, ' limits_ms=100,250');
-    Result := (AckMs <= 100) and (ExitMs <= 250);
-    if Result then WriteLn('PASS slow I/O shutdown meets both deadlines')
-    else WriteLn('BLOCKED slow I/O shutdown misses its deadlines');
+    WriteLn('RECORDED_INVENTORY stat_callbacks=', Probe.Calls);
+    Check(Probe.Calls = 0, 'the production inventory worker never enters the file-stat callback');
+    Check((SpiderPathState(ExistingPath, spCheckOpen, Probe.Attributes) = spBlocked) and
+      (Probe.Calls = 1), 'explicit open validation still probes parents and rejects a reparse point');
   finally
-    Probe.Closing.SetEvent;
     DisposeWorker(Worker, Scene, Input);
     TSpiderWorker.WaitForShutdown;
-    Gate.Free;
     Probe.Free;
   end;
 end;
@@ -515,6 +482,7 @@ end;
 procedure TestSpiderWorker(Check: TSpiderCheck);
 begin
   TestCancellation(Check, scBuild, False);
+  TestCancellation(Check, scBuild, True);
   TestCancellation(Check, scFreeze, True);
   TestStaleReady(Check);
   TestOverlap(Check);

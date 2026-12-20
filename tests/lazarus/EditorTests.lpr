@@ -4738,8 +4738,8 @@ begin
     until GetTickCount64 >= Deadline;
     Check(Pane.GraphCanvas.PreviewPaints > 0, 'the native canvas paints a preview before settled inventory');
     Check((Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.Files = 5) and
-      (Pane.Scene.Missing = 2) and (Pane.Scene.Omitted = 0),
-      'settled project and open-document inventory preserves explicit membership and missing files');
+      (Pane.Scene.Unverified = 4) and (Pane.Scene.Omitted = 0),
+      'settled project and open-document inventory preserves membership and labels named paths unverified');
     Check((MainForm.Language.SessionFor(Dir + 'geometry.h') = nil) and
       (MainForm.Language.SessionFor(Dir + 'util.c') = nil), 'inventory creates no bindings for closed project files');
     Check(not MenuPath('Edit').Enabled, 'graph view disables source edit commands');
@@ -4844,7 +4844,7 @@ begin
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
   if ParamStr(1) = '--spider-slow-io' then begin
-    if not TestSpiderSlowIO(Check) then ExitCode := 2;
+    TestSpiderRecordedPaths(Check);
     Exit;
   end;
   Application.Initialize;
