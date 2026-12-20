@@ -258,7 +258,7 @@ implementation
 
 uses Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles;
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker;
 
 procedure TMainForm.CreateMenus;
 var
@@ -2102,6 +2102,7 @@ end;
 
 procedure TMainForm.DiskTimer(Sender: TObject);
 begin
+  TSpiderWorker.ReapRetired;
   CheckDiskChanges;
   if Sender = FDiskTimer then RefreshPythonFolder;
 end;

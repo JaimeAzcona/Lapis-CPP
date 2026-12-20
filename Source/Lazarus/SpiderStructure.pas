@@ -15,13 +15,27 @@ const
   SpiderStoreLimit = 38 * 1024 * 1024;
   SpiderSceneLimit = 300;
   SpiderHitLimit = 100;
+  SpiderSceneByteLimit = 1280 * 1024;
   SpiderCaptureSlots = 3;
+  SpiderAuxiliaryLimit = 8 * 1024 * 1024;
   // Two immutable model slots plus bounded capture, projection, and scratch.
   // A worker owns the entire reservation until its last capture and reader drain.
   SpiderReservation = 2 * SpiderStoreLimit +
-    SpiderCaptureSlots * SpiderCaptureLimit + 8 * 1024 * 1024;
+    SpiderCaptureSlots * SpiderCaptureLimit + SpiderAuxiliaryLimit;
 
 type
+  TSpiderMemory = class
+  private
+    FBytes, FPeak, FCaptureBytes, FCapturePeak, FCaptures: LongInt;
+    procedure Change(var Bytes, Peak: LongInt; Delta: Integer);
+    procedure AcquireCapture;
+    procedure ReleaseCapture;
+  public
+    procedure Charge(Delta: Integer; Capture: Boolean);
+    function Peak: Integer;
+    function CapturePeak: Integer;
+  end;
+
   TSpiderRootKind = (srDev, srPython, srCMake, srOpen);
   TSpiderItemKind = (siFolder, siMember, siDocument);
   TSpiderGrouping = (sgVirtual, sgPhysical, sgProject);
@@ -44,19 +58,22 @@ type
 
   TSpiderCapture = class
   private
+    FMemory: TSpiderMemory;
     FItems: array of TSpiderItem;
     FRoots: TSpiderRoots;
-    FCount, FRootCount, FBytes, FPeak: Integer;
+    FCount, FRootCount, FBytes, FCharged: Integer;
+    procedure Account(Bytes: Integer);
     function Charge(Extra, NewSlots: Integer): Boolean;
   public
     Epoch: LongInt;
     Preview, CMakeEnabled: Boolean;
     Omitted, RootsOmitted: Integer;
+    constructor Create(Memory: TSpiderMemory);
+    destructor Destroy; override;
     function AddRoot(const Root: TSpiderRoot): Integer;
     procedure Add(const Item: TSpiderItem);
     property RootCount: Integer read FRootCount;
     property Count: Integer read FCount;
-    property PeakBytes: Integer read FPeak;
   end;
 
   TSpiderView = record
@@ -79,13 +96,15 @@ type
     Preview: Boolean;
     Nodes, Hits: array of TSpiderVisual;
     RootCount, Files, Missing, Omitted, NodesHidden, Matches: Integer;
-    Accounted, PeakAccounted: Integer;
+    Accounted, PeakAccounted, PeakCapture: Integer;
     Problem, Gaps: String;
   end;
 
   TSpiderStructure = class
   private
     FGraph: TWebGraph;
+    FMemory: TSpiderMemory;
+    FCharged: Integer;
     FRootIds: array[0..SpiderRootLimit-1] of Integer;
     FRoots: TSpiderRoots;
     FState: array of TSpiderPathState;
@@ -100,16 +119,18 @@ type
     function PythonOwner(const Path: String): Integer;
     procedure AddFile(const Item: TSpiderItem; Root: Integer);
     function Visual(Id: Integer): TSpiderVisual;
+    procedure Account(Bytes: Integer);
   public
-    constructor Create;
+    constructor Create(Memory: TSpiderMemory);
     destructor Destroy; override;
-    function Build(Input: TSpiderCapture; Cancel: TWebCancel): Boolean;
+    function Build(Input: TSpiderCapture; Cancel, CancelFreeze: TWebCancel): Boolean;
     function Project(const View: TSpiderView; Cancel: TWebCancel): TSpiderScene;
     property Graph: TWebGraph read FGraph;
     property Epoch: LongInt read FEpoch;
   end;
 
 function SpiderPathState(const Path: String; CheckParents: Boolean): TSpiderPathState;
+function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
 
 implementation
 
@@ -122,6 +143,51 @@ const
   VirtualLink = 'Virtual grouping';
   PhysicalLink = 'Physical grouping';
   RootLink = 'Workspace membership';
+
+function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
+begin
+  Result := (Active >= 0) and (Candidate >= 0) and
+    (Candidate <= MaxWebBytes - SpiderCaptureSlots * SpiderCaptureLimit -
+      SpiderAuxiliaryLimit - Active);
+end;
+
+procedure TSpiderMemory.AcquireCapture;
+begin
+  if InterlockedIncrement(FCaptures) <= SpiderCaptureSlots then Exit;
+  InterlockedDecrement(FCaptures);
+  raise EInvalidOp.Create('All Spiderweb capture slots are in use');
+end;
+
+procedure TSpiderMemory.ReleaseCapture;
+begin
+  InterlockedDecrement(FCaptures);
+end;
+
+procedure TSpiderMemory.Change(var Bytes, Peak: LongInt; Delta: Integer);
+var Current, Previous: LongInt;
+begin
+  Current := InterlockedExchangeAdd(Bytes, Delta) + Delta;
+  repeat
+    Previous := InterlockedCompareExchange(Peak, 0, 0);
+    if Current <= Previous then Exit;
+  until InterlockedCompareExchange(Peak, Current, Previous) = Previous;
+end;
+
+procedure TSpiderMemory.Charge(Delta: Integer; Capture: Boolean);
+begin
+  Change(FBytes, FPeak, Delta);
+  if Capture then Change(FCaptureBytes, FCapturePeak, Delta);
+end;
+
+function TSpiderMemory.Peak: Integer;
+begin
+  Result := InterlockedCompareExchange(FPeak, 0, 0) + SpiderAuxiliaryLimit;
+end;
+
+function TSpiderMemory.CapturePeak: Integer;
+begin
+  Result := InterlockedCompareExchange(FCapturePeak, 0, 0);
+end;
 
 function TextBytes(const S: String): Integer;
 begin
@@ -137,17 +203,49 @@ begin
     if Result[I] < ' ' then Result[I] := ' ';
 end;
 
+constructor TSpiderCapture.Create(Memory: TSpiderMemory);
+begin
+  inherited Create;
+  Memory.AcquireCapture;
+  FMemory := Memory;
+  Charge(0, 0);
+end;
+
+destructor TSpiderCapture.Destroy;
+begin
+  FItems := nil;
+  FRoots := Default(TSpiderRoots);
+  if FMemory <> nil then begin
+    Account(0);
+    FMemory.ReleaseCapture;
+  end;
+  inherited Destroy;
+end;
+
+procedure TSpiderCapture.Account(Bytes: Integer);
+begin
+  FMemory.Charge(Bytes - FCharged, True);
+  FCharged := Bytes;
+end;
+
 function TSpiderCapture.Charge(Extra, NewSlots: Integer): Boolean;
-var Footprint: Integer;
+var Base, Growth: Integer;
 begin
   // Charge the old buffer too when the allocator must move it.
-  Footprint := SizeOf(TSpiderCapture) + SizeOf(FRoots) + 4096 + FBytes + Extra +
-    Length(FItems) * SizeOf(TSpiderItem) + NewSlots * SizeOf(TSpiderItem);
-  Result := Footprint <= SpiderCaptureLimit;
+  Base := InstanceSize + 4096 + FBytes;
+  Growth := NewSlots * SizeOf(TSpiderItem);
+  Result := Base + Extra + Length(FItems) * SizeOf(TSpiderItem) + Growth <= SpiderCaptureLimit;
   if Result then begin
-    FPeak := Max(FPeak, Footprint);
+    if Growth <> 0 then begin
+      Account(Base + Extra + Length(FItems) * SizeOf(TSpiderItem) + Growth);
+      try
+        SetLength(FItems, NewSlots);
+      finally
+        Account(Base + Length(FItems) * SizeOf(TSpiderItem));
+      end;
+    end;
+    Account(Base + Extra + Length(FItems) * SizeOf(TSpiderItem));
     Inc(FBytes, Extra);
-    if NewSlots <> 0 then SetLength(FItems, NewSlots);
   end;
 end;
 
@@ -229,10 +327,12 @@ begin
   Result := spLocal;
 end;
 
-constructor TSpiderStructure.Create;
+constructor TSpiderStructure.Create(Memory: TSpiderMemory);
 begin
   inherited Create;
+  FMemory := Memory;
   FGraph := TWebGraph.Create(SpiderStoreLimit);
+  FGraph.OnAccount := Account;
   SetLength(FState, MaxWebNodes);
   SetLength(FDocuments, MaxWebNodes);
 end;
@@ -240,7 +340,14 @@ end;
 destructor TSpiderStructure.Destroy;
 begin
   FGraph.Free;
+  Account(0);
   inherited Destroy;
+end;
+
+procedure TSpiderStructure.Account(Bytes: Integer);
+begin
+  FMemory.Charge(Bytes - FCharged, False);
+  FCharged := Bytes;
 end;
 
 function TSpiderStructure.Group(const Root, Kind, Path, Title: String): Integer;
@@ -345,11 +452,12 @@ begin
   if not Link(Parent, Id, PhysicalLink) then Inc(FOmitted);
 end;
 
-function TSpiderStructure.Build(Input: TSpiderCapture; Cancel: TWebCancel): Boolean;
+function TSpiderStructure.Build(Input: TSpiderCapture; Cancel, CancelFreeze: TWebCancel): Boolean;
 var I, Root, Workspace, Loose: Integer; Item: TSpiderItem; Known: TDictionary<String,Integer>;
     Coverage: TCoverage; Line: String;
 begin
   Result := False;
+  if Assigned(Cancel) and Cancel() then Exit;
   FEpoch := Input.Epoch;
   FPreview := Input.Preview;
   FOmitted := Input.Omitted;
@@ -413,7 +521,7 @@ begin
   Coverage.Capped := Coverage.Partial and not FPreview;
   if FPreview then Coverage.Answer := anRunning;
   FGraph.Submit(Coverage, [], FGraph.Fence);
-  Result := FGraph.TryFreeze(FGraph.Fence, Cancel);
+  Result := FGraph.TryFreeze(FGraph.Fence, CancelFreeze);
 end;
 
 function TSpiderStructure.Visual(Id: Integer): TSpiderVisual;
@@ -435,7 +543,7 @@ function TSpiderStructure.Project(const View: TSpiderView; Cancel: TWebCancel): 
 var Scene: TSpiderScene; Ids: array[0..SpiderSceneLimit-1] of Integer;
     Depth: array[0..SpiderSceneLimit-1] of Integer;
     Rows: array[0..SpiderSceneLimit-1] of Integer;
-    I, J, Id, Start, N, H, Level, Y: Integer; Edge: TWebEdge; Item: TWebNode;
+    I, J, Id, Start, N, H, Level, Y, Bytes: Integer; Edge: TWebEdge; Item: TWebNode;
     FindText, Origin: String;
 
   function Allowed(const E: TWebEdge): Boolean;
@@ -449,11 +557,25 @@ var Scene: TSpiderScene; Ids: array[0..SpiderSceneLimit-1] of Integer;
     Result := False;
   end;
 
-  procedure AddNode(Child, ParentIndex, Layer: Integer);
+  function ChargeVisual(const V: TSpiderVisual): Boolean;
+  var Extra: Integer;
   begin
+    Extra := TextBytes(V.Key) + TextBytes(V.Title) + TextBytes(V.Path) + TextBytes(V.Kind);
+    Result := Bytes + Extra <= SpiderSceneByteLimit;
+    if Result then Inc(Bytes, Extra);
+  end;
+
+  procedure AddNode(Child, ParentIndex, Layer: Integer);
+  var V: TSpiderVisual;
+  begin
+    V := Visual(Child);
+    if not ChargeVisual(V) then begin
+      Inc(Scene.NodesHidden);
+      Exit;
+    end;
     Ids[N] := Child;
     Depth[N] := Layer;
-    Scene.Nodes[N] := Visual(Child);
+    Scene.Nodes[N] := V;
     Scene.Nodes[N].Parent := ParentIndex;
     Inc(N);
   end;
@@ -472,24 +594,24 @@ begin
     Scene.Gaps := FGaps;
     Scene.Accounted := FGraph.AccountedBytes;
     if FGraph.Capped then Scene.Gaps := Scene.Gaps + LineEnding + 'Graph storage limit reached.';
+    // Include both arrays during a resize. Admit visible nodes before search hits.
+    Bytes := Scene.InstanceSize + 2 * (SpiderSceneLimit + SpiderHitLimit) * SizeOf(TSpiderVisual) +
+      TextBytes(Scene.Gaps) + TextBytes(View.Search) + TextBytes(View.Scope) + TextBytes(View.Selection);
+    if Bytes > SpiderSceneByteLimit then Exit;
     FindText := UTF8LowerCase(View.Search);
     Start := 0;
     H := 0;
-    SetLength(Scene.Hits, SpiderHitLimit);
-    if (View.Scope <> '') or (FindText <> '') then
+    if View.Scope <> '' then
       for I := 0 to FGraph.NodeCount-1 do begin
         if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
         Item := FGraph.Nodes[I];
-        if (View.Scope <> '') and (Item.Key = View.Scope) and (Item.Kind = nkGroup) then Start := I;
+        if (Item.Kind = nkGroup) and (Item.Key = View.Scope) then begin
+          Start := I;
+          Break;
+        end;
         if (FindText = '') or not Item.IsFile or
            (Pos(FindText, UTF8LowerCase(Item.Source + ' ' + Item.Qualified)) = 0) then Continue;
-        Inc(Scene.Matches);
-        if H < SpiderHitLimit then begin
-          Scene.Hits[H] := Visual(I);
-          Inc(H);
-        end;
       end;
-    SetLength(Scene.Hits, H);
     case View.Grouping of
       sgVirtual: Origin := VirtualLink;
       sgPhysical: Origin := PhysicalLink;
@@ -518,6 +640,19 @@ begin
       Inc(I);
     end;
     SetLength(Scene.Nodes, N);
+    SetLength(Scene.Hits, SpiderHitLimit);
+    if FindText <> '' then
+      for I := 0 to FGraph.NodeCount-1 do begin
+        if (I and 127 = 0) and Assigned(Cancel) and Cancel() then Exit;
+        Item := FGraph.Nodes[I];
+        if not Item.IsFile or (Pos(FindText, UTF8LowerCase(Item.Source + ' ' + Item.Qualified)) = 0) then Continue;
+        Inc(Scene.Matches);
+        if H = SpiderHitLimit then Continue;
+        Scene.Hits[H] := Visual(I);
+        if ChargeVisual(Scene.Hits[H]) then Inc(H)
+        else Scene.Hits[H] := Default(TSpiderVisual);
+      end;
+    SetLength(Scene.Hits, H);
     Result := Scene;
     Scene := nil;
   finally Scene.Free end;

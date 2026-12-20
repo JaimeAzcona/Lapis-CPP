@@ -88,6 +88,7 @@ type
     procedure SearchOpened(Sender: TObject);
     procedure SearchKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure Navigate;
+    function CurrentScene: TSpiderScene;
     function IsCurrent: Boolean;
     function Selected: Integer;
     function Selection(out V: TSpiderVisual): Boolean;
@@ -101,7 +102,7 @@ type
     procedure InventoryChanged;
     procedure FocusCanvas;
     procedure FocusSearch;
-    property Scene: TSpiderScene read FScene;
+    property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
   end;
 
@@ -160,7 +161,7 @@ end;
 function TSpiderCanvas.Hit(X, Y: Integer): Integer;
 var I: Integer; R: TRect;
 begin
-  if FPane.FScene <> nil then
+  if FPane.Scene <> nil then
     for I := High(FPane.FScene.Nodes) downto 0 do begin
       R := Box(I);
       InflateRect(R, 3, 3);
@@ -172,7 +173,7 @@ end;
 procedure TSpiderCanvas.Fit(OnlySelection: Boolean);
 var I, SelectedIndex: Integer; R, B: TRect; Margin, P, Q: Double;
 begin
-  if (FPane.FScene = nil) or (Length(FPane.FScene.Nodes) = 0) then Exit;
+  if (FPane.Scene = nil) or (Length(FPane.FScene.Nodes) = 0) then Exit;
   SelectedIndex := FPane.Selected;
   if OnlySelection and (SelectedIndex < 0) then Exit;
   FZoom := 1;
@@ -216,7 +217,7 @@ var I, ParentIndex, SelectedIndex, X, Y, PX, PY, Mid: Integer;
 begin
   Canvas.Brush.Color := FPane.Color;
   Canvas.FillRect(ClientRect);
-  Scene := FPane.FScene;
+  Scene := FPane.Scene;
   if Scene <> nil then begin
     Inc(FPaints);
     if Scene.Preview then Inc(FPreviewPaints);
@@ -312,7 +313,7 @@ var I: Integer; Key: String;
 begin
   inherited;
   if (Button <> mbLeft) or not FDragging then Exit;
-  if FMoved and (FDrag >= 0) and (FPane.FScene <> nil) then begin
+  if FMoved and (FDrag >= 0) and (FPane.Scene <> nil) then begin
     Key := FPane.FScene.Nodes[FDrag].Key;
     I := FPane.PinIndex(Key);
     if I < 0 then begin
@@ -349,7 +350,7 @@ end;
 procedure TSpiderCanvas.KeyDown(var Key: Word; Shift: TShiftState);
 var I: Integer;
 begin
-  if FPane.FScene <> nil then begin
+  if FPane.Scene <> nil then begin
     I := FPane.Selected;
     case Key of
       VK_LEFT: if (I >= 0) and (FPane.FScene.Nodes[I].Parent >= 0) then
@@ -513,6 +514,11 @@ begin
     FCoverage.Caption := 'Collecting workspace inventory…';
     FTimer.Enabled := True;
   end;
+  FCanvas.FDragging := False;
+  FCanvas.MouseCapture := False;
+  FCanvas.Invalidate;
+  FHits.Items.Clear;
+  FCoverage.Hint := '';
   UpdateInspector;
 end;
 
@@ -540,7 +546,7 @@ begin
     Exit;
   end;
   if FInput = nil then begin
-    FInput := TSpiderCapture.Create;
+    FInput := FWorker.NewCapture;
     FInput.Epoch := FView.Epoch;
     FInput.Preview := FStage = 0;
     FCursor := Default(TSpiderCursor);
@@ -559,10 +565,15 @@ begin
   end;
 end;
 
+function TSpiderPane.CurrentScene: TSpiderScene;
+begin
+  Result := nil;
+  if FActive and (FScene <> nil) and (FScene.View.Epoch = FView.Epoch) then Result := FScene;
+end;
+
 function TSpiderPane.IsCurrent: Boolean;
 begin
-  Result := FActive and (FScene <> nil) and (FScene.View.Epoch = FView.Epoch) and
-    (FScene.View.Layout = FView.Layout);
+  Result := (Scene <> nil) and (FScene.View.Layout = FView.Layout);
 end;
 
 procedure TSpiderPane.Reproject;
@@ -652,7 +663,7 @@ end;
 
 procedure TSpiderPane.SelectIndex(Index: Integer);
 begin
-  if (FScene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
+  if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
   else FSelection := '';
   UpdateInspector;

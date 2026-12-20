@@ -27,6 +27,7 @@ type
   TAnswer = (anUnrequested, anQueued, anRunning, anUnsupported, anUnavailable,
     anUnanswered, anCancelled, anEmpty, anAnswered);
   TWebCancel = function: Boolean of object;
+  TWebAccount = procedure(Bytes: Integer) of object;
   TWebIds = array of Integer;
 
   // Opaque, case-preserving keys supplied by the workspace. Configuration
@@ -118,11 +119,13 @@ type
     FIndexedCount: Integer;
     FBasedOn: TWebStamp;
     FCancel: TWebCancel;
+    FOnAccount: TWebAccount;
     FGapCount: Integer;
     procedure CheckBuild(Index: Integer);
     procedure ClearView;
     function GetAccountedBytes: Integer;
     function Reserve(Bytes: Int64): Boolean;
+    procedure ReportAccount(Extra: Integer);
     function PlanFactCapacity(Added: Integer; ExtraBytes: Int64): Integer;
     procedure FinishCompaction(Kept: Integer);
     procedure Changed;
@@ -182,6 +185,8 @@ type
     property FactCount: Integer read FCount;
     property CoverageCount: Integer read FCoverCount;
     property AccountedBytes: Integer read GetAccountedBytes;
+    // Structural construction charges, including the fact resize overlap.
+    property OnAccount: TWebAccount read FOnAccount write FOnAccount;
     property Capped: Boolean read GetCapped;
     property Frozen: Boolean read FFrozen;
     property Fence: QWord read FFence;
@@ -342,6 +347,11 @@ begin
   Result := Bytes <= FMaxBytes-GetAccountedBytes;
 end;
 
+procedure TWebGraph.ReportAccount(Extra: Integer);
+begin
+  if Assigned(FOnAccount) then FOnAccount(GetAccountedBytes + Extra);
+end;
+
 function Capacity(N, Limit: Integer): Integer;
 begin
   Result := Min(Limit,Max(8,N + N div 8));
@@ -392,6 +402,7 @@ begin
     FCapped := True; Exit(-1);
   end;
   Result := FNodeCount;
+  ReportAccount(Cost);
   if Result = Length(FNodes) then SetLength(FNodes,Capacity(Result+1,MaxWebNodes));
   FNodes[Result] := N;
   FKeys.Add(K,Result);
@@ -496,7 +507,11 @@ begin
     Changed;
     Exit(False);
   end;
-  if Slots<>Length(FFacts) then SetLength(FFacts,Slots);
+  if Slots<>Length(FFacts) then begin
+    ReportAccount(FactArrayCost(Slots));
+    SetLength(FFacts,Slots);
+  end;
+  ReportAccount(Cost);
   StoreFact(AdmittedFact(Fact,FFence),Cost);
   if FScopes.TryGetValue(Fact.Origin,Id) then Inc(FCoverage[Id].Materialized);
   Changed;
@@ -556,6 +571,7 @@ end;
 
 procedure TWebGraph.StoreCoverage(Id: Integer; const C: TCoverage);
 begin
+  ReportAccount(CoverageCost(C));
   if Id=FCoverCount then begin
     if Length(FCoverage)=Id then begin
       SetLength(FCoverage,Capacity(Id+1,MaxWebSites));

@@ -8,6 +8,9 @@ interface
 uses Classes, SysUtils, SyncObjs, SpiderStructure;
 
 type
+  TSpiderCheckpoint = (scBuild, scFreeze, scCancelAcknowledged, scReady);
+  TSpiderObserver = procedure(Stage: TSpiderCheckpoint; Epoch: LongInt) of object;
+
   // One producer (the UI). The worker owns models. Each scene has exactly one
   // reader, whose lease transfers to the retirement slot on a later UI turn.
   TSpiderWorker = class(TThread)
@@ -15,6 +18,8 @@ type
     FWake: TEvent;
     FLock: TRTLCriticalSection;
     FLockReady: Boolean;
+    FMemory: TSpiderMemory;
+    FObserver: TSpiderObserver;
     FModel: TSpiderStructure;
     FInput: TSpiderCapture;
     FClosingInput: TSpiderCapture;
@@ -23,18 +28,23 @@ type
     FEpoch, FLayout, FStop, FSuspended: LongInt;
     FBuildingEpoch, FBuildingLayout: LongInt;
     FNeedView: Boolean;
-    FPeak: Integer;
     FBusy, FError: String;
-    constructor Create;
+    constructor Create(Observer: TSpiderObserver);
     function CancelBuild: Boolean;
+    function PollBuild: Boolean;
+    function PollFreeze: Boolean;
     function CancelView: Boolean;
     procedure Build(Input: TSpiderCapture);
     procedure Publish(const View: TSpiderView);
     procedure Execute; override;
+    procedure RunMailbox;
   public
     destructor Destroy; override;
-    class function StartWorker: TSpiderWorker; static;
+    class function StartWorker(Observer: TSpiderObserver = nil): TSpiderWorker; static;
+    class procedure ReapRetired; static;
     class function Running: Boolean; static;
+    class procedure WaitForShutdown; static;
+    function NewCapture: TSpiderCapture;
     procedure SetView(const View: TSpiderView; Visible: Boolean);
     function Submit(var Input: TSpiderCapture): Boolean;
     function Take(var Active: TSpiderScene; const View: TSpiderView; out Busy, ErrorText: String): Boolean;
@@ -43,51 +53,70 @@ type
 
 implementation
 
-uses Math, SpiderGraph;
+uses Windows;
 
-var WorkerReservation: LongInt;
+// The UI owns this slot until the native thread has exited. The worker
+// releases graph data before exit, and the UI then closes the thread handle.
+var CurrentWorker: TSpiderWorker;
 
-constructor TSpiderWorker.Create;
+constructor TSpiderWorker.Create(Observer: TSpiderObserver);
 begin
   inherited Create(True);
   InitCriticalSection(FLock);
   FLockReady := True;
   FWake := TEvent.Create(nil, False, False, '');
+  FMemory := TSpiderMemory.Create;
+  FObserver := Observer;
   Priority := tpLower;
 end;
 
 destructor TSpiderWorker.Destroy;
 begin
-  FModel.Free;
-  FReady.Free;
-  FRetired.Free;
-  FClosingScene.Free;
-  FClosingInput.Free;
-  FInput.Free;
+  FMemory.Free;
   FWake.Free;
   if FLockReady then DoneCriticalSection(FLock);
   inherited Destroy;
-  InterlockedExchange(WorkerReservation, 0);
 end;
 
-class function TSpiderWorker.StartWorker: TSpiderWorker;
+class function TSpiderWorker.StartWorker(Observer: TSpiderObserver): TSpiderWorker;
 begin
   Result := nil;
-  if (SpiderReservation > MaxWebBytes) or
-     (InterlockedCompareExchange(WorkerReservation, SpiderReservation, 0) <> 0) then Exit;
+  if Running or not SpiderFitsReservation(SpiderStoreLimit, SpiderStoreLimit) then Exit;
+  CurrentWorker := TSpiderWorker.Create(Observer);
   try
-    Result := TSpiderWorker.Create;
-    Result.FreeOnTerminate := True;
-    Result.Start;
+    CurrentWorker.Start;
   except
-    InterlockedExchange(WorkerReservation, 0);
+    FreeAndNil(CurrentWorker);
     raise;
   end;
+  Result := CurrentWorker;
+end;
+
+class procedure TSpiderWorker.ReapRetired;
+begin
+  if (CurrentWorker <> nil) and (CurrentWorker.FStop <> 0) and
+     (WaitForSingleObject(CurrentWorker.Handle, 0) = WAIT_OBJECT_0) then
+    FreeAndNil(CurrentWorker);
 end;
 
 class function TSpiderWorker.Running: Boolean;
 begin
-  Result := InterlockedCompareExchange(WorkerReservation, 0, 0) <> 0;
+  ReapRetired;
+  Result := CurrentWorker <> nil;
+end;
+
+class procedure TSpiderWorker.WaitForShutdown;
+begin
+  if CurrentWorker = nil then Exit;
+  Assert(CurrentWorker.FStop <> 0);
+  if WaitForSingleObject(CurrentWorker.Handle, INFINITE) <> WAIT_OBJECT_0 then
+    RaiseLastOSError;
+  ReapRetired;
+end;
+
+function TSpiderWorker.NewCapture: TSpiderCapture;
+begin
+  Result := TSpiderCapture.Create(FMemory);
 end;
 
 procedure TSpiderWorker.SetView(const View: TSpiderView; Visible: Boolean);
@@ -132,7 +161,8 @@ begin
     Busy := FBusy;
     ErrorText := FError;
     if (FReady <> nil) and (FRetired = nil) then begin
-      if (FReady.View.Epoch = View.Epoch) and (FReady.View.Layout = View.Layout) then begin
+      if (FReady.View.Epoch = View.Epoch) and (FReady.View.Layout = View.Layout) and
+         (View.Epoch = FEpoch) and (View.Layout = FLayout) and (FSuspended = 0) then begin
         FRetired := Active;
         Active := FReady;
         Result := True;
@@ -156,7 +186,6 @@ begin
     FClosingScene := Active;
     Active := nil;
     InterlockedExchange(FStop, 1);
-    // The worker cannot destroy this event until it acquires the lock.
     FWake.SetEvent;
   finally
     LeaveCriticalSection(FLock);
@@ -175,6 +204,20 @@ begin
   Result := CancelBuild or (InterlockedCompareExchange(FLayout, 0, 0) <> FBuildingLayout);
 end;
 
+function TSpiderWorker.PollBuild: Boolean;
+begin
+  if Assigned(FObserver) then FObserver(scBuild, FBuildingEpoch);
+  Result := CancelBuild;
+  if Result and Assigned(FObserver) then FObserver(scCancelAcknowledged, FBuildingEpoch);
+end;
+
+function TSpiderWorker.PollFreeze: Boolean;
+begin
+  if Assigned(FObserver) then FObserver(scFreeze, FBuildingEpoch);
+  Result := CancelBuild;
+  if Result and Assigned(FObserver) then FObserver(scCancelAcknowledged, FBuildingEpoch);
+end;
+
 procedure TSpiderWorker.Build(Input: TSpiderCapture);
 var Candidate, Retired: TSpiderStructure; OldBytes: Integer;
 begin
@@ -184,24 +227,28 @@ begin
   if FModel <> nil then OldBytes := FModel.Graph.AccountedBytes;
   // The unused part of the lease remains reserved during freeze and resize.
   // Reclaim the retired store here, before taking another input from the queue.
-  if OldBytes + SpiderStoreLimit > 2 * SpiderStoreLimit then Exit;
-  Candidate := TSpiderStructure.Create;
+  if not SpiderFitsReservation(OldBytes, SpiderStoreLimit) then Exit;
+  Candidate := TSpiderStructure.Create(FMemory);
   try
-    if not Candidate.Build(Input, CancelBuild) or CancelBuild then Exit;
-    FPeak := Max(FPeak, OldBytes + Candidate.Graph.AccountedBytes + Input.PeakBytes);
-    Retired := FModel;
-    FModel := Candidate;
-    Candidate := nil;
-    Retired.Free;
+    if not Candidate.Build(Input, PollBuild, PollFreeze) then Exit;
     EnterCriticalSection(FLock);
-    try FNeedView := True finally LeaveCriticalSection(FLock) end;
+    try
+      if CancelBuild then Exit;
+      Retired := FModel;
+      FModel := Candidate;
+      Candidate := nil;
+      FNeedView := True;
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    Retired.Free;
   finally
     Candidate.Free;
   end;
 end;
 
 procedure TSpiderWorker.Publish(const View: TSpiderView);
-var Scene, Obsolete: TSpiderScene;
+var Scene, Obsolete: TSpiderScene; Delivered: Boolean;
 begin
   if (FModel = nil) or (FModel.Epoch <> View.Epoch) then Exit;
   FBuildingEpoch := View.Epoch;
@@ -210,14 +257,17 @@ begin
   Scene := FModel.Project(View, CancelView);
   if Scene = nil then Exit;
   Obsolete := nil;
+  Delivered := False;
   try
-    Scene.PeakAccounted := FPeak;
+    Scene.PeakAccounted := FMemory.Peak;
+    Scene.PeakCapture := FMemory.CapturePeak;
     EnterCriticalSection(FLock);
     try
       if not CancelView then begin
         Obsolete := FReady;
         FReady := Scene;
         Scene := nil;
+        Delivered := True;
       end;
     finally
       LeaveCriticalSection(FLock);
@@ -226,9 +276,24 @@ begin
     Obsolete.Free;
     Scene.Free;
   end;
+  if Delivered and Assigned(FObserver) then FObserver(scReady, View.Epoch);
 end;
 
 procedure TSpiderWorker.Execute;
+begin
+  try
+    RunMailbox;
+  finally
+    FModel.Free;
+    FReady.Free;
+    FRetired.Free;
+    FClosingScene.Free;
+    FClosingInput.Free;
+    FInput.Free;
+  end;
+end;
+
+procedure TSpiderWorker.RunMailbox;
 var Input: TSpiderCapture; Retired: TSpiderScene; View: TSpiderView;
     NeedView, Stopping: Boolean;
 begin

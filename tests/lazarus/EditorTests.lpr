@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker;
+uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderLifecycleTests;
 
 var
   Host: TForm;
@@ -4587,12 +4587,79 @@ begin
   Check(Rejected, 'invalid virtual environment reported');
 end;
 
+procedure AwaitSpiderScene(Pane: TSpiderPane);
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 8000;
+  repeat
+    Application.ProcessMessages;
+    Pane.GraphCanvas.Update;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview then Exit;
+    Sleep(1);
+  until GetTickCount64 >= Deadline;
+  raise Exception.Create('Native Spiderweb scene did not settle');
+end;
+
+procedure TestSpiderCycles;
+var Cycle: Integer; Pane: TSpiderPane; GraphHost: TComponent; Started, Drained: QWord;
+    Base, Sample: TSpiderResources; CanClose: Boolean;
+
+  procedure OpenAndSettle;
+  begin
+    MenuPath('View|Spiderweb').Click;
+    GraphHost := MainForm.FindComponent('SpiderwebHost');
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    AwaitSpiderScene(Pane);
+  end;
+
+begin
+  // Warm the native widgets once with the same empty workspace as the cycles.
+  OpenAndSettle;
+  TButton(GraphHost.FindComponent('SpiderwebClose')).Click;
+  TSpiderWorker.WaitForShutdown;
+  Pump;
+  Base := SpiderResources;
+  ReportSpiderResources('cycles_base', Base);
+  for Cycle := 1 to 20 do begin
+    OpenAndSettle;
+    ReportSpiderResources('open_cycle_' + IntToStr(Cycle), SpiderResources);
+    Started := GetTickCount64;
+    TButton(GraphHost.FindComponent('SpiderwebClose')).Click;
+    while TSpiderWorker.Running and (GetTickCount64 - Started <= 250) do Pump;
+    Check(not TSpiderWorker.Running and (MainForm.FindComponent('SpiderwebHost') = nil) and
+      (MainForm.FindComponent('StructuralSpiderweb') = nil) and (GetTickCount64 - Started <= 250),
+      Format('native open/close %d detaches the pane and retires its thread within 250 ms', [Cycle]));
+    if TSpiderWorker.Running then raise Exception.Create('Native close failed to drain');
+    WriteLn('TIMING cycle=', Cycle, ' stop_ms=', GetTickCount64 - Started);
+    ReportSpiderResources('closed_cycle_' + IntToStr(Cycle), SpiderResources);
+  end;
+  Drained := GetTickCount64;
+  while GetTickCount64 - Drained < 5000 do Pump;
+  ReportSpiderResources('closed_5s', SpiderResources);
+  while GetTickCount64 - Drained < 60000 do Pump;
+  Sample := SpiderResources;
+  ReportSpiderResources('closed_60s', Sample);
+  Check(not TSpiderWorker.Running and (Sample.Handles <= Base.Handles) and
+    (Sample.GDI <= Base.GDI) and (Sample.UserObjects <= Base.UserObjects) and
+    (Int64(Sample.PrivateBytes) <= Int64(Base.PrivateBytes) + 5 * 1024 * 1024),
+    'closed native host returns handles and stays within the 5 MiB retention threshold');
+
+  OpenAndSettle;
+  Started := GetTickCount64;
+  MainForm.FormCloseQuery(MainForm, CanClose);
+  Check(CanClose and (MainForm.FindComponent('SpiderwebHost') = nil), 'IDE close query detaches the live graph');
+  TSpiderWorker.WaitForShutdown;
+  Check(not TSpiderWorker.Running and (GetTickCount64 - Started <= 250),
+    'IDE shutdown drain waits for the Windows worker to exit');
+  WriteLn('TIMING native_shutdown_ms=', GetTickCount64 - Started);
+end;
+
 procedure TestSpiderHost(const Dir: String);
 var A, B, Untitled, Active: TEditor; Tabs: TPageControl; OriginalParent: TWinControl;
     PageHandle, FileHandle: THandle; Saved, Main, Other, ProjectFile: String;
     CanClose, SaveFailed: Boolean; OldPrompt: TSavePrompt; Timer: UINT_PTR;
     Spider: TWinControl; Terminal: TWinControl; I: Integer;
-    Pane: TSpiderPane; Deadline: QWord;
+    Pane: TSpiderPane; Deadline, Paints: QWord;
 
   procedure ShowGraph;
   begin
@@ -4743,6 +4810,21 @@ begin
     Deadline := GetTickCount64 + 2000;
     while TSpiderWorker.Running and (GetTickCount64 < Deadline) do Pump;
     Check(not TSpiderWorker.Running, 'closing the native tab drains the worker and its snapshot leases');
+    ShowGraph;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    AwaitSpiderScene(Pane);
+    Paints := Pane.GraphCanvas.Paints;
+    MenuPath('File|Close Project').Click;
+    Pane.GraphCanvas.Update;
+    Check((MainForm.Project = nil) and (Pane.Scene = nil) and (Pane.GraphCanvas.Paints = Paints) and
+      (TListBox(Pane.FindComponent('SpiderwebResults')).Items.Count = 0),
+      'closing the project immediately hides the obsolete graph and result rows');
+    AwaitSpiderScene(Pane);
+    Check(Pane.Scene.Files = 1, 'replacement scene contains only the remaining loose document');
+    TButton(Spider.FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+    MenuPath('File|Close All').Click;
+    TestSpiderCycles;
   finally MainForm.Free; MainForm := nil end;
 end;
 
@@ -4766,6 +4848,7 @@ begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
     TestSpiderHost(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'host\');
+    TestSpiderWorker(Check);
     Exit;
   end;
   if ParamStr(1) = '--python-debug' then begin

@@ -3,7 +3,7 @@ program LapisIDE;
 
 {$mode delphi}{$H+}
 
-uses Interfaces, Forms, SysUtils, Version, LclMain, SpiderWorker;
+uses Interfaces, Forms, Version, LclMain, SpiderWorker;
 
 begin
   Application.Scaled := True;
@@ -14,5 +14,5 @@ begin
   // The close query has detached the canvas. Reap its cancelled worker
   // after the UI loop, before the process finalizes the Pascal runtime.
   if Application.MainForm is TMainForm then TMainForm(Application.MainForm).ReleaseSpiderweb;
-  while TSpiderWorker.Running do Sleep(1);
+  TSpiderWorker.WaitForShutdown;
 end.
