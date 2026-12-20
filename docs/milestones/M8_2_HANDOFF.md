@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified code commit is `2cf36e6`, *Make Spiderweb structural navigation follow the tree*. It follows `514d05e`, which committed the previously uncommitted audit edits. Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/resume/`.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified code commit is `38bb45a`, *Add View > Show File in Spiderweb*. It follows `2cf36e6`, *Make Spiderweb structural navigation follow the tree*, and `514d05e`, which committed the previously uncommitted audit edits. Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/resume/`.
 
 **What you can try in the IDE.** Open a project and choose View → Spiderweb.
 
@@ -10,8 +10,9 @@ Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8
 - Each group's box shows its total member count, for example `src · 12`. A capped group also shows how many members are not displayed, and the inspector says to explore the group to see them.
 - Click the canvas and use the arrow keys. Left goes to the containing group, Right to the first member, and Up or Down to the neighbouring member of the same group. The view pans to keep the selection visible. Pointer clicks never pan.
 - Type in the search box and select a result. A result outside the current scope enables **Show in group**. That focuses the result's containing folder or root and keeps the result selected. **Back** returns to the previous scope.
+- In an editor, choose **View → Show File in Spiderweb**. Spiderweb opens with that file or untitled buffer selected. A file outside the current scope is shown in its containing group, and Back undoes the scope change. A source missing from the inventory, such as a blocked file type, is reported below the graph.
 
-**Verified at `2cf36e6`.** The IDE, the audit IDE (`-dSPIDER_MEMORY_AUDIT`) and Core built with exit 0. Core passed **2,046** checks including **1,724** Spiderweb checks. Default EditorTests passed **457**. The fresh-profile watchdog host run passed **79** with zero failures or skips, up from 70. The five child-exit sampler checks passed. See [structural navigation](#structural-navigation-from-2cf36e6) for the new assertions and commands.
+**Verified at `38bb45a`.** The IDE, the audit IDE (`-dSPIDER_MEMORY_AUDIT`) and Core built with exit 0. Core passed **2,046** checks including **1,724** Spiderweb checks. Default EditorTests passed **457**. The fresh-profile watchdog host run passed **84** with zero failures or skips, up from 70 at `a17f1a4`. The five child-exit sampler checks passed at `2cf36e6`, and the sampler is unchanged since. See [structural navigation](#structural-navigation-from-2cf36e6) for the new assertions and commands.
 
 **Still open in M8.2. None of these gates is passed.**
 
@@ -19,7 +20,7 @@ Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8
 - **Post-close cleanup.** No graph-owned retention was confirmed. Revisit it only if new evidence identifies some.
 - **Remaining continuation steps.** Steps 1–5 below still apply. This session advanced step 4 for layout stability, search selection outside the projection, keyboard equivalents and history.
 
-**Next action.** Continue with continuation step 2, the structural manifests. Freeze exact manifests for `.dev` virtual folders, physical groups, nested Python roots, loose documents and CMake contexts, then add a source-to-graph command that selects the active editor's file in Spiderweb. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Continue with continuation step 2, the structural manifests. Freeze exact membership manifests for `.dev` virtual folders, physical groups, nested Python roots, loose documents and CMake contexts, and assert them against a native capture. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. This checkpoint preserves the native integration for continuation. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -127,6 +128,17 @@ The native host test in `EditorTests.lpr` drives the real pane in the IDE.
 
 The new structural fields did not exist at `514d05e`, so no failing pre-change control was run for these assertions. The previous layout stacked each column from row 0, which the centring assertion rejects by construction.
 
+### Show File in Spiderweb at `38bb45a`
+
+`TSpiderView.Target` carries a source path or `untitled:<identity>`. The projection scans the frozen file nodes once with `SameFileName` and returns the first match in node order as `Scene.Located`, including its container. That visual is charged to the scene budget. The pane waits for a settled scene in the current layout. It then selects the node in place or calls Show in group, and clears the target. The menu command opens the graph like View → Spiderweb and reads only the existing inventory.
+
+| Assertion | Result |
+| --- | --- |
+| Pure fixture: a differently cased path locates the needle file with its virtual folder as container. An absent path is not located | PASS |
+| Host: with the workspace scope, the active untitled buffer is selected in place | PASS |
+| Host: from the project root's scope, the command moves to the Open documents root and selects the buffer | PASS |
+| Host: Back returns to the project root scope, and Workspace restores the full projection | PASS |
+
 ### Commands and raw logs
 
 Run serially from the checkout root with the pinned Win64 SDK. All logs are under `third_party/out/m82/resume/`.
@@ -140,7 +152,9 @@ powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario H
 powershell.exe -NoProfile -File third_party/out/m82/close-audit/run-child-exit.ps1 *> "$e/child-exit.log"
 ```
 
-The audit IDE used the windres and lazbuild commands from [close-audit](#close-audit-commands-and-raw-evidence), with output logs `audit-resource.log` and `audit-IDE.log` in the same directory. Core ended with `2046 checks passed`. EditorTests had 457 PASS lines and no FAIL or SKIP lines. The watchdog recorded exit 0, and `nav2-host/stdout.log` has 79 PASS lines and no FAIL or SKIP lines. The child-exit log has five PASS lines. The earlier `nav-host/` run had 75 passes before the native pane assertions were added. The optional `-Toolchains` suites were not run this session.
+For `38bb45a` the same commands wrote `locate-Core.log`, `locate-IDE.log`, `locate-EditorTests.log`, `locate-host/` and `locate-host.log`. `locate-host/stdout.log` has 84 PASS lines and no FAIL or SKIP lines.
+
+The audit IDE used the windres and lazbuild commands from [close-audit](#close-audit-commands-and-raw-evidence), with output logs `audit-resource.log` and `audit-IDE.log` in the same directory, and `locate-audit-IDE.log` for `38bb45a`. Core ended with `2046 checks passed`. EditorTests had 457 PASS lines and no FAIL or SKIP lines. The watchdog recorded exit 0, and `nav2-host/stdout.log` has 79 PASS lines and no FAIL or SKIP lines. The child-exit log has five PASS lines. The earlier `nav-host/` run had 75 passes before the native pane assertions were added. The optional `-Toolchains` suites were not run this session.
 
 ## Previous resume point at `a17f1a4`
 
