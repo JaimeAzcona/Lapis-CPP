@@ -2,20 +2,24 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last committed code SHA is `27752c4ffa7bc2d840e060ce307f5db7e1e2e92b`. The handoff commit records the investigation. Preserve the tested audit edits that remain uncommitted in W8.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified code commit is `2cf36e6`, *Make Spiderweb structural navigation follow the tree*. It follows `514d05e`, which committed the previously uncommitted audit edits. Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/resume/`.
 
-- `tests/lazarus/SpiderMemorySampler.cs` omits the extra sleep after a slow read and records `gui_ticks` separately.
-- `tests/lazarus/measure-spider-memory.ps1` adds a separate matched 20-cycle cleanup run with 5 s and 60 s snapshots.
-- `Source/Lazarus/LclMain.pas` and `Source/Lazarus/SpiderMemoryTrace.pas` add audit-build-only resource snapshots and read the LCL cache handle counts. Production cleanup behavior stayed as before.
-- Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence is local under `third_party/out/m82/close-audit/`, and the populated project is under `third_party/out/m82/native-memory/ordinary/fixture/`.
+**What you can try in the IDE.** Open a project and choose View → Spiderweb.
 
-**Ordinary cadence is open.** Both new alternating pairs verified normal Open → Refresh → Close → IDE exit and the final empty-job record. Against the 20 ms limit, the maxima were **19.036 ms control / 20.428 ms active** and **17.099 ms control / 32.499 ms active**. Both misses occurred during IDE exit. The first spent 20.413 ms outside its query sequence. The second spent 32.482 ms in the two `GetGuiResources` calls. All prior and current misses are retained in `cadence-misses-all.csv`. The earlier forced-overlap stress evidence is separate under `third_party/out/m82/native-memory/full-overlap/`. This pass ran ordinary measurements and a cleanup pair. No new forced-overlap run was made.
+- Groups now sit centred beside their members, and one folder's subtree never interleaves with another's.
+- Each group's box shows its total member count, for example `src · 12`. A capped group also shows how many members are not displayed, and the inspector says to explore the group to see them.
+- Click the canvas and use the arrow keys. Left goes to the containing group, Right to the first member, and Up or Down to the neighbouring member of the same group. The view pans to keep the selection visible. Pointer clicks never pan.
+- Type in the search box and select a result. A result outside the current scope enables **Show in group**. That focuses the result's containing folder or root and keeps the result selected. **Back** returns to the previous scope.
 
-**Cleanup was measured, with historical attribution limited.** The active IDE completed 20 settled opens, closes and worker reaps, and the matched no-tab IDE completed 20 idle windows. Both recorded 5 s and 60 s snapshots after the final close request. The late active/control counts were **65/59 GDI objects** and **181/181 process handles**. The corresponding GDI counts were **61/59** before the first open. There was no sustained resource growth across 20 cycles. The Win32 LCL source identifies the 2,761,264-byte bitmap as the widgetset's shared paint buffer. The audit observed a live handle at worker reap, 5 s, 60 s and the pre-finalization marker. The active IDE also had one extra font and two extra pens with zero references in the shared LCL caches. These observations match the active IDE's four-object increase over its own baseline. The earlier five-object aggregate lacked per-object evidence. No graph-owned retention was confirmed. The cleanup invocation completed every snapshot and exited 1 at its separate cadence check.
+**Verified at `2cf36e6`.** The IDE, the audit IDE (`-dSPIDER_MEMORY_AUDIT`) and Core built with exit 0. Core passed **2,046** checks including **1,724** Spiderweb checks. Default EditorTests passed **457**. The fresh-profile watchdog host run passed **79** with zero failures or skips, up from 70. The five child-exit sampler checks passed. See [structural navigation](#structural-navigation-from-2cf36e6) for the new assertions and commands.
 
-**Verified tests.** The pinned audit IDE built. The child-exit regression passed **5**, default EditorTests passed **457**, recorded inventory passed **3** with zero stat callbacks, and the fresh-profile Spider host passed **70**. Both watchdog runs returned exit 0. Build and freeze cancellation were acknowledged in the same measured tick as close, workers exited in that tick and 16 ms respectively, and neither cancelled epoch published. Core and the optional live-toolchain suites were outside this pass. See the [exact commands and raw logs](#close-audit-commands-and-raw-evidence) and [audit results](#ordinary-cadence-and-post-close-audit-from-27752c4).
+**Still open in M8.2. None of these gates is passed.**
 
-**Next session.** Finish only ordinary sampler cadence and post-close cleanup. Keep the 20 ms full-run threshold, the same fixture and alternating fresh profiles, and the final empty-job sample. Preserve the child-exit, shutdown and stale-publication regressions. Keep forced-overlap evidence separate. Revisit cleanup only where new evidence identifies graph-owned retention. Broader navigation and inventory, semantic LSP traffic, M8.3 and branch promotion remain outside this scope.
+- **Ordinary sampler cadence.** The 20 ms full-run limit was missed in IDE exit at 20.428 and 32.499 ms, and in the cleanup pair. No new measurement ran this session. See [the earlier diagnosis](#ordinary-cadence-and-post-close-audit-from-27752c4).
+- **Post-close cleanup.** No graph-owned retention was confirmed. Revisit it only if new evidence identifies some.
+- **Remaining continuation steps.** Steps 1–5 below still apply. This session advanced step 4 for layout stability, search selection outside the projection, keyboard equivalents and history.
+
+**Next action.** Continue with continuation step 2, the structural manifests. Freeze exact manifests for `.dev` virtual folders, physical groups, nested Python roots, loose documents and CMake contexts, then add a source-to-graph command that selects the active editor's file in Spiderweb. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. This checkpoint preserves the native integration for continuation. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -92,6 +96,68 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Structural navigation from `2cf36e6`
+
+### Changes
+
+- `SpiderStructure.pas` now runs a tidy hierarchical layout. Breadth-first admission is unchanged, so the same 300-node and 1.25 MiB caps apply. Leaves then take consecutive rows in depth-first order, and each group is centred on its first and last placed member. Every visual records `Hidden`, the number of direct members the cap could not place, and `Container`, the key of its parent group under the current grouping. Search results get their container from the first matching reverse containment edge in stable adjacency order. A node's container reuses the parent key string. A result's container is charged to the scene budget.
+- `LclSpiderweb.pas` adds tree-aware arrow keys and keyboard and result reveal by panning only. **Show in group** reuses the Explore button for results outside the projection. The scope change is recorded in graph history. Group boxes and the inspector show member and hidden counts.
+- The structural inventory, worker, admission and lifecycle code are unchanged. No language-server, file-system or semantic requests were added.
+
+### New assertions
+
+The pure structural fixture in `SpiderLifecycleTests.pas` builds a `.dev` root with nested virtual folders and a 305-member folder, in forward and reversed insertion order. These run in the focused host executable.
+
+| Assertion | Result |
+| --- | --- |
+| Groups are centred on their first and last shown member, columns have strictly increasing rows, and shown members plus hidden members equal total members | PASS |
+| Reversed inventory order projects identical keys, bounds and hidden counts | PASS |
+| The capped group reports 305 members and a positive hidden count | PASS |
+| The search result names its virtual folder, and scoping to it projects the result with the same container | PASS |
+
+The native host test in `EditorTests.lpr` drives the real pane in the IDE.
+
+| Assertion | Result |
+| --- | --- |
+| Down, Right, Down, Up and Left move from the workspace to a root, its sibling root and back | PASS |
+| From the Open documents scope, the `util.c` project result is outside the projection. Show in group scopes to its root and keeps it selected | PASS |
+| Back returns to the Open documents scope with the search intact | PASS |
+| Workspace and an empty search restore the full projection | PASS |
+
+The new structural fields did not exist at `514d05e`, so no failing pre-change control was run for these assertions. The previous layout stacked each column from row 0, which the centring assertion rejects by construction.
+
+### Commands and raw logs
+
+Run serially from the checkout root with the pinned Win64 SDK. All logs are under `third_party/out/m82/resume/`.
+
+```powershell
+$e = 'third_party/out/m82/resume'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$e/Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$e/nav-IDE.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$e/nav2-EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$e/nav2-host" -TimeoutMs 105000 *> "$e/nav2-host.log"
+powershell.exe -NoProfile -File third_party/out/m82/close-audit/run-child-exit.ps1 *> "$e/child-exit.log"
+```
+
+The audit IDE used the windres and lazbuild commands from [close-audit](#close-audit-commands-and-raw-evidence), with output logs `audit-resource.log` and `audit-IDE.log` in the same directory. Core ended with `2046 checks passed`. EditorTests had 457 PASS lines and no FAIL or SKIP lines. The watchdog recorded exit 0, and `nav2-host/stdout.log` has 79 PASS lines and no FAIL or SKIP lines. The child-exit log has five PASS lines. The earlier `nav-host/` run had 75 passes before the native pane assertions were added. The optional `-Toolchains` suites were not run this session.
+
+## Previous resume point at `a17f1a4`
+
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last committed code SHA is `27752c4ffa7bc2d840e060ce307f5db7e1e2e92b`. The handoff commit records the investigation. Preserve the tested audit edits that remain uncommitted in W8.
+
+- `tests/lazarus/SpiderMemorySampler.cs` omits the extra sleep after a slow read and records `gui_ticks` separately.
+- `tests/lazarus/measure-spider-memory.ps1` adds a separate matched 20-cycle cleanup run with 5 s and 60 s snapshots.
+- `Source/Lazarus/LclMain.pas` and `Source/Lazarus/SpiderMemoryTrace.pas` add audit-build-only resource snapshots and read the LCL cache handle counts. Production cleanup behavior stayed as before.
+- Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence is local under `third_party/out/m82/close-audit/`, and the populated project is under `third_party/out/m82/native-memory/ordinary/fixture/`.
+
+**Ordinary cadence is open.** Both new alternating pairs verified normal Open → Refresh → Close → IDE exit and the final empty-job record. Against the 20 ms limit, the maxima were **19.036 ms control / 20.428 ms active** and **17.099 ms control / 32.499 ms active**. Both misses occurred during IDE exit. The first spent 20.413 ms outside its query sequence. The second spent 32.482 ms in the two `GetGuiResources` calls. All prior and current misses are retained in `cadence-misses-all.csv`. The earlier forced-overlap stress evidence is separate under `third_party/out/m82/native-memory/full-overlap/`. This pass ran ordinary measurements and a cleanup pair. No new forced-overlap run was made.
+
+**Cleanup was measured, with historical attribution limited.** The active IDE completed 20 settled opens, closes and worker reaps, and the matched no-tab IDE completed 20 idle windows. Both recorded 5 s and 60 s snapshots after the final close request. The late active/control counts were **65/59 GDI objects** and **181/181 process handles**. The corresponding GDI counts were **61/59** before the first open. There was no sustained resource growth across 20 cycles. The Win32 LCL source identifies the 2,761,264-byte bitmap as the widgetset's shared paint buffer. The audit observed a live handle at worker reap, 5 s, 60 s and the pre-finalization marker. The active IDE also had one extra font and two extra pens with zero references in the shared LCL caches. These observations match the active IDE's four-object increase over its own baseline. The earlier five-object aggregate lacked per-object evidence. No graph-owned retention was confirmed. The cleanup invocation completed every snapshot and exited 1 at its separate cadence check.
+
+**Verified tests.** The pinned audit IDE built. The child-exit regression passed **5**, default EditorTests passed **457**, recorded inventory passed **3** with zero stat callbacks, and the fresh-profile Spider host passed **70**. Both watchdog runs returned exit 0. Build and freeze cancellation were acknowledged in the same measured tick as close, workers exited in that tick and 16 ms respectively, and neither cancelled epoch published. Core and the optional live-toolchain suites were outside this pass. See the [exact commands and raw logs](#close-audit-commands-and-raw-evidence) and [audit results](#ordinary-cadence-and-post-close-audit-from-27752c4).
+
+**Next session.** Finish only ordinary sampler cadence and post-close cleanup. Keep the 20 ms full-run threshold, the same fixture and alternating fresh profiles, and the final empty-job sample. Preserve the child-exit, shutdown and stale-publication regressions. Keep forced-overlap evidence separate. Revisit cleanup only where new evidence identifies graph-owned retention. Broader navigation and inventory, semantic LSP traffic, M8.3 and branch promotion remain outside this scope.
 
 ## Audit follow-up from `5549eb6`
 
