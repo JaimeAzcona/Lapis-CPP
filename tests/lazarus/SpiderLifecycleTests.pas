@@ -21,7 +21,7 @@ procedure TestSpiderRecordedPaths(Check: TSpiderCheck);
 
 implementation
 
-uses Classes, SysUtils, Math, MMSystem, SyncObjs, SpiderStructure, SpiderWorker;
+uses Classes, SysUtils, Math, MMSystem, SyncObjs, SpiderGraph, SpiderStructure, SpiderWorker;
 
 type
   TProcessMemory = record
@@ -623,6 +623,158 @@ begin
   end;
 end;
 
+// One line per containment origin: "container -origin-> member". Groups use
+// their title and kind, files their source. Sorted for an exact comparison.
+function StructuralManifest(Model: TSpiderStructure): TStringList;
+var I, K: Integer; E: TWebEdge; Grade: TGrade;
+
+  function Name(Id: Integer): String;
+  var N: TWebNode;
+  begin
+    N := Model.Graph.Nodes[Id];
+    if N.IsFile then Result := N.Source
+    else Result := N.Qualified + ' [' + N.Config + ' @ ' + N.Source + ']';
+  end;
+
+begin
+  Result := TStringList.Create;
+  for I := 0 to Model.Graph.EdgeCount-1 do begin
+    E := Model.Graph.Edges[I];
+    if E.Kind <> wrContains then Continue;
+    for K := 0 to E.Count-1 do
+      Result.Add(Name(E.Src) + ' -' + Model.Graph.Evidence(I, K, Grade).Origin + '-> ' + Name(E.Dst));
+  end;
+  Result.Sort;
+end;
+
+procedure TestStructuralManifest(Check: TSpiderCheck);
+const Expected: array[0..41] of String = (
+    'App [.dev project @ C:\M\app.dev] -Physical grouping-> C:\M\main.cpp',
+    'App [.dev project @ C:\M\app.dev] -Physical grouping-> Outside project [Physical folder @ Outside project]',
+    'App [.dev project @ C:\M\app.dev] -Physical grouping-> src [Physical folder @ src]',
+    'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\main.cpp',
+    'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\src\core.cpp',
+    'App [.dev project @ C:\M\app.dev] -Project membership-> C:\M\src\inner\deep.h',
+    'App [.dev project @ C:\M\app.dev] -Project membership-> C:\Other\ext.cpp',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> C:\M\main.cpp',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> C:\Other\ext.cpp',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Core [Virtual folder @ Core]',
+    'App [.dev project @ C:\M\app.dev] -Virtual grouping-> Empty [Virtual folder @ Empty]',
+    'C: [Physical folder @ C:] -Physical grouping-> Loose [Physical folder @ C:\Loose]',
+    'C: [Physical folder @ Outside project\C:] -Physical grouping-> Other [Physical folder @ Outside project\C:\Other]',
+    'Core [Virtual folder @ Core] -Virtual grouping-> C:\M\src\core.cpp',
+    'Core [Virtual folder @ Core] -Virtual grouping-> Inner [Virtual folder @ Core/Inner]',
+    'inner [Physical folder @ src\inner] -Physical grouping-> C:\M\src\inner\deep.h',
+    'Inner [Virtual folder @ Core/Inner] -Virtual grouping-> C:\M\src\inner\deep.h',
+    'Loose [Physical folder @ C:\Loose] -Physical grouping-> C:\Loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Physical grouping-> C: [Physical folder @ C:]',
+    'Open documents [Open documents @ open-documents] -Physical grouping-> untitled:7',
+    'Open documents [Open documents @ open-documents] -Project membership-> C:\Loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Project membership-> untitled:7',
+    'Open documents [Open documents @ open-documents] -Virtual grouping-> C:\Loose\note.txt',
+    'Open documents [Open documents @ open-documents] -Virtual grouping-> untitled:7',
+    'Other [Physical folder @ Outside project\C:\Other] -Physical grouping-> C:\Other\ext.cpp',
+    'Outside project [Physical folder @ Outside project] -Physical grouping-> C: [Physical folder @ Outside project\C:]',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Physical grouping-> C:\Py\pkg\b.py',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Physical grouping-> sub [Physical folder @ sub]',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Project membership-> C:\Py\pkg\b.py',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Project membership-> C:\Py\pkg\sub\c.py',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Virtual grouping-> C:\Py\pkg\b.py',
+    'Python: pkg [Python folder @ C:\Py\pkg] -Virtual grouping-> C:\Py\pkg\sub\c.py',
+    'Python: Py [Python folder @ C:\Py] -Physical grouping-> C:\Py\a.py',
+    'Python: Py [Python folder @ C:\Py] -Project membership-> C:\Py\a.py',
+    'Python: Py [Python folder @ C:\Py] -Virtual grouping-> C:\Py\a.py',
+    'src [Physical folder @ src] -Physical grouping-> C:\M\src\core.cpp',
+    'src [Physical folder @ src] -Physical grouping-> inner [Physical folder @ src\inner]',
+    'sub [Physical folder @ sub] -Physical grouping-> C:\Py\pkg\sub\c.py',
+    'Workspace [Workspace @ workspace] -Workspace membership-> App [.dev project @ C:\M\app.dev]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Open documents [Open documents @ open-documents]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Python: pkg [Python folder @ C:\Py\pkg]',
+    'Workspace [Workspace @ workspace] -Workspace membership-> Python: Py [Python folder @ C:\Py]');
+var Memory: TSpiderMemory; Capture: TSpiderCapture; Model: TSpiderStructure;
+    Scene: TSpiderScene; View: TSpiderView; Root: TSpiderRoot; Item: TSpiderItem;
+    Dev, Outer, Inner, Open: Integer; Lines: TStringList; I: Integer; Same: Boolean;
+
+  procedure Member(RootId: Integer; Kind: TSpiderItemKind; const Path, Folder: String);
+  begin
+    Item := Default(TSpiderItem);
+    Item.Kind := Kind;
+    Item.Root := RootId;
+    Item.Path := Path;
+    Item.Folder := Folder;
+    Capture.Add(Item);
+  end;
+
+  function AddRoot(Kind: TSpiderRootKind; const Path, Directory, Title: String): Integer;
+  begin
+    Root := Default(TSpiderRoot);
+    Root.Kind := Kind;
+    Root.Path := Path;
+    Root.Directory := Directory;
+    Root.Title := Title;
+    Result := Capture.AddRoot(Root);
+  end;
+
+begin
+  Memory := TSpiderMemory.Create;
+  Capture := nil; Model := nil; Scene := nil; Lines := nil;
+  try
+    Capture := TSpiderCapture.Create(Memory);
+    Capture.Epoch := 1;
+    Dev := AddRoot(srDev, 'C:\M\app.dev', 'C:\M', 'App');
+    Open := AddRoot(srOpen, 'open-documents', '', 'Open documents');
+    Outer := AddRoot(srPython, 'C:\Py', 'C:\Py', 'Python: Py');
+    Inner := AddRoot(srPython, 'C:\Py\pkg', 'C:\Py\pkg', 'Python: pkg');
+    // Open documents are captured before project folders and members.
+    Item := Default(TSpiderItem);
+    Item.Kind := siDocument;
+    Item.Root := Open;
+    Item.Path := 'C:\M\main.cpp';
+    Item.Document := 5;
+    Capture.Add(Item);
+    Item.Path := 'C:\Loose\note.txt';
+    Item.Document := 6;
+    Capture.Add(Item);
+    Item.Path := '';
+    Item.Caption := 'Untitled1';
+    Item.Document := 7;
+    Capture.Add(Item);
+    Member(Dev, siFolder, 'Core', '');
+    Member(Dev, siFolder, 'Core/Inner', '');
+    Member(Dev, siFolder, 'Empty', '');
+    Member(Dev, siMember, 'C:\M\main.cpp', '');
+    Member(Dev, siMember, 'C:\M\src\core.cpp', 'Core');
+    Member(Dev, siMember, 'C:\M\src\inner\deep.h', 'Core/Inner');
+    Member(Dev, siMember, 'C:\Other\ext.cpp', '');
+    Member(Dev, siMember, 'C:\M\run.bat', '');
+    Member(Dev, siMember, 'C:\M\aux.c', 'Core');
+    Member(Dev, siMember, 'relative\x.cpp', '');
+    // The outer folder enumerates the nested package too; ownership goes to
+    // the longest root.
+    Member(Outer, siMember, 'C:\Py\a.py', '');
+    Member(Outer, siMember, 'C:\Py\pkg\b.py', '');
+    Member(Inner, siMember, 'C:\Py\pkg\b.py', '');
+    Member(Inner, siMember, 'C:\Py\pkg\sub\c.py', '');
+    Model := TSpiderStructure.Create(Memory);
+    if not Model.Build(Capture, nil, nil) then raise Exception.Create('Cannot build manifest fixture');
+    Lines := StructuralManifest(Model);
+    Same := Lines.Count = Length(Expected);
+    if Same then
+      for I := 0 to Lines.Count-1 do Same := Same and (Lines[I] = Expected[I]);
+    if not Same then
+      for I := 0 to Lines.Count-1 do WriteLn('MANIFEST ', Lines[I]);
+    Check(Same, 'structural membership manifest matches exactly for .dev, Python, open and untitled roots');
+    View := Default(TSpiderView);
+    View.Epoch := 1;
+    Scene := Model.Project(View, nil);
+    Check((Scene <> nil) and (Scene.RootCount = 4) and (Scene.Files = 9) and
+      (Scene.Unverified = 8) and (Scene.Omitted = 3),
+      'manifest counts roots, files, unverified paths and omitted unsafe members');
+  finally
+    Scene.Free; Lines.Free; Model.Free; Capture.Free; Memory.Free;
+  end;
+end;
+
 procedure TestSpiderWorker(Check: TSpiderCheck);
 begin
   TestCancellation(Check, scBuild, False);
@@ -632,6 +784,7 @@ begin
   TestOverlap(Check);
   TestScopedSearch(Check);
   TestStructuralLayout(Check);
+  TestStructuralManifest(Check);
 end;
 
 end.
