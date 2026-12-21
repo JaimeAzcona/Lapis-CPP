@@ -4921,7 +4921,7 @@ end;
 procedure TestSpiderSourceHistory(Pane: TSpiderPane; const Dir: String; Home, Restore: TEditor);
 var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Control, Index: Integer;
     Util, Header: TEditor; Hits: TListBox; Search: TEdit; Box: TComboBox; OK: Boolean;
-    BackView, LastView: TSpiderView;
+    BackView, LastView: TSpiderView; Steps: String;
 
   procedure Selector(const Name: String);
   begin
@@ -4995,22 +4995,25 @@ begin
   Before := MainForm.Git.Refreshes;
   Selector('SpiderwebGraph');
   Search.Text := '';
-  OK := AwaitSpiderView(Pane, '', '');
+  Steps := '';
+  if not AwaitSpiderView(Pane, '', '') then Steps := Steps + ' view';
   Group(sgPhysical);
-  OK := OK and AwaitSettled(Pane, sgPhysical, '');
+  if not AwaitSettled(Pane, sgPhysical, '') then Steps := Steps + ' physical';
   Group(sgProject);
-  OK := OK and AwaitSettled(Pane, sgProject, '');
+  if not AwaitSettled(Pane, sgProject, '') then Steps := Steps + ' project';
   SpiderButton(Pane, 6).Click;
-  OK := OK and AwaitSettled(Pane, sgPhysical, '');
+  if not AwaitSettled(Pane, sgPhysical, '') then Steps := Steps + ' back';
   BackView := Pane.Scene.View;
   SpiderButton(Pane, 7).Click;
-  OK := OK and AwaitSettled(Pane, sgProject, '');
+  if not AwaitSettled(Pane, sgProject, '') then Steps := Steps + ' forward';
   LastView := Pane.Scene.View;
   Selector('SpiderwebSource');
   MenuPath('View|Spiderweb').Click;
   Selector('SpiderwebSource');
-  Check(OK and (MainForm.Git.Refreshes = Before) and (MainForm.Editor = Util) and (Tabs.PageCount = 4),
-    'graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source');
+  Check((Steps = '') and (MainForm.Git.Refreshes = Before) and (MainForm.Editor = Util) and (Tabs.PageCount = 4),
+    'graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source' +
+    Format(' (timed out:%s; refreshes %d; same editor %s; pages %d)',
+      [Steps, MainForm.Git.Refreshes - Before, BoolToStr(MainForm.Editor = Util, True), Tabs.PageCount]));
 
   // Source history holds exactly the graph jump.
   MenuPath('Search|Navigate Back').Click;
@@ -5465,6 +5468,69 @@ begin
   Result := Values[I];
 end;
 
+// With no project, Python folder or open document the graph settles to a
+// usable empty state that says what to open, and stops its timer.
+procedure TestSpiderEmptyWorkspace(const Dir: String);
+var Pane: TSpiderPane; Deadline: QWord; Coverage: String; Search: TEdit; Box: TComboBox; Paints: QWord;
+  function CoverageText: String;
+  var I: Integer;
+  begin
+    Result := '';
+    for I := 0 to Pane.ComponentCount-1 do
+      if (Pane.Components[I] is TLabel) and (Pos('Snapshot', TLabel(Pane.Components[I]).Caption) = 1) then
+        Result := TLabel(Pane.Components[I]).Caption;
+  end;
+begin
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    Check(MainForm.EditorPageControlLeft.PageCount = 0, 'empty workspace has no open documents');
+    MenuPath('View|Spiderweb').Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Deadline := GetTickCount64 + 8000;
+    repeat
+      Application.ProcessMessages;
+      Pane.GraphCanvas.Update;
+      Sleep(1);
+    until ((Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing) or (GetTickCount64 >= Deadline);
+    Coverage := CoverageText;
+    WriteLn('EMPTY coverage=' + StringReplace(Coverage, LineEnding, ' | ', [rfReplaceAll]));
+    if Pane.Scene <> nil then
+      WriteLn(Format('EMPTY roots=%d files=%d nodes=%d preview=%s paints=%d',
+        [Pane.Scene.RootCount, Pane.Scene.Files, Length(Pane.Scene.Nodes), BoolToStr(Pane.Scene.Preview, True),
+         Pane.GraphCanvas.Paints]));
+    Check((Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.RootCount = 0) and
+      (Pane.Scene.Files = 0), 'an empty workspace settles to a scene with no roots or files');
+    Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+    Box := SpiderGroupingBox(Pane);
+    Check(Search.Enabled and Box.Enabled, 'search and grouping stay usable in an empty workspace');
+    Check(Pos('Open a project', Coverage) > 0,
+      'the empty state says how to add structure: ' + Coverage);
+    Paints := Pane.GraphCanvas.Paints;
+    Deadline := GetTickCount64 + 400;
+    repeat Application.ProcessMessages; Pane.GraphCanvas.Update; Sleep(5) until GetTickCount64 >= Deadline;
+    Check(Pane.GraphCanvas.Paints = Paints, 'the settled empty graph does not keep repainting');
+    // The first opened file replaces the empty state with its root.
+    ForceDirectories(Dir);
+    TFile.WriteAllText(Dir + 'first.c', 'int first;'#13#10);
+    MainForm.OpenFile(Dir + 'first.c');
+    TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebGraph')).Click;
+    Deadline := GetTickCount64 + 8000;
+    repeat
+      Application.ProcessMessages;
+      Pane.GraphCanvas.Update;
+      Sleep(1);
+    until ((Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing and (Pane.Scene.RootCount = 1)) or
+      (GetTickCount64 >= Deadline);
+    Coverage := CoverageText;
+    Check((Pane.Scene <> nil) and (Pane.Scene.RootCount = 1) and (Pane.Scene.Files = 1) and
+      (Pos('Open a project', Coverage) = 0), 'opening a file replaces the empty state with its root');
+    MenuPath('File|Close All').Click;
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 // First useful structural paint and first settled projection, timed from the
 // View > Spiderweb command to a painted scene, 20 openings per fixture size.
 // A useful scene represents all three roots, each with at least one placed
@@ -5509,6 +5575,8 @@ begin
   try
   for Size := 0 to High(Sizes) do begin
     N := Sizes[Size];
+    // A fourth argument with a file count runs only that fixture size.
+    if (ParamStr(4) <> '') and (ParamStr(4) <> IntToStr(N)) then Continue;
     PyFiles := N div 10;
     Units := N - PyFiles;
     Base := Dir + 'paint' + IntToStr(N) + '\';
@@ -5559,7 +5627,7 @@ begin
         MenuPath('View|Spiderweb').Click;
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
-        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
+        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0; Pane.SlowestInsert := 0;
         FirstAt := -1; SettledAt := -1;
         Deadline := GetTickCount64 + 20000;
         repeat
@@ -5601,8 +5669,10 @@ begin
              Phases.Previewed - Started, Phases.FullBuild - Started, Phases.Delivered - Started, Phases.Deliveries]))
         else WriteLn(Format('PAINT files=%d opening=%d first_ms=%.3f settled_ms=%.3f no scene',
             [N, Opening + 1, FirstAt, SettledAt]));
-        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f',
-          [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill]));
+        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f insert_ms=%.3f insert_row=%d rows_visible=%d',
+          [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill,
+           Pane.SlowestInsert, Pane.SlowestRow, TListBox(Pane.FindComponent('SpiderwebResults')).ClientHeight div
+           Max(1, TListBox(Pane.FindComponent('SpiderwebResults')).ItemHeight)]));
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         TSpiderWorker.WaitForShutdown;
       end;
@@ -6048,7 +6118,10 @@ begin
   if ParamStr(1) = '--spider-paint' then begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
-    TestSpiderFirstPaint(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))));
+    TestSpiderEmptyWorkspace(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'empty\');
+    // A fourth argument 'empty' runs only the empty-workspace check.
+    if ParamStr(4) <> 'empty' then
+      TestSpiderFirstPaint(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))));
     Exit;
   end;
   if ParamStr(1) = '--python-debug' then begin

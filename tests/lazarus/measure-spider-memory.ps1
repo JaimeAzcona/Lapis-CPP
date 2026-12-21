@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory)][string]$OutputDir,
     [ValidateRange(1,5)][int]$Pairs = 1,
-    [ValidateRange(1000,20000)][int]$Units = 4200,
+    [ValidateRange(50,20000)][int]$Units = 4200,
+    # The stress fixture must fill most of a store; size sweeps pass 0.
+    [ValidateRange(0,40MB)][long]$MinStoreBytes = 30MB,
     [ValidateRange(2000,30000)][int]$BuildMs = 7000,
     [string]$Exe,
     [string]$FixtureDir,
@@ -84,7 +86,7 @@ function Assert-Phases($Trace, $Marks, [string]$Mode, [string]$Dir) {
     )
     foreach ($phase in $phases) {
         $paintAt = [long]$phase.Paint.qpc
-        if ($paintAt -lt $phase.Start -or $paintAt -ge $phase.End -or [long]$phase.Paint.b -lt 30MB) {
+        if ($paintAt -lt $phase.Start -or $paintAt -ge $phase.End -or [long]$phase.Paint.b -lt $MinStoreBytes) {
             throw "Settled paint is outside its phase or its store is too small in $Dir"
         }
         $work = @($Trace | Where-Object {

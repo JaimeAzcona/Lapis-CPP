@@ -65,7 +65,8 @@ type
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
     FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
-    FLongestStage, FListed: Integer;
+    FLongestStage, FListed, FSlowestRow: Integer;
+    FSlowestInsert: Double;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
     FOnNavigate: TSpiderNavigate;
@@ -126,6 +127,8 @@ type
     property LongestStage: Integer read FLongestStage;
     property LongestTake: Double read FLongestTake write FLongestTake;
     property LongestFill: Double read FLongestFill write FLongestFill;
+    property SlowestInsert: Double read FSlowestInsert write FSlowestInsert;
+    property SlowestRow: Integer read FSlowestRow;
     // Result rows are added in bounded chunks after a scene arrives.
     function Listing: Boolean;
   end;
@@ -137,6 +140,21 @@ implementation
 
 uses Math, LCLType, LCLIntf, Windows
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
+
+type
+  // The result list keeps its vertical scroll bar. Without LBS_DISABLENOSCROLL
+  // the row that first overflows the list shows the bar and resizes the client
+  // area: that one insert measured 2.3 to 3.4 ms, and up to about 7 ms under load.
+  TSpiderResultList = class(TListBox)
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
+  end;
+
+procedure TSpiderResultList.CreateParams(var Params: TCreateParams);
+begin
+  inherited CreateParams(Params);
+  Params.Style := Params.Style or LBS_DISABLENOSCROLL;
+end;
 
 const
   FitAll = 0;
@@ -530,7 +548,7 @@ begin
   FInspector.WordWrap := True;
   FInspector.BorderSpacing.Around := Scale96ToForm(5);
   FListed := -1;
-  FHits := TListBox.Create(Self);
+  FHits := TSpiderResultList.Create(Self);
   FHits.Name := 'SpiderwebResults';
   FHits.Parent := Side;
   FHits.Align := alClient;
@@ -634,7 +652,10 @@ begin
   if FWorker.Take(FScene,FView,Busy,ErrorText) then begin
     UpdateScene;
     FLongestTake := Math.Max(FLongestTake, SliceMs(One));
-  end else begin
+  end else if Busy = '' then begin
+    // Rows wait for an idle worker. While it builds, a single list insert
+    // stalled for 9 to 11 ms on the 10,000-file fixture, probably on the
+    // process heap that the worker's allocations and the list box share.
     FillList(3);
     FLongestFill := Math.Max(FLongestFill, SliceMs(One));
   end;
@@ -706,7 +727,7 @@ end;
 // chunk cost up to 8.6 ms on the 10,000-file fixture while the worker built.
 // Rows follow the scene's own search, not the pending one.
 procedure TSpiderPane.FillList(Budget: Double);
-var Started: Int64; Count: Integer; Search: Boolean;
+var Started, One: Int64; Count: Integer; Search: Boolean; Took: Double;
 begin
   if FListed < 0 then Exit;
   if FScene = nil then begin FListed := -1; Exit end;
@@ -716,8 +737,11 @@ begin
   FMuted := True;
   try
     while (FListed < Count) and (SliceMs(Started) < Budget) do begin
+      One := SliceClock;
       if Search then FHits.Items.Add(FScene.Hits[FListed].Path)
       else FHits.Items.Add(FScene.Nodes[FListed].Title);
+      Took := SliceMs(One);
+      if Took > FSlowestInsert then begin FSlowestInsert := Took; FSlowestRow := FListed end;
       Inc(FListed);
     end;
   finally
@@ -746,6 +770,9 @@ begin
   if FScene.NodesHidden > 0 then S := S + Format(' · %d hidden branches', [FScene.NodesHidden]);
   if FView.Search <> '' then S := S + Format(' · %d/%d search results', [Length(FScene.Hits),FScene.Matches]);
   FCoverage.Caption := S + LineEnding + 'Structural membership · semantic relationships unavailable';
+  if (FScene.RootCount = 0) and not FScene.Preview then
+    FCoverage.Caption := FCoverage.Caption + LineEnding +
+      'Open a project, a Python folder or a file to see its structure here.';
   FCoverage.Hint := Trim(FScene.Gaps);
   FCoverage.ShowHint := True;
   UpdateInspector;

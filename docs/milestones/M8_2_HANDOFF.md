@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Measure the unused Spiderweb budget and repeat the cadence pair* on top of `246d77b`. It passes the paired unused-graph budget and records a cadence repeat that still misses, described in [the unused section](#unused-budget-and-cadence-repeat-from-246d77b). The previous checkpoint `246d77b` fixed two UI-thread defects found by the first-paint harness and added graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Add the empty Spiderweb state and bound result-list stalls* on top of `2ba3255`. It adds the empty-workspace state, two fixes to result-list stalls and the active memory sweep, described in [the empty-state section](#empty-state-list-stalls-and-active-memory-from-2ba3255). `2ba3255` passed the paired unused-graph budget and recorded a cadence repeat that still misses, described in [the unused section](#unused-budget-and-cadence-repeat-from-246d77b). `246d77b` fixed two UI-thread defects found by the first-paint harness and added graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
 
 **What to try in the IDE.** Items marked *manual* have no automated equivalent yet.
 
@@ -10,22 +10,25 @@ Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8
 2. Change the grouping twice, press graph **Back**, then **Forward**, then **Back** again. Each press moves one step. After Back, choose another grouping. Forward then does nothing, and Back returns to the view you left.
 3. Open a file from a graph search result, then use Search → Navigate Back and Forward. Source history holds only that jump, and graph Back/Forward are unaffected.
 4. With the graph shown, press Ctrl+Tab. Source appears on the next page.
-5. Open a project with several thousand units and choose View → Spiderweb. A preview marked *inventory in progress* appears at once, and the settled graph follows in well under a second. The result list on the right fills in over a few frames. *Manual:* type in the search box and drag the canvas while it collects, and say whether anything stutters. The automated check measures UI ticks, not perceived smoothness.
+5. Open a project with several thousand units and choose View → Spiderweb. A preview marked *inventory in progress* appears at once, and the settled graph follows in well under a second. The result list on the right fills in over a few frames once the build finishes. Its vertical scroll bar is always shown, disabled until the rows overflow. *Manual:* type in the search box and drag the canvas while it collects, and say whether anything stutters. The automated check measures UI ticks, not perceived smoothness.
 6. While the graph is shown, add a unit with Project → New Unit or create a `.py` file in an open Python folder. The graph clears and then shows the new member. *Manual:* try this with a large project while the graph is still collecting.
 7. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
-8. Stop in GDB or the Python debugger, show the graph, then step into a file that is not open and step back out. Source appears at each stop line. This is now automated with live debuggers, so trying it is optional.
+8. Choose File → Close All, close any project and Python folder, then choose View → Spiderweb. The coverage text says to open a project, a Python folder or a file. Opening a file replaces that text with the file's root.
+9. Stop in GDB or the Python debugger, show the graph, then step into a file that is not open and step back out. Source appears at each stop line. This is now automated with live debuggers, so trying it is optional.
 
-**Verified at this checkpoint.** The unused pair passes all 25 metrics against the M7 control. The sampler child-exit regression has 5 PASS lines. At `246d77b`: EditorTests 457 PASS. `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
+**Verified at this checkpoint.** EditorTests 457 PASS. The first-paint harness, now including the empty workspace, passed in `d3-full` with 30 PASS lines. Its repeat `d3-full2` failed the 10,000-file tick check once, as below. The host watchdog passed 122 checks in five of six runs and failed one check once. The IDE and audit IDE build, and the live GDB script passes. Active peak private bytes pass at all three sizes. At `2ba3255`: the unused pair passed all 25 metrics and the sampler child-exit regression had 5 PASS lines. At `246d77b`: `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
 
 **Still open in M8.2. None of these gates is passed, and the phase is not complete.**
 
 - **Ordinary sampler cadence.** Two repeats on the current build still missed the 20 ms full-run limit. The misses were 20.400 ms in a no-tab control at exit, 20.154 ms active at exit and 23.705 ms in a no-tab control at tab close. The other five conditions passed, including both active conditions of the second repeat at 10.228 and 9.313 ms. The 23.705 ms gap had no garbage collection in the measuring process and sub-millisecond queries before it. The sampler thread already runs at highest priority with 1 ms timer resolution. *Needs you:* the method calls for an idle desktop, and this one had other applications open. Close them and rerun the pair. See [the repeat](#unused-budget-and-cadence-repeat-from-246d77b).
 - **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
-- **Step 5, remaining.** The active responsiveness pairs of the contract tests (at least 100 matched foreground attempts per operation), peak extra private bytes while active per fixture size, the empty-workspace usable state, and a Python-side protocol control with a deterministic Pyright peer. The unused pair, first useful paint, first settled projection and graph UI slices pass on this machine.
+- **Graph UI slices.** The 8 ms bound failed once in two final paint runs. A single result-list insert took 28.5 ms on the 10,000-file fixture while the worker was idle, and the cause is not established. Earlier systematic stalls are fixed. See [the slice evidence](#empty-state-list-stalls-and-active-memory-from-2ba3255).
+- **Intermittent host failure.** `d3-host` failed *graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source* once. Five other runs on the same code passed. The check now reports which wait timed out, the refresh count, the editor and the page count, so a repeat shows the cause.
+- **Step 5, remaining.** The active responsiveness pairs of the contract tests (at least 100 matched foreground attempts per operation, including typing while the worker builds) and a Python-side protocol control with a deterministic Pyright peer. The unused pair, first useful paint, first settled projection, the empty state and active memory pass on this machine.
 - **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
 - **Physical input.** Terminal typing and the large-project search and drag above are manual only.
 
-**Next action.** Add the empty-workspace usable-state check to the first-paint harness, then measure peak extra IDE private bytes while active on the three paint fixtures against a no-tab control with `measure-spider-memory.ps1`. After that, start the active responsiveness pairs from the contract tests. When you are back, rerun the cadence pair on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Start the active responsiveness pairs from the contract tests: typing in an open editor while the worker builds the 10,000-file fixture, against a no-tab control, with at least 100 matched keystrokes per condition. The process-heap stall above makes typing during builds the most likely regression. When you are back, rerun the cadence pair and the paint scenario on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -102,6 +105,58 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Empty state, list stalls and active memory from `2ba3255`
+
+### Changes
+
+- **Empty workspace.** With no project, Python folder or open document, the settled graph has no roots. Before this change its coverage text showed only zero counts. It now adds *Open a project, a Python folder or a file to see its structure here.* `TestSpiderEmptyWorkspace` runs first in `--spider-paint`. It checks a settled scene with no roots or files, enabled search and grouping, the hint, no further repaints over 400 ms, and that opening a file replaces the hint with one root and one file. Before the change, `e1-empty/stdout.log` failed the hint check. With a fourth argument `empty`, or a file count such as `1000`, the paint mode runs only that part.
+- **Scroll bar insert.** The slowest single result-list insert was the row that first overflowed the visible rows, in 19 of 20 openings in `d1-paint`. That insert showed the vertical scroll bar and resized the client area, costing 2.3–3.4 ms and more under load. The results list is now a `TListBox` subclass with `LBS_DISABLENOSCROLL`, so the bar is always present. The overflow insert still enables the bar, costing 1.6–3.2 ms in `d2-paint`.
+- **Rows wait for an idle worker.** In `d2-full`, single inserts took 9 and 11 ms at rows 98 and 73 on the 10,000-file fixture while the worker built the settled model. FPC's Windows heap takes its memory from the process heap, `HeapAlloc(GetProcessHeap)`, which the Win32 list box also uses. Lock contention there is the likely cause, but it is not proven. Rows are now added only while the worker reports no build in progress. Preview rows were replaced by the settled scene anyway.
+- `TSpiderPane.SlowestInsert` and `SlowestRow` are further measurement properties.
+- `measure-spider-memory.ps1` accepts `-Units` from 50 and has `-MinStoreBytes`. The default stays 30 MB for the stress fixture, and size sweeps pass 0.
+
+### Results
+
+Peak extra IDE private bytes while active is the active peak minus the matched no-tab peak, both measured in the same pair. Two pairs ran per size. The budgets are from architecture section 9. This used the audit IDE built at `246d77b`, which has none of the list changes above. Those changes do not touch graph storage.
+
+| Fixture files | Pair 1 | Pair 2 | Budget |
+| ---: | ---: | ---: | ---: |
+| 50 | 2,011,136 B (1.92 MiB) | 2,084,864 B (1.99 MiB) | 24 MiB |
+| 1,000 | 18,440,192 B (17.59 MiB) | 18,477,056 B (17.62 MiB) | 64 MiB |
+| 10,000 | 31,141,888 B (29.70 MiB) | 31,641,600 B (30.18 MiB) | 128 MiB |
+
+The memory runs exit 1 at their cadence check for 50 and 1,000 files. Those gaps of 89.5 to 182.6 ms all came before the first mark, while the IDE was starting. They occurred in no-tab and active conditions alike, and the time was spent inside the sampler's own first query of the new process. Two further misses of 20.8 and 21.5 ms were at exit. These sweeps were not meant to measure cadence.
+
+Paint scenario after both list changes, with the longest graph UI tick per size:
+
+| Run | 50 files | 1,000 files | 10,000 files | Result |
+| --- | ---: | ---: | ---: | --- |
+| `d3-full` | 4.401 ms | 5.157 ms | 5.320 ms | 30 PASS |
+| `d3-full2` | 5.275 ms | 4.757 ms | **30.291 ms** | 29 PASS, 1 FAIL |
+
+The `d3-full2` miss is one insert of 28.502 ms at row 24, with the worker idle. It is a single outlier in 120 openings, but it is kept as a failure. Before the list changes, `e3-paint` failed at 9.957 and 8.404 ms and `d2-full` at 13.667 ms. First useful and settled p95 stayed within budget in every run. In `d3-full2` they were 120 to 136 ms for first useful paint and 136, 176 and 616 ms settled.
+
+### Commands and raw logs
+
+Logs are in `third_party/out/m82/native/` unless stated otherwise.
+
+```powershell
+$e = 'third_party/out/m82/native'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$e/d4-EditorTests.log"
+& third_party/out/EditorTests/EditorTests.exe --spider-paint -c "$e/e3-empty/profile" empty
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Paint -OutputDir "$e/d3-full" -TimeoutMs 400000 *> "$e/d3-full.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Paint -OutputDir "$e/d3-full2" -TimeoutMs 400000 *> "$e/d3-full2.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$e/d4-host1" -TimeoutMs 180000 *> "$e/d4-host1.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$e/d3-IDE.log"
+powershell.exe -NoProfile -File tests/lazarus/test-spider-debug.ps1 *> "$e/d3-spider-debug.log"
+$g = 'third_party/out/m82/active-memory'
+foreach ($n in 50,1000,10000) {
+  powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$g/files-$n" -Pairs 2 -Units $n -BuildMs 6000 -MinStoreBytes 0 *> "$g/files-$n.log"
+}
+```
+
+The empty-only runs wrote their output to `e1-empty/`, `e2-empty/` and `e3-empty/stdout.log`. Each profile had the same `devcpp.ini` as the watchdog, with clangd, CMake and Pyright off. The host runs `d3-host`, `d3-host2` and `d4-host1` to `d4-host4` are in the same directory. `d3-host` is the run with the failure. The audit IDE logs are `d4-audit-resource.log` and `d4-audit-IDE.log`. The `-Toolchains` and Python widget suites were not rerun, because no file they exercise changed after `246d77b`.
 
 ## Unused budget and cadence repeat from `246d77b`
 
