@@ -393,6 +393,39 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     MenuItem('Debug|Continue').Click;
     WaitState(dsEnded);
   end;
+  // Live stops with Spiderweb shown reveal Source at the stop line: a step
+  // into a module that is not open, then a step out to the open script.
+  procedure SpiderLive;
+  var Folder, Script, Module: String; Tabs: TControl;
+    procedure ShowGraph;
+    begin
+      MenuItem('View|Spiderweb').Click;
+      Application.ProcessMessages;
+      Check(not Tabs.Visible,'Spiderweb hides Source before the live Python step');
+    end;
+  begin
+    Folder := Base+'\spider'; ForceDirectories(Folder);
+    Script := Folder+'\run.py'; Module := Folder+'\helper.py';
+    TFile.WriteAllText(Script,'import helper'#10'x = helper.twice(3)'#10'print(x)'#10);
+    TFile.WriteAllText(Module,'def twice(v):'#10'    r = v * 2'#10'    return r'#10);
+    S.Load(Base,Folder); S.Interpreter := InterpreterA; S.Save;
+    MainForm.OpenFile(Script); MainForm.Editor.Text.CaretY := 2;
+    MenuItem('Debug|Toggle Breakpoint').Click;
+    StartDebug('Debug|Debug Current Python File');
+    WaitLine(Script,2);
+    Check(MainForm.FindEditor(Module)=nil,'the stepped-into module is not open before the step');
+    Tabs := MainForm.EditorPageControlLeft;
+    ShowGraph;
+    MenuItem('Debug|Step Into').Click; WaitLine(Module,2);
+    Check(Tabs.Visible and SameFileName(MainForm.Editor.FileName,Module),
+      'a live Python stop in a closed file with Spiderweb shown reveals Source at the stop line');
+    ShowGraph;
+    MenuItem('Debug|Step Out').Click; WaitLine(Script,2);
+    Check(Tabs.Visible and SameFileName(MainForm.Editor.FileName,Script),
+      'a live Python stop in an open file with Spiderweb shown reveals Source at the stop line');
+    MenuItem('Debug|Continue').Click;
+    WaitState(dsEnded);
+  end;
   procedure OwnerClose;
   var Path, PidFile: String; SavedPrompt: TSavePrompt; Child: THandle;
   begin
@@ -803,6 +836,7 @@ begin
       InspectionLive;
       DelayedPeer;
       ImportedLive;
+      SpiderLive;
       ConsoleLive;
       OwnerClose;
     end;

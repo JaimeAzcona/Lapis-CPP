@@ -64,6 +64,8 @@ type
     FOpen, FExplore: TButton;
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
+    FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
+    FLongestStage, FListed: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
     FOnNavigate: TSpiderNavigate;
@@ -78,8 +80,10 @@ type
       DX, DY: Double;
     end;
     procedure Tick(Sender: TObject);
+    procedure Step(Started: Int64);
     procedure Reproject;
     procedure UpdateScene;
+    procedure FillList(Budget: Double);
     procedure UpdateInspector;
     procedure History(Delta: Integer);
     function OnHistoryEntry: Boolean;
@@ -114,6 +118,16 @@ type
     property SelectionKey: String read FSelection;
     // The current inventory epoch. A scene is current only when it matches.
     property Epoch: LongInt read FView.Epoch;
+    // The longest UI-thread tick (capture slice, scene take and submit) in ms,
+    // and its parts: one capture step (with its cursor stage), installing a
+    // scene and adding a chunk of result rows. Measurement only.
+    property LongestTick: Double read FLongestTick write FLongestTick;
+    property LongestStep: Double read FLongestStep write FLongestStep;
+    property LongestStage: Integer read FLongestStage;
+    property LongestTake: Double read FLongestTake write FLongestTake;
+    property LongestFill: Double read FLongestFill write FLongestFill;
+    // Result rows are added in bounded chunks after a scene arrives.
+    function Listing: Boolean;
   end;
 
 // Test hook: observes the pane worker's build checkpoints. Nil in the IDE.
@@ -515,6 +529,7 @@ begin
   FInspector.Height := Scale96ToForm(105);
   FInspector.WordWrap := True;
   FInspector.BorderSpacing.Around := Scale96ToForm(5);
+  FListed := -1;
   FHits := TListBox.Create(Self);
   FHits.Name := 'SpiderwebResults';
   FHits.Parent := Side;
@@ -577,20 +592,52 @@ begin
   FCanvas.MouseCapture := False;
   FCanvas.Invalidate;
   FHits.Items.Clear;
+  FListed := -1;
   FCoverage.Hint := '';
   UpdateInspector;
 end;
 
+function SliceClock: Int64;
+begin
+  QueryPerformanceCounter(Result);
+end;
+
+function SliceMs(Start: Int64): Double;
+var Now, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Now);
+  QueryPerformanceFrequency(Frequency);
+  Result := (Now - Start) * 1000.0 / Frequency;
+end;
+
 procedure TSpiderPane.Tick(Sender: TObject);
-var Start: QWord; I: Integer; Busy, ErrorText: String;
+var Started: Int64;
 begin
   if not FActive then Exit;
+  Started := SliceClock;
+  try
+    Step(Started);
+  finally
+    FLongestTick := Math.Max(FLongestTick, SliceMs(Started));
+  end;
+end;
+
+procedure TSpiderPane.Step(Started: Int64);
+var One: Int64; Busy, ErrorText: String; Took: Double; Stage: Integer;
+begin
   if FWorker = nil then begin
     FWorker := TSpiderWorker.StartWorker(SpiderPaneObserver);
     if FWorker = nil then Exit;
     FWorker.SetView(FView, True);
   end;
-  if FWorker.Take(FScene,FView,Busy,ErrorText) then UpdateScene;
+  One := SliceClock;
+  if FWorker.Take(FScene,FView,Busy,ErrorText) then begin
+    UpdateScene;
+    FLongestTake := Math.Max(FLongestTake, SliceMs(One));
+  end else begin
+    FillList(3);
+    FLongestFill := Math.Max(FLongestFill, SliceMs(One));
+  end;
   if ErrorText <> '' then begin
     FCoverage.Caption := 'Structural inventory unavailable. ' + ErrorText;
     FTimer.Enabled := False;
@@ -601,7 +648,7 @@ begin
     FInputReady := False;
   end;
   if FStage >= 2 then begin
-    if (Busy = '') and IsCurrent and not FScene.Preview then FTimer.Enabled := False;
+    if (Busy = '') and IsCurrent and not FScene.Preview and not Listing then FTimer.Enabled := False;
     Exit;
   end;
   if FInput = nil then begin
@@ -611,12 +658,17 @@ begin
     FCursor := Default(TSpiderCursor);
     FInputReady := False;
   end;
+  // Capture until the whole tick reaches 4 ms on a high-resolution clock, so a
+  // capture slice and a chunk of result rows share one budget. GetTickCount64
+  // would let a slice run to its 15.6 ms resolution. At least one step runs.
   if not FInputReady then begin
-    Start := GetTickCount64;
-    for I := 1 to 128 do begin
+    repeat
+      One := SliceClock;
+      Stage := FCursor.Stage;
       FInputReady := FOnCapture(FInput, FCursor);
-      if FInputReady or (GetTickCount64-Start >= 4) then Break;
-    end;
+      Took := SliceMs(One);
+      if Took > FLongestStep then begin FLongestStep := Took; FLongestStage := Stage end;
+    until FInputReady or (SliceMs(Started) >= 4);
   end;
   if FInputReady and FWorker.Submit(FInput) then begin
     Inc(FStage);
@@ -643,24 +695,51 @@ begin
   UpdateInspector;
 end;
 
+function TSpiderPane.Listing: Boolean;
+begin
+  Result := FListed >= 0;
+end;
+
+// Adds result rows of the current scene for at most Budget ms. A Win32 list
+// insert costs tens of microseconds, so a full scene in one tick would exceed
+// the 8 ms slice bound. Each chunk leaves redraw on: re-enabling it after a
+// chunk cost up to 8.6 ms on the 10,000-file fixture while the worker built.
+// Rows follow the scene's own search, not the pending one.
+procedure TSpiderPane.FillList(Budget: Double);
+var Started: Int64; Count: Integer; Search: Boolean;
+begin
+  if FListed < 0 then Exit;
+  if FScene = nil then begin FListed := -1; Exit end;
+  Search := FScene.View.Search <> '';
+  if Search then Count := Length(FScene.Hits) else Count := Length(FScene.Nodes);
+  Started := SliceClock;
+  FMuted := True;
+  try
+    while (FListed < Count) and (SliceMs(Started) < Budget) do begin
+      if Search then FHits.Items.Add(FScene.Hits[FListed].Path)
+      else FHits.Items.Add(FScene.Nodes[FListed].Title);
+      Inc(FListed);
+    end;
+  finally
+    FMuted := False;
+  end;
+  if FListed >= Count then FListed := -1;
+end;
+
 procedure TSpiderPane.UpdateScene;
-var I: Integer; WasEmpty: Boolean; S: String;
+var WasEmpty: Boolean; S: String;
 begin
   WasEmpty := FCanvas.Paints = 0;
   FCanvas.FDragging := False;
   FCanvas.MouseCapture := False;
   FMuted := True;
-  FHits.Items.BeginUpdate;
   try
     FHits.Items.Clear;
-    if FView.Search <> '' then begin
-      for I := 0 to High(FScene.Hits) do FHits.Items.Add(FScene.Hits[I].Path);
-    end else
-      for I := 0 to High(FScene.Nodes) do FHits.Items.Add(FScene.Nodes[I].Title);
   finally
-    FHits.Items.EndUpdate;
     FMuted := False;
   end;
+  // Rows start on the next tick: installing the scene already costs a few ms.
+  FListed := 0;
   S := Format('Snapshot %d · %d roots · %d files · %d paths unverified · %d omitted',
     [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Unverified,FScene.Omitted]);
   if FScene.Preview then S := S + ' · inventory in progress';

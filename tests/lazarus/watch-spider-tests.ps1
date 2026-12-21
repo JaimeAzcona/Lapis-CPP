@@ -1,8 +1,8 @@
 # Run the native child behind an external deadline, including its RTL shutdown.
 param(
-    [Parameter(Mandatory)][ValidateSet('SlowIO','Host')][string]$Scenario,
+    [Parameter(Mandatory)][ValidateSet('SlowIO','Host','Paint')][string]$Scenario,
     [Parameter(Mandatory)][string]$OutputDir,
-    [ValidateRange(1,180000)][int]$TimeoutMs = 105000,
+    [ValidateRange(1,600000)][int]$TimeoutMs = 105000,
     [string]$Exe
 )
 $ErrorActionPreference = 'Stop'
@@ -16,7 +16,8 @@ $arguments = if ($Scenario -eq 'SlowIO') { '--spider-slow-io' } else {
     [void][IO.Directory]::CreateDirectory("$output\profile")
     [IO.File]::WriteAllLines("$output\profile\devcpp.ini", @(
         '[Options]', 'UseClangd=0', 'UseCMake=0', '[Python]', 'UsePyright=0'))
-    '--spider-host -c "' + $output + '\profile"'
+    $mode = if ($Scenario -eq 'Paint') { '--spider-paint' } else { '--spider-host' }
+    $mode + ' -c "' + $output + '\profile"'
 }
 $options = @{
     FilePath = $exe

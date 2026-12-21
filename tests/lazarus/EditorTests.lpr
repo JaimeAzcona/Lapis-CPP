@@ -4597,7 +4597,7 @@ begin
   repeat
     Application.ProcessMessages;
     if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
-       (Pane.Scene.View.Search = Search) then Exit(True);
+       (Pane.Scene.View.Search = Search) and not Pane.Listing then Exit(True);
     Sleep(1);
   until GetTickCount64 >= Deadline;
   Result := False;
@@ -4634,7 +4634,7 @@ var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose, Dev: Integer; OK: Boole
       Application.ProcessMessages;
       Index := SpiderNode(Pane, Pane.SelectionKey);
       if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
-         (Index >= 0) and (Pane.Scene.Nodes[Index].Path = ActiveSource) then Exit(True);
+         (Index >= 0) and (Pane.Scene.Nodes[Index].Path = ActiveSource) and not Pane.Listing then Exit(True);
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Result := False;
@@ -4874,7 +4874,7 @@ begin
   repeat
     Application.ProcessMessages;
     if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Grouping = Grouping) and
-       (Pane.Scene.View.Scope = '') and (Pane.Scene.View.Search = Search) then Exit(True);
+       (Pane.Scene.View.Scope = '') and (Pane.Scene.View.Search = Search) and not Pane.Listing then Exit(True);
     Sleep(1);
   until GetTickCount64 >= Deadline;
   Result := False;
@@ -4944,7 +4944,7 @@ var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Con
     Deadline := GetTickCount64 + 8000;
     repeat
       Application.ProcessMessages;
-      if (Pane.Scene <> nil) and not Pane.Scene.Preview and SameView(Pane.Scene.View, V) then Exit(True);
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and SameView(Pane.Scene.View, V) and not Pane.Listing then Exit(True);
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Result := False;
@@ -5106,7 +5106,7 @@ begin
   repeat
     Application.ProcessMessages;
     Pane.GraphCanvas.Update;
-    if (Pane.Scene <> nil) and not Pane.Scene.Preview then Exit;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing then Exit;
     Sleep(1);
   until GetTickCount64 >= Deadline;
   raise Exception.Create('Native Spiderweb scene did not settle');
@@ -5291,7 +5291,7 @@ begin
     repeat
       Application.ProcessMessages;
       Pane.GraphCanvas.Update;
-      if (Pane.Scene <> nil) and not Pane.Scene.Preview then Break;
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing then Break;
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Check(Pane.GraphCanvas.PreviewPaints > 0, 'the native canvas paints a preview before settled inventory');
@@ -5413,6 +5413,224 @@ begin
   Result := 0;
   for I := 0 to Lines.Count-1 do
     if ContainsText(Lines[I], Text) then Inc(Result);
+end;
+
+type
+  // Worker phase times for the paint measurement: the preview delivery, the
+  // first build poll after it (the settled capture was submitted) and the last delivery.
+  TPaintPhases = class
+    Previewed, FullBuild, Delivered: Double;
+    Deliveries: Integer;
+    procedure Reset;
+    procedure Observe(AtStage: TSpiderCheckpoint; AtEpoch: LongInt);
+  end;
+
+function PaintClock: Double;
+var Count, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Count);
+  QueryPerformanceFrequency(Frequency);
+  Result := Count * 1000.0 / Frequency;
+end;
+
+procedure TPaintPhases.Reset;
+begin
+  Previewed := -1; FullBuild := -1; Delivered := -1; Deliveries := 0;
+end;
+
+procedure TPaintPhases.Observe(AtStage: TSpiderCheckpoint; AtEpoch: LongInt);
+begin
+  case AtStage of
+    scReady: begin
+      Delivered := PaintClock;
+      if Deliveries = 0 then Previewed := Delivered;
+      Inc(Deliveries);
+    end;
+    scBuild: if (Deliveries > 0) and (FullBuild < 0) then FullBuild := PaintClock;
+  end;
+end;
+
+function Percentile(var Values: array of Double; Rank: Double): Double;
+var I, J: Integer; T: Double;
+begin
+  for I := 1 to High(Values) do
+    for J := I downto 1 do
+      if Values[J] < Values[J-1] then begin
+        T := Values[J]; Values[J] := Values[J-1]; Values[J-1] := T;
+      end;
+  // Nearest rank.
+  I := Trunc(Rank * Length(Values) + 0.999999) - 1;
+  if I < 0 then I := 0;
+  if I > High(Values) then I := High(Values);
+  Result := Values[I];
+end;
+
+// First useful structural paint and first settled projection, timed from the
+// View > Spiderweb command to a painted scene, 20 openings per fixture size.
+// A useful scene represents all three roots, each with at least one placed
+// member, and carries its in-progress flag while it is a preview.
+procedure TestSpiderFirstPaint(const Dir: String);
+const
+  Sizes: array[0..2] of Integer = (50, 1000, 10000);
+  FirstBudget: array[0..2] of Double = (150, 300, 600);
+  SettledBudget: array[0..2] of Double = (300, 750, 1500);
+  Openings = 20;
+var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text: String;
+    Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled: array of Double;
+    Scene: TSpiderScene; Useful, Selected, Flagged: Boolean; Deadline: QWord; Key: Word;
+    Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListBox; Listed: Boolean;
+    LongestTick: Double;
+
+  function IsUseful(S: TSpiderScene): Boolean;
+  var R, K, Count, WithChild: Integer;
+  begin
+    Count := 0; WithChild := 0;
+    for R := 0 to High(S.Nodes) do
+      if S.Nodes[R].Parent = 0 then begin
+        Inc(Count);
+        for K := 0 to High(S.Nodes) do
+          if S.Nodes[K].Parent = R then begin Inc(WithChild); Break end;
+      end;
+    Result := (S.RootCount = 3) and (Count = 3) and (WithChild = 3);
+  end;
+
+  function CoverageLabel: TLabel;
+  var K: Integer;
+  begin
+    for K := 0 to Pane.ComponentCount-1 do
+      if (Pane.Components[K] is TLabel) and (Pos('Snapshot', TLabel(Pane.Components[K]).Caption) = 1) then
+        Exit(TLabel(Pane.Components[K]));
+    Result := nil;
+  end;
+
+begin
+  Phases := TPaintPhases.Create;
+  SpiderPaneObserver := Phases.Observe;
+  try
+  for Size := 0 to High(Sizes) do begin
+    N := Sizes[Size];
+    PyFiles := N div 10;
+    Units := N - PyFiles;
+    Base := Dir + 'paint' + IntToStr(N) + '\';
+    Py := Base + 'py';
+    ForceDirectories(Py);
+    for I := 0 to 9 do ForceDirectories(Py + '\m' + IntToStr(I));
+    for I := 1 to PyFiles do
+      TFile.WriteAllText(Py + Format('\m%d\mod%d.py', [I mod 10, I]), 'x = 1'#10);
+    Template := TFile.ReadAllText('tests\toolchain\devproject\LegacyProject.dev');
+    Template := Copy(Template, 1, Pos('[Unit1]', Template) - 1);
+    Text := 'Folders=';
+    for I := 0 to 9 do begin
+      if I > 0 then Text := Text + ',';
+      Text := Text + 'G' + IntToStr(I);
+    end;
+    Template := StringReplace(Template, #10'Folders=', #10 + Text, []);
+    Template := StringReplace(Template, 'UnitCount=4', 'UnitCount=' + IntToStr(Units), []);
+    Body := TStringBuilder.Create;
+    try
+      Body.Append(Template);
+      for I := 1 to Units do begin
+        Text := Base + Format('src\g%d\f%d.cpp', [I mod 10, I]);
+        ForceDirectories(ExtractFileDir(Text));
+        TFile.WriteAllText(Text, 'int f;'#13#10);
+        Body.Append(Format('[Unit%d]'#13#10'FileName=src\g%d\f%d.cpp'#13#10'Folder=G%d'#13#10'Compile=1'#13#10#13#10,
+          [I, I mod 10, I, I mod 10]));
+      end;
+      Dev := Base + 'paint.dev';
+      TFile.WriteAllText(Dev, Body.ToString);
+    finally Body.Free end;
+
+    SetLength(First, Openings);
+    SetLength(Settled, Openings);
+    Application.CreateForm(TMainForm, MainForm);
+    try
+      MainForm.Show;
+      Pump;
+      MenuPath('File|Close All').Click;
+      MainForm.OpenFile(Dev);
+      MainForm.OpenPythonFolder(Py);
+      Check(AwaitPythonFiles(Py, PyFiles), Format('paint fixture %d lists its Python files', [N]));
+      MainForm.OpenFile('');
+      Useful := True; Selected := True; Flagged := True; Listed := True; LongestTick := 0;
+      for Opening := 0 to Openings-1 do begin
+        Pump;
+        Phases.Reset;
+        Started := PaintClock;
+        MenuPath('View|Spiderweb').Click;
+        Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+        Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
+        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
+        FirstAt := -1; SettledAt := -1;
+        Deadline := GetTickCount64 + 20000;
+        repeat
+          Application.ProcessMessages;
+          Pane.GraphCanvas.Update;
+          Scene := Pane.Scene;
+          if (Scene <> nil) and (Pane.GraphCanvas.Paints > 0) then begin
+            T := PaintClock;
+            if (FirstAt < 0) and IsUseful(Scene) then begin
+              FirstAt := T - Started;
+              Coverage := CoverageLabel;
+              if Scene.Preview and ((Coverage = nil) or (Pos('inventory in progress', Coverage.Caption) = 0)) then
+                Flagged := False;
+              if Opening = 0 then begin
+                // A scripted selection resolves on the first useful scene.
+                Key := VK_DOWN; Canvas.KeyDown(Key, []);
+                Key := VK_RIGHT; Canvas.KeyDown(Key, []);
+                I := SpiderNode(Pane, Pane.SelectionKey);
+                Selected := (I > 0) and (Pane.Scene.Nodes[I].Parent = 0);
+              end;
+            end;
+            if not Scene.Preview and (FirstAt >= 0) then SettledAt := T - Started;
+          end;
+        until (SettledAt >= 0) or (GetTickCount64 >= Deadline);
+        if (FirstAt < 0) or (SettledAt < 0) then Useful := False;
+        // The result rows arrive in chunks after the settled scene.
+        repeat Application.ProcessMessages; Sleep(1) until not Pane.Listing or (GetTickCount64 >= Deadline);
+        Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+        if (Pane.Scene = nil) or (Hits.Items.Count <> Length(Pane.Scene.Nodes)) then Listed := False
+        else for I := 0 to High(Pane.Scene.Nodes) do
+          if Hits.Items[I] <> Pane.Scene.Nodes[I].Title then Listed := False;
+        if Pane.LongestTick > LongestTick then LongestTick := Pane.LongestTick;
+        First[Opening] := FirstAt;
+        Settled[Opening] := SettledAt;
+        if Pane.Scene <> nil then
+          WriteLn(Format('PAINT files=%d opening=%d first_ms=%.3f settled_ms=%.3f roots=%d scene_files=%d ' +
+            'preview_ready_ms=%.3f settled_build_ms=%.3f last_ready_ms=%.3f deliveries=%d',
+            [N, Opening + 1, FirstAt, SettledAt, Pane.Scene.RootCount, Pane.Scene.Files,
+             Phases.Previewed - Started, Phases.FullBuild - Started, Phases.Delivered - Started, Phases.Deliveries]))
+        else WriteLn(Format('PAINT files=%d opening=%d first_ms=%.3f settled_ms=%.3f no scene',
+            [N, Opening + 1, FirstAt, SettledAt]));
+        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f',
+          [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill]));
+        TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+        TSpiderWorker.WaitForShutdown;
+      end;
+      Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
+      Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
+      Check(Flagged, Format('preview scenes of the %d-file fixture are flagged in progress', [N]));
+      Check(Selected, Format('a scripted selection resolves on the first useful %d-file scene', [N]));
+      WriteLn(Format('PAINT-SUMMARY files=%d longest_ui_tick_ms=%.3f', [N, LongestTick]));
+      Check(LongestTick <= 8, Format('every graph UI tick of the %d-file fixture is within 8 ms (%.2f ms)',
+        [N, LongestTick]));
+      T := Percentile(First, 0.95);
+      WriteLn(Format('PAINT-SUMMARY files=%d first_median_ms=%.3f first_p95_ms=%.3f first_max_ms=%.3f',
+        [N, Percentile(First, 0.5), T, First[High(First)]]));
+      Check(T <= FirstBudget[Size], Format('first useful structural paint p95 %.1f ms within %.0f ms for %d files',
+        [T, FirstBudget[Size], N]));
+      T := Percentile(Settled, 0.95);
+      WriteLn(Format('PAINT-SUMMARY files=%d settled_median_ms=%.3f settled_p95_ms=%.3f settled_max_ms=%.3f',
+        [N, Percentile(Settled, 0.5), T, Settled[High(Settled)]]));
+      Check(T <= SettledBudget[Size], Format('first settled projection p95 %.1f ms within %.0f ms for %d files',
+        [T, SettledBudget[Size], N]));
+      MainForm.Editor.Text.Modified := False;
+      MenuPath('File|Close All').Click;
+    finally MainForm.Free; MainForm := nil end;
+  end;
+  finally
+    SpiderPaneObserver := nil;
+    Phases.Free;
+  end;
 end;
 
 // A real IDE session with a .dev project (virtual folders, an outside member,
@@ -5825,6 +6043,12 @@ begin
     TestSpiderNativeManifest(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))),
       IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'native\m\');
     TestSpiderWorker(Check);
+    Exit;
+  end;
+  if ParamStr(1) = '--spider-paint' then begin
+    if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
+      raise Exception.Create('Pass -c and an isolated test directory');
+    TestSpiderFirstPaint(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))));
     Exit;
   end;
   if ParamStr(1) = '--python-debug' then begin

@@ -2,29 +2,30 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Assert the native Spiderweb capture and in-flight inventory changes* on top of `2fc7660`. It adds the native manifest and in-flight tests, the graph history fix and the host history, Git, terminal and protocol checks described in [the native section](#native-manifest-in-flight-inventory-and-host-controls-from-2fc7660). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Bound Spiderweb UI slices and measure first paint* on top of `fa76c51`. It fixes two UI-thread defects found by the new first-paint harness and adds graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
 
 **What to try in the IDE.** Items marked *manual* have no automated equivalent yet.
 
 1. Open a project and choose View → Spiderweb. Switch the grouping box between virtual folders, physical folders and project membership. Two roots with a folder of the same name, such as a project `src` and a CMake `src`, show as separate groups.
-2. Change the grouping twice, press graph **Back**, then **Forward**, then **Back** again. Each press moves one step. After Back, choose another grouping. Forward then does nothing, and Back returns to the view you left. Before this checkpoint the first Back after Forward did nothing.
+2. Change the grouping twice, press graph **Back**, then **Forward**, then **Back** again. Each press moves one step. After Back, choose another grouping. Forward then does nothing, and Back returns to the view you left.
 3. Open a file from a graph search result, then use Search → Navigate Back and Forward. Source history holds only that jump, and graph Back/Forward are unaffected.
 4. With the graph shown, press Ctrl+Tab. Source appears on the next page.
-5. While the graph is shown, add a unit with Project → New Unit or create a `.py` file in an open Python folder. The graph clears and then shows the new member. *Manual:* try this with a large project while the graph is still collecting.
-6. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
-7. *Manual:* stop in GDB and in the Python debugger with the graph shown, at an open file and at a closed file. Source should appear at the stop line. The automated check calls the same two methods but does not run a live debugger.
+5. Open a project with several thousand units and choose View → Spiderweb. A preview marked *inventory in progress* appears at once, and the settled graph follows in well under a second. The result list on the right fills in over a few frames. *Manual:* type in the search box and drag the canvas while it collects, and say whether anything stutters. The automated check measures UI ticks, not perceived smoothness.
+6. While the graph is shown, add a unit with Project → New Unit or create a `.py` file in an open Python folder. The graph clears and then shows the new member. *Manual:* try this with a large project while the graph is still collecting.
+7. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
+8. Stop in GDB or the Python debugger, show the graph, then step into a file that is not open and step back out. Source appears at each stop line. This is now automated with live debuggers, so trying it is optional.
 
-**Verified at this checkpoint.** EditorTests 457 PASS. Fresh-profile watchdog host 122 PASS with no FAIL or SKIP, up from 86. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE (`-dSPIDER_MEMORY_AUDIT`) exit 0. The optional `-Toolchains` suites were not run.
+**Verified at this checkpoint.** EditorTests 457 PASS. `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
 
 **Still open in M8.2. None of these gates is passed, and the phase is not complete.**
 
-- **Ordinary sampler cadence.** The 20 ms full-run limit was missed in IDE exit at 20.428 and 32.499 ms, and in the cleanup pair. No new measurement ran this session. See [the earlier diagnosis](#ordinary-cadence-and-post-close-audit-from-27752c4).
+- **Ordinary sampler cadence.** The 20 ms full-run limit was missed in IDE exit at 20.428 and 32.499 ms, and in the cleanup pair. No new cadence measurement ran this session. The slice fix bounds graph UI ticks, so the cadence pair is worth repeating, but it has not been. See [the earlier diagnosis](#ordinary-cadence-and-post-close-audit-from-27752c4).
 - **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
-- **Host controls still needing live runs.** GDB and Python stops with the graph shown, in the `-Toolchains` live debugger fixtures. Physical keyboard input to the terminal.
+- **Step 5, remaining.** The paired *unused* measurements (startup, idle and private bytes with the graph never opened, against a control build), the active responsiveness pairs of the contract tests, peak extra private bytes while active per fixture size, the empty-workspace usable state, and a Python-side protocol control with a deterministic Pyright peer. First useful paint, first settled projection and graph UI slices pass on this machine, as below.
 - **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
-- **Step 5.** Paired unused and active native measurements against the architecture's budgets, including first paint. The protocol control covers the clangd peers only. A Python control needs a deterministic Pyright-side peer.
+- **Physical input.** Terminal typing and the large-project search and drag above are manual only.
 
-**Next action.** Run the `-Toolchains` EditorTests and add a graph-shown variant of the live GDB and Python stop fixtures, for an already-open and a closed file. Then continue step 5 with the paired unused-graph startup and idle measurements from the architecture, since they need no new product code. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Repeat the ordinary cadence pair from [the memory gate commands](#commands-and-raw-evidence) against the current IDE, since the slice fix changes graph UI work. Then add the unused-graph startup, idle and private-byte pair to `tests/lazarus/measure-performance.ps1` or a sibling script, with the `third_party/out/m82/baseline/devcpp.exe` control. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -102,6 +103,64 @@ The overlap fixture held two populated stores at 39,845,687 accounted bytes each
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
 
+## First paint, UI slices and live debugger stops from `fa76c51`
+
+### Changes
+
+- **First-paint harness.** `TestSpiderFirstPaint` in `EditorTests.lpr`, run as `--spider-paint` or the watchdog's `-Scenario Paint`, builds three deterministic on-disk fixtures with 50, 1,000 and 10,000 files. Each has one `.dev` project with 90% of the files in 10 virtual folders, and one Python folder with the rest in 10 subfolders. It opens View → Spiderweb 20 times per fixture in one IDE session, closing the pane and draining the worker between openings.
+  - *First useful paint* runs from the menu command to the first painted scene in which all three roots (project, Python, open documents) are present and each has a child.
+  - *First settled projection* runs to the first painted non-preview scene. Both use the performance counter, and the scene is painted synchronously before the clock is read.
+  - The harness also checks that preview scenes say *inventory in progress*, that a scripted Down then Right on the first useful scene selects a root, and that the result list ends up matching the settled scene's nodes in order. It records the longest UI-thread graph tick, with its capture, scene-install and list-chunk parts.
+- **Defect 1: settled capture throttled.** `TSpiderPane.Tick` captured at most 128 steps per 12 ms timer tick, about 15.6 ms on Windows. 10,000 files therefore took about 1.24 s of UI-thread capture before the settled build could start, and the 10,000-file settled p95 was 1,840 ms against a 1,500 ms budget. The step cap is gone. A tick now captures until the whole tick reaches 4 ms on the performance counter. The old 4 ms check used `GetTickCount64`, whose 15.6 ms resolution could not bound a slice.
+- **Defect 2: result rows in one tick.** Installing a settled scene added up to 300 rows to the Win32 result list in one tick, which cost 15 to 19 ms against the architecture's 8 ms graph UI slice. Rows are now added in chunks of at most 3 ms on later ticks, and the timer stays on until the list is complete. Chunks no longer use `BeginUpdate`/`EndUpdate`: re-enabling redraw after each chunk cost up to 8.6 ms on the 10,000-file fixture while the worker built. Rows follow the installed scene's own search, as before. `TSpiderPane.Listing` reports an incomplete list, and the host test waiters now wait for it.
+- `TSpiderPane.LongestTick` and its parts are measurement properties written by the timer. They change no behaviour.
+- `tests/lazarus/test-spider-debug.ps1` drives the real IDE with live GDB. It stops at a breakpoint in the open `dbg.cpp`, shows Spiderweb, steps into `helper.h`, which is not open, shows Spiderweb again and steps out. It checks that the editor tab control is visible again, the window title names the file and Go to Line reports the stop line.
+- `SpiderLive` in `PythonDebugEditorTests.pas` does the same with live debugpy: a breakpoint in the open `run.py`, Step Into the closed `helper.py`, then Step Out, with Spiderweb shown before each step.
+- No production language-server, file-system or semantic request was added. The structural inventory and worker are unchanged.
+
+### Results
+
+Fixtures, 20 openings each, from `s7-paint/stdout.log`. Budgets are from [architecture section 9](M8_ARCHITECTURE.md#9-performance-targets-and-measurement). Recorded values fall on 4 ms steps; I did not establish why.
+
+| Files | First useful p95 | Budget | Settled p95 | Budget | Longest graph UI tick | Bound |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 120 ms | 150 ms | 136 ms | 300 ms | 6.354 ms | 8 ms |
+| 1,000 | 120 ms | 300 ms | 180 ms | 750 ms | 5.330 ms | 8 ms |
+| 10,000 | 124 ms | 600 ms | 576 ms | 1,500 ms | 5.350 ms | 8 ms |
+
+About 90 ms of every first paint is the preview's own path through a newly started worker. The longest remaining tick parts are single list inserts of about 3 ms, so a chunk can exceed its 3 ms budget by one insert.
+
+Failing controls, all in `third_party/out/m82/native/`:
+
+- `p2-paint/` and `p3-paint/` show the old capture with 10,000-file settled p95 of 1,840 and 1,824 ms. The `p3` phase times put the settled build start at 1,332 to 1,344 ms.
+- `p6-paint/` shows the tick check failing at 24.165 and 20.704 ms after the capture fix. `p7-paint/` and `p8-paint/` attribute that to scene install and the list fill.
+- `s3-paint/` and `s4-paint/` show chunks with `EndUpdate` reaching 12.540 ms, with `EndUpdate` alone up to 8.588 ms.
+
+Live debuggers: `s8-spider-debug.log` has 3 PASS lines (closed-file GDB stop, open-file GDB stop, clean exit). `py1-widgets.log` has 205 PASS lines and `LIVE PYTHON DEBUG SUITE COMPLETED`. Its new checks are the two `Spiderweb hides Source` lines and the two live Python stop lines. Physical input was skipped there as in earlier runs, 9 times, with simulated input used instead.
+
+**Not covered here.** This is one machine (Ryzen 7 8845HS, Windows 11) at its own DPI and default hidden-window size. The fixtures have files only, without symbols or dependencies, and no empty-workspace case. The selection check proves a root is selectable on the first scene, not a specific member. Memory while active and the responsiveness pairs were not measured.
+
+### Commands and raw logs
+
+Run serially from the checkout root. Logs are under `third_party/out/m82/native/`. The watchdog now accepts up to 600,000 ms for the paint scenario.
+
+```powershell
+$e = 'third_party/out/m82/native'
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$e/s7-EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Paint -OutputDir "$e/s7-paint" -TimeoutMs 400000 *> "$e/s7-paint.log"
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$e/s7-host" -TimeoutMs 180000 *> "$e/s7-host.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target Core *> "$e/s7-Core.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target IDE *> "$e/s8-IDE.log"
+powershell.exe -NoProfile -File tests/lazarus/test-spider-debug.ps1 *> "$e/s8-spider-debug.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests -Toolchains *> "$e/s8-tc-EditorTests.log"
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests *> "$e/py1-EditorTests.log"
+powershell.exe -NoProfile -File tests/lazarus/test-python-debug.ps1 -Mode widgets -Interpreter C:\path\to\python3.14.exe -Kit third_party\out\m76\release-kit-3475833947db4ee8abcf33e834646769\Tools\PythonDebug\1.8.22 *> "$e/py1-widgets.log"
+```
+
+The interpreter was a regular 64-bit CPython 3.14.3. The kit is the debugpy 1.8.22 bundle staged by the M7.6 release kit. The audit IDE used the windres and lazbuild commands from [the memory gate](#commands-and-raw-evidence), with logs `s8-audit-resource.log` and `s8-audit-IDE.log`.
+
+Results: EditorTests 457 PASS lines in `s7` and `py1`, with no FAIL or SKIP. Paint watchdog exit 0 with 24 PASS lines. Host watchdog exit 0 with 122 PASS lines. Core `2046 checks passed` including `1724 Spiderweb checks passed`. IDE, audit IDE and `-Toolchains` builds exit 0, with 533 PASS lines in `s8-tc-EditorTests.log`. GDB script exit 0. Python widgets exit 0. No memory or cadence measurement was run.
+
 ## Native manifest, in-flight inventory and host controls from `2fc7660`
 
 ### Changes
@@ -144,7 +203,7 @@ All run in the fresh-profile watchdog host. `h3-host/stdout.log` has 122 PASS li
 
 Failing controls before the fixes or freezes: `n3-host/` and `n4-host/` ran against an empty expectation and printed the actual lines. `h1-host/` failed `graph Back/Forward are unaffected by source Back/Forward` before the history fix, and `h2-host/` passed both history assertions after it.
 
-**Not covered here.** Live GDB and Python stops were not run with the graph visible. The stop assertion calls the same two methods the debuggers call. Terminal keys were posted to the window, not typed. Physical input is unverified. Pyright stays off in the host profile, so the protocol control covers the clangd peers only.
+**Not covered here.** Live GDB and Python stops were not run with the graph visible; [the next checkpoint](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51) adds them. The stop assertion calls the same two methods the debuggers call. Terminal keys were posted to the window, not typed. Physical input is unverified. Pyright stays off in the host profile, so the protocol control covers the clangd peers only.
 
 ### Commands and raw logs
 
