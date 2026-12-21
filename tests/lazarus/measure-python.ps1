@@ -216,4 +216,6 @@ $large = @(foreach ($i in 0..$LargeRuns) {
     if ($i -gt 0) { $row }
 })
 Report $large $LargeRuns
-($rows + $large) | ForEach-Object { [pscustomobject]$_ } | Export-Csv -LiteralPath "$out\results.csv" -NoTypeInformation
+# Export-Csv takes its columns from the first object, so the two row shapes go to separate files.
+$rows | ForEach-Object { [pscustomobject]$_ } | Export-Csv -LiteralPath "$out\results.csv" -NoTypeInformation
+$large | ForEach-Object { [pscustomobject]$_ } | Export-Csv -LiteralPath "$out\results-large.csv" -NoTypeInformation

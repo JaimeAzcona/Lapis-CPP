@@ -120,6 +120,7 @@ function Measure-Launch([int]$index, [bool]$project, $row) {
         $p.Refresh()
         $row["$($kind)WS"] = [math]::Round($p.WorkingSet64 / 1MB, 2)
         $row["$($kind)Private"] = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
+        $row["$($kind)Threads"] = $p.Threads.Count
         $servers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='clangd.exe'")
         if ($servers.Count -ne [int]$project) { throw "Unexpected clangd count for $kind" }
         if ($project) {

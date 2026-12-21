@@ -65,7 +65,7 @@ public sealed class SpiderMemorySampler : IDisposable
         public long Stamp, ReadTicks, GuiTicks;
         public ulong IdePrivate, IdeWS, TreePrivate, TreeWS;
         public uint Handles, Gdi, User;
-        public int Members;
+        public int Members, Collections;
     }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -247,7 +247,9 @@ public sealed class SpiderMemorySampler : IDisposable
                     samples[count++] = new SampleRow {
                         Stamp = stamp, IdePrivate = idePrivate, IdeWS = ideWS, Handles = handles, Gdi = gdi,
                         User = user, TreePrivate = treePrivate, TreeWS = treeWS, Members = members,
-                        ReadTicks = readTicks, GuiTicks = guiTicks
+                        ReadTicks = readTicks, GuiTicks = guiTicks,
+                        // Collections in this measuring process suspend the sampler thread too.
+                        Collections = GC.CollectionCount(0)
                     };
                     if (count == 1) firstSample.Set();
                     if (members == 0) break;
@@ -264,12 +266,12 @@ public sealed class SpiderMemorySampler : IDisposable
             Marshal.FreeHGlobal(list);
             using (var csv = new StreamWriter(path))
             {
-                csv.WriteLine("qpc,ide_private,ide_ws,ide_handles,ide_gdi,ide_user,tree_private,tree_ws,members,read_ticks,gui_ticks");
+                csv.WriteLine("qpc,ide_private,ide_ws,ide_handles,ide_gdi,ide_user,tree_private,tree_ws,members,read_ticks,gui_ticks,gc");
                 for (int i = 0; i < count; i++)
                 {
                     var row = samples[i];
                     csv.WriteLine(string.Join(",", row.Stamp, row.IdePrivate, row.IdeWS, row.Handles,
-                        row.Gdi, row.User, row.TreePrivate, row.TreeWS, row.Members, row.ReadTicks, row.GuiTicks));
+                        row.Gdi, row.User, row.TreePrivate, row.TreeWS, row.Members, row.ReadTicks, row.GuiTicks, row.Collections));
                 }
             }
         }

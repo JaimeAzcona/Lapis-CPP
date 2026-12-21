@@ -2,7 +2,7 @@
 
 ## Resume here
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Bound Spiderweb UI slices and measure first paint* on top of `fa76c51`. It fixes two UI-thread defects found by the new first-paint harness and adds graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
+Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Measure the unused Spiderweb budget and repeat the cadence pair* on top of `246d77b`. It passes the paired unused-graph budget and records a cadence repeat that still misses, described in [the unused section](#unused-budget-and-cadence-repeat-from-246d77b). The previous checkpoint `246d77b` fixed two UI-thread defects found by the first-paint harness and added graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/`.
 
 **What to try in the IDE.** Items marked *manual* have no automated equivalent yet.
 
@@ -15,17 +15,17 @@ Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8
 7. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
 8. Stop in GDB or the Python debugger, show the graph, then step into a file that is not open and step back out. Source appears at each stop line. This is now automated with live debuggers, so trying it is optional.
 
-**Verified at this checkpoint.** EditorTests 457 PASS. `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
+**Verified at this checkpoint.** The unused pair passes all 25 metrics against the M7 control. The sampler child-exit regression has 5 PASS lines. At `246d77b`: EditorTests 457 PASS. `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
 
 **Still open in M8.2. None of these gates is passed, and the phase is not complete.**
 
-- **Ordinary sampler cadence.** The 20 ms full-run limit was missed in IDE exit at 20.428 and 32.499 ms, and in the cleanup pair. No new cadence measurement ran this session. The slice fix bounds graph UI ticks, so the cadence pair is worth repeating, but it has not been. See [the earlier diagnosis](#ordinary-cadence-and-post-close-audit-from-27752c4).
+- **Ordinary sampler cadence.** Two repeats on the current build still missed the 20 ms full-run limit. The misses were 20.400 ms in a no-tab control at exit, 20.154 ms active at exit and 23.705 ms in a no-tab control at tab close. The other five conditions passed, including both active conditions of the second repeat at 10.228 and 9.313 ms. The 23.705 ms gap had no garbage collection in the measuring process and sub-millisecond queries before it. The sampler thread already runs at highest priority with 1 ms timer resolution. *Needs you:* the method calls for an idle desktop, and this one had other applications open. Close them and rerun the pair. See [the repeat](#unused-budget-and-cadence-repeat-from-246d77b).
 - **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
-- **Step 5, remaining.** The paired *unused* measurements (startup, idle and private bytes with the graph never opened, against a control build), the active responsiveness pairs of the contract tests, peak extra private bytes while active per fixture size, the empty-workspace usable state, and a Python-side protocol control with a deterministic Pyright peer. First useful paint, first settled projection and graph UI slices pass on this machine, as below.
+- **Step 5, remaining.** The active responsiveness pairs of the contract tests (at least 100 matched foreground attempts per operation), peak extra private bytes while active per fixture size, the empty-workspace usable state, and a Python-side protocol control with a deterministic Pyright peer. The unused pair, first useful paint, first settled projection and graph UI slices pass on this machine.
 - **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
 - **Physical input.** Terminal typing and the large-project search and drag above are manual only.
 
-**Next action.** Repeat the ordinary cadence pair from [the memory gate commands](#commands-and-raw-evidence) against the current IDE, since the slice fix changes graph UI work. Then add the unused-graph startup, idle and private-byte pair to `tests/lazarus/measure-performance.ps1` or a sibling script, with the `third_party/out/m82/baseline/devcpp.exe` control. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Add the empty-workspace usable-state check to the first-paint harness, then measure peak extra IDE private bytes while active on the three paint fixtures against a no-tab control with `measure-spider-memory.ps1`. After that, start the active responsiveness pairs from the contract tests. When you are back, rerun the cadence pair on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -102,6 +102,64 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Unused budget and cadence repeat from `246d77b`
+
+### Changes
+
+- `tests/lazarus/measure-spider-unused.ps1` runs the existing `measure-performance.ps1` and `measure-python.ps1` harnesses for a control IDE and the candidate. It alternates their order each round and applies the architecture's *unused* budgets to medians of the pooled warm runs. The thresholds are startup ≤ max(20 ms, 5% of control), idle private ≤ 0.5 MiB, working set ≤ 1 MiB, edit p95 ≤ 1 ms, first diagnostics ≤ 5% and no extra idle threads. It writes `samples.csv` and `summary.csv`, and `-Samples` re-summarises a saved run.
+- Both builds must sit two folders below `third_party`, because the IDE finds the bundled compilers at `<exe>\..\..\toolchains`. The M7 control copied to `third_party/out/m82/baseline/` finds none from there and fails the harness's ready-window check, so it was copied to `third_party/out/IDE-control/`. Its SHA-256 is still `BCCD760A…CEBB5`.
+- `measure-performance.ps1` now also records the IDE thread count after the idle wait.
+- `measure-python.ps1` wrote the large and package rows into the same CSV as the ordinary rows. Export-Csv takes its columns from the first object, so the large columns were silently dropped. They now go to `results-large.csv`. The printed medians were always correct.
+- `SpiderMemorySampler.cs` adds a trailing `gc` column, the measuring process's garbage-collection count at each sample, to test whether a cadence gap is a collection pause.
+
+### Unused pair
+
+Two rounds, control first and then candidate first. Each harness ran 5 warm runs after a warm-up, and 3 for the large Python project. Candidate SHA-256 `48699A0C…3D5E` is the `246d77b` IDE. All 25 metrics pass. These medians come from `u2-summary.log`.
+
+| Metric | Control | Candidate | Increase | Limit |
+| --- | ---: | ---: | ---: | ---: |
+| Empty / C++ project / Python / mixed / large Python startup | 510 / 526.5 / 537 / 562.5 / 641 ms | 508 / 519.5 / 536 / 556 / 645 ms | −2 / −7 / −1 / −6.5 / +4 ms | 26–32 ms |
+| Idle private, same five | 4.73 / 5.47 / 6.08 / 6.825 / 16.725 MiB | 4.74 / 5.475 / 6.08 / 6.835 / 16.75 MiB | ≤ +0.025 MiB | 0.5 MiB |
+| Idle working set, same five | 18.775 / 19.64 / 20.475 / 21.055 / 31.14 MiB | 18.745 / 19.63 / 20.45 / 21.055 / 31.095 MiB | ≤ 0 MiB | 1 MiB |
+| Edit p95, C++ / Python / large Python | 4.3676 / 4.5092 / 4.7006 ms | 4.3847 / 4.3928 / 4.9073 ms | +0.017 / −0.116 / +0.207 ms | 1 ms |
+| First diagnostics, C++ / Python / mixed Python / mixed clangd / large Python | 811 / 1066.5 / 1242 / 951.5 / 1217.5 ms | 809.5 / 1069 / 1230.5 / 959.5 / 1240 ms | −1.5 / +2.5 / −11.5 / +8 / +22.5 ms | 5% |
+| Idle threads, empty / project | 4 / 6 | 4 / 6 | 0 | 0 |
+
+The largest increases inside budget are large-Python first diagnostics (+22.5 ms of a 60.9 ms limit) and large-Python edit p95 (+0.207 ms), each from 6 runs. They are not yet shown to repeat. The pair does not check cache files or watchers, beyond the unchanged thread count.
+
+The first full run, `u1`, failed at the control's first empty launch for the toolchain-path reason above. The first summary of `u2` failed on a script bug: the median arrays reused the case-insensitive name of the typed `-Control` parameter, so PowerShell turned them into strings. The measurements were complete, and the published summary was produced from the same `samples.csv` with `-Samples` after the fix.
+
+### Cadence repeat
+
+Both repeats used the audit IDE built from `246d77b` and the same 4,200-file fixture as the memory gate. Each condition's maximum sampler gap through exit:
+
+| Repeat | Pair 1 no-tab | Pair 1 active | Pair 2 no-tab | Pair 2 active |
+| --- | ---: | ---: | ---: | ---: |
+| `ordinary-r1` | **20.400 ms**, exit | **20.154 ms**, exit | 8.849 ms | 18.877 ms |
+| `ordinary-r2` | 11.184 ms | 10.228 ms | **23.705 ms**, tab close | 9.313 ms |
+
+The `r1` misses had sub-millisecond reads before them. The 18.877 ms `r1` gap was a `GetGuiResources` call during exit. In `r2` the measuring process collected garbage once in each active condition and never in the no-tab ones. The 23.705 ms gap had no collection across it and a 0.014 ms read before it. All three misses here were at IDE exit or in a control without a graph, as were the two earlier ordinary misses at exit. The gate still fails as specified and stays open.
+
+### Commands and raw logs
+
+Run serially from the checkout root on Win64 Windows PowerShell.
+
+```powershell
+$gate = 'third_party/out/m82/cadence2'
+$fixture = 'third_party/out/m82/native-memory/ordinary/fixture'
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/ordinary-r1" -FixtureDir $fixture -Pairs 2 -Units 4200 -BuildMs 6000 *> "$gate/ordinary-r1.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$gate/ordinary-r2" -FixtureDir $fixture -Pairs 2 -Units 4200 -BuildMs 6000 *> "$gate/ordinary-r2.log"
+powershell.exe -NoProfile -Command "Add-Type -Path @('tests/lazarus/SpiderMemorySampler.cs','tests/lazarus/SpiderMemorySamplerTests.cs') -OutputAssembly '$gate/ChildExitVerified.exe' -OutputType ConsoleApplication"
+& "$gate/ChildExitVerified.exe" "$gate/child-exit-verified" *> "$gate/child-exit-verified.log"
+New-Item -ItemType Directory -Force third_party/out/IDE-control | Out-Null
+Copy-Item third_party/out/m82/baseline/devcpp.exe third_party/out/IDE-control/devcpp.exe
+$e = 'third_party/out/m82/unused'
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-unused.ps1 -OutputDir "$e/u2" -Control third_party/out/IDE-control/devcpp.exe -Rounds 2 -Runs 5 -LargeRuns 3 *> "$e/u2.log"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-unused.ps1 -Samples "$e/u2/samples.csv" *> "$e/u2-summary.log"
+```
+
+The audit IDE was the `s8-audit-IDE.log` build from the first-paint checkpoint. Each `ordinary-r*` directory has the condition folders with `samples.csv` (with `gc` only in `r2`), `marks.csv` and `summary.csv`. The unused harness logs are `u2/<round>-<build>-cpp.log` and `-python.log`, each naming its `perf-*` or `perf-python-*` directory. The child-exit regression printed 5 PASS lines. The memory-pair exit code was 1 both times, at its cadence check.
 
 ## First paint, UI slices and live debugger stops from `fa76c51`
 
