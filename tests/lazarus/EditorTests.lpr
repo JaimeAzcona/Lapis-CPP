@@ -5627,7 +5627,7 @@ begin
         MenuPath('View|Spiderweb').Click;
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
-        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0; Pane.SlowestInsert := 0;
+        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0; Pane.SlowestInsert := 0; Pane.LongestFreeze := 0; Pane.LongestThaw := 0;
         FirstAt := -1; SettledAt := -1;
         Deadline := GetTickCount64 + 20000;
         repeat
@@ -5669,9 +5669,9 @@ begin
              Phases.Previewed - Started, Phases.FullBuild - Started, Phases.Delivered - Started, Phases.Deliveries]))
         else WriteLn(Format('PAINT files=%d opening=%d first_ms=%.3f settled_ms=%.3f no scene',
             [N, Opening + 1, FirstAt, SettledAt]));
-        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f insert_ms=%.3f insert_row=%d rows_visible=%d',
+        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f insert_ms=%.3f insert_row=%d freeze_ms=%.3f thaw_ms=%.3f rows_visible=%d',
           [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill,
-           Pane.SlowestInsert, Pane.SlowestRow, TListBox(Pane.FindComponent('SpiderwebResults')).ClientHeight div
+           Pane.SlowestInsert, Pane.SlowestRow, Pane.LongestFreeze, Pane.LongestThaw, TListBox(Pane.FindComponent('SpiderwebResults')).ClientHeight div
            Max(1, TListBox(Pane.FindComponent('SpiderwebResults')).ItemHeight)]));
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         TSpiderWorker.WaitForShutdown;

@@ -16,10 +16,12 @@ procedure TraceSpiderBitmap(DC: HDC);
 procedure TraceRetainedSpiderBitmap(const Event: String);
 procedure TraceSpiderResources(Stage, Cycle: Integer);
 function SpiderAuditDirectRebuild: Boolean;
+// With LAPIS_SPIDER_MESSAGE_TRACE=1, log each message the UI thread retrieves.
+procedure TraceUiMessages;
 
 implementation
 
-uses SysUtils, Graphics, LCLResCache, AVL_Tree;
+uses SysUtils, Graphics, LCLResCache, AVL_Tree, Controls;
 
 type
   // The pinned LCL exports these caches. This read-only probe enumerates the
@@ -114,6 +116,27 @@ end;
 function SpiderAuditDirectRebuild: Boolean;
 begin
   Result := DirectRebuild;
+end;
+
+var MessageHook: HHOOK;
+
+function MessageTraced(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
+var Msg: PMsg; Control: TWinControl; Name: String;
+begin
+  if (Code = HC_ACTION) and (W = PM_REMOVE) then begin
+    Msg := PMsg(L);
+    Control := FindControl(Msg^.hwnd);
+    Name := 'msg';
+    if Control <> nil then Name := 'msg ' + Control.ClassName + ' ' + Control.Name;
+    TraceSpiderMemory(Name, Msg^.message, Msg^.hwnd, Msg^.wParam);
+  end;
+  Result := CallNextHookEx(MessageHook, Code, W, L);
+end;
+
+procedure TraceUiMessages;
+begin
+  if (Trace = INVALID_HANDLE_VALUE) or (GetEnvironmentVariable('LAPIS_SPIDER_MESSAGE_TRACE') <> '1') then Exit;
+  MessageHook := SetWindowsHookExW(WH_GETMESSAGE, @MessageTraced, 0, GetCurrentThreadId);
 end;
 
 procedure OpenTrace;

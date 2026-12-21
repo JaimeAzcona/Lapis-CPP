@@ -1724,9 +1724,11 @@ end;
 procedure TMainForm.RevealSource;
 begin
   if (FSpiderHost = nil) or not FSpiderHost.ShowingGraph then Exit;
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('reveal_source');{$ENDIF}
   FSpiderPane.SetActive(False);
   FSpiderHost.SwitchToGraph(False);
   FSourceEditMenu.Enabled := True;
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('revealed_source');{$ENDIF}
 end;
 
 procedure TMainForm.FocusSource;

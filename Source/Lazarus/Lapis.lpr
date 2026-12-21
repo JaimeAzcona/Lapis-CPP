@@ -11,7 +11,7 @@ begin
   Application.Initialize;
   Application.Title := LAPIS + ' ' + LAPIS_VERSION;
   Application.CreateForm(TMainForm, MainForm);
-  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('form_ready', MainForm.Handle);{$ENDIF}
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('form_ready', MainForm.Handle); TraceUiMessages;{$ENDIF}
   Application.Run;
   // The close query has detached the canvas. Reap its cancelled worker
   // after the UI loop, before the process finalizes the Pascal runtime.

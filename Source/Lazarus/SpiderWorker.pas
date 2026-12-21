@@ -260,7 +260,13 @@ begin
     end;
     Retired.Free;
   finally
+    {$IFDEF SPIDER_MEMORY_AUDIT}
+    TraceSpiderMemory('build_end', Input.Epoch, Ord(Input.Preview), Ord(Candidate <> nil));
+    {$ENDIF}
     Candidate.Free;
+    {$IFDEF SPIDER_MEMORY_AUDIT}
+    TraceSpiderMemory('build_freed', Input.Epoch, Ord(Input.Preview));
+    {$ENDIF}
   end;
 end;
 

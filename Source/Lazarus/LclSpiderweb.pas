@@ -66,7 +66,8 @@ type
     FStage: Integer;
     FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
     FLongestStage, FListed, FSlowestRow: Integer;
-    FSlowestInsert: Double;
+    FFrozen: Boolean;
+    FSlowestInsert, FLongestFreeze, FLongestThaw: Double;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
     FOnNavigate: TSpiderNavigate;
@@ -80,6 +81,8 @@ type
       Key: String;
       DX, DY: Double;
     end;
+    procedure FreezeList;
+    procedure ThawList;
     procedure Tick(Sender: TObject);
     procedure Step(Started: Int64);
     procedure Reproject;
@@ -129,6 +132,8 @@ type
     property LongestFill: Double read FLongestFill write FLongestFill;
     property SlowestInsert: Double read FSlowestInsert write FSlowestInsert;
     property SlowestRow: Integer read FSlowestRow;
+    property LongestFreeze: Double read FLongestFreeze write FLongestFreeze;
+    property LongestThaw: Double read FLongestThaw write FLongestThaw;
     // Result rows are added in bounded chunks after a scene arrives.
     function Listing: Boolean;
   end;
@@ -287,6 +292,7 @@ var I, ParentIndex, SelectedIndex, X, Y, PX, PY, Mid: Integer;
     A, B, Clip, DrawRect: TRect; Style: TTextStyle; Scene: TSpiderScene;
     Boxes: array[0..SpiderSceneLimit-1] of TRect;
 begin
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('canvas_paint', Ord(IsVisible), Width, Height);{$ENDIF}
   Canvas.Brush.Color := FPane.Color;
   Canvas.FillRect(ClientRect);
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderBitmap(Canvas.Handle);{$ENDIF}
@@ -351,6 +357,7 @@ begin
     InflateRect(DrawRect, -2, -2);
     Canvas.DrawFocusRect(DrawRect);
   end;
+  {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('canvas_painted', Ord(IsVisible));{$ENDIF}
 end;
 
 procedure TSpiderCanvas.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -611,6 +618,7 @@ begin
   FCanvas.Invalidate;
   FHits.Items.Clear;
   FListed := -1;
+  ThawList;
   FCoverage.Hint := '';
   UpdateInspector;
 end;
@@ -726,13 +734,42 @@ end;
 // the 8 ms slice bound. Each chunk leaves redraw on: re-enabling it after a
 // chunk cost up to 8.6 ms on the 10,000-file fixture while the worker built.
 // Rows follow the scene's own search, not the pending one.
+// Rows are added with list redraw suspended. Each insert into a visible list
+// box draws its scroll bar at once; a burst of a few hundred left later window
+// draws, such as the Source paint after leaving the graph, blocked in
+// NtGdiBitBlt for 300 ms and more.
+procedure TSpiderPane.FreezeList;
+var Started: Int64;
+begin
+  if FFrozen or not FHits.HandleAllocated then Exit;
+  Started := SliceClock;
+  SendMessage(FHits.Handle, WM_SETREDRAW, 0, 0);
+  FFrozen := True;
+  FLongestFreeze := Math.Max(FLongestFreeze, SliceMs(Started));
+end;
+
+procedure TSpiderPane.ThawList;
+var Started: Int64;
+begin
+  if not FFrozen then Exit;
+  FFrozen := False;
+  if not FHits.HandleAllocated then Exit;
+  Started := SliceClock;
+  SendMessage(FHits.Handle, WM_SETREDRAW, 1, 0);
+  InvalidateRect(FHits.Handle, nil, True);
+  FLongestThaw := Math.Max(FLongestThaw, SliceMs(Started));
+end;
+
 procedure TSpiderPane.FillList(Budget: Double);
 var Started, One: Int64; Count: Integer; Search: Boolean; Took: Double;
 begin
   if FListed < 0 then Exit;
-  if FScene = nil then begin FListed := -1; Exit end;
+  if FScene = nil then begin FListed := -1; ThawList; Exit end;
   Search := FScene.View.Search <> '';
   if Search then Count := Length(FScene.Hits) else Count := Length(FScene.Nodes);
+  // Redraw resumes on a tick of its own, after the last row.
+  if FListed >= Count then begin FListed := -1; ThawList; Exit end;
+  FreezeList;
   Started := SliceClock;
   FMuted := True;
   try
@@ -747,7 +784,6 @@ begin
   finally
     FMuted := False;
   end;
-  if FListed >= Count then FListed := -1;
 end;
 
 procedure TSpiderPane.UpdateScene;
@@ -758,6 +794,7 @@ begin
   FCanvas.MouseCapture := False;
   FMuted := True;
   try
+    FreezeList;
     FHits.Items.Clear;
   finally
     FMuted := False;
