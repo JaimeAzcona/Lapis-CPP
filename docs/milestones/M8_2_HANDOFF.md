@@ -22,13 +22,13 @@ Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8
 
 - **Ordinary sampler cadence.** Two repeats on the current build still missed the 20 ms full-run limit. The misses were 20.400 ms in a no-tab control at exit, 20.154 ms active at exit and 23.705 ms in a no-tab control at tab close. The other five conditions passed, including both active conditions of the second repeat at 10.228 and 9.313 ms. The 23.705 ms gap had no garbage collection in the measuring process and sub-millisecond queries before it. The sampler thread already runs at highest priority with 1 ms timer resolution. *Needs you:* the method calls for an idle desktop, and this one had other applications open. Close them and rerun the pair. See [the repeat](#unused-budget-and-cadence-repeat-from-246d77b).
 - **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
-- **Graph UI slices.** The 8 ms bound failed in two of three paint runs after the fix below. Each failure is one call that re-enables result-list redraw (`WM_SETREDRAW`) blocking in the kernel for 133 or 281 ms, both on the second opening of the 10,000-file fixture. The call usually takes about 2 ms. The cause of the block is not established. See [the typing section](#typing-pairs-and-the-source-switch-stall-from-0abf5f0).
+- **Graph UI slices.** The 8 ms bound still fails intermittently. One call that re-enables result-list redraw (`WM_SETREDRAW`) blocked for 133 to 364 ms in 6 of 12 paint runs after the fix below. The call usually takes about 2 ms. Every block so far was on the second opening of the 10,000-file fixture. A 3 s idle after each release did not prevent it, and the cause is not established. See [the slice follow-up](#slice-follow-up-the-second-10000-file-opening).
 - **Intermittent host failure.** `d3-host` failed *graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source* once. Seven later runs passed. The check now reports which wait timed out, the refresh count, the editor and the page count, so a repeat shows the cause.
 - **Step 5, remaining.** Pan, zoom and drag frame times and hit-test p95 at each size, and a Python-side protocol control with a deterministic Pyright peer. The unused pair, first useful paint, first settled projection, the empty state, active memory and typing pass on this machine.
 - **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
 - **Physical input.** Terminal typing and the large-project search and drag above are manual only.
 
-**Next action.** Find what blocks the result-list redraw on the second 10,000-file opening. Sample all IDE threads with `measure-spider-typing.ps1 -StackMs` or an equivalent sampler in the paint harness, and check whether that opening follows the release of the first opening's model. Then measure pan, zoom, drag and hit-test times per size. When you are back, rerun the cadence pair and the paint scenario on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
+**Next action.** Find what blocks the result-list redraw on the second 10,000-file opening. Run `EditorTests.exe --spider-paint -c <profile> 10000` repeatedly; it blocks in about half of the runs. Add an all-thread sampler to the paint harness like `measure-spider-typing.ps1 -StackMs`, armed for opening 2. Also try the opening without the scripted Down/Right selection of opening 1, the only step that differs from later openings. If the block is outside the process, compare against a plain list-box fill outside Spiderweb. Then measure pan, zoom, drag and hit-test times per size. When you are back, rerun the cadence pair and the paint scenario on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
 
 M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
 
@@ -105,6 +105,21 @@ The 20 settled native open/close cycles in the follow-up took 0–31 ms each to 
 The overlap fixture held two populated stores at 39,845,687 accounted bytes each and three captures at a 12,581,331-byte aggregate peak. The combined accounted high-water mark including the auxiliary allowance was **100,661,313 bytes against 100,663,296 bytes**. Admission rejected both a fourth capture and the historical 195,745,322-byte store pair. The follow-up recorded 80,052,224 peak sampled private bytes, a 64,028,672-byte increase (61.06 MiB), and 125,284,352 peak sampled working-set bytes. Peak GDI and USER counts were 101 and 30. Its 216 samples had a maximum interval of 6.929 ms, down from 32 ms in the first process sampling run.
 
 The stress fixture measures a real worker with synthetic structural inventory and starts no language servers. Native tab cycling measures the small host. The audit follow-up below adds paired native memory evidence.
+
+## Slice follow-up: the second 10,000-file opening
+
+Runs after `9959200` with only the 10,000-file size (`--spider-paint -c <profile> 10000`). A fifth argument `pause` idles 3 s after each release. Logs are `third_party/out/m82/native/g1-paint` to `g6-paint/stdout.log`.
+
+| Run | Pause | Longest tick | Opening | Redraw re-enable |
+| --- | --- | ---: | ---: | ---: |
+| `g1` | no | 4.312 ms | 10 | 2.276 ms |
+| `g2` | no | **364.517 ms** | **2** | 364.500 ms |
+| `g3` | 3 s | 4.003 ms | 1 | 2.306 ms |
+| `g4` | 3 s | 4.002 ms | 12 | 3.082 ms |
+| `g5` | 3 s | 4.006 ms | 1 | 2.880 ms |
+| `g6` | 3 s | **199.406 ms** | **2** | 199.391 ms |
+
+With `f1-paint`, `f2-paint` and `f2-paint3`, six runs now block, all on opening 2. Between openings the harness closes the graph and waits for the worker to exit, so the previous model is already released. A 3 s idle does not prevent the block, so it is not an after-effect of that release. Opening 1 is the only one with a scripted keyboard selection. Selection state lives in the pane, which is destroyed on close. Inserts stay below 1 ms and freezing below 0.02 ms in these runs.
 
 ## Typing pairs and the Source switch stall from `0abf5f0`
 

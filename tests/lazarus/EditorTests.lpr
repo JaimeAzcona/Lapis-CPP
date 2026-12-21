@@ -5675,6 +5675,11 @@ begin
            Max(1, TListBox(Pane.FindComponent('SpiderwebResults')).ItemHeight)]));
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         TSpiderWorker.WaitForShutdown;
+        // Diagnostic: a fifth argument 'pause' idles 3 s after each release.
+        if ParamStr(5) = 'pause' then begin
+          Deadline := GetTickCount64 + 3000;
+          repeat Application.ProcessMessages; Sleep(5) until GetTickCount64 >= Deadline;
+        end;
       end;
       Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
       Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
