@@ -4597,7 +4597,7 @@ begin
   repeat
     Application.ProcessMessages;
     if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
-       (Pane.Scene.View.Search = Search) and not Pane.Listing then Exit(True);
+       (Pane.Scene.View.Search = Search) then Exit(True);
     Sleep(1);
   until GetTickCount64 >= Deadline;
   Result := False;
@@ -4624,7 +4624,7 @@ end;
 // can be shown in its containing group and undone with Back.
 procedure TestSpiderNavigation(Pane: TSpiderPane; const ActiveSource: String);
 var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose, Dev: Integer; OK: Boolean;
-    Hits: TListBox; Explore: TButton; LooseKey, HitKey, Container, DevKey: String;
+    Hits: TListView; Explore: TButton; LooseKey, HitKey, Container, DevKey: String;
 
   function AwaitLocated(const Scope: String): Boolean;
   var Deadline: QWord; Index: Integer;
@@ -4634,7 +4634,7 @@ var Canvas: TSpiderCanvasAccess; Key: Word; I, J, Loose, Dev: Integer; OK: Boole
       Application.ProcessMessages;
       Index := SpiderNode(Pane, Pane.SelectionKey);
       if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Scope = Scope) and
-         (Index >= 0) and (Pane.Scene.Nodes[Index].Path = ActiveSource) and not Pane.Listing then Exit(True);
+         (Index >= 0) and (Pane.Scene.Nodes[Index].Path = ActiveSource) then Exit(True);
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Result := False;
@@ -4668,10 +4668,17 @@ begin
     if Pane.Scene.Nodes[I].Kind = 'Open documents' then Loose := I;
   if Loose < 0 then raise Exception.Create('Open documents root not projected');
   LooseKey := Pane.Scene.Nodes[Loose].Key;
-  Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+  Hits := TListView(Pane.FindComponent('SpiderwebResults'));
+  Hits.SetFocus;
+  SendMessage(Hits.Handle, WM_KEYDOWN, VK_HOME, 1);
+  SendMessage(Hits.Handle, WM_KEYDOWN, VK_DOWN, 1);
+  Hits.Update;
+  Check(Hits.Focused and (Hits.ItemIndex = 1) and (Pane.SelectionKey = Pane.Scene.Nodes[1].Key)
+    and (Hits.AccessibleName <> '') and (Hits.Columns[0].Width > 0),
+    'native result list Home and Down select the second visible named result');
   Explore := SpiderButton(Pane, 2);
   Hits.ItemIndex := Loose;
-  Hits.OnSelectionChange(Hits, True);
+  Hits.OnSelectItem(Hits, Hits.Items[Hits.ItemIndex], True);
   Explore.Click;
   OK := AwaitSpiderView(Pane, LooseKey, '');
   TEdit(Pane.FindComponent('SpiderwebSearch')).Text := 'util.c';
@@ -4683,7 +4690,7 @@ begin
     HitKey := Pane.Scene.Hits[0].Key;
     Container := Pane.Scene.Hits[0].Container;
     Hits.ItemIndex := 0;
-    Hits.OnSelectionChange(Hits, True);
+    Hits.OnSelectItem(Hits, Hits.Items[Hits.ItemIndex], True);
     OK := (Pane.SelectionKey = HitKey) and Explore.Enabled and (Explore.Caption = 'Show in group');
   end;
   if OK then begin
@@ -4709,7 +4716,7 @@ begin
   if Dev < 0 then raise Exception.Create('Project root not projected');
   DevKey := Pane.Scene.Nodes[Dev].Key;
   Hits.ItemIndex := Dev;
-  Hits.OnSelectionChange(Hits, True);
+  Hits.OnSelectItem(Hits, Hits.Items[Hits.ItemIndex], True);
   Explore.Click;
   OK := AwaitSpiderView(Pane, DevKey, '') and (SpiderNode(Pane, LooseKey) < 0);
   MenuPath('View|Show File in Spiderweb').Click;
@@ -4874,7 +4881,7 @@ begin
   repeat
     Application.ProcessMessages;
     if (Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.View.Grouping = Grouping) and
-       (Pane.Scene.View.Scope = '') and (Pane.Scene.View.Search = Search) and not Pane.Listing then Exit(True);
+       (Pane.Scene.View.Scope = '') and (Pane.Scene.View.Search = Search) then Exit(True);
     Sleep(1);
   until GetTickCount64 >= Deadline;
   Result := False;
@@ -4920,8 +4927,8 @@ end;
 // to leave active.
 procedure TestSpiderSourceHistory(Pane: TSpiderPane; const Dir: String; Home, Restore: TEditor);
 var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Control, Index: Integer;
-    Util, Header: TEditor; Hits: TListBox; Search: TEdit; Box: TComboBox; OK: Boolean;
-    BackView, LastView: TSpiderView; Steps: String;
+    Util, Header: TEditor; Hits: TListView; Search: TEdit; Box: TComboBox; OK: Boolean;
+    BackView, LastView: TSpiderView; Steps: String; GitDeadline: QWord;
 
   procedure Selector(const Name: String);
   begin
@@ -4944,7 +4951,7 @@ var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Con
     Deadline := GetTickCount64 + 8000;
     repeat
       Application.ProcessMessages;
-      if (Pane.Scene <> nil) and not Pane.Scene.Preview and SameView(Pane.Scene.View, V) and not Pane.Listing then Exit(True);
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and SameView(Pane.Scene.View, V) then Exit(True);
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Result := False;
@@ -4962,7 +4969,7 @@ var Host: TComponent; Tabs: TPageControl; Git: TTabSheet; I, Before, Opened, Con
 begin
   Host := MainForm.FindComponent('SpiderwebHost');
   Tabs := MainForm.EditorPageControlLeft;
-  Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+  Hits := TListView(Pane.FindComponent('SpiderwebResults'));
   Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
   Box := SpiderGroupingBox(Pane);
   TFile.WriteAllText(Dir + 'util.c', 'int util;'#13#10'int more;'#13#10);
@@ -4982,7 +4989,7 @@ begin
   OK := AwaitSpiderView(Pane, '', 'util.c') and (Length(Pane.Scene.Hits) = 1);
   if OK then begin
     Hits.ItemIndex := 0;
-    Hits.OnSelectionChange(Hits, True);
+    Hits.OnSelectItem(Hits, Hits.Items[Hits.ItemIndex], True);
   end;
   Before := MainForm.Git.Refreshes;
   SpiderButton(Pane, 4).Click;
@@ -4992,6 +4999,12 @@ begin
     (Tabs.PageCount = 4), 'opening a closed file from a graph result reveals Source with a new editor');
 
   // Graph-only switches and graph history: no Git refresh, no source change.
+  // A source request while Git is busy queues a second RefreshIfVisible in
+  // TGitWorker.Done. Include that replay in the source phase.
+  GitDeadline := GetTickCount64 + 8000;
+  while MainForm.Git.Running and (GetTickCount64 < GitDeadline) do Pump;
+  Check(not MainForm.Git.Running, Format('source jump Git work drained (%d deferred refreshes)',
+    [MainForm.Git.Refreshes - Before - Opened]));
   Before := MainForm.Git.Refreshes;
   Selector('SpiderwebGraph');
   Search.Text := '';
@@ -5109,7 +5122,7 @@ begin
   repeat
     Application.ProcessMessages;
     Pane.GraphCanvas.Update;
-    if (Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing then Exit;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview then Exit;
     Sleep(1);
   until GetTickCount64 >= Deadline;
   raise Exception.Create('Native Spiderweb scene did not settle');
@@ -5294,7 +5307,7 @@ begin
     repeat
       Application.ProcessMessages;
       Pane.GraphCanvas.Update;
-      if (Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing then Break;
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview then Break;
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Check(Pane.GraphCanvas.PreviewPaints > 0, 'the native canvas paints a preview before settled inventory');
@@ -5381,7 +5394,7 @@ begin
     MenuPath('File|Close Project').Click;
     Pane.GraphCanvas.Update;
     Check((MainForm.Project = nil) and (Pane.Scene = nil) and (Pane.GraphCanvas.Paints = Paints) and
-      (TListBox(Pane.FindComponent('SpiderwebResults')).Items.Count = 0),
+      (TListView(Pane.FindComponent('SpiderwebResults')).Items.Count = 0),
       'closing the project immediately hides the obsolete graph and result rows');
     AwaitSpiderScene(Pane);
     Check(Pane.Scene.Files = 1, 'replacement scene contains only the remaining loose document');
@@ -5433,7 +5446,10 @@ var Count, Frequency: Int64;
 begin
   QueryPerformanceCounter(Count);
   QueryPerformanceFrequency(Frequency);
-  Result := Count * 1000.0 / Frequency;
+  // Convert numerically before scaling. FPC treats a same-size Double cast
+  // as a bit reinterpretation and a literal 1000.0 can lower precision.
+  Result := Count;
+  Result := Result * 1000 / Frequency;
 end;
 
 procedure TPaintPhases.Reset;
@@ -5494,7 +5510,7 @@ begin
       Application.ProcessMessages;
       Pane.GraphCanvas.Update;
       Sleep(1);
-    until ((Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing) or (GetTickCount64 >= Deadline);
+    until ((Pane.Scene <> nil) and not Pane.Scene.Preview) or (GetTickCount64 >= Deadline);
     Coverage := CoverageText;
     WriteLn('EMPTY coverage=' + StringReplace(Coverage, LineEnding, ' | ', [rfReplaceAll]));
     if Pane.Scene <> nil then
@@ -5522,7 +5538,7 @@ begin
       Application.ProcessMessages;
       Pane.GraphCanvas.Update;
       Sleep(1);
-    until ((Pane.Scene <> nil) and not Pane.Scene.Preview and not Pane.Listing and (Pane.Scene.RootCount = 1)) or
+    until ((Pane.Scene <> nil) and not Pane.Scene.Preview and (Pane.Scene.RootCount = 1)) or
       (GetTickCount64 >= Deadline);
     Coverage := CoverageText;
     Check((Pane.Scene <> nil) and (Pane.Scene.RootCount = 1) and (Pane.Scene.Files = 1) and
@@ -5544,7 +5560,7 @@ const
 var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text: String;
     Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled: array of Double;
     Scene: TSpiderScene; Useful, Selected, Flagged: Boolean; Deadline: QWord; Key: Word;
-    Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListBox; Listed: Boolean;
+    Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListView; Listed: Boolean;
     LongestTick: Double;
 
   function IsUseful(S: TSpiderScene): Boolean;
@@ -5627,7 +5643,7 @@ begin
         MenuPath('View|Spiderweb').Click;
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
-        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0; Pane.SlowestInsert := 0; Pane.LongestFreeze := 0; Pane.LongestThaw := 0;
+        Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
         FirstAt := -1; SettledAt := -1;
         Deadline := GetTickCount64 + 20000;
         repeat
@@ -5643,7 +5659,7 @@ begin
                 Flagged := False;
               if (Opening = 1) and (ParamStr(6) = 'sample') then begin
                 WriteLn('SAMPLE thread=', GetCurrentThreadId, ' focus=', Windows.GetFocus,
-                  ' list=', Pane.FindComponent('SpiderwebResults') is TListBox,
+                  ' list=', TListView(Pane.FindComponent('SpiderwebResults')).Handle,
                   ' pending=', GetQueueStatus(QS_ALLINPUT) shr 16);
                 Flush(Output);
               end;
@@ -5659,12 +5675,10 @@ begin
           end;
         until (SettledAt >= 0) or (GetTickCount64 >= Deadline);
         if (FirstAt < 0) or (SettledAt < 0) then Useful := False;
-        // The result rows arrive in chunks after the settled scene.
-        repeat Application.ProcessMessages; Sleep(1) until not Pane.Listing or (GetTickCount64 >= Deadline);
-        Hits := TListBox(Pane.FindComponent('SpiderwebResults'));
+        Hits := TListView(Pane.FindComponent('SpiderwebResults'));
         if (Pane.Scene = nil) or (Hits.Items.Count <> Length(Pane.Scene.Nodes)) then Listed := False
         else for I := 0 to High(Pane.Scene.Nodes) do
-          if Hits.Items[I] <> Pane.Scene.Nodes[I].Title then Listed := False;
+          if Hits.Items[I].Caption <> Pane.Scene.Nodes[I].Title then Listed := False;
         if Pane.LongestTick > LongestTick then LongestTick := Pane.LongestTick;
         First[Opening] := FirstAt;
         Settled[Opening] := SettledAt;
@@ -5675,10 +5689,9 @@ begin
              Phases.Previewed - Started, Phases.FullBuild - Started, Phases.Delivered - Started, Phases.Deliveries]))
         else WriteLn(Format('PAINT files=%d opening=%d first_ms=%.3f settled_ms=%.3f no scene',
             [N, Opening + 1, FirstAt, SettledAt]));
-        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f insert_ms=%.3f insert_row=%d freeze_ms=%.3f thaw_ms=%.3f rows_visible=%d',
+        WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f rows=%d',
           [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill,
-           Pane.SlowestInsert, Pane.SlowestRow, Pane.LongestFreeze, Pane.LongestThaw, TListBox(Pane.FindComponent('SpiderwebResults')).ClientHeight div
-           Max(1, TListBox(Pane.FindComponent('SpiderwebResults')).ItemHeight)]));
+           Hits.Items.Count]));
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         TSpiderWorker.WaitForShutdown;
         // Diagnostic: a fifth argument 'pause' idles 3 s after each release.

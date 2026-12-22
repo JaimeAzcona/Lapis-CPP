@@ -5,7 +5,7 @@ unit LclSpiderweb;
 
 interface
 
-uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls,
+uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls,
   SpiderStructure, SpiderWorker;
 
 type
@@ -60,14 +60,12 @@ type
     FSearch: TEdit;
     FGrouping: TComboBox;
     FCoverage, FInspector: TLabel;
-    FHits: TListBox;
+    FHits: TListView;
     FOpen, FExplore: TButton;
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
     FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
-    FLongestStage, FListed, FSlowestRow: Integer;
-    FFrozen: Boolean;
-    FSlowestInsert, FLongestFreeze, FLongestThaw: Double;
+    FLongestStage: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
     FOnNavigate: TSpiderNavigate;
@@ -81,13 +79,10 @@ type
       Key: String;
       DX, DY: Double;
     end;
-    procedure FreezeList;
-    procedure ThawList;
     procedure Tick(Sender: TObject);
     procedure Step(Started: Int64);
     procedure Reproject;
     procedure UpdateScene;
-    procedure FillList(Budget: Double);
     procedure UpdateInspector;
     procedure History(Delta: Integer);
     function OnHistoryEntry: Boolean;
@@ -95,7 +90,8 @@ type
     procedure Action(Sender: TObject);
     procedure SearchChanged(Sender: TObject);
     procedure GroupingChanged(Sender: TObject);
-    procedure SearchSelected(Sender: TObject; User: Boolean);
+    procedure ResultData(Sender: TObject; Item: TListItem);
+    procedure SearchSelected(Sender: TObject; Item: TListItem; SelectedNow: Boolean);
     procedure SearchOpened(Sender: TObject);
     procedure SearchKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure Navigate;
@@ -124,18 +120,13 @@ type
     property Epoch: LongInt read FView.Epoch;
     // The longest UI-thread tick (capture slice, scene take and submit) in ms,
     // and its parts: one capture step (with its cursor stage), installing a
-    // scene and adding a chunk of result rows. Measurement only.
+    // scene and publishing the virtual row count. Measurement only.
     property LongestTick: Double read FLongestTick write FLongestTick;
     property LongestStep: Double read FLongestStep write FLongestStep;
     property LongestStage: Integer read FLongestStage;
     property LongestTake: Double read FLongestTake write FLongestTake;
     property LongestFill: Double read FLongestFill write FLongestFill;
-    property SlowestInsert: Double read FSlowestInsert write FSlowestInsert;
-    property SlowestRow: Integer read FSlowestRow;
-    property LongestFreeze: Double read FLongestFreeze write FLongestFreeze;
-    property LongestThaw: Double read FLongestThaw write FLongestThaw;
-    // Result rows are added in bounded chunks after a scene arrives.
-    function Listing: Boolean;
+
   end;
 
 // Test hook: observes the pane worker's build checkpoints. Nil in the IDE.
@@ -145,21 +136,6 @@ implementation
 
 uses Math, LCLType, LCLIntf, Windows
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
-
-type
-  // The result list keeps its vertical scroll bar. Without LBS_DISABLENOSCROLL
-  // the row that first overflows the list shows the bar and resizes the client
-  // area: that one insert measured 2.3 to 3.4 ms, and up to about 7 ms under load.
-  TSpiderResultList = class(TListBox)
-  protected
-    procedure CreateParams(var Params: TCreateParams); override;
-  end;
-
-procedure TSpiderResultList.CreateParams(var Params: TCreateParams);
-begin
-  inherited CreateParams(Params);
-  Params.Style := Params.Style or LBS_DISABLENOSCROLL;
-end;
 
 const
   FitAll = 0;
@@ -554,12 +530,22 @@ begin
   FInspector.Height := Scale96ToForm(105);
   FInspector.WordWrap := True;
   FInspector.BorderSpacing.Around := Scale96ToForm(5);
-  FListed := -1;
-  FHits := TSpiderResultList.Create(Self);
+  // A virtual native report view requests only the visible labels. Publishing
+  // a scene changes one count without inserting rows or suspending redraw.
+  FHits := TListView.Create(Self);
+  FHits.OwnerData := True;
+  FHits.ViewStyle := vsReport;
+  FHits.ShowColumnHeaders := False;
+  FHits.ReadOnly := True;
+  FHits.RowSelect := True;
+  FHits.HideSelection := False;
+  FHits.AccessibleName := 'Spiderweb results';
+  FHits.OnData := ResultData;
   FHits.Name := 'SpiderwebResults';
   FHits.Parent := Side;
   FHits.Align := alClient;
-  FHits.OnSelectionChange := SearchSelected;
+  FHits.Columns.Add.Width := -2;
+  FHits.OnSelectItem := SearchSelected;
   FHits.OnDblClick := SearchOpened;
   FHits.OnKeyDown := SearchKey;
   FCoverage := TLabel.Create(Self);
@@ -585,6 +571,7 @@ end;
 destructor TSpiderPane.Destroy;
 begin
   if FTimer <> nil then FTimer.Enabled := False;
+  if FHits <> nil then FHits.OnData := nil;
   if FWorker <> nil then FWorker.Close(FScene, FInput);
   FWorker := nil;
   inherited Destroy;
@@ -617,8 +604,6 @@ begin
   FCanvas.MouseCapture := False;
   FCanvas.Invalidate;
   FHits.Items.Clear;
-  FListed := -1;
-  ThawList;
   FCoverage.Hint := '';
   UpdateInspector;
 end;
@@ -660,12 +645,6 @@ begin
   if FWorker.Take(FScene,FView,Busy,ErrorText) then begin
     UpdateScene;
     FLongestTake := Math.Max(FLongestTake, SliceMs(One));
-  end else if Busy = '' then begin
-    // Rows wait for an idle worker. While it builds, a single list insert
-    // stalled for 9 to 11 ms on the 10,000-file fixture, probably on the
-    // process heap that the worker's allocations and the list box share.
-    FillList(3);
-    FLongestFill := Math.Max(FLongestFill, SliceMs(One));
   end;
   if ErrorText <> '' then begin
     FCoverage.Caption := 'Structural inventory unavailable. ' + ErrorText;
@@ -677,7 +656,7 @@ begin
     FInputReady := False;
   end;
   if FStage >= 2 then begin
-    if (Busy = '') and IsCurrent and not FScene.Preview and not Listing then FTimer.Enabled := False;
+    if (Busy = '') and IsCurrent and not FScene.Preview then FTimer.Enabled := False;
     Exit;
   end;
   if FInput = nil then begin
@@ -724,83 +703,36 @@ begin
   UpdateInspector;
 end;
 
-function TSpiderPane.Listing: Boolean;
+procedure TSpiderPane.ResultData(Sender: TObject; Item: TListItem);
+var I: Integer;
 begin
-  Result := FListed >= 0;
-end;
-
-// Adds result rows of the current scene for at most Budget ms. A Win32 list
-// insert costs tens of microseconds, so a full scene in one tick would exceed
-// the 8 ms slice bound. Each chunk leaves redraw on: re-enabling it after a
-// chunk cost up to 8.6 ms on the 10,000-file fixture while the worker built.
-// Rows follow the scene's own search, not the pending one.
-// Rows are added with list redraw suspended. Each insert into a visible list
-// box draws its scroll bar at once; a burst of a few hundred left later window
-// draws, such as the Source paint after leaving the graph, blocked in
-// NtGdiBitBlt for 300 ms and more.
-procedure TSpiderPane.FreezeList;
-var Started: Int64;
-begin
-  if FFrozen or not FHits.HandleAllocated then Exit;
-  Started := SliceClock;
-  SendMessage(FHits.Handle, WM_SETREDRAW, 0, 0);
-  FFrozen := True;
-  FLongestFreeze := Math.Max(FLongestFreeze, SliceMs(Started));
-end;
-
-procedure TSpiderPane.ThawList;
-var Started: Int64;
-begin
-  if not FFrozen then Exit;
-  FFrozen := False;
-  if not FHits.HandleAllocated then Exit;
-  Started := SliceClock;
-  SendMessage(FHits.Handle, WM_SETREDRAW, 1, 0);
-  InvalidateRect(FHits.Handle, nil, True);
-  FLongestThaw := Math.Max(FLongestThaw, SliceMs(Started));
-end;
-
-procedure TSpiderPane.FillList(Budget: Double);
-var Started, One: Int64; Count: Integer; Search: Boolean; Took: Double;
-begin
-  if FListed < 0 then Exit;
-  if FScene = nil then begin FListed := -1; ThawList; Exit end;
-  Search := FScene.View.Search <> '';
-  if Search then Count := Length(FScene.Hits) else Count := Length(FScene.Nodes);
-  // Redraw resumes on a tick of its own, after the last row.
-  if FListed >= Count then begin FListed := -1; ThawList; Exit end;
-  FreezeList;
-  Started := SliceClock;
-  FMuted := True;
-  try
-    while (FListed < Count) and (SliceMs(Started) < Budget) do begin
-      One := SliceClock;
-      if Search then FHits.Items.Add(FScene.Hits[FListed].Path)
-      else FHits.Items.Add(FScene.Nodes[FListed].Title);
-      Took := SliceMs(One);
-      if Took > FSlowestInsert then begin FSlowestInsert := Took; FSlowestRow := FListed end;
-      Inc(FListed);
-    end;
-  finally
-    FMuted := False;
-  end;
+  I := Item.Index;
+  Item.Caption := '';
+  if (Scene = nil) or (I < 0) then Exit;
+  if FScene.View.Search <> '' then begin
+    if I <= High(FScene.Hits) then Item.Caption := FScene.Hits[I].Path;
+  end else if I <= High(FScene.Nodes) then Item.Caption := FScene.Nodes[I].Title;
 end;
 
 procedure TSpiderPane.UpdateScene;
-var WasEmpty: Boolean; S: String;
+var WasEmpty: Boolean; S: String; Started: Int64;
 begin
   WasEmpty := FCanvas.Paints = 0;
   FCanvas.FDragging := False;
   FCanvas.MouseCapture := False;
+  Started := SliceClock;
   FMuted := True;
   try
-    FreezeList;
-    FHits.Items.Clear;
+    FHits.ItemIndex := -1;
+    if FScene.View.Search <> '' then FHits.Items.Count := Length(FScene.Hits)
+    else FHits.Items.Count := Length(FScene.Nodes);
+    // LCL caches one owner-data item by index, even across equal counts.
+    if FHits.Items.Count > 0 then ResultData(FHits, FHits.Items[0]);
+    FHits.Invalidate;
   finally
     FMuted := False;
   end;
-  // Rows start on the next tick: installing the scene already costs a few ms.
-  FListed := 0;
+  FLongestFill := Math.Max(FLongestFill, SliceMs(Started));
   S := Format('Snapshot %d · %d roots · %d files · %d paths unverified · %d omitted',
     [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Unverified,FScene.Omitted]);
   if FScene.Preview then S := S + ' · inventory in progress';
@@ -1076,11 +1008,12 @@ begin
   Reproject;
 end;
 
-procedure TSpiderPane.SearchSelected(Sender: TObject; User: Boolean);
+procedure TSpiderPane.SearchSelected(Sender: TObject; Item: TListItem; SelectedNow: Boolean);
 var I: Integer;
 begin
   if FMuted or not IsCurrent then Exit;
-  I := FHits.ItemIndex;
+  if not SelectedNow or (Item = nil) then Exit;
+  I := Item.Index;
   if FView.Search = '' then SelectIndex(I)
   else if (I >= 0) and (I <= High(FScene.Hits)) then begin
     FSelection := FScene.Hits[I].Key;
@@ -1092,7 +1025,7 @@ end;
 
 procedure TSpiderPane.SearchOpened(Sender: TObject);
 begin
-  SearchSelected(Sender, True);
+  SearchSelected(Sender, FHits.Selected, True);
   Navigate;
 end;
 
@@ -1100,7 +1033,8 @@ procedure TSpiderPane.SearchKey(Sender: TObject; var Key: Word; Shift: TShiftSta
 begin
   if (Key = VK_DOWN) and (Sender = FSearch) and (FHits.Items.Count > 0) then begin
     FHits.ItemIndex := 0;
-    SearchSelected(FHits, True);
+    FHits.Items[0].Focused := True;
+    SearchSelected(FHits, FHits.Items[0], True);
     if FHits.CanFocus then FHits.SetFocus;
     Key := 0;
   end else if Key = VK_RETURN then begin

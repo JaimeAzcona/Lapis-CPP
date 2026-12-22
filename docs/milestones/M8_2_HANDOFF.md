@@ -1,5 +1,13 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
+## Virtual result view and Git control from `9b602c9`
+
+M8.2 remains in progress. The native Win32 LCL report view now uses OwnerData. The immutable scene supplies labels on demand. A single count replaces individual inserts, WM_SETREDRAW and the thaw tick. Count publication stays inside measured scene installation. The control is read-only, named and keyboard focusable. An explicit first-row refresh handles the LCL single-item cache. Probe8 without selection also passed (2.635 ms thaw before conversion). No sampled historical-size block reproduced, so the deeper Windows cause remains unknown. The offending synchronous path is removed.
+
+Evidence under third_party/out/m82/review, operator-confirmed idle desktop, native messages only. v1 host passed 124 checks including Home/Down, one deferred Git refresh after source open, zero graph refreshes, 20 cycles and retirement. Closed private bytes at 5/60 seconds were 15,122,432/14,950,400. TGitWorker.Done replays a busy source request via RefreshIfVisible. The fixture now waits for that worker before counting graph switches and preserves timeout/editor/page diagnostics. This demonstrates a race consistent with the old failure, which lacked a breakdown. v1paint phase latencies invalid due to a QPC conversion error. v2 fixes that and the old coarse single precision by assigning QPC to Double before arithmetic. v2paint passed 30 checks with 20 openings each. At 50/1000/10000 files, useful p95 was 147.844/153.194/142.425 ms, settled p95 179.979/225.267/654.516 ms and longest ticks 5.466/5.298/5.303 ms. Every settled row matched. v2 host repeated the native keyboard and one deferred refresh observations. No screen reader or physical input tested.
+
+Next run the deterministic Python protocol pair, then finish interaction, cadence and final native gates. Earlier notes below are historical.
+
 ## December 22 follow-up from `d0842f0` · diagnostic control
 
 The expected W8 path and local and remote m8-wip matched d0842f0412fbd43b2b8128c4c5fd22e577b24f1e. Origin HEAD was 882c237. Only the two sol-m82 text files were untracked. Verified Lazarus 4.6, FPC 3.2.2, GCC 16.2.0 r3, GDB 18.1, clangd 23.1.7, CMake 4.5.1, Ninja 1.13.2, Node 24.24.0, Pyright 1.1.414 and Python 3.14.3. The operator confirmed idle desktop availability during diagnostics.
