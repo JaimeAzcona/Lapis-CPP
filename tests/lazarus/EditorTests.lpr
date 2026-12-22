@@ -6111,6 +6111,106 @@ begin
   end;
 end;
 
+procedure TestSpiderPythonPeer(const Dir: String);
+var Root, Source, Closed, Script, Control, Candidate: String;
+
+  function Run(WithGraph: Boolean): String;
+  var Folder, Methods, Caps: String; Pane: TSpiderPane; Session: TLspSession;
+      Deadline: QWord; Info: TSearchRec; Lines: TStringList; I: Integer; Box: TComboBox;
+  begin
+    Folder := Dir + BoolToStr(WithGraph, True) + '\';
+    ForceDirectories(Folder);
+    SetEnvironmentVariable('LAPIS_PEER_LOG', PChar(Folder));
+    Application.CreateForm(TMainForm, MainForm);
+    try
+      MainForm.Show;
+      Pump;
+      MenuPath('File|Close All').Click;
+      MainForm.Language.ConfigurePython(False, '', '');
+      MainForm.OpenPythonFolder(Root);
+      Check(AwaitPythonFiles(Root, 2), 'peer fixture enumerates exactly two Python files');
+      MainForm.OpenFile(Source);
+      Pane := nil;
+      if WithGraph then begin
+        MenuPath('View|Spiderweb').Click;
+        Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+        Check(AwaitSettled(Pane, sgVirtual, ''), 'structural Python inventory settles with Pyright disabled');
+      end;
+      MainForm.Language.ConfigurePython(True, ParamStr(0), Script);
+      Deadline := GetTickCount64 + 15000;
+      repeat
+        Pump;
+        Session := MainForm.Language.SessionFor(Source);
+      until ((Session is TPyright) and (Session.State = csReady)) or (GetTickCount64 >= Deadline);
+      if not (Session is TPyright) or (Session.State <> csReady) then
+        raise Exception.Create('Python peer did not initialize');
+      if WithGraph then begin
+        Box := SpiderGroupingBox(Pane);
+        Box.ItemIndex := Ord(sgPhysical);
+        Box.OnChange(Box);
+        TEdit(Pane.FindComponent('SpiderwebSearch')).Text := 'closed';
+        Check(AwaitSettled(Pane, sgPhysical, 'closed') and (Length(Pane.Scene.Hits) = 1)
+          and SameFileName(Pane.Scene.Hits[0].Path, Closed), 'Python graph finds the closed file without opening it');
+        TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+        TSpiderWorker.WaitForShutdown;
+      end;
+      Check((MainForm.Language.SessionFor(Source) = Session) and
+        (MainForm.Language.SessionFor(Closed) = nil), 'only the foreground Python file owns a binding');
+      Session.DocumentSaved(Source);
+      Deadline := GetTickCount64 + 10000;
+      repeat
+        Pump;
+        Lines := PeerTraffic(Folder);
+        try
+          Methods := '';
+          for I := 0 to Lines.Count-1 do
+            Methods := Methods + Copy(Lines[I], Pos(' ', Lines[I])+1, MaxInt) + ' ';
+        finally Lines.Free end;
+      until ContainsText(Methods, 'didSave') or (GetTickCount64 >= Deadline);
+      Check(Methods = 'initialize initialized textDocument/didOpen textDocument/didSave ',
+        'Python FIFO barrier and exact foreground trace ' + Methods);
+      if FindFirst(Folder + '*.caps', faAnyFile, Info) <> 0 then
+        raise Exception.Create('Missing Pyright client capabilities');
+      try
+        Caps := TFile.ReadAllText(Folder + Info.Name);
+        Check((Caps <> '') and (FindNext(Info) <> 0), 'one Python peer initialized');
+      finally FindClose(Info) end;
+      MenuPath('File|Close All').Click;
+      MainForm.Language.ConfigurePython(False, '', '');
+      Deadline := GetTickCount64 + 10000;
+      repeat
+        Pump;
+        Lines := PeerTraffic(Folder);
+        try
+          Result := '';
+          for I := 0 to Lines.Count-1 do
+            Result := Result + Copy(Lines[I], Pos(' ', Lines[I])+1, MaxInt) + ' ';
+        finally Lines.Free end;
+      until ContainsText(Result, 'exit') or (GetTickCount64 >= Deadline);
+      Check(Result = Methods + 'textDocument/didClose shutdown exit ', 'Python peer retirement ' + Result);
+      Result := Result + Caps;
+    finally
+      MainForm.Free;
+      MainForm := nil;
+      TSpiderWorker.WaitForShutdown;
+      SetEnvironmentVariable('LAPIS_PEER_LOG', nil);
+    end;
+  end;
+
+begin
+  Root := Dir + 'workspace';
+  ForceDirectories(Root);
+  Source := Root + '\opened.py';
+  Closed := Root + '\closed.py';
+  Script := Dir + 'spider-peer.js';
+  TFile.WriteAllText(Source, 'import closed'#10);
+  TFile.WriteAllText(Closed, 'x = 1'#10);
+  TFile.WriteAllText(Script, '');
+  Control := Run(False);
+  Candidate := Run(True);
+  Check(Control = Candidate, 'Pyright capabilities and ordered methods match the no-tab control');
+end;
+
 procedure RunSuite;
 var ArgCount: Integer; Argv: PPWideChar; Live: Boolean; InterpreterA, InterpreterB: String;
 begin
@@ -6125,12 +6225,19 @@ begin
     Exit;
   end;
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
-  if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') then begin RpcPeer; Exit end;
+  if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') or
+     ((ExtractFileName(ParamStr(1)) = 'spider-peer.js') and (ParamStr(2) = '--stdio')) then begin RpcPeer; Exit end;
   if ParamStr(1) = '--spider-slow-io' then begin
     TestSpiderRecordedPaths(Check);
     Exit;
   end;
   Application.Initialize;
+  if ParamStr(1) = '--spider-python' then begin
+    if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
+      raise Exception.Create('Pass -c and an isolated test directory');
+    TestSpiderPythonPeer(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'py-peer\');
+    Exit;
+  end;
   if ParamStr(1) = '--spider-host' then begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
@@ -6138,6 +6245,7 @@ begin
     TestSpiderNativeManifest(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))),
       IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'native\m\');
     TestSpiderWorker(Check);
+    TestSpiderPythonPeer(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'py-peer\');
     Exit;
   end;
   if ParamStr(1) = '--spider-paint' then begin

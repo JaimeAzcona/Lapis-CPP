@@ -1,5 +1,13 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
+## Python protocol pair from `08446cd`
+
+The second virtual-list host run (review/v2) exited 0. Added --spider-python -c <fresh profile>, also run by --spider-host. On an isolated two-file workspace, the ordinary TPyright binding runs EditorTests as its stdio peer. Both conditions open the same source. The candidate settles a graph with Python disabled, then groups, searches for the closed member and closes the graph with the session live. The peer records client capabilities, methods and process identity. No Spiderweb provider, semantic ingestion or session code was added. The structural model, pane and worker have no LSP imports.
+
+Under third_party/out/m82/review, peer1.log passed the initial barrier but one raw log lacked exit at process teardown. The test now explicitly retires the foreground service and requires the entire sequence through exit. peer2.log passed 13 checks. peer2/py-peer/{False,True} each recorded one initialization, identical capabilities and only initialize, initialized, didOpen, didSave, didClose, shutdown and exit. No closed-file binding. This is a deterministic peer test. The pre-semantic isolation gate remains closed.
+
+Next implement and measure indexed containment interaction at each size, then rerun the pinned regressions and performance gates.
+
 ## Virtual result view and Git control from `9b602c9`
 
 M8.2 remains in progress. The native Win32 LCL report view now uses OwnerData. The immutable scene supplies labels on demand. A single count replaces individual inserts, WM_SETREDRAW and the thaw tick. Count publication stays inside measured scene installation. The control is read-only, named and keyboard focusable. An explicit first-row refresh handles the LCL single-item cache. Probe8 without selection also passed (2.635 ms thaw before conversion). No sampled historical-size block reproduced, so the deeper Windows cause remains unknown. The offending synchronous path is removed.

@@ -151,6 +151,12 @@ begin
       try
         Method := Msg.Get('method', '');
         if Log <> nil then begin
+          if Method = 'initialize' then begin
+            Line := Msg.GetPath('params.capabilities').AsJSON;
+            with TFileStream.Create(IncludeTrailingPathDelimiter(LogPath) +
+              IntToStr(GetCurrentProcessId) + '.caps', fmCreate) do
+            try WriteBuffer(Line[1], Length(Line)) finally Free end;
+          end;
           if Method = '' then Line := '(response)'#13#10 else Line := Method + #13#10;
           Log.WriteBuffer(Line[1], Length(Line));
         end;
