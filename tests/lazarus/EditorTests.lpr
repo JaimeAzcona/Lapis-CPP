@@ -5641,7 +5641,13 @@ begin
               Coverage := CoverageLabel;
               if Scene.Preview and ((Coverage = nil) or (Pos('inventory in progress', Coverage.Caption) = 0)) then
                 Flagged := False;
-              if Opening = 0 then begin
+              if (Opening = 1) and (ParamStr(6) = 'sample') then begin
+                WriteLn('SAMPLE thread=', GetCurrentThreadId, ' focus=', Windows.GetFocus,
+                  ' list=', Pane.FindComponent('SpiderwebResults') is TListBox,
+                  ' pending=', GetQueueStatus(QS_ALLINPUT) shr 16);
+                Flush(Output);
+              end;
+              if (Opening = 0) and (ParamStr(5) <> 'noselect') then begin
                 // A scripted selection resolves on the first useful scene.
                 Key := VK_DOWN; Canvas.KeyDown(Key, []);
                 Key := VK_RIGHT; Canvas.KeyDown(Key, []);
@@ -5684,7 +5690,8 @@ begin
       Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
       Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
       Check(Flagged, Format('preview scenes of the %d-file fixture are flagged in progress', [N]));
-      Check(Selected, Format('a scripted selection resolves on the first useful %d-file scene', [N]));
+      if ParamStr(5) = 'noselect' then WriteLn('SKIP diagnostic without selection')
+      else Check(Selected, Format('a scripted selection resolves on the first useful %d-file scene', [N]));
       WriteLn(Format('PAINT-SUMMARY files=%d longest_ui_tick_ms=%.3f', [N, LongestTick]));
       Check(LongestTick <= 8, Format('every graph UI tick of the %d-file fixture is within 8 ms (%.2f ms)',
         [N, LongestTick]));
