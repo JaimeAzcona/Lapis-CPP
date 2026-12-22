@@ -6,7 +6,7 @@ unit LclSpiderweb;
 interface
 
 uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls,
-  SpiderStructure, SpiderWorker;
+  SpiderStructure, SpiderWorker, SpiderGeometry;
 
 type
   TSpiderCursor = record
@@ -19,6 +19,9 @@ type
   TSpiderCanvas = class(TCustomControl)
   private
     FPane: TSpiderPane;
+    FGrid: TSpiderGrid;
+    FIndexed: Boolean;
+    FHover, FEdge: Integer;
     FZoom, FX, FY: Double;
     FPointer, FStart: TPoint;
     FDragging, FMoved: Boolean;
@@ -28,7 +31,8 @@ type
     {$IFDEF SPIDER_MEMORY_AUDIT}FTracedEpoch: LongInt;{$ENDIF}
     function Box(Index: Integer): TRect;
     function Pixels: Double;
-    function Hit(X, Y: Integer): Integer;
+    procedure IndexScene;
+    procedure SelectEdge(Child: Integer);
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
     procedure ZoomAt(X, Y: Integer; Ratio: Double);
@@ -36,6 +40,7 @@ type
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseLeave; override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure DblClick; override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
@@ -44,6 +49,10 @@ type
     procedure DoExit; override;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    function Hit(X, Y: Integer; Indexed: Boolean = True): Integer;
+    function NodeBox(Index: Integer): TRect;
+    property SelectedEdge: Integer read FEdge;
     property Paints: QWord read FPaints;
     property PreviewPaints: QWord read FPreviewPaints;
   end;
@@ -158,6 +167,18 @@ begin
   FX := 20;
   FY := 20;
   FDrag := -1;
+  FHover := -1;
+  FEdge := -1;
+  FGrid := TSpiderGrid.Create;
+  AccessibleName := 'Workspace structure';
+  Hint := 'Arrows follow membership. Space selects the incoming edge. Enter opens or explores.';
+  ShowHint := True;
+end;
+
+destructor TSpiderCanvas.Destroy;
+begin
+  FGrid.Free;
+  inherited;
 end;
 
 function TSpiderCanvas.Pixels: Double;
@@ -185,16 +206,32 @@ begin
     Round(FX + (World.Right+DX)*P), Round(FY + (World.Bottom+DY)*P));
 end;
 
-function TSpiderCanvas.Hit(X, Y: Integer): Integer;
-var I: Integer; R: TRect;
+procedure TSpiderCanvas.IndexScene;
+var I: Integer;
 begin
-  if FPane.Scene <> nil then
-    for I := High(FPane.FScene.Nodes) downto 0 do begin
-      R := Box(I);
-      InflateRect(R, 3, 3);
-      if PtInRect(R, Types.Point(X,Y)) then Exit(I);
-    end;
-  Result := -1;
+  for I := 0 to High(FPane.FScene.Nodes) do FGrid.Boxes[I] := Box(I);
+  FGrid.Build(FPane.FScene,ClientWidth,ClientHeight,Scale96ToForm(3));
+  FIndexed := True;
+end;
+
+function TSpiderCanvas.NodeBox(Index: Integer): TRect;
+begin
+  Result := Box(Index);
+end;
+
+function TSpiderCanvas.Hit(X,Y: Integer; Indexed: Boolean): Integer;
+begin
+  if FPane.Scene = nil then Exit(-1);
+  if not FIndexed then IndexScene;
+  Result := FGrid.Pick(FPane.FScene,X,Y,Indexed);
+end;
+
+procedure TSpiderCanvas.SelectEdge(Child: Integer);
+begin
+  if (FPane.Scene = nil) or (Child <= 0) then Exit;
+  FPane.SelectIndex(Child,False);
+  FEdge := Child;
+  FPane.UpdateInspector;
 end;
 
 procedure TSpiderCanvas.Fit(OnlySelection: Boolean);
@@ -264,9 +301,8 @@ begin
 end;
 
 procedure TSpiderCanvas.Paint;
-var I, ParentIndex, SelectedIndex, X, Y, PX, PY, Mid: Integer;
+var I, ParentIndex, SelectedIndex, X, Y, PX, PY: Integer;
     A, B, Clip, DrawRect: TRect; Style: TTextStyle; Scene: TSpiderScene;
-    Boxes: array[0..SpiderSceneLimit-1] of TRect;
 begin
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('canvas_paint', Ord(IsVisible), Width, Height);{$ENDIF}
   Canvas.Brush.Color := FPane.Color;
@@ -287,11 +323,11 @@ begin
     SelectedIndex := FPane.Selected;
     Clip := ClientRect;
     InflateRect(Clip, 4, 4);
-    for I := 0 to High(Scene.Nodes) do Boxes[I] := Box(I);
+    IndexScene;
     for I := 1 to High(Scene.Nodes) do begin
       ParentIndex := Scene.Nodes[I].Parent;
-      A := Boxes[ParentIndex];
-      B := Boxes[I];
+      A := FGrid.Boxes[ParentIndex];
+      B := FGrid.Boxes[I];
       PX := A.Right;
       PY := (A.Top+A.Bottom) div 2;
       X := B.Left;
@@ -299,9 +335,9 @@ begin
       if (Max(PX,X) < Clip.Left) or (Min(PX,X) > Clip.Right) or
          (Max(PY,Y) < Clip.Top) or (Min(PY,Y) > Clip.Bottom) then Continue;
       Canvas.Pen.Color := FPane.Font.Color;
-      Canvas.Pen.Width := 1 + Ord((I = SelectedIndex) or (ParentIndex = SelectedIndex));
-      Mid := (PX+X) div 2;
-      Canvas.Polyline([Types.Point(PX,PY), Types.Point(Mid,PY), Types.Point(Mid,Y), Types.Point(X,Y)]);
+      Canvas.Pen.Width := 1 + Ord((I = SelectedIndex) or (ParentIndex = SelectedIndex) or
+        (I = FHover) or (ParentIndex = FHover) or (FHover = -I-1)) + Ord(I = FEdge);
+      Canvas.Polyline(FGrid.Routes[I]);
       if X-PX > 8 then Canvas.Polyline([Types.Point(X-4,Y-3), Types.Point(X,Y), Types.Point(X-4,Y+3)]);
     end;
     Style := Canvas.TextStyle;
@@ -310,7 +346,7 @@ begin
     Style.EndEllipsis := True;
     Style.Clipping := True;
     for I := 0 to High(Scene.Nodes) do begin
-      B := Boxes[I];
+      B := FGrid.Boxes[I];
       if not IntersectRect(DrawRect, B, Clip) then Continue;
       Canvas.Pen.Color := FPane.Font.Color;
       Canvas.Brush.Color := FPane.Color;
@@ -344,6 +380,10 @@ begin
   FPointer := Types.Point(X,Y);
   FStart := FPointer;
   FDrag := Hit(X,Y);
+  if FDrag < -1 then begin
+    SelectEdge(-FDrag-1);
+    Exit;
+  end;
   FDragging := True;
   FMoved := False;
   FDragX := 0;
@@ -353,9 +393,14 @@ begin
 end;
 
 procedure TSpiderCanvas.MouseMove(Shift: TShiftState; X, Y: Integer);
+var Target: Integer;
 begin
   inherited;
-  if not FDragging then Exit;
+  if not FDragging then begin
+    Target := Hit(X,Y);
+    if Target <> FHover then begin FHover := Target; Invalidate end;
+    Exit;
+  end;
   FMoved := FMoved or (Abs(X-FStart.X)+Abs(Y-FStart.Y) > 3);
   if FDrag < 0 then begin
     FX := FX + X-FPointer.X;
@@ -366,6 +411,12 @@ begin
   end;
   FPointer := Types.Point(X,Y);
   Invalidate;
+end;
+
+procedure TSpiderCanvas.MouseLeave;
+begin
+  inherited;
+  if FHover <> -1 then begin FHover := -1; Invalidate end;
 end;
 
 procedure TSpiderCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -427,6 +478,7 @@ begin
           FPane.SelectIndex(I-1)
         else if FPane.FScene.Nodes[I].Parent >= 0 then FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
       VK_HOME: Fit(False);
+      VK_SPACE: SelectEdge(I);
       VK_END: Fit(True);
       VK_ADD, VK_OEM_PLUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1.2);
       VK_SUBTRACT, VK_OEM_MINUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1/1.2);
@@ -718,6 +770,9 @@ procedure TSpiderPane.UpdateScene;
 var WasEmpty: Boolean; S: String; Started: Int64;
 begin
   WasEmpty := FCanvas.Paints = 0;
+  FCanvas.FHover := -1;
+  FCanvas.FIndexed := False;
+  FCanvas.FEdge := -1;
   FCanvas.FDragging := False;
   FCanvas.MouseCapture := False;
   Started := SliceClock;
@@ -819,6 +874,9 @@ begin
     Exit;
   end;
   FInspector.Caption := V.Kind + ' · ' + V.Title;
+  if FCanvas.FEdge > 0 then
+    FInspector.Caption := FScene.Nodes[FScene.Nodes[FCanvas.FEdge].Parent].Title +
+      ' contains ' + V.Title + LineEnding + V.Kind;
   FExplore.Caption := 'Explore group';
   if V.State = spNone then begin
     FExplore.Enabled := V.Children > 0;
@@ -840,6 +898,7 @@ end;
 
 procedure TSpiderPane.SelectIndex(Index: Integer; Scroll: Boolean);
 begin
+  FCanvas.FEdge := -1;
   if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
   else FSelection := '';
@@ -1013,6 +1072,7 @@ var I: Integer;
 begin
   if FMuted or not IsCurrent then Exit;
   if not SelectedNow or (Item = nil) then Exit;
+  FCanvas.FEdge := -1;
   I := Item.Index;
   if FView.Search = '' then SelectIndex(I)
   else if (I >= 0) and (I <= High(FScene.Hits)) then begin

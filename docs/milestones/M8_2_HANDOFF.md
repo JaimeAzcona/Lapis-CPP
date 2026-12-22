@@ -1,5 +1,13 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
+## Indexed interaction and reproduced presentation stall from `786d0c0`
+
+M8.2 OPEN. Added a fixed 16×16 screen grid with bounded node and orthogonal segment masks, front-to-back picking and nearest edge distance. Rendering and hit testing use the same clipped projection. Hover highlights adjacency, click or Space selects containment with parent and child in the inspector. The structural graph has no semantic sites.
+
+Run EditorTests.exe --spider-paint -c <fresh> all motion with services off. third_party/out/m82/review/motion1.log has 51 PASS, 20 openings and 200 samples per action per size. Desktop and window 1920×1080, 120 DPI. Native LCL handlers through synchronous canvas update, no physical input or compositor timing. Hit p95 vs full scan for correctness, then pan/zoom/drag p95 in ms, at 50 files 0.0010 and 4.2026/3.4094/3.8114, at 1000 files 0.0033 and 3.9882/3.9050/3.8602, at 10000 files 0.0063 and 6.8232/6.5552/6.9376. Frame maxima include 10.3658 ms. Tick maxima 4.728/4.429/4.956 ms.
+
+Despite passing ticks, motion1 had six large delivery-to-paint gaps of 181–308 ms. Historical g3 and g4 also have 312 ms gaps. New probes 9 and 10 reproduced on opening two WITH and WITHOUT selection at 321.623 and 212.142 ms. Both pending masks were zero, focus differed from the list HWND. In review/probe{9,10}/stacks.txt the UI had 153 and 103 samples at win32u+13A4 (objdump shows NtGdiBitBlt at +1390). Pinned addr2line resolves 1002786FE in the diagnostic EditorTests to SendPaintMessage, win32callback.inc:768, the LCL double-buffer copy. The earlier synchronous redraw was one place the block surfaced. Removing it alone does not resolve the underlying issue. Next instrument complete presentation and isolate the GDI drawing path. Cadence and remaining gates stay open.
+
 ## Python protocol pair from `08446cd`
 
 The second virtual-list host run (review/v2) exited 0. Added --spider-python -c <fresh profile>, also run by --spider-host. On an isolated two-file workspace, the ordinary TPyright binding runs EditorTests as its stdio peer. Both conditions open the same source. The candidate settles a graph with Python disabled, then groups, searches for the closed member and closes the graph with the session live. The peer records client capabilities, methods and process identity. No Spiderweb provider, semantic ingestion or session code was added. The structural model, pane and worker have no LSP imports.

@@ -5548,6 +5548,88 @@ begin
 end;
 
 // First useful structural paint and first settled projection, timed from the
+procedure TestSpiderMotion(Pane: TSpiderPane; N: Integer);
+const
+  Labels: array[0..3] of String = ('hit','pan','zoom','drag');
+var C: TSpiderCanvasAccess; R, Original: TRect; I,J,X,Y,K,H,Edge: Integer;
+    Values: array[0..199] of Double; Start, Limit, P95, Median: Double;
+    Before: QWord; Key: Word; OK: Boolean; Center: TPoint;
+begin
+  C := TSpiderCanvasAccess(Pane.GraphCanvas);
+  C.SetFocus;
+  Key := VK_ESCAPE; C.KeyDown(Key, []);
+  Key := VK_DOWN; C.KeyDown(Key, []);
+  Key := VK_END; C.KeyDown(Key, []);
+  C.Update;
+  Original := C.NodeBox(0);
+  Center := Point(C.ClientWidth div 2,C.ClientHeight div 2);
+  WriteLn(Format('MOTION files=%d screen=%dx%d window=%dx%d canvas=%dx%d dpi=%d',
+    [N,Screen.Width,Screen.Height,MainForm.Width,MainForm.Height,C.ClientWidth,C.ClientHeight,Screen.PixelsPerInch]));
+  Edge := -1;
+  for Y := 0 to C.ClientHeight-1 do begin
+    X := Original.Right + C.Scale96ToForm(12);
+    H := C.Hit(X,Y);
+    if H < -1 then begin
+      Edge := -H-1;
+      C.MouseMove([],X,Y);
+      C.MouseDown(mbLeft,[],X,Y);
+      C.MouseUp(mbLeft,[],X,Y);
+      Break;
+    end;
+  end;
+  Check((Edge>0) and (C.SelectedEdge=Edge) and (Pane.SelectionKey=Pane.Scene.Nodes[Edge].Key),
+    'pointer selects a containment edge and its member');
+  Key := VK_SPACE; C.KeyDown(Key, []);
+  Check((Edge>0) and (C.SelectedEdge=Edge), 'Space selects the same membership');
+  for K := 0 to 3 do begin
+    OK := True;
+    if K=1 then begin
+      X := 3; Y := 3;
+      OK := C.Hit(X,Y) = -1;
+      C.MouseDown(mbLeft,[],X,Y);
+    end;
+    if K=3 then begin
+      X := Center.X; Y := Center.Y;
+      OK := C.Hit(X,Y) = 0;
+      C.MouseDown(mbLeft,[],X,Y);
+    end;
+    for I := 0 to High(Values) do begin
+      J := 1 - 2*(I mod 2);
+      if K=0 then begin
+        X := (I*137) mod C.ClientWidth;
+        Y := (I*83) mod C.ClientHeight;
+      end;
+      Before := C.Paints;
+      Start := PaintClock;
+      case K of
+        0: H := C.Hit(X,Y);
+        1,3: C.MouseMove([ssLeft],X+J*7,Y+J*5);
+        2: C.DoMouseWheel([],120*J,C.ClientToScreen(Center));
+      end;
+      if K<>0 then C.Update;
+      Values[I] := PaintClock-Start;
+      if K=0 then OK := OK and (H=C.Hit(X,Y,False))
+      else OK := OK and (C.Paints>Before);
+    end;
+    if K in [1,3] then begin
+      C.MouseUp(mbLeft,[],X-7,Y-5);
+      C.Update;
+    end;
+    for I := 0 to High(Values) do
+      WriteLn(Format('FRAME %d %s %d %.6f',[N,Labels[K],I,Values[I]]));
+    Limit := 33;
+    if N=50 then Limit := 16.7;
+    if K=0 then Limit := 4;
+    P95 := Percentile(Values,0.95);
+    Median := Percentile(Values,0.5);
+    WriteLn(Format('FRAME-SUMMARY files=%d action=%s median=%.4f p95=%.4f max=%.4f valid=%s',
+      [N,Labels[K],Median,P95,Values[High(Values)],BoolToStr(OK,True)]));
+    Check(OK and (P95<=Limit) and (Values[High(Values)]<=50),Labels[K]+' frame and hit controls');
+  end;
+  R := C.NodeBox(0);
+  Check((R.Left=Original.Left-14) and (R.Top=Original.Top-10),'pan and drag offsets survive inverse wheel pairs');
+end;
+
 // View > Spiderweb command to a painted scene, 20 openings per fixture size.
 // A useful scene represents all three roots, each with at least one placed
 // member, and carries its in-progress flag while it is a preview.
@@ -5592,7 +5674,7 @@ begin
   for Size := 0 to High(Sizes) do begin
     N := Sizes[Size];
     // A fourth argument with a file count runs only that fixture size.
-    if (ParamStr(4) <> '') and (ParamStr(4) <> IntToStr(N)) then Continue;
+    if (ParamStr(4) <> '') and (ParamStr(4) <> 'all') and (ParamStr(4) <> IntToStr(N)) then Continue;
     PyFiles := N div 10;
     Units := N - PyFiles;
     Base := Dir + 'paint' + IntToStr(N) + '\';
@@ -5692,6 +5774,11 @@ begin
         WriteLn(Format('PAINT-TICK files=%d opening=%d tick_ms=%.3f step_ms=%.3f step_stage=%d take_ms=%.3f fill_ms=%.3f rows=%d',
           [N, Opening + 1, Pane.LongestTick, Pane.LongestStep, Pane.LongestStage, Pane.LongestTake, Pane.LongestFill,
            Hits.Items.Count]));
+        if (Opening = Openings-1) and (ParamStr(5) = 'motion') then begin
+          MainForm.SetBounds(0,0,1920,1080);
+          Pump;
+          TestSpiderMotion(Pane,N);
+        end;
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         TSpiderWorker.WaitForShutdown;
         // Diagnostic: a fifth argument 'pause' idles 3 s after each release.
