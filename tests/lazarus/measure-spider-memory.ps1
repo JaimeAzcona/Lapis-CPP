@@ -14,7 +14,11 @@ param(
     # the sampler for over 20 ms while a High thread still runs on time.
     [ValidateSet('Normal','High')][string]$SamplerPriority = 'High',
     # A compiled DisplayProbe.cs. Records matched witness threads and IDE UI latency.
-    [string]$Witness
+    [string]$Witness,
+    # What the no-tab control does at each scripted step. Commands posts a theme
+    # switch where the active run posts its graph command, after the same script
+    # work. Idle posts nothing, as in the M8.2 runs up to 74a7d6b.
+    [ValidateSet('Commands','Idle')][string]$ControlWork = 'Commands'
 )
 $ErrorActionPreference = 'Stop'
 if ($Cleanup -and $DirectRebuild) { throw 'Use ordinary Open and Close for cleanup cycles' }
@@ -53,14 +57,33 @@ function Read-Trace([string]$Dir) {
     Get-Content -LiteralPath "$Dir\trace.csv" | ConvertFrom-Csv -Header qpc,event,a,b,c,d
 }
 
-function Click-Control([IntPtr]$Owner, [string]$Label) {
-    $row = [LapisIde]::Children($Owner) | Where-Object {
-        $parts = $_ -split '\|', 3
-        $parts[2] -ceq $Label -and [LapisIde]::IsWindowVisible([IntPtr][long]$parts[0])
-    } | Select-Object -First 1
-    if (!$row) { throw "Control not found: $Label" }
-    $control = [IntPtr][long]($row -split '\|')[0]
-    if (![LapisIde]::PostMessage($control, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)) { throw "Could not click $Label" }
+# One scripted step. Both modes enumerate the same menus or child windows in full,
+# then post one message, so this process and the IDE get a command in either mode.
+# The control's theme switch restyles and repaints the window without a graph.
+function Send-Step([IntPtr]$Main, [string]$Mode, [string]$Step, [bool]$Dark) {
+    if ($Mode -eq 'no-tab' -and $ControlWork -eq 'Idle') { return }
+    $target = $Main; $message = 0x0111; $id = 0
+    $theme = if ($Dark) { 'View > Lapis++ Dark' } else { 'View > Lapis++ Light' }
+    if ($Step -eq 'Spiderweb') {
+        $script:menu = @{}
+        foreach ($item in Get-IdeMenuItems $Main) {
+            $at = $item.LastIndexOf('=')
+            $script:menu[$item.Substring(0, $at)] = [int]$item.Substring($at + 1)
+        }
+    } else {
+        $button = [IntPtr]::Zero
+        foreach ($row in [LapisIde]::Children($Main)) {
+            $parts = $row -split '\|', 3
+            if ($parts[2] -ceq $Step -and [LapisIde]::IsWindowVisible([IntPtr][long]$parts[0])) {
+                $button = [IntPtr][long]$parts[0]
+            }
+        }
+    }
+    if ($Mode -eq 'no-tab') { $id = $script:menu[$theme] }
+    elseif ($Step -eq 'Spiderweb') { $id = $script:menu['View > Spiderweb'] }
+    else { $target = $button; $message = 0xF5 }
+    if ($target -eq [IntPtr]::Zero -or ($message -eq 0x0111 -and !$id)) { throw "Command not found: $Mode $Step" }
+    if (![LapisIde]::PostMessage($target, $message, [IntPtr]$id, [IntPtr]::Zero)) { throw "Could not post $Mode $Step" }
 }
 
 function Get-Peaks($Rows) {
@@ -134,10 +157,10 @@ function Invoke-CleanupCycles([IntPtr]$Main, [string]$Mode, $Marks) {
     Request-Resources $Main 0 0
     for ($cycle=1; $cycle -le 20; $cycle++) {
         $Marks["Open$cycle"] = [Diagnostics.Stopwatch]::GetTimestamp()
-        if ($Mode -eq 'active') { Invoke-IdeMenu $Main '^View > Spiderweb$' | Out-Null }
+        Send-Step $Main $Mode 'Spiderweb' $true
         Start-Sleep -Milliseconds 1500
         $Marks["Close$cycle"] = [Diagnostics.Stopwatch]::GetTimestamp()
-        if ($Mode -eq 'active') { Click-Control $Main 'Close Spiderweb' }
+        Send-Step $Main $Mode 'Close Spiderweb' $false
         Start-Sleep -Milliseconds 1250
         Request-Resources $Main 1 $cycle
     }
@@ -257,13 +280,13 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
             $marks.Open = $marks.Open1
         } else {
             $marks.Open = [Diagnostics.Stopwatch]::GetTimestamp()
-            if ($Mode -eq 'active') { Invoke-IdeMenu $main '^View > Spiderweb$' | Out-Null }
+            Send-Step $main $Mode 'Spiderweb' $true
             Start-Sleep -Milliseconds $BuildMs
             $marks.Refresh = [Diagnostics.Stopwatch]::GetTimestamp()
-            if ($Mode -eq 'active') { Click-Control $main 'Refresh' }
+            Send-Step $main $Mode 'Refresh' $false
             Start-Sleep -Milliseconds $BuildMs
             $marks.CloseTab = [Diagnostics.Stopwatch]::GetTimestamp()
-            if ($Mode -eq 'active') { Click-Control $main 'Close Spiderweb' }
+            Send-Step $main $Mode 'Close Spiderweb' $true
             Start-Sleep -Milliseconds 5000
         }
         $marks.Exit = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -361,6 +384,7 @@ if ($FixtureDir) {
 "IDE SHA256 $((Get-FileHash -LiteralPath $Exe).Hash)"
 "Fixture SHA256 $((Get-FileHash -LiteralPath "$fixture\Large.dev").Hash), populated files=$Units"
 "QPC frequency $freq"
+"No-tab control: $ControlWork"
 $summary = @(foreach ($pair in 1..$Pairs) {
     $order = if ($pair % 2 -eq 1) { 'no-tab','active' } else { 'active','no-tab' }
     foreach ($mode in $order) {
