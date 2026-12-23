@@ -193,6 +193,7 @@ type
     procedure DebugNote(const S: String);
     procedure ApplyTheme;
     procedure ShowSpiderweb(Sender: TObject);
+    procedure ThemeSpiderPart(Sender: TObject);
     procedure ShowFileInSpiderweb(Sender: TObject);
     procedure SelectSource(Sender: TObject);
     procedure CloseSpiderweb(Sender: TObject);
@@ -1692,6 +1693,11 @@ begin
   EditorPageChanged(Self);
 end;
 
+procedure TMainForm.ThemeSpiderPart(Sender: TObject);
+begin
+  ThemeControls(Sender as TWinControl, FPrefs.InterfaceStyle);
+end;
+
 procedure TMainForm.ShowSpiderweb(Sender: TObject);
 var KeepTerminalFocus, Fresh: Boolean;
 begin
@@ -1704,6 +1710,7 @@ begin
       FSpiderHost := TSpiderHost.Create(Self, EditorPageControlLeft,
         SelectSource, ShowSpiderweb, CloseSpiderweb);
       FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
+      FSpiderPane.OnReveal := ThemeSpiderPart;
     end;
     FSpiderHost.SwitchToGraph(True);
   finally

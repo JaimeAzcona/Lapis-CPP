@@ -205,6 +205,10 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     [IO.File]::WriteAllLines("$dir\profile\devcpp.ini", @(
         '[Options]', 'UseClangd=0', 'UseCMake=0', '[Python]', 'UsePyright=0',
         '[Options.WindowState]', 'Left=40', 'Top=40', 'Right=1140', 'Bottom=750', 'ShowCmd=1', 'Flags=0'))
+    # A collection in this process suspends the sampler thread. Reserve enough
+    # memory for one condition. samples.csv still records any collection.
+    [GC]::Collect()
+    $quiet = [GC]::TryStartNoGCRegion(200MB)
     $oldTrace = $env:LAPIS_SPIDER_MEMORY_TRACE
     $oldRebuild = $env:LAPIS_SPIDER_DIRECT_REBUILD
     $oldGitCeiling = $env:GIT_CEILING_DIRECTORIES
@@ -267,6 +271,7 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         $code = $sample.WaitForExit(8000)
         if ($code -ne 0) { throw "IDE exited with code $code, PID $($p.Id)" }
         $jobPeak = $sample.Finish()
+        if ($quiet -and [Runtime.GCSettings]::LatencyMode -eq 'NoGCRegion') { [GC]::EndNoGCRegion() }
         $exitedQueries = $sample.ExitedChildQueries
     } catch {
         if ($null -ne $p -and !$p.HasExited -and $p.CloseMainWindow()) {

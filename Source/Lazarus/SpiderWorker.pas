@@ -7,6 +7,9 @@ interface
 
 uses Classes, SysUtils, SyncObjs, SpiderStructure;
 
+const
+  SpiderReadyMessage = $8000 + $533; // WM_APP range
+
 type
   TSpiderCheckpoint = (scBuild, scFreeze, scCancelAcknowledged, scReady);
   TSpiderObserver = procedure(Stage: TSpiderCheckpoint; Epoch: LongInt) of object;
@@ -30,6 +33,7 @@ type
     FBuildingEpoch, FBuildingLayout: LongInt;
     FNeedView: Boolean;
     FBusy, FError: String;
+    FListener: THandle;
     constructor Create(Observer: TSpiderObserver; FileAttributes: TSpiderFileAttributes);
     function CancelBuild: Boolean;
     function PollBuild: Boolean;
@@ -51,6 +55,9 @@ type
     function Submit(var Input: TSpiderCapture): Boolean;
     function Take(var Active: TSpiderScene; const View: TSpiderView; out Busy, ErrorText: String): Boolean;
     procedure Close(var Active: TSpiderScene; var Input: TSpiderCapture);
+    // Window that gets one SpiderReadyMessage for each delivered scene. The
+    // message carries nothing, and the reader still takes the scene by Take.
+    property Listener: THandle read FListener write FListener;
   end;
 
 implementation
@@ -299,6 +306,7 @@ begin
     Obsolete.Free;
     Scene.Free;
   end;
+  if Delivered and (FListener <> 0) then PostMessageW(FListener, SpiderReadyMessage, 0, 0);
   if Delivered and Assigned(FObserver) then FObserver(scReady, View.Epoch);
 end;
 

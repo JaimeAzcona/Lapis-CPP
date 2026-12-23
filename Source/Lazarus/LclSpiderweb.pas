@@ -5,7 +5,7 @@ unit LclSpiderweb;
 
 interface
 
-uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, LCLType,
+uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, LCLType, LMessages,
   SpiderStructure, SpiderWorker, SpiderGeometry;
 
 type
@@ -48,6 +48,7 @@ type
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
     procedure MoveNode(Index: Integer; DX, DY: Double);
+    procedure SceneReady(var Message: TLMessage); message SpiderReadyMessage;
   protected
     procedure ZoomAt(X, Y: Integer; Ratio: Double);
     procedure Pan(DX, DY: Integer);
@@ -84,6 +85,13 @@ type
     FGrouping: TComboBox;
     FCoverage, FInspector: TLabel;
     FHits: TListView;
+    FTools: TFlowPanel;
+    // Two halves of the toolbar, grouping and search, results. FPart counts
+    // those shown.
+    FPart: Integer;
+    FPartQueued: Boolean;
+    FOpened: QWord;
+    FOnReveal: TNotifyEvent;
     FOpen, FExplore: TButton;
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
@@ -115,6 +123,9 @@ type
     FNames: IAccPropServices;
     FNamed: array[0..2] of HWND;
     procedure NameControls;
+    procedure ShowPart(Part: Integer);
+    procedure QueuePart;
+    procedure RevealPart(Data: PtrInt);
     procedure Tick(Sender: TObject);
     procedure Step(Started: Int64);
     procedure Reproject;
@@ -155,6 +166,8 @@ type
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
     procedure FocusCanvas;
     procedure FocusSearch;
+    // Called with a panel after its controls get their native windows.
+    property OnReveal: TNotifyEvent read FOnReveal write FOnReveal;
     property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
     property SelectionKey: String read FSelection;
@@ -176,13 +189,14 @@ var SpiderPaneObserver: TSpiderObserver = nil;
 
 implementation
 
-uses Math, LCLIntf, Windows, ActiveX
+uses Math, Forms, LCLIntf, Windows, ActiveX
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 const
   ClassAccPropServices: TGUID = '{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}';
   AccessibleNameProperty: TGUID = '{608D3DF8-8128-4AA7-A428-F55E49267291}';
   ObjectClient = DWORD(-4);
+  LastPart = 3;
   FitAll = 0;
   FitSelected = 1;
   Explore = 2;
@@ -216,6 +230,14 @@ destructor TSpiderCanvas.Destroy;
 begin
   FGrid.Free;
   inherited;
+end;
+
+// Windows may deliver the poll timer late, so a finished scene announces itself.
+procedure TSpiderCanvas.SceneReady(var Message: TLMessage);
+begin
+  FPane.Tick(nil);
+  // The next scene's message would overtake a pending paint and hide this one.
+  Update;
 end;
 
 function TSpiderCanvas.Pixels: Double;
@@ -593,6 +615,7 @@ var Tools: TFlowPanel; Side: TPanel;
     Result.Caption := Caption;
     Result.Tag := Id;
     Result.OnClick := Action;
+    Result.Visible := False;
   end;
 begin
   inherited Create(AOwner);
@@ -607,10 +630,12 @@ begin
   FHistoryPos := -1;
   // Buttons wrap to another row when the editor area is narrow.
   Tools := TFlowPanel.Create(Self);
+  FTools := Tools;
   Tools.BevelOuter := bvNone;
   Tools.Parent := Self;
   Tools.Align := alTop;
-  Tools.AutoSize := True;
+  // The usual height, held until the buttons show and size the panel.
+  Tools.Height := Scale96ToForm(29);
   Button('Fit all', FitAll);
   Button('Fit selection', FitSelected);
   FExplore := Button('Explore group', Explore);
@@ -692,6 +717,58 @@ begin
   Side.OnResize := SideResized;
   SideResized(Side);
   UpdateInspector;
+  FGrouping.Visible := False;
+  FSearch.Visible := False;
+  FHits.Visible := False;
+  FOpened := GetTickCount64;
+end;
+
+// Creating every native window in the opening command would block input for
+// longer than one graph stall may, and would delay the structure itself. The
+// command reserves the panels and shows the canvas. After the first scene has
+// painted, each part of the controls follows in a dispatch of its own.
+procedure TSpiderPane.ShowPart(Part: Integer);
+var I: Integer; Panel: TWinControl;
+begin
+  Panel := FTools;
+  if Part > 1 then Panel := FSearch.Parent;
+  DisableAutoSizing;
+  try
+    case Part of
+      0: for I := 0 to FTools.ControlCount div 2-1 do FTools.Controls[I].Visible := True;
+      1: begin
+        for I := 0 to FTools.ControlCount-1 do FTools.Controls[I].Visible := True;
+        FTools.AutoSize := True;
+      end;
+      2: begin
+        FGrouping.Visible := True;
+        FSearch.Visible := True;
+      end;
+      3: FHits.Visible := True;
+    end;
+  finally
+    EnableAutoSizing;
+  end;
+  if Assigned(FOnReveal) then FOnReveal(Panel);
+end;
+
+procedure TSpiderPane.QueuePart;
+const
+  LatestMs = 200; // a slow inventory must not hold back the controls
+begin
+  if FPartQueued or (FPart > LastPart) then Exit;
+  if (FCanvas.Paints = 0) and FTimer.Enabled and (FWorker <> nil) and
+     (GetTickCount64-FOpened < LatestMs) then Exit;
+  FPartQueued := True;
+  Application.QueueAsyncCall(RevealPart, 0);
+end;
+
+procedure TSpiderPane.RevealPart(Data: PtrInt);
+begin
+  FPartQueued := False;
+  ShowPart(FPart);
+  Inc(FPart);
+  if FPart > LastPart then NameControls;
 end;
 
 // The inspector never takes more than a third of the side panel, so results
@@ -734,6 +811,7 @@ end;
 destructor TSpiderPane.Destroy;
 var I: Integer;
 begin
+  Application.RemoveAsyncCalls(Self);
   if FNames <> nil then
     for I := 0 to High(FNamed) do
       if Windows.IsWindow(FNamed[I]) then
@@ -753,6 +831,8 @@ begin
   if Value and ((FStage < 2) or (FScene = nil) or FScene.Preview) then InventoryChanged;
   if FWorker <> nil then FWorker.SetView(FView, Value);
   FTimer.Enabled := Value;
+  // The first capture slice starts now, not at the first timer message.
+  if Value then Tick(nil);
 end;
 
 procedure TSpiderPane.InventoryChanged;
@@ -797,6 +877,8 @@ begin
   Started := SliceClock;
   try
     Step(Started);
+    QueuePart;
+    if FPart <= LastPart then FTimer.Enabled := True;
   finally
     FLongestTick := Math.Max(FLongestTick, SliceMs(Started));
   end;
@@ -810,6 +892,7 @@ begin
     if FWorker = nil then Exit;
     FWorker.SetView(FView, True);
   end;
+  if FCanvas.HandleAllocated then FWorker.Listener := FCanvas.Handle;
   One := SliceClock;
   if FWorker.Take(FScene,FView,Busy,ErrorText) then begin
     UpdateScene;
@@ -1292,6 +1375,7 @@ end;
 
 procedure TSpiderPane.FocusSearch;
 begin
+  if not FSearch.Visible then ShowPart(2);
   if FSearch.CanFocus then FSearch.SetFocus;
 end;
 

@@ -6118,9 +6118,31 @@ end;
 // nested calls. The acceptance check measures the full pump independently.
 var PaintHook: HHOOK; LastDispatch: Double; PriorMessage: TMsg; Tracking: Boolean;
 
+function UsefulScene(S: TSpiderScene): Boolean;
+var R, K, Count, WithChild: Integer;
+begin
+  Count := 0; WithChild := 0;
+  for R := 0 to High(S.Nodes) do
+    if S.Nodes[R].Parent = 0 then begin
+      Inc(Count);
+      for K := 0 to High(S.Nodes) do
+        if S.Nodes[K].Parent = R then begin Inc(WithChild); Break end;
+    end;
+  Result := (S.RootCount = 3) and (Count = 3) and (WithChild = 3);
+end;
+
+// The first useful scene is noted at the first message fetch after the canvas
+// painted it, so the time is never earlier than the paint itself.
+var WatchedPane: TSpiderPane; WatchedPaints: QWord; UsefulAt: Double;
+
 function TrackPaintMessage(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
 var Control: TWinControl; T: Double;
 begin
+  if (WatchedPane <> nil) and (UsefulAt < 0) and (WatchedPane.GraphCanvas.Paints <> WatchedPaints) then begin
+    T := PaintClock;
+    WatchedPaints := WatchedPane.GraphCanvas.Paints;
+    if (WatchedPane.Scene <> nil) and UsefulScene(WatchedPane.Scene) then UsefulAt := T;
+  end;
   if Tracking and (Code = HC_ACTION) and (W = PM_REMOVE) then begin
     T := PaintClock;
     if (LastDispatch>0) and (T-LastDispatch>30) then begin
@@ -6134,8 +6156,47 @@ begin
   Result := CallNextHookEx(PaintHook,Code,W,L);
 end;
 
-// View > Spiderweb command to a painted scene, 20 openings per fixture size.
-// A useful scene represents all three roots, each with at least one placed
+type
+  // The longest time a window leaves another thread's message unanswered. That
+  // is a stall as input sees it, wherever the UI thread spends the time.
+  TStallProbe = class(TThread)
+  private
+    FWnd: HWND;
+    FWorst: Int64;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(Wnd: HWND);
+    function TakeWorst: Double;
+  end;
+
+constructor TStallProbe.Create(Wnd: HWND);
+begin
+  FWnd := Wnd;
+  inherited Create(False);
+  Priority := tpTimeCritical;
+end;
+
+procedure TStallProbe.Execute;
+var A, B: Int64; Reply: PtrUInt;
+begin
+  while not Terminated do begin
+    QueryPerformanceCounter(A);
+    SendMessageTimeoutW(FWnd,WM_NULL,0,0,SMTO_NORMAL,5000,Reply);
+    QueryPerformanceCounter(B);
+    if B-A > FWorst then FWorst := B-A;
+    Sleep(1);
+  end;
+end;
+
+function TStallProbe.TakeWorst: Double;
+var F: Int64;
+begin
+  QueryPerformanceFrequency(F);
+  Result := InterlockedExchange64(FWorst,0)*1000.0/F;
+end;
+
+// View > Spiderweb command to a painted scene, 20 openings per fixture size.// A useful scene represents all three roots, each with at least one placed
 // member, and carries its in-progress flag while it is a preview.
 procedure TestSpiderFirstPaint(const Dir: String);
 const
@@ -6147,21 +6208,8 @@ var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text:
     Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled: array of Double;
     Scene: TSpiderScene; Useful, Selected, Flagged: Boolean; Deadline: QWord; Key: Word;
     Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListView; Listed: Boolean;
-    LongestTick, PumpStart, MaxPump, RunPump, CheckedAt, ClosedAt, ReapedAt: Double;
-    Dummy: THandle; NowTick: QWord;
-
-  function IsUseful(S: TSpiderScene): Boolean;
-  var R, K, Count, WithChild: Integer;
-  begin
-    Count := 0; WithChild := 0;
-    for R := 0 to High(S.Nodes) do
-      if S.Nodes[R].Parent = 0 then begin
-        Inc(Count);
-        for K := 0 to High(S.Nodes) do
-          if S.Nodes[K].Parent = R then begin Inc(WithChild); Break end;
-      end;
-    Result := (S.RootCount = 3) and (Count = 3) and (WithChild = 3);
-  end;
+    LongestTick, PumpStart, MaxPump, RunPump, CommandMs, CheckedAt, ClosedAt, ReapedAt: Double;
+    Dummy: THandle; NowTick: QWord; Waiting: TMsg; DarkImage: Graphics.TBitmap; Probe: TStallProbe; Stall, LongestStall: Double;
 
   function CoverageLabel: TLabel;
   var K: Integer;
@@ -6225,14 +6273,26 @@ begin
       MainForm.OpenFile('');
       Useful := True; Selected := True; Flagged := True; Listed := True; LongestTick := 0;
       RunPump := 0;
+      LongestStall := 0;
+      Probe := TStallProbe.Create(MainForm.Handle);
+      try
       for Opening := 0 to Openings-1 do begin
+        // The last style opening starts in the dark theme.
+        if (Opening = Openings-1) and (ParamStr(5) = 'styles') then MenuPath('View|Lapis++ Dark').Click;
         Pump;
+        // Answer a send that began during the previous teardown before timing.
+        Windows.PeekMessageW(@Waiting,0,0,0,PM_NOREMOVE);
+        Sleep(3);
+        Windows.PeekMessageW(@Waiting,0,0,0,PM_NOREMOVE);
+        Probe.TakeWorst;
         Phases.Reset;
         Started := PaintClock;
         MenuPath('View|Spiderweb').Click;
-        WriteLn(Format('OPEN files=%d opening=%d command_ms=%.3f',[N,Opening+1,PaintClock-Started]));
+        CommandMs := PaintClock-Started;
+        WriteLn(Format('OPEN files=%d opening=%d command_ms=%.3f',[N,Opening+1,CommandMs]));
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
+        UsefulAt := -1; WatchedPaints := 0; WatchedPane := Pane;
         Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
         FirstAt := -1; SettledAt := -1;
         MaxPump := 0;
@@ -6242,7 +6302,10 @@ begin
           Tracking := True;
           PumpStart := PaintClock;
           Application.ProcessMessages;
+          // The IDE's loop fetches messages between its last dispatch and a paint.
+          Windows.PeekMessageW(@Waiting,0,0,0,PM_NOREMOVE);
           Pane.GraphCanvas.Update;
+          Windows.PeekMessageW(@Waiting,0,0,0,PM_NOREMOVE);
           TListView(Pane.FindComponent('SpiderwebResults')).Update;
           T := PaintClock - PumpStart;
           Tracking := False;
@@ -6251,8 +6314,10 @@ begin
           Scene := Pane.Scene;
           if (Scene <> nil) and (Pane.GraphCanvas.Paints > 0) then begin
             T := PaintClock;
-            if (FirstAt < 0) and IsUseful(Scene) then begin
+            if (FirstAt < 0) and UsefulScene(Scene) then begin
               FirstAt := T - Started;
+              WriteLn(Format('FIRST files=%d opening=%d at_pump_end_ms=%.3f',[N,Opening+1,FirstAt]));
+              if UsefulAt > 0 then FirstAt := UsefulAt - Started;
               Coverage := CoverageLabel;
               if Scene.Preview and ((Coverage = nil) or (Pos('inventory in progress', Coverage.Caption) = 0)) then
                 Flagged := False;
@@ -6278,14 +6343,19 @@ begin
               MsgWaitForMultipleObjectsEx(0,Dummy,Deadline-NowTick,QS_ALLINPUT,4);
           end;
         until (SettledAt >= 0) or (GetTickCount64 >= Deadline);
+        WatchedPane := nil;
         if (FirstAt < 0) or (SettledAt < 0) then Useful := False;
+        Sleep(3); // the probe finishes a send it has begun
+        Application.ProcessMessages;
+        Stall := Probe.TakeWorst;
+        if Stall > LongestStall then LongestStall := Stall;
+        WriteLn(Format('STALL files=%d opening=%d open_ms=%.3f',[N,Opening+1,Stall]));
         PumpStart := PaintClock;
         Hits := TListView(Pane.FindComponent('SpiderwebResults'));
         if (Pane.Scene = nil) or (Hits.Items.Count <> Length(Pane.Scene.Nodes)) then Listed := False
         else for I := 0 to High(Pane.Scene.Nodes) do
           if Hits.Items[I].Caption <> Pane.Scene.Nodes[I].Title then Listed := False;
         if Pane.LongestTick > LongestTick then LongestTick := Pane.LongestTick;
-        if MaxPump > RunPump then RunPump := MaxPump;
         WriteLn(Format('PUMP files=%d opening=%d max_ms=%.3f',[N,Opening+1,MaxPump]));
         First[Opening] := FirstAt;
         Settled[Opening] := SettledAt;
@@ -6304,7 +6374,11 @@ begin
           Pump;
           TestSpiderMotion(Pane,N);
         end;
-        if (Opening = Openings-1) and (ParamStr(5) = 'styles') then TestSpiderStyles(Pane,Dir);
+        if (Opening = Openings-1) and (ParamStr(5) = 'styles') then begin
+          DarkImage := Graphics.TBitmap.Create;
+          try CaptureSpiderWindow(DarkImage,Dir+'opened-dark.bmp') finally DarkImage.Free end;
+          TestSpiderStyles(Pane,Dir);
+        end;
         if (Opening = Openings-1) and (ParamStr(5) = 'interaction') then begin
           MainForm.SetBounds(0,0,1920,1080);
           Pump;
@@ -6328,8 +6402,14 @@ begin
           repeat Application.ProcessMessages; Sleep(5) until GetTickCount64 >= Deadline;
         end;
       end;
+      finally
+        Probe.Terminate;
+        while not Probe.Finished do begin Application.ProcessMessages; Sleep(1) end;
+        Probe.Free;
+      end;
       Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
-      Check(RunPump <= 50, Format('longest open pump, close or source repaint %.3f ms for %d files',[RunPump,N]));
+      Check(LongestStall <= 50, Format('longest unanswered interval while opening %.3f ms for %d files',[LongestStall,N]));
+      Check(RunPump <= 50, Format('longest close or source repaint %.3f ms for %d files',[RunPump,N]));
       Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
       Check(Flagged, Format('preview scenes of the %d-file fixture are flagged in progress', [N]));
       if ParamStr(5) = 'noselect' then WriteLn('SKIP diagnostic without selection')

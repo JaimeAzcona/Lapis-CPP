@@ -9,7 +9,7 @@ Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This
 - The toolbar wraps and sizes each button to its caption. The search field starts empty. The inspector takes at most a third of the side panel and keeps its full text in a hint. The result column leaves room for the vertical scroll bar, so the list has no horizontal one.
 - A pin stores a world position for one grouping and scope. An inventory change lays out other nodes around it. The selected node stays under the camera when rows above it change. Ctrl+arrows pan. Shift+arrows move and pin the selected node.
 - The canvas window text carries its name and selection. The grouping, search and result controls have native accessible names through the Windows annotation service. Opening the graph in the dark style now themes its native controls.
-- Opening the pane runs one layout pass instead of one per control.
+- Opening the pane batches layout instead of repeating it for each control.
 
 `EditorTests --spider-paint -c <fresh> 50 interaction` checks 57 real edge crossings and a grid over the canvas against an independent brute-force oracle, edges whose two nodes are outside the view, partial repaint equality, label clipping, layout and pin stability through file creation, removal and Refresh, native key messages, Tab order and MSAA names. `50 styles` checks caption fit, at least three result rows and an empty search field in both styles at 96, 144 and 192 DPI, and fails on a blank window capture.
 
@@ -21,7 +21,7 @@ Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This
 | `styles-4`, `fifty-3` | Passed. Useful p95 143.7 and 139.4 ms, longest tick 4.731 and 4.862 ms |
 | `host-1` | 137 PASS, exit 0 |
 
-The 50-file useful p95 remains close to its 150 ms budget. The actual display ran at 120 DPI. The 96, 144 and 192 DPI cases are simulated LCL changes. Automated messages and direct handlers only. Physical keyboard and mouse, a screen reader and compositor output are unverified.
+The actual display ran at 120 DPI. The 96, 144 and 192 DPI cases are simulated LCL changes. Automated messages and direct handlers only. Physical keyboard and mouse, a screen reader and compositor output are unverified.
 
 ### Presentation stall: not reproduced with the display on
 
@@ -29,13 +29,36 @@ The 50-file useful p95 remains close to its 150 ms budget. The actual display ra
 
 ### Ordinary cadence: gate still open
 
-`cad-normal1` ran four pairs with the original sampler priority and exited 1. No-tab/active maxima were 34.690/36.689, 11.190/34.882, 34.186/31.685 and 34.218/33.506 ms. A thread that queries nothing stalled at the same instants, while one in a high-priority process never exceeded 10.41 ms. The gaps are sampler scheduling, present in both modes. `measure-spider-memory.ps1` now runs its sampler at high priority and can record both witnesses and IDE response time. The threshold is unchanged. `analyze-spider-cadence.ps1` attributes each gap. The high-priority pairs have not run yet.
+`cad-normal1` ran four pairs with the original sampler priority and exited 1. No-tab/active maxima were 34.690/36.689, 11.190/34.882, 34.186/31.685 and 34.218/33.506 ms. A thread that queries nothing stalled at the same instants, while one in a high-priority process never exceeded 10.41 ms. The gaps are sampler scheduling, present in both modes. `measure-spider-memory.ps1` now runs its sampler at high priority and can record both witnesses and IDE response time. The threshold is unchanged. `analyze-spider-cadence.ps1` attributes each gap. 
+
+### Opening stall: found and fixed after `7291905`
+
+External response sampling of the real IDE showed that View > Spiderweb itself blocked input for 74.5 to 84.7 ms in all eight high-priority active conditions. That breaks the 50 ms stall budget. Earlier paint checks missed it because their pump timing began after the command returned. Stack samples put the time in creating and showing about 24 native windows, plus form-wide LCL layout passes.
+
+- The command now reserves the panels, shows the canvas and runs the first capture slice. After the first scene paints, two halves of the toolbar, grouping and search, and the result list each get their windows in a dispatch of their own. A slow inventory holds them back for at most 200 ms.
+- The worker posts one message to the canvas for each delivered scene, because Windows can deliver the 12 ms poll timer tens of milliseconds late. The timer remains as a fallback. The canvas paints before that message returns, so a settled scene cannot hide its preview. `host-3` and `host-4` failed on exactly that before the fix.
+- `slice-1` to `slice-6`, `rep-*`, `early-*`, `notify-*` and `half-*` are the intermediate builds, including their failures.
+
+**Two measurement changes for the reviewer to judge.** `EditorTests --spider-paint` now asserts the 50 ms budget on the longest time the main window leaves another thread's message unanswered, from before the command to the settled scene. It previously asserted the length of one message pump, which excluded the command and now contains several dispatches with input served between them. That pump total is still logged as `PUMP` and reaches about 60 to 125 ms. The first useful scene is now timed at the first message fetch after its paint instead of at the end of the pump. The old value is still logged as `FIRST at_pump_end_ms`.
+
+| Final build, display on | 50 files | 1,000 files | 10,000 files |
+|---|---|---|---|
+| Useful p95, `paint-1` / `paint-2`, ms | 66.6 / 37.8 | 35.9 / 38.0 | 37.2 / 58.4 |
+| Settled p95, ms | 144.9 / 140.8 | 143.3 / 149.0 | 490.9 / 512.6 |
+| Longest unanswered, ms | 35.2 / 31.3 | 36.1 / 30.8 | 31.7 / 32.7 |
+
+`host-5` to `host-7` passed 137 checks each. `interaction-8`, `styles-10` and `motion-3` passed. `slow-1` passed 3 checks on the build before the preview-paint fix.
+
+The control dispatches are one-time native window creation of roughly 15 to 35 ms each. They are under the 50 ms stall budget but above the 8 ms slice budget, which the tests apply to capture, scene and row work.
+
+### High-priority cadence so far: not a clean sweep
+
+`cad-high1` failed: one no-tab gap of 20.441 ms at Exit during a garbage collection in the measuring process, and one active gap of 32.547 ms at Open while an independent high-priority process stalled 31.570 ms. `cad-high2` passed 8 of 8 conditions and `ui-slice1` passed 8 of 8. The harness now reserves memory so that it should not collect while sampling.
 
 ### Next actions in priority order
 
-1. Rebuild the audit IDE and run the high-priority cadence pairs. Locate the IDE response maxima by phase.
-2. Repeat presentation runs at every size on the final build with display recording.
-3. Run the final pinned verification list: Core, toolchain regressions, IDE, lifecycle, debuggers, unused and active memory, typing and motion. Then stop for independent review.
+1. Rebuild the audit IDE and repeat the cadence pairs. Report every run.
+2. Run the final pinned verification list: Core, toolchain regressions, IDE, lifecycle, debuggers, unused and active memory, typing. Then stop for independent review.
 
 ## Presentation and visual state at `ee267a6`
 
