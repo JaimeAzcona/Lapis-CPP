@@ -1,86 +1,77 @@
 # M8.2 · Manual acceptance checks
 
-These seven checks need a person. None has been done or confirmed. Allow about 25 minutes. Record **pass**, **fail** or **not done** for each, with a short note on anything odd.
+The operator did the first round on build `e08ebee`. It found real defects. They are fixed in `a9e3cab`, and this page now holds the first results and a short retest. **Nothing below counts as passed until the operator confirms it.**
 
-## Setup
+## First round · build `e08ebee`
 
-Run this in PowerShell from `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. It opens the final product build, `e08ebee`, on a small project, with separate settings.
+| Check | Result | What was found |
+|---|---|---|
+| 1 Terminal | **Fail** | Letters did not arrive in either view. Enter did |
+| 2 Hidden source | **Blocked** | **Source** showed a blank editor, so the file could not be inspected |
+| 3 Mouse | Partial pass | Everything worked except opening a file, which led to the blank editor |
+| 4 Gutter | Pass | C++ and Python |
+| 5 Opening | Pass | |
+| 6 Screen reader | Partial pass | Space was not announced, and names included the full path |
+| 7 Scaling and themes | Partial pass | Good at 100%, 150% and 175%. 200% was not offered. Light was not checked at every scale. White strip in the dark menu bar, white tab arrows at 175%, faint search hint |
+
+## Retest · about 10 minutes
+
+Run this in PowerShell from `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`:
 
 ```powershell
 & .\third_party\out\IDE\devcpp.exe -c "$pwd\third_party\out\m82\manual\profile" "$pwd\third_party\out\m82\manual\demo\Manual.dev"
 ```
 
-- `main.cpp` opens. Its line `int   total` has extra spaces on purpose, so any formatting is easy to see.
-- Do not use the Git panel. The sample folder is inside this repository.
-- "Show the graph" means **View > Spiderweb**. The **Source** and **Spiderweb** tabs above the editor area switch views.
+`main.cpp` opens. Its line `int   total` has extra spaces on purpose. Do not use the Git panel.
 
-## 1. Terminal beside the graph
+### 1. Views and files
 
-1. Show the graph. Press Ctrl+` once or twice until the terminal has opened.
-2. Click in the terminal, type `echo hello` and press Enter.
-3. Press Ctrl+` to hide the terminal, then again to show it.
+1. Choose **View > Spiderweb**, then click **Source** above the editor. Do this three times.
+2. Show the graph and double-click `helper.cpp` in it.
+3. Double-click `main.cpp` in the project tree on the left. Show the graph, then double-click `helper.cpp` in the tree.
+4. Show the graph and open `check.py` with Ctrl+O.
 
-**Pass:** the graph stays visible throughout, `hello` is printed, the typing goes only to the terminal, and no error appears.
+**Pass:** each time you see the text of the right file and can type in it at once. The **Source** and **Spiderweb** buttons stay above the editor, and no file gets a second tab.
 
-## 2. Hidden source stays unchanged
+### 2. Terminal
 
-1. Click `main.cpp` in the editor, then show the graph and click an empty part of it.
-2. Press Ctrl+Shift+I, Ctrl+R, F3 and F4, one at a time.
-3. Type `abc`, then press Delete and Ctrl+V.
-4. Click the **Source** tab.
+1. Show the graph and press Ctrl+` until the terminal has opened. Click in it, type `echo hello` and press Enter.
+2. Click **Source** and do the same again.
+3. If your keyboard has AltGr, type `@` or `\` with it.
 
-**Pass:** no dialog opened. `int   total` still has its extra spaces, no text was added or removed, there is no breakpoint, and the file is not marked as changed.
+**Pass:** the characters appear as you type and `hello` is printed, in both views.
 
-## 3. Mouse on the graph
+### 3. Hidden source
 
-1. Show the graph. Click a file, then a folder.
-2. Drag an empty area to pan.
-3. Turn the wheel both ways with the pointer over a file.
-4. Drag a file to a new place, then click **Reset layout**.
-5. Double-click `helper.cpp`.
+1. Click in `main.cpp`, show the graph and click an empty part of it.
+2. Press Ctrl+Shift+I, Ctrl+R, F3 and F4, one at a time. Type `abc`, then press Delete and Ctrl+V.
+3. Click **Source**.
 
-**Pass:** each click highlights the item and describes it at the lower right. Panning follows the pointer. Zoom keeps the item under the pointer. The dragged file stays where you drop it until the reset. The double-click opens `helper.cpp` in Source.
+**Pass:** no dialog opened. `int   total` still has its extra spaces, nothing was added or removed, there is no breakpoint, and the tab has no `*`.
 
-## 4. Breakpoints in the gutter
+### 4. Screen reader
 
-1. In `main.cpp`, click the gutter beside the `return` line. Click it again.
-2. Open `check.py` from the same folder with Ctrl+O. Do the same beside `total = a + b`.
+1. Start Narrator with Ctrl+Win+Enter, show the graph and press Tab until you reach the canvas.
+2. Press the arrow keys, then Space. Turn Narrator off with Ctrl+Win+Enter.
 
-**Pass:** in both files the first click shows a breakpoint on that line and the second removes it.
+**Pass:** an arrow key reads a short phrase such as "helper.cpp, file in Library". Space reads the membership, such as "Library contains helper.cpp". No full path is read without asking.
 
-## 5. Opening on screen
+### 5. Appearance
 
-1. Click **Close Spiderweb**, then choose **View > Spiderweb**. Do this ten times and watch the editor area.
-2. On two of them, click a file as soon as the structure appears.
+1. In the dark theme, show the graph and look at the menu bar right of **Help**, and at the hint in the search box.
+2. Make the window narrow until arrows appear beside the tabs.
+3. Choose **View > Lapis++ Light** and look at the graph, at 100% and at 175% scaling.
 
-**Pass:** the structure appears first and the controls follow at once, including the **Source** and **Spiderweb** tabs above it. No blank or half-drawn area stays on screen, and the early click selects the file.
+**Pass:** no white strip, dark arrows, a readable hint, and nothing cut off in the light theme.
 
-## 6. Screen reader
+200% scaling is not offered on this display. Only a simulated 200% has been tested.
 
-1. Start Narrator with Ctrl+Win+Enter, and show the graph.
-2. Press Tab through the toolbar, the grouping box, the search box, the results and the canvas.
-3. On the canvas, press the arrow keys, then Space.
-4. Turn Narrator off with Ctrl+Win+Enter.
-
-**Pass:** every button is read by its caption. The others are read as "Group structure by", "Find files by name or path", "Spiderweb results" and "Workspace structure". Each arrow key reads the newly selected item, and Space reads the membership edge. Tab reaches every control and leaves each one.
-
-## 7. Display scaling and themes
-
-1. Note your current value in Windows **Settings > System > Display > Scale**.
-2. Set 100%, close and reopen the IDE with the setup command, and show the graph.
-3. Look at it in **View > Lapis++ Light** and **View > Lapis++ Dark**.
-4. Repeat at 150% and 200%, then restore your own value.
-
-**Pass:** at each scale and in both themes, no button or label is cut off, text is sharp and readable, and the results list shows at least three rows.
-
-## Result
+### Retest result
 
 | Check | Result | Note |
 |---|---|---|
-| 1 Terminal | | |
-| 2 Hidden source | | |
-| 3 Mouse | | |
-| 4 Gutter | | |
-| 5 Opening | | |
-| 6 Screen reader | | |
-| 7 Scaling | | |
+| 1 Views and files | | |
+| 2 Terminal | | |
+| 3 Hidden source | | |
+| 4 Screen reader | | |
+| 5 Appearance | | |

@@ -5572,6 +5572,14 @@ begin
     Check(Search.Enabled and Box.Enabled, 'search and grouping stay usable in an empty workspace');
     Check(Pos('Open a project', Coverage) > 0,
       'the empty state says how to add structure: ' + Coverage);
+    // Opening ends with one more paint, after the controls take their places.
+    Deadline := GetTickCount64 + 2000;
+    while not Pane.ControlsShown and (GetTickCount64 < Deadline) do begin
+      Application.ProcessMessages;
+      Sleep(1);
+    end;
+    Deadline := GetTickCount64 + 150;
+    repeat Application.ProcessMessages; Pane.GraphCanvas.Update; Sleep(5) until GetTickCount64 >= Deadline;
     Paints := Pane.GraphCanvas.Paints;
     Deadline := GetTickCount64 + 400;
     repeat Application.ProcessMessages; Pane.GraphCanvas.Update; Sleep(5) until GetTickCount64 >= Deadline;
@@ -6311,11 +6319,12 @@ begin
     Group := SpiderNamed(Pane,'G9');
     Check(Group > 0,'stability fixture has a group to pin');
     PinKey := Pane.Scene.Nodes[Group].Key;
-    Pane.SelectIndex(Group);
+    Pane.SelectIndex(Group); // may pan to show it
+    A := C.NodeBox(Group);
     Press(VK_DOWN,[ssShift]);
     Press(VK_RIGHT,[ssShift]);
     B := C.NodeBox(Group);
-    Check((B.Left > A.Left) and (Pos('pinned',TWinControl(C).Caption) > 0),
+    Check((B.Left > A.Left) and (B.Top > A.Top) and (Pos('pinned',TWinControl(C).Caption) > 0),
       'Shift+arrows move and pin the selected node and its accessible text says so');
     Press(VK_ESCAPE);
     PinBox := C.NodeBox(Group);
@@ -6377,13 +6386,19 @@ begin
     I := SpiderNode(Pane,PinKey);
     Check(OK and (I > 0) and (C.NodeBox(I).Width = PinBox.Width) and (Pos('pinned',TWinControl(C).Caption) > 0),
       'a pin applies in its own scope and survives Explore and Back');
+    Press(VK_HOME);
+    C.ZoomAt(C.ClientWidth div 2,C.ClientHeight div 2,1.2);
+    PinBox := C.NodeBox(I); // a moved node may round to one pixel more or less
     SpiderButton(Pane,8).Click;
     C.Update;
     I := SpiderNode(Pane,PinKey);
     OK := (I > 0) and (Pos('pinned',TWinControl(C).Caption) = 0);
     J := SpiderNamed(Pane,'G8');
-    Check(OK and (C.NodeBox(I).Left = C.NodeBox(J).Left) and (C.NodeBox(I).Width = PinBox.Width),
-      'Reset layout releases every pin and keeps the zoom');
+    Check(OK and (C.NodeBox(I).Left = C.NodeBox(J).Left) and (Abs(C.NodeBox(I).Width-PinBox.Width) <= 1),
+      Format('Reset layout releases every pin and keeps the zoom (width %d, then %d)',[PinBox.Width,C.NodeBox(I).Width]));
+    C.Pan(-20*C.ClientWidth,0);
+    SpiderButton(Pane,8).Click;
+    Check(IntersectRect(R,C.NodeBox(0),C.ClientRect),'Reset layout brings the graph back when none of it is in view');
 
     // Native key messages reach the canvas through the LCL dispatch.
     C.SetFocus;

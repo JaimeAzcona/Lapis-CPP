@@ -1,6 +1,6 @@
 # M8.2.R · Independent acceptance review
 
-**Current decision: NO-GO, pending one decision on cadence and the manual checks.** Updated 2026-12-23, product build `e08ebee`. The product defects are fixed and tested, and the opening steps that exceeded their limit are now split. The 20 ms sampler cadence passes only with processors kept out of idle states. Under ordinary conditions it still fails, outside the approved exception. The [third round](#third-round--2026-12-23) has the latest results.
+**Current decision: NO-GO, pending one decision on cadence and the manual retest.** Updated 2026-12-23, product build `a9e3cab`. The operator's manual checks found two blocking defects that the automated tests had missed: a blank editor after **Source**, and a terminal that received no letters. Both are fixed, and the [fourth round](#fourth-round--2026-12-23) explains them. The 20 ms sampler cadence passes only with processors kept out of idle states. Under ordinary conditions it still fails, outside the approved exception.
 
 The remediation was done and checked by the same reviewer who wrote the findings, so this update is not an independent review of the fixes. The original review of `66da6b8` follows the update, unchanged.
 
@@ -10,11 +10,11 @@ The remediation was done and checked by the same reviewer who wrote the findings
 |---|---|---|
 | R1 | Fixed, `39dfc68` | Hiding the terminal focuses the canvas. Tested by menu and by native Ctrl+`, with and without an editor. The old code fails the same test |
 | R2 | Fixed, `39dfc68` and `74a7d6b` | Source commands are off while the graph is shown. Running renames and code actions are cancelled |
-| R3 | Exception approved. Fixed further, `e08ebee` | 0 of 600 openings had a step over 40 ms, longest 39.0 ms. Ten earlier exceedances on `74a7d6b` are kept |
+| R3 | Exception approved. Fixed further, `e08ebee` | 0 of 600 openings on `e08ebee` had a step over 40 ms, and 1 of 660 on `a9e3cab`. Ten earlier exceedances on `74a7d6b` are kept |
 | R4 | **Open, decision needed** | Five named failures excepted. Fails at times under ordinary conditions. Passes 96 of 96 with processors kept awake |
 | R5 | Fixed, `39dfc68` | The epoch check restarts the capture. Three held-worker rounds pass |
 | R6 | Measured, `e08ebee` | 0 of 600 openings had a wait over 50 ms, longest 39.0 ms. The earlier 57.3 ms wait is kept |
-| R7 | Resolved, `af71418` | The control was slowed by Windows text input. The matched comparison passes |
+| R7 | Resolved, `af71418`. Remeasured on `a9e3cab` | The control was slowed by Windows text input. Earlier runs also typed into a covered editor. The comparison passes with the editor visible |
 | R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists. Full readiness p95 is at most 283.2 ms, limit 300 ms |
 | R9 | Fixed, `39dfc68` | Names return after a window is recreated. A reservation failure is shown. Comments repaired |
 
@@ -70,7 +70,7 @@ Windows text input sometimes asks SynEdit for the caret position after a key. Sy
 | Settled | 2.82 | 3.78 | −1.27 |
 | Opened, then closed | 4.32 | 5.10 | +0.05 |
 
-The closed condition has the control's window layout and is the closest match. The two conditions with the Spiderweb selector on screen are faster for a reason that was not found. Under ordinary conditions the three also pass, but against a slower control. One control key took 50.1 ms there. No key with Spiderweb exceeded 50 ms.
+The closed condition has the control's window layout and is the closest match. **Correction, fourth round:** in the two faster conditions the editor was covered by the blank panel, so it had little or nothing to paint. Those rows, and the same two conditions in `verify7`, do not show normal typing and are replaced by the [new measurement](#fourth-round--2026-12-23). Under ordinary conditions the three also pass, but against a slower control. One control key took 50.1 ms there. No key with Spiderweb exceeded 50 ms.
 
 ### R8 · First use and full readiness
 
@@ -184,14 +184,59 @@ The 10 ms comparison gives p = 0.009. The 20 ms comparison alone is too small to
 - One Close of 52 ms in a normal block of `awake`, over the 50 ms limit. Its cause was not found.
 - `verify6` was stopped and is not used. The first keep-awake helper did not exit and ran beside it. The helper was fixed and the run repeated as `verify6b`.
 
+### Fourth round · 2026-12-23
+
+The operator did the [manual checks](M8_2_MANUAL_CHECKS.md) on `e08ebee`. Two passed, three passed partly, one failed and one was blocked. `a9e3cab` fixes what they found.
+
+| Finding | Cause | Fix |
+|---|---|---|
+| **Source**, the project tree and Ctrl+O show a blank editor | The Spiderweb panel had the same area as the editor. Its "send to back" ran before it had a window, and Windows then put it on top. The editor was active, focused and "visible", but covered | The editor and Spiderweb now have an area of their own. With Source shown, the panel is only the strip of buttons above the editor, so the two never overlap |
+| Letters do not reach the terminal | The main window clears each key it sends to the terminal. The LCL then discards the character of that key. Enter works because it needs no character. **This dates from M5.3 (`f195db9`), not M8.2** | Keys that type, AltGr included, now pass. Shortcuts are still held back from the menus |
+| Opening a file from the graph shows a blank editor | The blank editor above. The right document was opened, once | None of its own |
+| A double-click in the project tree seems to do nothing | Not reproduced separately. On `e08ebee`, 20 of 20 double-clicks chose the right tab, behind the cover | Enter now opens the selected file too. Retest asked |
+| `main.cpp` appears twice | Most likely two different files with one name: the profile's history holds a second `main.cpp` in another folder. The IDE compares full paths without regard to case, so one path gets one tab | Such tabs and tree entries now show the folder, as in `main.cpp (demo)` |
+| Space is not announced | Only a changed name was reported, and Narrator does not read that after Space | The canvas answers UI Automation and sends a notification |
+| Narrator reads whole paths | The path was part of the name | Short names, such as "helper.cpp, file in Library". The path is the description |
+| White strip in the dark menu bar | Each theming call deleted the brush the menu was using | The brush is kept while its colour is unchanged |
+| White tab arrows, faint search hint | Windows drew them for a light window | Both are drawn in the dark colours |
+
+Also changed: an editor opened over the graph now has dark scroll bars, and **Reset layout** keeps the zoom unless nothing would be in view.
+
+**Why the tests passed.**
+
+- The view tests asked whether the editor counted as visible and focused. A covered window is both. Nothing asked which window was on top.
+- The terminal tests sent the finished character straight to the terminal. The main window, where the character was lost, never took part.
+- The accessibility test read the name on request and did not check that a change was delivered.
+
+`test-ide-views.ps1` now runs the built IDE on a hidden desktop. It clicks and types through window messages, checks which window is on top and listens as a screen reader does. On `e08ebee` it fails 18 of 39 checks, among them each blocking defect. On `a9e3cab` all pass. The host tests also check the topmost window, and send keys instead of characters.
+
+**Results on `a9e3cab`.** IDE SHA-256 `3C175D03…`. Evidence is in `verify8`. All suites ran on a hidden desktop, so nothing took the operator's focus.
+
+| Check | Result |
+|---|---|
+| Real IDE, `test-ide-views.ps1` | 39 pass |
+| Core with toolchains, EditorTests | 2,152 and 535 pass |
+| Native host, slow I/O, GDB | 170, 3 and 3 pass |
+| Python debugger | 205 pass, 9 physical input checks skipped |
+| Opening, 300 timed at 50, 1,000 and 10,000 files | Longest step 19.0 ms, limit 40. Readiness p95 at most 128 ms, limit 300 |
+| Paint, interaction and styles, 360 more openings | **One opening exceeded two limits**, see below. The rest pass. Useful paint p95 at most 42.0 ms, readiness p95 at most 229 ms, close at most 26.3 ms |
+| Typing with the editor visible, both input modes | Pass. p95 changes at most +0.47 ms during the build, +0.13 ms settled and +0.01 ms after closing, limit 2 ms |
+
+- **One slow opening, not excused.** In `paint2`, opening 7 at 10,000 files had one step of 44.9 ms (limit 40) and one graph tick of 9.4 ms (limit 8). Every step of that opening was slow, including one that only reads a list, so a pause outside the IDE is likely but not proven. It did not recur in four repeats of 20 openings.
+
+- **Conditions differ from `verify7`.** A hidden desktop avoids other programs' windows, so the shorter times are not a proven improvement.
+- **Test failures, corrected.** The first interaction run had three. Two tests assumed that Reset layout refits the view. The third counted a normal last paint of the opening as repainting: opening the empty graph painted 3 times in the 31 other runs examined, and this run had started counting after 2. The second interaction run had one, a node 61 pixels wide that rounded to 60 after a move. The first host run had one, because the test sent Enter before the letter had become a character. The product was not changed for any of these.
+- **Not covered.** Physical input, a real Narrator and 200% scaling. The Python debugger skipped 9 physical input checks, which need the visible desktop. `test-terminal.ps1` was not run, because it takes over the keyboard.
+- **Cadence was not measured again** and no earlier failure is withdrawn.
+
 ### Decisions needed
 
 1. **Cadence.** Decide whether runs with processors kept awake can satisfy the unchanged 20 ms gate for M8.2. This changes the measuring conditions, so it is not assumed here. Until it is decided, R4 is open.
-2. **Manual checks.** Do them on this build and report the results.
+2. **Manual retest.** Five short checks on `a9e3cab`.
 
 ### Operator checklist
 
-The seven checks, with exact steps and pass criteria, are in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None has been done or confirmed.
+The first results and the five retest checks are in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None of the retest has been done or confirmed.
 
 ---
 

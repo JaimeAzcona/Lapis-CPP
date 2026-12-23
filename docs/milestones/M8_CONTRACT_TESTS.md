@@ -96,6 +96,7 @@ The [operator decisions](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) 
 - **Full-interface readiness** · Every control exists and has painted within 300 ms p95 of the command, at every fixture size. Approved 2026-12-23, in addition to first useful paint. `--spider-paint` checks both.
 - **Sampler cadence** · Only the five failures named in the decision are excepted. Any other interval over 20 ms fails. The no-tab control gets the same scripted steps as the graph run, with a theme switch in place of each graph command. `-ControlWork Idle` repeats the earlier idle control. `-KeepAwake` keeps processors out of idle states and is stated in the log. Whether such runs satisfy this gate is **not yet decided** by the operator.
 - **Typing** · Compare against a no-tab control in the same text-input state. Run `measure-spider-typing.ps1` with `-Ime off` for the matched comparison and `-Ime count` for ordinary conditions. The `closed` mode has the control's window layout.
+- **View switching** · Judge what is on top, not what counts as visible. Run `test-ide-views.ps1` on the built IDE. It uses a hidden desktop and real window messages, and also covers terminal typing, file activation, accessibility events and dark colours.
 
 ## Native host and release controls
 

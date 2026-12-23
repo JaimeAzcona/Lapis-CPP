@@ -1,19 +1,19 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-23 · NO-GO pending a cadence decision and the manual checks
+## Resume here · 2026-12-23 · NO-GO pending a cadence decision and the manual retest
 
-This section supersedes every list below. The [review](M8_2_REVIEW.md#third-round--2026-12-23) has the evidence. The product build is `e08ebee`; later commits change only documents. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the operator confirms final acceptance.
+This section supersedes every list below. The [review](M8_2_REVIEW.md#fourth-round--2026-12-23) has the evidence. The product build is `a9e3cab`; later commits change only tests and documents. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the operator confirms final acceptance.
 
-**Done:** every finding except R4. The approved trace has run, and that approval is used up. The complete verification passes on the product build. Do not reopen these without new evidence.
+**Done:** every review finding except R4, and every defect from the operator's first manual round. The approved trace has run, and that approval is used up. The functional suites and targeted timing pass on `a9e3cab`. The memory and unused-resource runs are from `e08ebee`. Do not reopen these without new evidence.
 
 **Open, both for the operator:**
 
 1. **Cadence, R4.** The 20 ms limit is met in 96 of 96 conditions with processors kept out of idle states (`-KeepAwake`), and fails at times without that. The operator decides whether the kept-awake runs satisfy the gate. Do not treat this as accepted, and do not extend the five-failure exception.
-2. **Manual checks.** Seven, in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None is done.
+2. **Manual retest.** Five short checks, in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None is done.
 
 **Next:** record both answers. If the cadence evidence is accepted, write the decision into the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22). Fix anything the manual checks find, then ask for final acceptance. Do not start another measurement campaign.
 
-Evidence is local and ignored: `third_party/out/m82/final/` (`trace1`, `awake`, `verify6b`, `split-host1`, `verify7` and the earlier sets) and `third_party/out/review-r/runs`. The run script is `third_party/out/m82/verify7.ps1`. `trace1/kernel.etl` takes 4 GB and can be deleted once the operator no longer wants it.
+Evidence is local and ignored: `third_party/out/m82/final/` (`trace1`, `awake`, `verify6b`, `split-host1`, `verify7`, `verify8` and the earlier sets) and `third_party/out/review-r/runs`. The run scripts are `third_party/out/m82/verify7.ps1` and `perf8.ps1`. Run anything that opens windows through `HiddenDesktop.cs`, so it does not disturb the operator. When a test asks whether something is visible, check the topmost window as `test-ide-views.ps1` does: a covered window still counts as visible. `trace1/kernel.etl` takes 4 GB and can be deleted once the operator no longer wants it.
 
 ## Review checkpoint · 2026-12-22 · superseded by the section above
 
