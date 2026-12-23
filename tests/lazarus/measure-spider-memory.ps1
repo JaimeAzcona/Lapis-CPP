@@ -410,7 +410,7 @@ $summary = @(foreach ($pair in 1..$Pairs) {
 } finally {
     if ($awake) {
         [void](New-Item -ItemType File -Path "$output\awake.stop" -Force)
-        [void]$awake.WaitForExit(5000)
+        if (!$awake.WaitForExit(5000)) { $awake.Kill(); throw 'The keep-awake process did not stop' }
         $awake.Dispose()
     }
 }

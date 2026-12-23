@@ -279,16 +279,20 @@ public static class DisplayProbe
         }
     }
 
+    // The threads must see a flag: a loop without one can hold up process exit.
+    static volatile bool awakeDone;
+
     // Idle-priority threads that keep every processor out of its idle states. Any
     // other thread preempts them. The time limit covers a caller that dies.
     static void Awake(string stop, double seconds)
     {
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.Idle;
         for (int i = 0; i < Environment.ProcessorCount; i++)
-            new Thread(() => { while (true) Thread.SpinWait(200); })
+            new Thread(() => { while (!awakeDone) Thread.SpinWait(200); })
                 { IsBackground = true, Priority = ThreadPriority.Lowest }.Start();
         var elapsed = Stopwatch.StartNew();
         while (!File.Exists(stop) && elapsed.Elapsed.TotalSeconds < seconds) Thread.Sleep(100);
+        awakeDone = true;
     }
 
     static void Ui(string path, string stop, IntPtr window)
