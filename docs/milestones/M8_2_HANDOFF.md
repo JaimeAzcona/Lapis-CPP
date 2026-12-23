@@ -1,6 +1,23 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-22 · independent review: NO-GO
+## Resume here · 2026-12-23 · remediated, NO-GO pending operator decisions
+
+This section supersedes every list below. The [remediation update](M8_2_REVIEW.md#remediation-update) has the evidence for each finding. Product and tests are at `74a7d6b`. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the final acceptance decision is confirmed.
+
+**Done:** R1, R2, R5, R7 and R9 are fixed or resolved. The operator decisions on R3, R4 and R8 are recorded in the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22).
+
+**Open:**
+
+1. **Cadence, R4.** 26 of 88 new conditions exceeded 20 ms: 21 of 44 with Spiderweb and 5 of 44 without. The exception covers only five earlier failures. The operator must approve an elevated trace or a wider exception. Do not elevate or extend the exception without that.
+2. **Opening command, R3 and R6.** 2 of 1,200 took over 40 ms, one of them 57 ms. The operator must accept them or ask for more work.
+3. **Full-interface readiness.** The proposed limit of 300 ms p95 needs approval.
+4. **Manual checks.** The operator checklist in the review has not been done.
+
+If the trace is approved, first give the no-tab control the same scripted commands as the active runs, without the graph. The control currently sends none.
+
+Evidence is local and ignored: `third_party/out/m82/final/verify2` to `verify4`, and `third_party/out/review-r/runs`. The scripts are `verify2.ps1` to `verify4.ps1` in `third_party/out/m82`, and `lat.ps1`, `latsum.py` and `gaps.py` in `third_party/out/review-r`.
+
+## Review checkpoint · 2026-12-22 · superseded by the section above
 
 The [M8.2.R review](M8_2_REVIEW.md) examined `66da6b8` (product `eacc6b5`) and decided **NO-GO**. This section supersedes every continuation list below. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No semantic integration, merge or M8.3 before a GO.
 

@@ -1,5 +1,125 @@
 # M8.2.R · Independent acceptance review
 
+**Current decision: NO-GO, pending operator decisions.** Updated 2026-12-23 at `74a7d6b`. The product defects are fixed and tested. The 20 ms sampler cadence still fails, outside the approved exception. The manual checks have not been done.
+
+The remediation was done and checked by the same reviewer who wrote the findings, so this update is not an independent review of the fixes. The original review of `66da6b8` follows the update, unchanged.
+
+## Remediation update
+
+| ID | Disposition | Evidence |
+|---|---|---|
+| R1 | Fixed, `39dfc68` | Hiding the terminal focuses the canvas. Tested by menu and by native Ctrl+`, with and without an editor. The old code fails the same test |
+| R2 | Fixed, `39dfc68` and `74a7d6b` | Source commands are off while the graph is shown. Running renames and code actions are cancelled |
+| R3 | Exception approved. Two exceedances to judge | 2 of 1,200 opening commands took over 40 ms. No reveal dispatch did, in 4,800 |
+| R4 | **Open** | Five named failures excepted. 26 of 88 new conditions also failed |
+| R5 | Fixed, `39dfc68` | The epoch check restarts the capture. Three held-worker rounds pass |
+| R6 | Measured. One interval over 50 ms | 1 of 1,200 openings, 57.3 ms, with 13.9 ms of UI-thread processor time |
+| R7 | Resolved, `af71418` | The control was slowed by Windows text input. The matched comparison passes |
+| R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists |
+| R9 | Fixed, `39dfc68` | Names return after a window is recreated. A reservation failure is shown. Comments repaired |
+
+### R2 · Commands and late replies
+
+- One list holds every command that edits the source or needs its caret: the Edit menu, Find, Replace, Search Again in both directions, Go to Line, the caret-based language commands, Format Current File, Toggle Breakpoint and Run to Cursor. The gate runs again after every state change that could switch them back on.
+- The test sends each shortcut as a native message in both views. 33 are blocked in Spiderweb and 29 still work. Alt shortcuts and commands without a shortcut are not covered by it. Those outside the gate list are unchanged. The host suite separately runs Save All, closing, the terminal and debugger jumps with the graph shown.
+- **Found during remediation:** a rename or code action already running when Spiderweb opened could still finish. Without the fix the test applied 3 edits in 2 files behind the graph. Requests that only navigate continue, because their answer shows Source.
+
+### R3 and R6 · Opening time
+
+Twelve runs of 100 openings, four at each size, through the real message loop, with witness processes beside them. A separate thread posts messages, and the wait for each is recorded.
+
+| | 50 files | 1,000 files | 10,000 files |
+|---|---:|---:|---:|
+| Longest wait, highest run p95, ms | 33.1 | 31.9 | 30.4 |
+| Longest wait, maximum, ms | **57.3** | 38.9 | 47.5 |
+| Opening command, maximum, ms | **57.2** | 38.8 | **47.5** |
+| Any reveal dispatch, maximum, ms | 36.9 | 31.9 | 33.7 |
+| Graph UI tick, maximum, ms | 2.2 | 4.5 | 5.6 |
+
+- **57.3 ms:** the UI thread used 13.9 ms of processor time, the normal amount. An unrelated normal-priority process stalled for 44.7 ms in the same interval, and a high-priority one for 2.3 ms. This points to the thread waiting for a processor. It does not show what held it.
+- **47.5 ms:** 15.8 ms of processor time. The normal-priority witness stalled for 22.8 ms.
+- Both were the first opening of their process. The other ten first openings took 8 to 27 ms, so this is not a regular first-use cost.
+- Waits with nothing opening reached 30.9 ms in the same runs.
+- The separate paint runs, 20 openings per size, all passed 40 ms and 50 ms.
+
+### R4 · Cadence is still failing
+
+These runs are new, so the approved exception does not apply to them.
+
+| Run set | With Spiderweb | Without | Longest gap, ms |
+|---|---:|---:|---:|
+| `verify2`, size sweep | 2 of 6 failed | 0 of 6 | 28.5 |
+| `verify3` | 9 of 18 | 2 of 18 | 39.7 |
+| `verify4`, final build | 10 of 20 | 3 of 20 | 75.7, without Spiderweb |
+| **Total** | **21 of 44** | **5 of 44** | |
+
+- **The review's symmetry argument no longer holds.** It said both modes fail equally. The new failures fall mostly on the active side.
+- **Many gaps are not specific to the IDE or the sampler.** In about half of the gaps that had a witness beside them, a high-priority process that queries nothing stalled for the whole gap. That also happened without Spiderweb.
+- **Timing:** about two thirds of the active gaps outside the cleanup run begin within 30 ms of a scripted Open, Refresh or Close. The control sends no such commands, so the measuring script itself does more work in the active runs. The comparison is not matched in that respect. This is a possible cause, not a demonstrated one.
+- **Private memory was not constant across every new gap.** Some span the release of a build or process exit, where it falls by up to 16.6 MB. Some span launch or opening, where it rises by up to 0.8 MB. The basis of the approved exception therefore does not carry over in full.
+- **The memory limits do not depend on the cadence.** The continuous kernel job peak was at most 54.5 MB for whole process trees up to 10,000 files, and 69.4 MB with a forced overlap.
+
+### R7 · Typing
+
+Windows text input sometimes asks SynEdit for the caret position after a key. SynEdit then drops and retakes the focus (`lazsynimm.pas:352`). In the control this happened 61 to 78 times in 120 keys, against once in the other conditions. It depends on focus history, not on graph work. The audit build can now count these requests or turn input methods off.
+
+| Final build, 480 keys each | p50, ms | p95, ms | Change in p95, limit 2 ms |
+|---|---:|---:|---:|
+| No tab, matched | 4.26 | 5.05 | |
+| During the build | 2.77 | 3.06 | −1.99 |
+| Settled | 2.82 | 3.78 | −1.27 |
+| Opened, then closed | 4.32 | 5.10 | +0.05 |
+
+The closed condition has the control's window layout and is the closest match. The two conditions with the Spiderweb selector on screen are faster for a reason that was not found. Under ordinary conditions the three also pass, but against a slower control. One control key took 50.1 ms there. No key with Spiderweb exceeded 50 ms.
+
+### R8 · First use and full readiness
+
+First useful paint p95 on the final build was at most 46.1, 96.1 and 50.0 ms at 50, 1,000 and 10,000 files. The limits are 150, 300 and 600 ms. Full-interface readiness had a median of 122 to 138 ms, and its p95 ranged from 132.1 to 229.4 ms. The proposed limit is 300 ms p95 at every size.
+
+### Final verification
+
+Final build `74a7d6b`. IDE SHA-256 `20801086…`, audit IDE `14e7fb26…`, EditorTests `a4e24117…`.
+
+| Check | Result |
+|---|---|
+| Core, with toolchains | 2,150 pass, of which 1,724 Spiderweb |
+| EditorTests, with toolchains | 535 pass |
+| Native host | 168 pass. Six repeats on `14bb8ab` also passed |
+| Paint, motion, interaction, styles | Pass |
+| GDB, Python debugger | 3 pass. 198 pass, 2 physical gutter clicks skipped |
+| Slow I/O, child exit | 3 pass, 5 pass |
+| Typing, both input modes | Pass |
+| Memory, overlap, cleanup | **Exit 1 on cadence.** The script checks cadence last, after its phase and release checks |
+| Unused resources, on `14bb8ab` | 25 of 25 over four rounds. Not repeated on the final build |
+
+**Failed runs that are kept:**
+
+- `verify2/host` failed once. A test focused the result list before it was revealed. Fixed in the test, `14bb8ab`.
+- `verify2/unused` failed two Python checks: working set +1.11 MiB and edit p95 +1.93 ms, each against a limit of 1. Both builds switch between a slow and a fast state, and the control was slow in 5 of 10 runs against 6 of 10. The builds match within each state. The longer repeat passed.
+- `verify2` cadence, overlap and cleanup did not start, because the script reused file names.
+
+### Decisions needed
+
+1. **Cadence.** Approve the elevated trace, or grant an exception that covers the new failures. The reviewer recommends the trace, because the failures are no longer balanced between the two modes.
+2. **Two opening commands over 40 ms**, one of them also over 50 ms, in 1,200. Accept them as attributed, or require more work.
+3. **Full-interface readiness.** Approve or change the proposed 300 ms p95.
+
+### Operator checklist
+
+None of these has been done or confirmed.
+
+- [ ] With Spiderweb shown, press Ctrl+` on the physical keyboard to show and hide the terminal, and type in it. The graph stays, and typing goes to the terminal.
+- [ ] With the canvas focused, press Ctrl+Shift+I, Ctrl+R, F3 and F4. Return to Source and confirm that nothing changed.
+- [ ] Use the mouse to select, drag, pan and wheel-zoom the graph.
+- [ ] Click the editor gutter to set and clear a breakpoint in a C++ and a Python file.
+- [ ] Open Spiderweb several times. The structure appears first, then the controls, with no lasting blank area.
+- [ ] With a screen reader, move through the toolbar, grouping, search, results and canvas. Each has a name, and the canvas reads the selection.
+- [ ] At real display scaling of 100, 150 and 200%, in both themes, check for clipped text and at least three result rows.
+
+---
+
+# Original review · 2026-12-22
+
 **Decision: NO-GO.** Reviewed 2026-12-22 at `66da6b8`, product sources `eacc6b5`, branch `m8-wip`.
 
 Two product defects break the contract and reproduce every time. Two mandatory measurements are also unmet: the 8 ms UI slice and the 20 ms sampler cadence. The structural core, worker, memory bounds and language-service isolation held up. The defects look small and local, so this is not an architectural rejection.

@@ -87,6 +87,16 @@ Also assert U stubs never join two unrelated inputs. Use identical paths and sym
 - **Responsiveness** · After warm-up collect at least 100 matched attempts per foreground operation per pressure scenario and control. Compare p95 to **both** controls. Proposed maximum increase per operation is the greater of 20 ms and 10% of the control p95, with zero new timeouts. Require typing p95 increase ≤2 ms, graph UI slices ≤8 ms, no attributable UI stall over 50 ms, and the section 9 active memory and cancellation budgets. Record maxima and all failures. Do not pool operations, servers or scenarios, omit timeouts or count a run with no actual graph pressure.
 - **Decision** · Publish traces and before/after high-water measurements. Failure on any required valid case, an unaccounted queue, or inability to protect callbacks closes the gate. Stop for architecture review. Keep M8.2 available without semantic activity. A local-only bypass, larger timeout, forced server restart or reduced regression coverage is unacceptable.
 
+## M8.2 approved clarifications · 2026-12-22
+
+The [operator decisions](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) change how M8.2 is judged. The requirements above keep their original wording.
+
+- **Native control creation** · Assert at most 40 ms for the opening command and for each reveal dispatch, at most 8 ms for each graph UI tick, and at most 50 ms for any unanswered interval. `EditorTests --spider-paint` checks all three. `--spider-latency` logs them for repeated openings beside a witness process.
+- **First useful presentation** · With native messages, select, inspect, zoom and pan the first painted structure while no toolbar, grouping, search or result control has a window. `--spider-host` checks this.
+- **Full-interface readiness** · Report the time until every control exists and has painted. The proposed limit of 300 ms p95 is not yet approved.
+- **Sampler cadence** · Only the five failures named in the decision are excepted. Any other interval over 20 ms fails.
+- **Typing** · Compare against a no-tab control in the same text-input state. Run `measure-spider-typing.ps1` with `-Ime off` for the matched comparison and `-Ime count` for ordinary conditions. The `closed` mode has the control's window layout.
+
 ## Native host and release controls
 
 Start with two named dirty editors and an untitled buffer. With Spiderweb focused, exercise Save All with successful save, cancelled filename prompt and failed save in separate runs. Verify editor identity, page count/order, exact saved bytes and dirty flags against the unchanged control. Cancel project close and IDE exit. Require unchanged ownership and no premature graph teardown. Close the graph with no editors and with multiple editors. Check restored focus, source Back/Forward, graph history independence, Ctrl+Tab, search results, Git refresh count, terminal keys and source jumps to already-open and closed files from both debuggers. No graph-only switch may steal focus from a terminal or create a source jump.
