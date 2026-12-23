@@ -6,6 +6,10 @@
 # show the build started and not finished before the switch), Source shown
 # after the settled scene was painted, and no Spiderweb tab. Each condition is
 # a fresh IDE on the same generated project and rounds rotate the order.
+# Windows' text service sometimes asks SynEdit for the caret position after each
+# key, and SynEdit then drops and retakes the focus. Whether it asks depends on
+# the focus history, not on graph work, and it more than doubles a keystroke.
+# -Ime off removes it from every condition; the run reports the counts.
 param(
     [Parameter(Mandatory)][string]$OutputDir,
     [string]$Exe,
@@ -13,8 +17,9 @@ param(
     [ValidateRange(1,10)][int]$Rounds = 3,
     [ValidateRange(100,1000)][int]$Keys = 120,
     [ValidateRange(5000,60000)][int]$WaitMs = 20000,
-    # Comma-separated when run with -File: no-tab, mid-build, settled.
+    # Comma-separated when run with -File: no-tab, mid-build, settled, closed.
     [string]$Modes = 'no-tab,mid-build,settled',
+    [ValidateSet('count','off')][string]$Ime = 'count',
     # UI-thread profile after the switch to Source, before saving and typing.
     [ValidateRange(300,10000)][int]$ProfileMs = 300,
     # Diagnostic: sample the IDE UI thread for this long after the switch.
@@ -72,6 +77,17 @@ public static class SpiderTyping {
             System.Threading.Thread.Sleep(2);
         }
         return string.Join(" ", slow);
+    }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Area area);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] public struct Area { public int Left, Top, Right, Bottom; }
+    // What a keystroke meets: the focused window, its size and the foreground.
+    public static string State(IntPtr main) {
+        Gui info = new Gui(); info.Size = Marshal.SizeOf(info); Area a;
+        GetGUIThreadInfo(GetWindowThreadProcessId(main, IntPtr.Zero), ref info);
+        GetWindowRect(info.Focus, out a);
+        return string.Format("focus={0} caret={1} size={2}x{3} active={4} foreground={5}", info.Focus != IntPtr.Zero,
+            info.Focus == info.Caret, a.Right - a.Left, a.Bottom - a.Top, info.Active == main, GetForegroundWindow() == main);
     }
     public static double[] Sample(IntPtr main, int count) {
         Gui info = new Gui();
@@ -162,12 +178,14 @@ function Measure-Condition([int]$Round, [string]$Mode) {
     try {
         $env:LAPIS_SPIDER_MEMORY_TRACE = "$dir\trace.csv"
         $env:LAPIS_SPIDER_MESSAGE_TRACE = if ($StackMs) { '1' } else { '' }
+        $env:LAPIS_SPIDER_IME = $Ime
         $p = Start-Process -FilePath $Exe -ArgumentList $arguments -WorkingDirectory $fixture -PassThru
     } finally {
         $env:LAPIS_SPIDER_MEMORY_TRACE = $oldTrace
         $env:LAPIS_SPIDER_MESSAGE_TRACE = $oldMessages
+        $env:LAPIS_SPIDER_IME = ''
     }
-    $run = [ordered]@{ Round = $Round; Mode = $Mode; SwitchBusyMs = ''; Slow = ''; SaveBusyMs = ''; SaveQpc = ''; SlowAfterSave = ''; ProbeMs = ''; Epoch = ''; BuildQpc = ''; SwitchQpc = ''; StoresQpc = ''; PaintQpc = '' }
+    $run = [ordered]@{ Round = $Round; Mode = $Mode; SwitchBusyMs = ''; Slow = ''; SaveBusyMs = ''; SaveQpc = ''; SlowAfterSave = ''; Before = ''; State = ''; CpuMs = ''; ProbeMs = ''; Epoch = ''; BuildQpc = ''; SwitchQpc = ''; StoresQpc = ''; PaintQpc = '' }
     try {
         $ready = Wait-Trace $dir { $_.event -eq 'form_ready' } 'form_ready' $p
         $main = [IntPtr][long]$ready.a
@@ -178,12 +196,13 @@ function Measure-Condition([int]$Round, [string]$Mode) {
             Start-Sleep -Milliseconds 20
         }
         Start-Sleep -Milliseconds 1500
-        if ($Mode -ne 'no-tab') {
+        $tab = $Mode -ne 'no-tab'
+        if ($tab) {
             Invoke-IdeMenu $main '^View > Spiderweb$' | Out-Null
             $build = Wait-Trace $dir { $_.event -eq 'build' -and $_.b -eq '0' } 'the settled build' $p
             $run.Epoch = $build.a
             $run.BuildQpc = $build.qpc
-            if ($Mode -eq 'settled') {
+            if ($Mode -in 'settled', 'closed') {
                 $paint = Wait-Trace $dir { $_.event -eq 'settled_paint' -and $_.a -eq $build.a } 'the settled paint' $p
                 $run.PaintQpc = $paint.qpc
                 if ($SettledDelayMs) { Start-Sleep -Milliseconds $SettledDelayMs }
@@ -199,17 +218,26 @@ function Measure-Condition([int]$Round, [string]$Mode) {
                     Set-Content -LiteralPath "$dir\modules.txt"
             }
             Click-Label $main '&Source'
+            if ($Mode -eq 'closed') { Click-Label $main 'Close Spiderweb' }
             $run.SwitchQpc = [Diagnostics.Stopwatch]::GetTimestamp()
             $run.SwitchBusyMs = [SpiderTyping]::Busy($main)
             $run.Slow = [SpiderTyping]::Profile($main, $ProfileMs)
             if ($StackMs) { [UiThreadSampler]::Finish("$dir\stacks.txt") }
+        } else {
+            # The same wait as after a switch to Source.
+            $run.SwitchBusyMs = [SpiderTyping]::Busy($main)
+            $run.Slow = [SpiderTyping]::Profile($main, $ProfileMs)
         }
+        $run.Before = [SpiderTyping]::State($main)
         # Saving focuses the active editor, as in measure-performance.ps1.
         $run.SaveQpc = [Diagnostics.Stopwatch]::GetTimestamp()
         Invoke-IdeMenu $main '^File > Save$' | Out-Null
         $run.SaveBusyMs = [SpiderTyping]::Busy($main)
         $run.SlowAfterSave = [SpiderTyping]::Profile($main, 400)
+        $run.State = [SpiderTyping]::State($main)
+        $p.Refresh(); $cpu = $p.TotalProcessorTime
         $times = [SpiderTyping]::Sample($main, $Keys)
+        $p.Refresh(); $run.CpuMs = ($p.TotalProcessorTime - $cpu).TotalMilliseconds
         $run.ProbeMs = [SpiderTyping]::Probe
         Invoke-IdeMenu $main '^File > Save$' | Out-Null
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -221,7 +249,7 @@ function Measure-Condition([int]$Round, [string]$Mode) {
             if ($clock.ElapsedMilliseconds -gt 5000) { throw "Could not verify all $Keys edits for $Mode" }
             Start-Sleep -Milliseconds 100
         }
-        if ($Mode -ne 'no-tab') {
+        if ($tab) {
             $stores = Read-Trace $dir | Where-Object { $_.event -eq 'stores' -and $_.a -eq $run.Epoch -and $_.b -eq '0' } | Select-Object -First 1
             if ($stores) { $run.StoresQpc = $stores.qpc }
             if ($Mode -eq 'mid-build' -and $stores -and [long]$stores.qpc -lt [long]$run.SwitchQpc) {
@@ -235,6 +263,8 @@ function Measure-Condition([int]$Round, [string]$Mode) {
         [void][LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
         if (!$p.WaitForExit(15000)) { throw "IDE did not exit for $Mode" }
         if ($p.ExitCode -ne 0) { throw "IDE exited with $($p.ExitCode) for $Mode" }
+        $counts = Read-Trace $dir | Where-Object { $_.event -eq 'input_method' } | Select-Object -First 1
+        Write-Host "  caret queries $($counts.a), focus losses $($counts.b), CPU $($run.CpuMs) ms, $($run.State)"
         $times
     } finally {
         if (!$p.HasExited) { $p.Kill() }
@@ -243,7 +273,7 @@ function Measure-Condition([int]$Round, [string]$Mode) {
 }
 
 $conditions = @($Modes -split '[,\s]+' | Where-Object { $_ })
-foreach ($mode in $conditions) { if ($mode -notin 'no-tab', 'mid-build', 'settled') { throw "Unknown mode: $mode" } }
+foreach ($mode in $conditions) { if ($mode -notin 'no-tab', 'mid-build', 'settled', 'closed') { throw "Unknown mode: $mode" } }
 $all = @{}
 foreach ($mode in $conditions) { $all[$mode] = New-Object System.Collections.Generic.List[double] }
 # One uncounted launch first: the cold launch stalled the first key 490 ms.

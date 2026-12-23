@@ -18,6 +18,7 @@ procedure TraceSpiderResources(Stage, Cycle: Integer);
 function SpiderAuditDirectRebuild: Boolean;
 // With LAPIS_SPIDER_MESSAGE_TRACE=1, log each message the UI thread retrieves.
 procedure TraceUiMessages;
+procedure TraceInputCounts;
 
 implementation
 
@@ -139,6 +140,41 @@ begin
   MessageHook := SetWindowsHookExW(WH_GETMESSAGE, @MessageTraced, 0, GetCurrentThreadId);
 end;
 
+function ImmDisableIME(Thread: DWORD): BOOL; stdcall; external 'imm32.dll';
+
+var
+  SentHook: HHOOK;
+  ImeQueries, FocusLosses: Int64;
+
+// SynEdit answers IMR_QUERYCHARPOSITION and then drops and takes the focus
+// again at the next caret change, which costs milliseconds per key.
+function SentTraced(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
+var Msg: PCWPSTRUCT;
+begin
+  if Code = HC_ACTION then begin
+    Msg := PCWPSTRUCT(L);
+    if (Msg^.message = $0288) and (Msg^.wParam = 6) then Inc(ImeQueries); // WM_IME_REQUEST
+    if Msg^.message = WM_KILLFOCUS then Inc(FocusLosses);
+  end;
+  Result := CallNextHookEx(SentHook, Code, W, L);
+end;
+
+// LAPIS_SPIDER_IME=count counts both. =off also turns input methods off for the
+// UI thread, before it has a window.
+procedure TraceInputMethod;
+var Mode: String;
+begin
+  Mode := GetEnvironmentVariable('LAPIS_SPIDER_IME');
+  if Mode = '' then Exit;
+  if (Mode = 'off') and not ImmDisableIME(GetCurrentThreadId) then RaiseLastOSError;
+  SentHook := SetWindowsHookExW(WH_CALLWNDPROC, @SentTraced, 0, GetCurrentThreadId);
+end;
+
+procedure TraceInputCounts;
+begin
+  if SentHook <> 0 then TraceSpiderMemory('input_method', ImeQueries, FocusLosses);
+end;
+
 procedure OpenTrace;
 var Name: UnicodeString;
 begin
@@ -154,6 +190,7 @@ end;
 initialization
   InitCriticalSection(Lock);
   OpenTrace;
+  if Trace <> INVALID_HANDLE_VALUE then TraceInputMethod;
 finalization
   if Trace <> INVALID_HANDLE_VALUE then CloseHandle(Trace);
   DoneCriticalSection(Lock);

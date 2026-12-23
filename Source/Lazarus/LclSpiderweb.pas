@@ -166,6 +166,7 @@ type
     destructor Destroy; override;
     procedure SetActive(Value: Boolean);
     function PartMs(Part: Integer): Double;
+    function ControlsShown: Boolean;
     procedure InventoryChanged;
     procedure Locate(const Source: String);
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
@@ -789,6 +790,11 @@ end;
 function TSpiderPane.PartMs(Part: Integer): Double;
 begin
   Result := FPartMs[Part];
+end;
+
+function TSpiderPane.ControlsShown: Boolean;
+begin
+  Result := FPart > LastPart;
 end;
 
 procedure TSpiderPane.RevealPart(Data: PtrInt);

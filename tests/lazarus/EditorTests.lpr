@@ -5930,6 +5930,71 @@ begin
   finally Recorder.Free; Items.Free; MainForm.Free; MainForm := nil end;
 end;
 
+// The first painted structure is usable before any toolbar, search or result
+// control exists. Raw dispatch never runs the LCL's queued calls, so none of
+// the later parts can appear while this looks.
+procedure TestSpiderFirstUse(const Dir: String);
+var Pane: TSpiderPane; C: TSpiderCanvas; M: TMsg; Deadline: QWord; I, X, Y: Integer; R, After: TRect; P: TPoint;
+    Bare, Inspected: Boolean; Title: String;
+begin
+  ForceDirectories(Dir);
+  TFile.WriteAllText(Dir + 'first.c', 'int first;'#13#10);
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    MainForm.OpenFile(Dir + 'first.c');
+    Pump;
+    MenuPath('View|Spiderweb').Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    C := Pane.GraphCanvas;
+    Deadline := GetTickCount64 + 5000;
+    repeat
+      if PeekMessageW(@M, 0, 0, 0, PM_REMOVE) then begin TranslateMessage(@M); DispatchMessageW(@M) end
+      else Sleep(1);
+    until (C.Paints > 0) or (GetTickCount64 >= Deadline);
+    Bare := not Pane.ControlsShown;
+    for I := 0 to Pane.ComponentCount-1 do
+      if (Pane.Components[I] is TButton) or (Pane.Components[I] is TCustomEdit) or
+         (Pane.Components[I] is TCustomListView) or (Pane.Components[I] is TCustomComboBox) then
+        if TWinControl(Pane.Components[I]).HandleAllocated then Bare := False;
+    Check((C.Paints > 0) and Bare and (Pane.Scene <> nil) and (Length(Pane.Scene.Nodes) > 2),
+      'the structure is painted before any toolbar, grouping, search or result control exists');
+    R := C.NodeBox(1);
+    P := R.CenterPoint;
+    Title := Pane.Scene.Nodes[1].Title;
+    SendMessageW(C.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(P.X, P.Y));
+    SendMessageW(C.Handle, WM_LBUTTONUP, 0, MakeLParam(P.X, P.Y));
+    Inspected := False;
+    for I := 0 to Pane.ComponentCount-1 do
+      if (Pane.Components[I] is TLabel) and TLabel(Pane.Components[I]).IsVisible and
+         (Pos(Title, TLabel(Pane.Components[I]).Caption) > 0) then Inspected := True;
+    Check((C.Hit(P.X, P.Y) = 1) and (Pane.SelectionKey = Pane.Scene.Nodes[1].Key) and Inspected,
+      'a native click on the first structure selects a node and shows it in the inspector');
+    R := C.NodeBox(1);
+    P := C.ClientToScreen(R.CenterPoint);
+    SendMessageW(C.Handle, WM_MOUSEWHEEL, WPARAM(120 shl 16), MakeLParam(Word(P.X), Word(P.Y)));
+    After := C.NodeBox(1);
+    Check(After.Width > R.Width, 'the native wheel zooms the first structure');
+    X := -1; Y := 0;
+    for I := 1 to C.ClientHeight div 8-1 do
+      if (X < 0) and (C.Hit(C.ClientWidth div 2, I*8) < 0) then begin X := C.ClientWidth div 2; Y := I*8 end;
+    R := C.NodeBox(1);
+    SendMessageW(C.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(X, Y));
+    SendMessageW(C.Handle, WM_MOUSEMOVE, MK_LBUTTON, MakeLParam(X+40, Y+24));
+    SendMessageW(C.Handle, WM_LBUTTONUP, 0, MakeLParam(X+40, Y+24));
+    After := C.NodeBox(1);
+    Check((X >= 0) and (After.Left-R.Left = 40) and (After.Top-R.Top = 24), 'a native drag pans the first structure');
+    Check(not Pane.ControlsShown, 'all of it happened before the other controls');
+    Deadline := GetTickCount64 + 5000;
+    repeat Application.ProcessMessages; Sleep(1) until Pane.ControlsShown or (GetTickCount64 >= Deadline);
+    Check(Pane.ControlsShown, 'the other controls then follow');
+    TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+  finally MainForm.Free; MainForm := nil end;
+end;
+
 // Refresh, leave while the worker still holds the preview, and return. The
 // dropped captures must start again without another Refresh.
 procedure TestSpiderInterruptedRefresh(const Dir: String);
@@ -6416,7 +6481,22 @@ end;
 
 // The first useful scene is noted at the first message fetch after the canvas
 // painted it, so the time is never earlier than the paint itself.
-var WatchedPane: TSpiderPane; WatchedPaints: QWord; UsefulAt: Double;
+// The full interface is ready once every control exists and none of them has
+// anything left to paint.
+var WatchedPane: TSpiderPane; WatchedPaints: QWord; UsefulAt, ReadyAt: Double;
+
+procedure NoteReady;
+var I: Integer; C: TWinControl;
+begin
+  if (WatchedPane = nil) or (ReadyAt >= 0) or not WatchedPane.ControlsShown then Exit;
+  for I := 0 to WatchedPane.ComponentCount-1 do
+    if WatchedPane.Components[I] is TWinControl then begin
+      C := TWinControl(WatchedPane.Components[I]);
+      if C.HandleAllocated and Windows.IsWindowVisible(C.Handle) and
+         Windows.GetUpdateRect(C.Handle, nil, False) then Exit;
+    end;
+  ReadyAt := PaintClock;
+end;
 
 function TrackPaintMessage(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
 var Control: TWinControl; T: Double;
@@ -6426,6 +6506,7 @@ begin
     WatchedPaints := WatchedPane.GraphCanvas.Paints;
     if (WatchedPane.Scene <> nil) and UsefulScene(WatchedPane.Scene) then UsefulAt := T;
   end;
+  NoteReady;
   if Tracking and (Code = HC_ACTION) and (W = PM_REMOVE) then begin
     T := PaintClock;
     if (LastDispatch>0) and (T-LastDispatch>30) then begin
@@ -6490,7 +6571,7 @@ const
   SettledBudget: array[0..2] of Double = (300, 750, 1500);
   Openings = 20;
 var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text: String;
-    Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled: array of Double;
+    Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled, Ready: array of Double; Native, LongestNative: Double;
     Scene: TSpiderScene; Useful, Selected, Flagged: Boolean; Deadline: QWord; Key: Word;
     Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListView; Listed: Boolean;
     LongestTick, PumpStart, MaxPump, RunPump, CommandMs, CheckedAt, ClosedAt, ReapedAt: Double;
@@ -6547,6 +6628,8 @@ begin
 
     SetLength(First, Openings);
     SetLength(Settled, Openings);
+    SetLength(Ready, Openings);
+    LongestNative := 0;
     Application.CreateForm(TMainForm, MainForm);
     try
       MainForm.Show;
@@ -6577,7 +6660,7 @@ begin
         WriteLn(Format('OPEN files=%d opening=%d command_ms=%.3f',[N,Opening+1,CommandMs]));
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
-        UsefulAt := -1; WatchedPaints := 0; WatchedPane := Pane;
+        UsefulAt := -1; ReadyAt := -1; WatchedPaints := 0; WatchedPane := Pane;
         Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
         FirstAt := -1; SettledAt := -1;
         MaxPump := 0;
@@ -6627,9 +6710,15 @@ begin
             if NowTick < Deadline then
               MsgWaitForMultipleObjectsEx(0,Dummy,Deadline-NowTick,QS_ALLINPUT,4);
           end;
-        until (SettledAt >= 0) or (GetTickCount64 >= Deadline);
+        until ((SettledAt >= 0) and (ReadyAt >= 0)) or (GetTickCount64 >= Deadline);
         WatchedPane := nil;
-        if (FirstAt < 0) or (SettledAt < 0) then Useful := False;
+        if (FirstAt < 0) or (SettledAt < 0) or (ReadyAt < 0) then Useful := False;
+        Ready[Opening] := ReadyAt-Started;
+        Native := CommandMs;
+        for I := 0 to 3 do Native := Math.Max(Native, Pane.PartMs(I));
+        LongestNative := Math.Max(LongestNative, Native);
+        WriteLn(Format('NATIVE files=%d opening=%d command_ms=%.3f part1_ms=%.3f part2_ms=%.3f part3_ms=%.3f part4_ms=%.3f ready_ms=%.3f',
+          [N, Opening+1, CommandMs, Pane.PartMs(0), Pane.PartMs(1), Pane.PartMs(2), Pane.PartMs(3), Ready[Opening]]));
         Sleep(3); // the probe finishes a send it has begun
         Application.ProcessMessages;
         Stall := Probe.TakeWorst;
@@ -6694,6 +6783,8 @@ begin
       end;
       Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
       Check(LongestStall <= 50, Format('longest unanswered interval while opening %.3f ms for %d files',[LongestStall,N]));
+      Check(LongestNative <= 40, Format('longest opening command or native control dispatch %.3f ms for %d files, limit 40 ms',
+        [LongestNative,N]));
       Check(RunPump <= 50, Format('longest close or source repaint %.3f ms for %d files',[RunPump,N]));
       Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
       Check(Flagged, Format('preview scenes of the %d-file fixture are flagged in progress', [N]));
@@ -6712,6 +6803,9 @@ begin
         [N, Percentile(Settled, 0.5), T, Settled[High(Settled)]]));
       Check(T <= SettledBudget[Size], Format('first settled projection p95 %.1f ms within %.0f ms for %d files',
         [T, SettledBudget[Size], N]));
+      T := Percentile(Ready, 0.95);
+      WriteLn(Format('PAINT-SUMMARY files=%d ready_median_ms=%.3f ready_p95_ms=%.3f ready_max_ms=%.3f',
+        [N, Percentile(Ready, 0.5), T, Ready[High(Ready)]]));
       MainForm.Editor.Text.Modified := False;
       MenuPath('File|Close All').Click;
     finally MainForm.Free; MainForm := nil end;
@@ -6721,6 +6815,165 @@ begin
     UnhookWindowsHookEx(PaintHook);
     Phases.Free;
   end;
+end;
+
+function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): BOOL; stdcall; external 'kernel32.dll';
+function timeBeginPeriod(Period: UINT): UINT; stdcall; external 'winmm.dll';
+
+const
+  WM_LATENCY = WM_APP + 1234;
+
+type
+  // One posted message at a time. Unlike a sent message, it is answered only
+  // when the main loop takes it from its queue, as a key press is.
+  TLatencyPoster = class(TThread)
+  private
+    FWnd: HWND;
+  protected
+    procedure Execute; override;
+  end;
+
+var
+  LatencyPending: LongInt;
+  LatencyHook: HHOOK;
+  LatencyOpening, LatencyFiles, LatencyLimit: Integer;
+  LatencyLast: Int64;
+  LatencyCycles: QWord;
+  LatencyRate, LatencyWorst: Double; // thread cycles per ms, longest interval
+  LatencyOpenedAt: Double;
+
+procedure TLatencyPoster.Execute;
+begin
+  while not Terminated do begin
+    if InterlockedCompareExchange(LatencyPending, 1, 0) = 0 then
+      if not PostMessageW(FWnd, WM_LATENCY, 0, 0) then InterlockedExchange(LatencyPending, 0);
+    Sleep(1);
+  end;
+end;
+
+// Closes one interval in which the UI thread took no posted message, and logs
+// the longer ones with the CPU time the UI thread itself used in them.
+procedure LatencyServed;
+var Now, F: Int64; Cycles: QWord; Wall: Double;
+begin
+  QueryPerformanceCounter(Now);
+  QueryThreadCycleTime(GetCurrentThread, Cycles);
+  if LatencyLast > 0 then begin
+    QueryPerformanceFrequency(F);
+    Wall := (Now-LatencyLast)*1000.0/F;
+    LatencyWorst := Math.Max(LatencyWorst, Wall);
+    if (LatencyOpening > 0) and (Wall > LatencyLimit) then
+      WriteLn(Format('BLOCKED files=%d opening=%d at_ms=%.1f wall_ms=%.3f cpu_ms=%.3f from=%d to=%d',
+        [LatencyFiles, LatencyOpening, PaintClock-Wall-LatencyOpenedAt, Wall,
+         (Cycles-LatencyCycles)/LatencyRate, LatencyLast, Now]));
+  end;
+  // Exclude the log line itself.
+  QueryPerformanceCounter(LatencyLast);
+  QueryThreadCycleTime(GetCurrentThread, LatencyCycles);
+end;
+
+function LatencyMessage(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
+begin
+  NoteReady;
+  if (Code = HC_ACTION) and (W = PM_REMOVE) and (PMsg(L)^.message = WM_LATENCY) then begin
+    LatencyServed;
+    InterlockedExchange(LatencyPending, 0);
+  end;
+  Result := CallNextHookEx(LatencyHook, Code, W, L);
+end;
+
+// Openings driven by the real loop body on an existing paint fixture:
+//   --spider-latency -c <profile> <fixture folder> <openings>
+// Every wait for input over 40 ms is logged on the QPC clock, so a witness
+// process recorded beside it can be matched. Limits are checked afterwards.
+procedure MeasureSpiderLatency(const Fixture: String; Openings: Integer);
+var Poster: TLatencyPoster; I, K: Integer; Pane: TSpiderPane; Deadline: QWord; Start: Double;
+    A, B: Int64; C0, C1: QWord; F: Int64; Worst, Command, CommandCpu, First, Ready, Settled: Double;
+begin
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    MainForm.OpenFile(Fixture + '\paint.dev');
+    LatencyFiles := MainForm.Project.UnitCount;
+    MainForm.OpenPythonFolder(Fixture + '\py');
+    Start := PaintClock;
+    repeat Application.ProcessMessages; Sleep(1) until PaintClock-Start > 3000;
+    for I := 0 to MainForm.PythonFolders.Count-1 do
+      Inc(LatencyFiles, TPythonFolder(MainForm.PythonFolders[I]).Files.Count);
+    MainForm.OpenFile('');
+    timeBeginPeriod(1);
+    QueryPerformanceFrequency(F);
+    // Thread cycles advance at a fixed rate while the thread runs. The highest
+    // of several busy samples is that rate without preemption.
+    LatencyRate := 0;
+    for I := 1 to 50 do begin
+      QueryThreadCycleTime(GetCurrentThread, C0);
+      QueryPerformanceCounter(A);
+      repeat QueryPerformanceCounter(B) until B-A >= F div 500;
+      QueryThreadCycleTime(GetCurrentThread, C1);
+      LatencyRate := Math.Max(LatencyRate, (C1-C0)*1.0*F/((B-A)*1000.0));
+    end;
+    LatencyLimit := 40;
+    LatencyHook := SetWindowsHookExW(WH_GETMESSAGE, @LatencyMessage, 0, GetCurrentThreadId);
+    Poster := TLatencyPoster.Create(True);
+    Poster.FWnd := MainForm.Handle;
+    Poster.Priority := tpTimeCritical;
+    Poster.Start;
+    try
+      for I := -Openings to Openings do begin
+        if I = 0 then Continue;
+        // Negative rounds run the same loop without opening anything.
+        Start := PaintClock;
+        while PaintClock-Start < 80 do Application.HandleMessage;
+        LatencyOpening := 0;
+        LatencyServed;
+        LatencyWorst := 0;
+        LatencyOpening := Math.Max(I, 0);
+        LatencyOpenedAt := PaintClock;
+        if I < 0 then begin
+          while PaintClock-LatencyOpenedAt < 150 do Application.HandleMessage;
+          WriteLn(Format('IDLE files=%d round=%d worst_ms=%.3f', [LatencyFiles, -I, LatencyWorst]));
+          Continue;
+        end;
+        ReadyAt := -1;
+        QueryThreadCycleTime(GetCurrentThread, C0);
+        MenuPath('View|Spiderweb').Click;
+        Command := PaintClock-LatencyOpenedAt;
+        QueryThreadCycleTime(GetCurrentThread, C1);
+        CommandCpu := (C1-C0)/LatencyRate;
+        Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+        WatchedPane := Pane; WatchedPaints := 0; UsefulAt := 0;
+        First := -1; Settled := -1;
+        Deadline := GetTickCount64 + 20000;
+        repeat
+          Application.HandleMessage;
+          if (First < 0) and (Pane.GraphCanvas.Paints > 0) then First := PaintClock-LatencyOpenedAt;
+          if (Settled < 0) and (Pane.Scene <> nil) and not Pane.Scene.Preview then Settled := PaintClock-LatencyOpenedAt;
+          NoteReady;
+        until ((Settled >= 0) and (ReadyAt >= 0)) or (GetTickCount64 >= Deadline);
+        LatencyServed;
+        Worst := LatencyWorst;
+        Ready := ReadyAt-LatencyOpenedAt;
+        WatchedPane := nil;
+        LatencyOpening := 0;
+        Write(Format('OPENED files=%d opening=%d worst_ms=%.3f command_ms=%.3f command_cpu_ms=%.3f first_iteration_ms=%.3f ready_ms=%.3f settled_ms=%.3f tick_ms=%.3f',
+          [LatencyFiles, I, Worst, Command, CommandCpu, First, Ready, Settled, Pane.LongestTick]));
+        for K := 0 to 3 do Write(Format(' part%d_ms=%.3f', [K+1, Pane.PartMs(K)]));
+        WriteLn;
+        if (Settled < 0) or (ReadyAt < 0) then raise Exception.Create('An opening did not finish');
+        TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+        TSpiderWorker.WaitForShutdown;
+      end;
+    finally
+      Poster.Terminate;
+      Poster.WaitFor;
+      Poster.Free;
+      UnhookWindowsHookEx(LatencyHook);
+    end;
+    WriteLn('LATENCY-DONE');
+  finally MainForm.Free; MainForm := nil end;
 end;
 
 // A real IDE session with a .dev project (virtual folders, an outside member,
@@ -7288,11 +7541,18 @@ begin
     TestSpiderPythonPeer(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'py-peer\');
     Exit;
   end;
+  if ParamStr(1) = '--spider-latency' then begin
+    if (ParamStr(2) <> '-c') or (ParamCount <> 5) then
+      raise Exception.Create('Pass -c, a profile, a paint fixture folder and the number of openings');
+    MeasureSpiderLatency(ExpandFileName(ParamStr(4)), StrToInt(ParamStr(5)));
+    Exit;
+  end;
   if ParamStr(1) = '--spider-host' then begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
     TestSpiderHost(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'host\');
     TestSpiderCommands(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'commands\');
+    TestSpiderFirstUse(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'first\');
     TestSpiderInterruptedRefresh(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'refresh\');
     TestSpiderNativeManifest(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))),
       IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'native\m\');

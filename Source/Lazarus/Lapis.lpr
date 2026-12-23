@@ -19,6 +19,7 @@ begin
   TSpiderWorker.WaitForShutdown;
   {$IFDEF SPIDER_MEMORY_AUDIT}
   TraceSpiderMemory('shutdown_drained');
+  TraceInputCounts;
   TraceRetainedSpiderBitmap('bitmap_at_shutdown');
   {$ENDIF}
 end.
