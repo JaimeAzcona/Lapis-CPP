@@ -45,6 +45,7 @@ type
     ProjectView: TTreeView;
     LogOutput: TMemo;
     LogSplitter, LeftSplitter: TSplitter;
+    EditorArea: TPanel; // the source tabs, and Spiderweb while it is open
     CompilerBar: TPanel;
     cmbCompilers: TComboBox;
     MainMenu: TMainMenu;
@@ -54,6 +55,7 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EditorPageChanged(Sender: TObject);
     procedure ProjectViewDblClick(Sender: TObject);
+    procedure ProjectViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
   {$IFDEF SPIDER_MEMORY_AUDIT}
   protected
     procedure WndProc(var TheMessage: TLMessage); override;
@@ -163,6 +165,7 @@ type
     procedure RestoreSession(Sender: TObject);
     procedure GoLine(Sender: TObject);
     procedure RefreshTree;
+    procedure TellNamesakes;
     procedure ProjectAction(Sender: TObject);
     procedure ChangeProjectUnits(Add: Boolean);
     procedure ParametersAction(Sender: TObject);
@@ -607,6 +610,7 @@ begin
   Application.AddOnActivateHandler(DiskTimer);
   FFolderNodes := TStringList.Create;
   FPythonFolders := TObjectList.Create(True);
+  ProjectView.OnKeyDown := ProjectViewKeyDown;
   ProjectView.PopupMenu := TPopupMenu.Create(Self);
   for I := 0 to 6 do begin
     ProjectView.PopupMenu.Items.Add(TMenuItem.Create(ProjectView.PopupMenu));
@@ -1343,9 +1347,11 @@ begin
     if DispatchTerminalShortcut(FCompileItem, Key, Shift) then Exit;
     if DispatchTerminalShortcut(FCompileRunItem, Key, Shift) then Exit;
     if DispatchTerminalShortcut(FFullItem, Key, Shift) then Exit;
-    if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then Exit;
+    // A cleared key never becomes a character, so typing has to pass. Every
+    // other key belongs to the terminal before the IDE's menu accelerators.
+    if TerminalKeyTypes(Key, ssCtrl in Shift, ssAlt in Shift) then Exit;
     FTerminal.ProcessKeyDown(Key, Shift);
-    Key := 0; // terminal focus owns the key before IDE menu accelerators
+    Key := 0;
     Exit;
   end;
   if ShowingGraph and (Key = Ord('F')) and (Shift = [ssCtrl]) then begin
@@ -1714,6 +1720,9 @@ begin
   if (Path <> '') and not (Assigned(FProject) and FProject.HasFile(Path)) then RememberFile(Path, False);
   RevealSource;
   EditorPageChanged(Self);
+  // Dark scroll bars need the native window. A file opened over the graph gets
+  // it only now, after the tree was refreshed.
+  ThemeControls(E, FPrefs.InterfaceStyle);
 end;
 
 procedure TMainForm.ThemeSpiderPart(Sender: TObject);
@@ -2059,6 +2068,52 @@ begin
     Statusbar.SimpleText := 'Line number outside this file.';
 end;
 
+// Two open files, or an open file and a project unit, can share a name. Their
+// tabs and tree entries then also name the folder.
+procedure TMainForm.TellNamesakes;
+var I, J, Depth: Integer; E, Other: TEditor; Units: TArray<String>; Mine, Shared: Boolean; Place: String;
+  // The last Depth folders of a path.
+  function Folders(const Path: String): String;
+  var Dir: String; N: Integer;
+  begin
+    if Depth = 0 then Exit('');
+    Dir := ExtractFileDir(Path);
+    Result := ExtractFileName(Dir);
+    for N := 2 to Depth do begin
+      Dir := ExtractFileDir(Dir);
+      if ExtractFileName(Dir) = '' then Exit;
+      Result := ExtractFileName(Dir) + '\' + Result;
+    end;
+  end;
+  procedure Compare(const Path: String);
+  begin
+    if (Path <> '') and SameText(ExtractFileName(Path), ExtractFileName(E.FileName)) and
+       not SameFilePath(Path, E.FileName) and SameText(Folders(Path), Place) then Shared := True;
+  end;
+begin
+  Units := nil;
+  if Assigned(FProject) then Units := FProject.UnitFiles;
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if E.FileName = '' then Continue;
+    // Units that share a name are told apart by the project tree already.
+    Mine := Assigned(FProject) and FProject.HasFile(E.FileName);
+    Depth := 0;
+    repeat
+      if Depth = 0 then Place := '' else Place := Folders(E.FileName);
+      Shared := False;
+      for J := 0 to EditorPageControlLeft.PageCount - 1 do begin
+        Other := TEditor(EditorPageControlLeft.Pages[J]);
+        Compare(Other.FileName);
+      end;
+      if not Mine then
+        for J := 0 to High(Units) do Compare(Units[J]);
+      Inc(Depth);
+    until not Shared or (Depth > 8);
+    E.Place := Place;
+  end;
+end;
+
 procedure TMainForm.RefreshTree;
 var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNode; P: TPythonFolder;
   // Virtual folders as in TProject.RebuildNodes: 'A/B' is B under A, created on demand.
@@ -2074,6 +2129,7 @@ var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNod
     FFolderNodes.AddObject(Folder, Result);
   end;
 begin
+  TellNamesakes;
   ProjectView.Items.BeginUpdate;
   try
     ProjectView.Items.Clear;
@@ -2134,6 +2190,13 @@ begin
   RevealSource;
   EditorPageControlLeft.ActivePage := TEditor(ProjectView.Selected.Data);
   EditorPageChanged(Self);
+end;
+
+procedure TMainForm.ProjectViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key <> VK_RETURN) or (Shift <> []) then Exit;
+  Key := 0;
+  ProjectViewDblClick(Sender);
 end;
 
 function TMainForm.SaveEditor(E: TEditor; SaveAs: Boolean): Boolean;

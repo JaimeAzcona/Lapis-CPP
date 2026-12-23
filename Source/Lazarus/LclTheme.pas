@@ -168,6 +168,7 @@ begin
   DarkColors.Paper := Paper;
   DarkColors.Ink := Ink;
   DarkColors.Dim := $00908580;
+  DarkColors.Hint := $00B8ACA0;
   DarkColors.Line := $005A4A40;
   DarkColors.Hover := $00553A28;
   DarkColors.Select := $00805030;

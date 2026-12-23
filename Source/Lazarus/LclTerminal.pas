@@ -308,10 +308,8 @@ end;
 procedure TTerminalControl.KeyDown(var Key: Word; Shift: TShiftState);
 var M: TTerminalKeyResult;
 begin
-  if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then begin
-    Key := 0;
-    Exit;
-  end;
+  // Clearing the key would also discard the character it types.
+  if IsAltGrCombination(Key, ssCtrl in Shift, ssAlt in Shift) then Exit;
   M := RouteTerminalKey(Key, ssCtrl in Shift, ssShift in Shift, ssAlt in Shift,
     FSelect, FScreen.ApplicationCursor);
   case M.Route of

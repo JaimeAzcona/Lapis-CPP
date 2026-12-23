@@ -15,6 +15,8 @@ type
 function RouteTerminalKey(VK: Word; Ctrl, Shift, Alt, Selected, AppCursor: Boolean): TTerminalKeyResult;
 function TerminalCharacter(const UTF8: RawByteString; Alt: Boolean): TTerminalKeyResult;
 function TerminalPaste(const UTF8: RawByteString; Bracketed: Boolean): RawByteString;
+// Windows may follow this key with a character, so the key itself must pass.
+function TerminalKeyTypes(VK: Word; Ctrl, Alt: Boolean): Boolean;
 function IsAltGrCombination(VK: Word; Ctrl, Alt: Boolean): Boolean;
 function TerminalBindingConflicts(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
 function SafeTerminalToggleBinding(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;
@@ -85,6 +87,15 @@ function IsAltGrCombination(VK: Word; Ctrl, Alt: Boolean): Boolean;
 begin
   Result := Ctrl and Alt and (((VK >= $20) and (VK <= $5A)) or
     ((VK >= $60) and (VK <= $6F)) or ((VK >= $BA) and (VK <= $E2)));
+end;
+
+function TerminalKeyTypes(VK: Word; Ctrl, Alt: Boolean): Boolean;
+begin
+  if Ctrl or Alt then Exit(IsAltGrCombination(VK, Ctrl, Alt));
+  // Space, digits, letters, the number pad, then the layout's own keys, input
+  // methods and VK_PACKET.
+  Result := (VK = VK_SPACE) or ((VK >= $30) and (VK <= $5A)) or
+    ((VK >= $60) and (VK <= $6F)) or ((VK >= $BA) and (VK <= $FE));
 end;
 
 function TerminalBindingConflicts(VK: Word; Ctrl, Shift, Alt: Boolean): Boolean;

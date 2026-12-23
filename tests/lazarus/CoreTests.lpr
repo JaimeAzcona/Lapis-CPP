@@ -1653,6 +1653,12 @@ begin
   Check(IsAltGrCombination(Ord('E'), True, True), 'Ctrl+Alt letter identified as AltGr');
   M := RouteTerminalKey(Ord('E'), True, False, True, False, False);
   Check((M.Route = trNone) and (M.Data = ''), 'AltGr does not generate a terminal control byte');
+  Check(TerminalKeyTypes(Ord('A'), False, False) and TerminalKeyTypes(VK_SPACE, False, False) and
+    TerminalKeyTypes(VK_OEM_1, False, False) and TerminalKeyTypes(VK_NUMPAD7, False, False) and
+    TerminalKeyTypes(VK_PACKET, False, False) and TerminalKeyTypes(Ord('E'), True, True), 'typing keys pass to the terminal as characters');
+  Check(not TerminalKeyTypes(Ord('A'), True, False) and not TerminalKeyTypes(Ord('A'), False, True) and
+    not TerminalKeyTypes(VK_RETURN, False, False) and not TerminalKeyTypes(VK_F5, False, False) and
+    not TerminalKeyTypes(VK_DELETE, False, False), 'shortcuts and editing keys do not count as typing');
   Check(TerminalBindingConflicts(Ord('E'), True, False, True), 'AltGr binding is reserved for text');
   Check(not TerminalBindingConflicts(VK_OEM_3, True, False, False), 'default terminal toggle leaves shell input available');
   Check(SafeTerminalToggleBinding(VK_OEM_3, True, False, False), 'default terminal toggle binding is safe');

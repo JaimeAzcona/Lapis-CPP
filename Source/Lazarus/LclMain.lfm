@@ -73,9 +73,13 @@ object MainForm: TMainForm
     Left = 208
     Width = 5
   end
-  object EditorPageControlLeft: TPageControl
+  object EditorArea: TPanel
     Align = alClient
-    OnChange = EditorPageChanged
+    BevelOuter = bvNone
+    object EditorPageControlLeft: TPageControl
+      Align = alClient
+      OnChange = EditorPageChanged
+    end
   end
   object MainMenu: TMainMenu
   end

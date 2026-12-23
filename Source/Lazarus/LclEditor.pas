@@ -16,7 +16,7 @@ type
 
   TEditor = class(TTabSheet)
   private
-    FName, FEol, FDiskHash: String;
+    FName, FEol, FDiskHash, FPlace: String;
     FIdentity: Int64;
     FCMakeContext: String;
     // Size and write time seen at the last open, save or check; a hash is only read when they change.
@@ -35,6 +35,8 @@ type
     procedure SetHighlightLine(Value: Boolean);
     function GetFoldState: String;
     procedure SetFoldState(const Value: String);
+    procedure SetPlace(const Value: String);
+    procedure UpdateCaption;
   public
     // Editor Options > 'Insert matching brackets and quotes' (TEditor.EditorKeyPress in Delphi).
     CloseBrackets: Boolean;
@@ -76,6 +78,8 @@ type
     // same lines; anything that no longer matches the text is left unfolded.
     property FoldState: String read GetFoldState write SetFoldState;
     property FileName: String read FName;
+    // The folder shown beside the name while another file has the same name.
+    property Place: String read FPlace write SetPlace;
     property Identity: Int64 read FIdentity;
     property CMakeContext: String read FCMakeContext write FCMakeContext;
     property Text: TSynEdit read FText;
@@ -138,11 +142,26 @@ begin
   Changed(Self);
 end;
 
+procedure TEditor.SetPlace(const Value: String);
+begin
+  if FPlace = Value then Exit;
+  FPlace := Value;
+  UpdateCaption;
+end;
+
+procedure TEditor.UpdateCaption;
+var S: String;
+begin
+  if (FName = '') and IsPython then S := 'Untitled.py'
+  else if FName = '' then S := 'Untitled.cpp' else S := ExtractFileName(FName);
+  if FPlace <> '' then S := S + ' (' + FPlace + ')';
+  if FText.Modified then S := S + ' *';
+  Caption := S;
+end;
+
 procedure TEditor.Changed(Sender: TObject);
 begin
-  if (FName = '') and IsPython then Caption := 'Untitled.py'
-  else if FName = '' then Caption := 'Untitled.cpp' else Caption := ExtractFileName(FName);
-  if FText.Modified then Caption := Caption + ' *';
+  UpdateCaption;
   if Assigned(OnEdit) and (FName <> '') then OnEdit(Self);
 end;
 

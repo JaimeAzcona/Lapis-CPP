@@ -15,7 +15,7 @@ uses Classes, SysUtils, Graphics, Menus, LCLType;
 
 type
   TDarkColors = record
-    Surface, Paper, Ink, Dim, Line, Hover, Select, Accent: TColor;
+    Surface, Paper, Ink, Dim, Hint, Line, Hover, Select, Accent: TColor;
   end;
 
 var
@@ -62,6 +62,8 @@ const
   FrameId = 3;
   GroupId = 4;
   CheckId = 5;
+  ArrowsId = 6;
+  EM_GETCUEBANNER = $1502;
   BP_RADIOBUTTON = 2;
   BP_CHECKBOX = 3;
   BST_HOT = $200;
@@ -134,6 +136,7 @@ var
   Frames: TFPList;   // windows with frame painting
   Painter: TMenuPainter;
   MenuBrush, ListBrush: HBRUSH;
+  BrushColor: COLORREF;
 
 function DarkPaintAvailable: Boolean;
 begin
@@ -192,6 +195,59 @@ end;
 
 { Tab controls }
 
+// The two arrows shown when the tabs do not fit.
+procedure PaintArrows(Wnd: HWND; DC: HDC);
+var R, B: TRect; I, X, Y: Integer; P: HPEN; Old: HGDIOBJ;
+begin
+  GetClientRect(Wnd, R);
+  P := CreatePen(PS_SOLID, 2, RGBOf(DarkColors.Ink));
+  Old := SelectObject(DC, P);
+  for I := 0 to 1 do begin
+    B := R;
+    if I = 0 then B.Right := R.Right div 2 else B.Left := R.Right div 2;
+    Fill(DC, B, DarkColors.Paper);
+    Frame(DC, B, DarkColors.Line);
+    X := (B.Left + B.Right) div 2;
+    Y := (B.Top + B.Bottom) div 2;
+    // Points at the outer edge: left for the first arrow, right for the second.
+    MoveToEx(DC, X + 2 - 4 * I, Y - 4, nil);
+    LineTo(DC, X - 2 + 4 * I, Y);
+    LineTo(DC, X + 2 - 4 * I, Y + 4);
+  end;
+  SelectObject(DC, Old);
+  DeleteObject(P);
+end;
+
+function ArrowsProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
+var PS: TPaintStruct; DC: HDC;
+begin
+  case Msg of
+    WM_PAINT: begin
+      DC := BeginPaint(Wnd, PS);
+      try PaintArrows(Wnd, DC) finally EndPaint(Wnd, PS) end;
+      Exit(0);
+    end;
+    WM_PRINTCLIENT: begin
+      PaintArrows(Wnd, HDC(WP));
+      Exit(0);
+    end;
+    WM_ERASEBKGND: Exit(1);
+    WM_NCDESTROY: RemoveSubclass(Wnd, ArrowsProc, Id);
+  end;
+  Result := DefSubclass(Wnd, Msg, WP, LP);
+end;
+
+// Windows creates the arrows when the tabs first overflow. Setting the same
+// subclass again changes nothing.
+procedure DarkArrows(Tabs: HWND; Dark: Boolean);
+var Wnd: HWND;
+begin
+  Wnd := FindWindowEx(Tabs, 0, 'msctls_updown32', nil);
+  if Wnd = 0 then Exit;
+  if Dark then SetSubclass(Wnd, ArrowsProc, ArrowsId, 0)
+  else RemoveSubclass(Wnd, ArrowsProc, ArrowsId);
+end;
+
 procedure PaintTabs(Wnd: HWND; DC: HDC; State: PTabState);
 var
   R, D, IR: TRect;
@@ -202,6 +258,7 @@ var
   Bottom, Focused: Boolean;
   Back: TColor;
 begin
+  DarkArrows(Wnd, True);
   GetClientRect(Wnd, R);
   Fill(DC, R, DarkColors.Surface);
   D := R;
@@ -343,6 +400,7 @@ begin
     end else Dispose(State);
     RedrawAll(Wnd);
   end else if not Dark and (Windows_.IndexOf(Pointer(Wnd)) >= 0) then begin
+    DarkArrows(Wnd, False);
     // The subclass holds the state record: take it back before removing the subclass.
     Data := 0;
     if not Assigned(GetSubclass) or not GetSubclass(Wnd, TabProc, TabsId, Data) then Data := 0;
@@ -713,9 +771,39 @@ begin
   end;
 end;
 
+// Windows draws the hint of an empty edit in a grey meant for white paper.
+procedure PaintHint(Wnd: HWND; DC: HDC);
+var R: TRect; Buf: array[0..255] of WideChar; OldFont: HGDIOBJ;
+begin
+  Buf[0] := #0;
+  SendMessageW(Wnd, EM_GETCUEBANNER, WPARAM(@Buf[0]), Length(Buf));
+  if Buf[0] = #0 then Exit;
+  SendMessageW(Wnd, EM_GETRECT, 0, LPARAM(@R));
+  Fill(DC, R, DarkColors.Paper);
+  OldFont := SelectObject(DC, SendMessageW(Wnd, WM_GETFONT, 0, 0));
+  SetBkMode(DC, TRANSPARENT);
+  SetTextColor(DC, RGBOf(DarkColors.Hint));
+  DrawTextW(DC, @Buf[0], -1, R, DT_LEFT or DT_SINGLELINE or DT_NOPREFIX or DT_END_ELLIPSIS);
+  SelectObject(DC, OldFont);
+end;
+
 function FrameProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
+var DC: HDC;
 begin
   case Msg of
+    WM_PAINT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
+      Result := DefSubclass(Wnd, Msg, WP, LP);
+      HideCaret(Wnd);
+      DC := GetDC(Wnd);
+      try PaintHint(Wnd, DC) finally ReleaseDC(Wnd, DC) end;
+      ShowCaret(Wnd);
+      Exit;
+    end;
+    WM_PRINTCLIENT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
+      Result := DefSubclass(Wnd, Msg, WP, LP);
+      PaintHint(Wnd, HDC(WP));
+      Exit;
+    end;
     WM_NCPAINT, WM_NCACTIVATE: begin
       Result := DefSubclass(Wnd, Msg, WP, LP);
       PaintFrame(Wnd);
@@ -735,10 +823,14 @@ begin
 end;
 
 procedure DarkFrame(Wnd: HWND; Dark: Boolean);
+var Name: array[0..15] of WideChar;
 begin
   if not DarkPaintAvailable or (Wnd = 0) then Exit;
   if Dark and (Frames.IndexOf(Pointer(Wnd)) < 0) then begin
-    if SetSubclass(Wnd, FrameProc, FrameId, 0) then Frames.Add(Pointer(Wnd));
+    Name[0] := #0;
+    GetClassNameW(Wnd, @Name[0], Length(Name));
+    // Only edits have a hint.
+    if SetSubclass(Wnd, FrameProc, FrameId, Ord(lstrcmpiW(@Name[0], 'Edit') = 0)) then Frames.Add(Pointer(Wnd));
     RedrawWindow(Wnd, nil, 0, RDW_FRAME or RDW_INVALIDATE);
   end else if not Dark and (Frames.IndexOf(Pointer(Wnd)) >= 0) then begin
     RemoveSubclass(Wnd, FrameProc, FrameId);
@@ -857,6 +949,10 @@ end;
 
 procedure UpdateDarkBrushes;
 begin
+  // Every themed menu holds this brush, so it lasts as long as its colour.
+  // Deleting it on each call left the menu bar white at its next redraw.
+  if (MenuBrush <> 0) and (BrushColor = RGBOf(DarkColors.Paper)) then Exit;
+  BrushColor := RGBOf(DarkColors.Paper);
   if MenuBrush <> 0 then DeleteObject(MenuBrush);
   if ListBrush <> 0 then DeleteObject(ListBrush);
   MenuBrush := CreateSolidBrush(RGBOf(DarkColors.Paper));

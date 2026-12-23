@@ -25,6 +25,15 @@ type
     function ClearHwndProps(Wnd: HWND; ObjectId, ChildId: DWORD; Props: PGUID; Count: Integer): HRESULT; stdcall;
   end;
 
+  // UI Automation's smallest provider (IRawElementProviderSimple).
+  ISpiderProvider = interface(IUnknown)
+    ['{D6DD68D1-86FD-4332-8666-9ABEDEA2D24C}']
+    function Options(out Value: LongInt): HRESULT; stdcall;
+    function Pattern(Id: LongInt; out Value: Pointer): HRESULT; stdcall;
+    function PropertyValue(Id: LongInt; Value: Pointer): HRESULT; stdcall; // a VARIANT
+    function Host(out Value: Pointer): HRESULT; stdcall;
+  end;
+
   TSpiderCursor = record
     Stage, Root, Index, RootId, DevId, OpenId: Integer;
   end;
@@ -44,16 +53,22 @@ type
     FDrag: Integer;
     FDragX, FDragY: Double;
     FPaints, FPreviewPaints: QWord;
+    // Set once UI Automation has asked for the canvas; FSpeaker is the same object.
+    FProvider: IUnknown;
+    FSpeaker: TObject;
     {$IFDEF SPIDER_MEMORY_AUDIT}FTracedEpoch: LongInt;{$ENDIF}
     function Box(Index: Integer): TRect;
     function Pixels: Double;
     procedure IndexScene;
+    function Provider: ISpiderProvider;
     procedure SelectEdge(Child: Integer);
+    function AnyVisible: Boolean;
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
     procedure MoveNode(Index: Integer; DX, DY: Double);
     procedure SceneReady(var Message: TLMessage); message SpiderReadyMessage;
   protected
+    procedure CreateWnd; override;
     procedure ZoomAt(X, Y: Integer; Ratio: Double);
     procedure Pan(DX, DY: Integer);
     procedure Paint; override;
@@ -127,7 +142,13 @@ type
     end;
     FNames: IAccPropServices;
     FNamed: array[0..2] of HWND;
+    FDescribed: HWND; // the canvas window that has a description
+    FDescription: String;
     FNamesQueued: Boolean;
+    procedure DescribeCanvas;
+    procedure Announce;
+    procedure NameChanged(const Before: String);
+    function SpokenSelection: String;
     function NamesLost: Boolean;
     procedure NameLater(Data: PtrInt);
     procedure NameControls;
@@ -207,6 +228,7 @@ uses Math, Forms, LCLIntf, Windows, ActiveX
 const
   ClassAccPropServices: TGUID = '{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}';
   AccessibleNameProperty: TGUID = '{608D3DF8-8128-4AA7-A428-F55E49267291}';
+  AccessibleDescriptionProperty: TGUID = '{4D48DFE4-BD3F-491F-A648-492D6F20C588}';
   ObjectClient = DWORD(-4);
   LastPart = SpiderLastPart;
   FitAll = 0;
@@ -219,6 +241,115 @@ const
   Forward = 7;
   ResetLayout = 8;
   Pin = 9;
+
+type
+  // Speaks for the canvas. UI Automation delivers a notification to other
+  // processes only from a window that has a provider of its own. The window
+  // supplies everything except the name and description.
+  TSpiderProvider = class(TInterfacedObject, ISpiderProvider)
+  private
+    FCanvas: TSpiderCanvas; // nil once the canvas is gone
+  public
+    function Options(out Value: LongInt): HRESULT; stdcall;
+    function Pattern(Id: LongInt; out Value: Pointer): HRESULT; stdcall;
+    function PropertyValue(Id: LongInt; Value: Pointer): HRESULT; stdcall; // a VARIANT
+    function Host(out Value: Pointer): HRESULT; stdcall;
+  end;
+
+const
+  RootObject = -25; // UiaRootObjectId
+  NameId = 30005;
+
+var
+  HostProvider: function(Wnd: HWND; out Provider: Pointer): HRESULT; stdcall;
+  ReturnProvider: function(Wnd: HWND; W: WPARAM; L: LPARAM; const Provider: ISpiderProvider): LRESULT; stdcall;
+  // The two values are VARIANTs, which this calling convention passes by address.
+  RaisePropertyChanged: function(const Provider: ISpiderProvider; Id: LongInt; OldValue, NewValue: Pointer): HRESULT; stdcall;
+  // Windows 10 1709 and later. The two texts are BSTRs.
+  RaiseNotification: function(const Provider: ISpiderProvider; Kind, Processing: LongInt;
+    Text, Activity: PWideChar): HRESULT; stdcall;
+  SetSubclass: function(Wnd: HWND; Proc: Pointer; Id: UINT_PTR; Data: DWORD_PTR): BOOL; stdcall;
+  RemoveSubclass: function(Wnd: HWND; Proc: Pointer; Id: UINT_PTR): BOOL; stdcall;
+  DefSubclass: function(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM): LRESULT; stdcall;
+
+procedure SetText(var Value: TVariantArg; const S: String);
+begin
+  Value.vt := VT_BSTR;
+  Value.bstrVal := SysAllocString(PWideChar(UTF8Decode(S)));
+end;
+
+function TSpiderProvider.Options(out Value: LongInt): HRESULT; stdcall;
+begin
+  Value := 2 or $20; // server side, called on the window's own thread
+  Result := S_OK;
+end;
+
+function TSpiderProvider.Pattern(Id: LongInt; out Value: Pointer): HRESULT; stdcall;
+begin
+  Value := nil;
+  Result := S_OK;
+end;
+
+function TSpiderProvider.PropertyValue(Id: LongInt; Value: Pointer): HRESULT; stdcall;
+const
+  ControlTypeId = 30003;
+  FullDescriptionId = 30159;
+  PaneControl = 50033;
+begin
+  PVariantArg(Value)^ := Default(TVariantArg);
+  Result := S_OK;
+  if FCanvas = nil then Exit;
+  case Id of
+    NameId: SetText(PVariantArg(Value)^, FCanvas.Caption);
+    FullDescriptionId: SetText(PVariantArg(Value)^,
+      StringReplace(FCanvas.FPane.FInspector.Caption, LineEnding, '. ', [rfReplaceAll]));
+    ControlTypeId: begin
+      PVariantArg(Value)^.vt := VT_I4;
+      PVariantArg(Value)^.lVal := PaneControl;
+    end;
+  end;
+end;
+
+function TSpiderProvider.Host(out Value: Pointer): HRESULT; stdcall;
+begin
+  Value := nil;
+  if FCanvas = nil then Exit(E_FAIL);
+  Result := HostProvider(FCanvas.Handle, Value);
+end;
+
+// The LCL does not pass this query to controls.
+function CanvasProc(Wnd: HWND; Msg: UINT; W: WPARAM; L: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
+begin
+  case Msg of
+    WM_GETOBJECT: if LongInt(L) = RootObject then
+      Exit(ReturnProvider(Wnd, W, L, TSpiderCanvas(Data).Provider));
+    WM_NCDESTROY: begin
+      ReturnProvider(Wnd, 0, 0, nil); // lets UI Automation release the provider
+      RemoveSubclass(Wnd, @CanvasProc, Id);
+    end;
+  end;
+  Result := DefSubclass(Wnd, Msg, W, L);
+end;
+
+procedure TSpiderCanvas.CreateWnd;
+begin
+  inherited;
+  if Assigned(SetSubclass) and Assigned(RemoveSubclass) and Assigned(DefSubclass) and
+     Assigned(HostProvider) and Assigned(ReturnProvider) then
+    SetSubclass(Handle, @CanvasProc, 1, DWORD_PTR(Self));
+end;
+
+function TSpiderCanvas.Provider: ISpiderProvider;
+var P: TSpiderProvider;
+begin
+  if FProvider = nil then begin
+    P := TSpiderProvider.Create;
+    P.FCanvas := Self;
+    FProvider := P as ISpiderProvider;
+    FSpeaker := P;
+  end;
+  Result := FProvider as ISpiderProvider;
+end;
 
 constructor TSpiderCanvas.Create(AOwner: TComponent);
 begin
@@ -240,6 +371,7 @@ end;
 
 destructor TSpiderCanvas.Destroy;
 begin
+  if FSpeaker <> nil then TSpiderProvider(FSpeaker).FCanvas := nil;
   FGrid.Free;
   inherited;
 end;
@@ -303,6 +435,16 @@ begin
   FPane.SelectIndex(Child,False);
   FEdge := Child;
   FPane.UpdateInspector;
+  FPane.Announce;
+end;
+
+function TSpiderCanvas.AnyVisible: Boolean;
+var I: Integer; R: TRect;
+begin
+  Result := False;
+  if FPane.Scene <> nil then
+    for I := 0 to High(FPane.FScene.Nodes) do
+      if IntersectRect(R, Box(I), ClientRect) then Exit(True);
 end;
 
 procedure TSpiderCanvas.Fit(OnlySelection: Boolean);
@@ -636,6 +778,7 @@ var Tools: TFlowPanel; Side: TPanel;
 begin
   inherited Create(AOwner);
   Name := 'StructuralSpiderweb';
+  Caption := ''; // naming a panel also gives it a caption, which it paints
   Parent := Container;
   Align := alClient;
   BevelOuter := bvNone;
@@ -851,6 +994,7 @@ begin
     if Succeeded(FNames.SetHwndPropStr(Controls[I].Handle, ObjectClient, 0, AccessibleNameProperty,
       PWideChar(Titles[I]))) then FNamed[I] := Controls[I].Handle;
   end;
+  DescribeCanvas;
 end;
 
 // A theme or DPI change can recreate a control's window, which drops its name.
@@ -876,6 +1020,8 @@ begin
     for I := 0 to High(FNamed) do
       if Windows.IsWindow(FNamed[I]) then
         FNames.ClearHwndProps(FNamed[I], ObjectClient, 0, @AccessibleNameProperty, 1);
+  if (FNames <> nil) and Windows.IsWindow(FDescribed) then
+    FNames.ClearHwndProps(FDescribed, ObjectClient, 0, @AccessibleDescriptionProperty, 1);
   FNames := nil;
   if FTimer <> nil then FTimer.Enabled := False;
   if FHits <> nil then FHits.OnData := nil;
@@ -1118,13 +1264,76 @@ begin
 end;
 
 procedure TSpiderPane.UpdateInspector;
+var Before: String;
 begin
   DescribeSelection;
   FInspector.Hint := FInspector.Caption;
   // The window text is the canvas's accessible name, so assistive tools read
-  // the selection from the focused canvas.
-  FCanvas.Caption := FCanvas.AccessibleName + '. ' +
-    StringReplace(FInspector.Caption, LineEnding, '. ', [rfReplaceAll]);
+  // the selection from the focused canvas. The path and other details are its
+  // description, which they read on request.
+  Before := FCanvas.Caption;
+  FCanvas.Caption := SpokenSelection;
+  DescribeCanvas;
+  if FCanvas.Caption <> Before then NameChanged(Before);
+end;
+
+// A window with its own provider reports its own changes to UI Automation.
+procedure TSpiderPane.NameChanged(const Before: String);
+var OldValue, NewValue: TVariantArg;
+begin
+  if not Assigned(RaisePropertyChanged) or (FCanvas.FProvider = nil) then Exit;
+  OldValue := Default(TVariantArg);
+  NewValue := Default(TVariantArg);
+  SetText(OldValue, Before);
+  SetText(NewValue, FCanvas.Caption);
+  RaisePropertyChanged(FCanvas.Provider, NameId, @OldValue, @NewValue);
+  SysFreeString(OldValue.bstrVal);
+  SysFreeString(NewValue.bstrVal);
+end;
+
+function TSpiderPane.SpokenSelection: String;
+var V: TSpiderVisual; I: Integer;
+begin
+  if not Selection(V) then Exit(FCanvas.AccessibleName + '. Nothing selected');
+  I := Selected;
+  if FCanvas.FEdge > 0 then
+    Exit(FScene.Nodes[FScene.Nodes[FCanvas.FEdge].Parent].Title + ' contains ' + V.Title);
+  Result := V.Title + ', ' + LowerCase(V.Kind);
+  if I < 0 then Result := Result + ', not shown in the graph'
+  else if FScene.Nodes[I].Parent >= 0 then
+    Result := Result + ' in ' + FScene.Nodes[FScene.Nodes[I].Parent].Title;
+  if V.State = spNone then
+    if V.Children = 1 then Result := Result + ', 1 member'
+    else Result := Result + Format(', %d members', [V.Children]);
+  if (I >= 0) and (PinIndex(V.Key) >= 0) then Result := Result + ', pinned';
+end;
+
+// The annotation service starts after the first paint, so opening does not
+// wait for it. NameControls then adds the first description.
+procedure TSpiderPane.DescribeCanvas;
+var S: UnicodeString;
+begin
+  if (FNames = nil) or not FCanvas.HandleAllocated then Exit;
+  if (FDescribed = FCanvas.Handle) and (FDescription = FInspector.Caption) then Exit;
+  FDescription := FInspector.Caption;
+  S := UTF8Decode(StringReplace(FDescription, LineEnding, '. ', [rfReplaceAll]));
+  if Succeeded(FNames.SetHwndPropStr(FCanvas.Handle, ObjectClient, 0, AccessibleDescriptionProperty,
+    PWideChar(S))) then FDescribed := FCanvas.Handle;
+end;
+
+// Narrator reads a changed name after an arrow key, but after Space it only
+// echoes the key. A UI Automation notification is read in either case.
+procedure TSpiderPane.Announce;
+const
+  ActionCompleted = 2;
+  ImportantMostRecent = 1;
+var Text, Activity: WideString;
+begin
+  // Without a provider nothing has asked, so nothing listens.
+  if not Assigned(RaiseNotification) or (FCanvas.FProvider = nil) or not FCanvas.Focused then Exit;
+  Text := UTF8Decode(FCanvas.Caption);
+  Activity := 'SpiderwebMembership';
+  RaiseNotification(FCanvas.Provider, ActionCompleted, ImportantMostRecent, PWideChar(Text), PWideChar(Activity));
 end;
 
 procedure TSpiderPane.DescribeSelection;
@@ -1347,7 +1556,10 @@ begin
     ResetLayout: begin
       for I := Low(FPins) to High(FPins) do FPins[I].Key := '';
       UpdateInspector;
-      FCanvas.Fit(False);
+      // The zoom stays. Fit all changes it on request.
+      FCanvas.FIndexed := False;
+      if not FCanvas.AnyVisible then FCanvas.Fit(False);
+      FCanvas.Invalidate;
     end;
     Pin: if (Scene <> nil) and (Selected >= 0) then begin
       I := PinIndex(FSelection);
@@ -1429,4 +1641,20 @@ begin
   if FSearch.CanFocus then FSearch.SetFocus;
 end;
 
+var Lib: HMODULE;
+
+initialization
+  Lib := LoadLibrary('uiautomationcore.dll');
+  if Lib <> 0 then begin
+    @HostProvider := GetProcAddress(Lib, 'UiaHostProviderFromHwnd');
+    @ReturnProvider := GetProcAddress(Lib, 'UiaReturnRawElementProvider');
+    @RaisePropertyChanged := GetProcAddress(Lib, 'UiaRaiseAutomationPropertyChangedEvent');
+    @RaiseNotification := GetProcAddress(Lib, 'UiaRaiseNotificationEvent');
+  end;
+  Lib := LoadLibrary('comctl32.dll');
+  if Lib <> 0 then begin
+    @SetSubclass := GetProcAddress(Lib, 'SetWindowSubclass');
+    @RemoveSubclass := GetProcAddress(Lib, 'RemoveWindowSubclass');
+    @DefSubclass := GetProcAddress(Lib, 'DefSubclassProc');
+  end;
 end.

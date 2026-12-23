@@ -5231,7 +5231,12 @@ begin
   TTerminalControl(Terminal).OnInput := Recorder.Input;
   Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
   try
-    PostMessage(Terminal.Handle, WM_CHAR, Ord('a'), 0);
+    // The key, not its character: the form sees the key first and can lose the character.
+    PostMessage(Terminal.Handle, WM_KEYDOWN, Ord('A'), 0);
+    PostMessage(Terminal.Handle, WM_KEYUP, Ord('A'), LPARAM($C0000000));
+    // Its character is queued behind these two, as before the next real key.
+    Application.ProcessMessages;
+    Application.ProcessMessages;
     PostMessage(Terminal.Handle, WM_KEYDOWN, VK_RETURN, 0);
     PostMessage(Terminal.Handle, WM_KEYUP, VK_RETURN, LPARAM($C0000000));
     Application.ProcessMessages;
@@ -5257,6 +5262,19 @@ begin
   end;
 end;
 
+// Nothing lies over the control. Two overlapping windows can both be visible, so
+// Visible and IsWindowVisible do not tell.
+function OnTop(Control: TWinControl): Boolean;
+var X, Y: Integer; P: TPoint;
+begin
+  for X := 1 to 3 do
+    for Y := 1 to 3 do begin
+      P := Classes.Point(Control.Left + Control.Width * X div 4, Control.Top + Control.Height * Y div 4);
+      if ChildWindowFromPointEx(Control.Parent.Handle, P, CWP_SKIPINVISIBLE) <> Control.Handle then Exit(False);
+    end;
+  Result := True;
+end;
+
 procedure TestSpiderHost(const Dir: String);
 var A, B, Untitled, Active: TEditor; Tabs: TPageControl; OriginalParent: TWinControl;
     PageHandle, FileHandle: THandle; Saved, Main, Other, ProjectFile: String;
@@ -5277,7 +5295,7 @@ var A, B, Untitled, Active: TEditor; Tabs: TPageControl; OriginalParent: TWinCon
     Check((Tabs.Parent = OriginalParent) and Tabs.HandleAllocated and
       (Tabs.Handle = PageHandle) and (Tabs.PageCount = 3) and
       (Tabs.Pages[0] = A) and (Tabs.Pages[1] = B) and (Tabs.Pages[2] = Untitled) and
-      (MainForm.Editor = Active), Description);
+      (MainForm.Editor = Active) and (not Tabs.Visible or OnTop(Tabs)), Description);
   end;
 
   procedure SaveAll(const Name: String);
@@ -5311,7 +5329,7 @@ begin
     PageHandle := Tabs.Handle;
     ShowGraph;
     TButton(Spider.FindComponent('SpiderwebClose')).Click;
-    Check(Tabs.Visible and (Tabs.PageCount = 0) and (Tabs.Handle = PageHandle),
+    Check(Tabs.Visible and OnTop(Tabs) and (Tabs.PageCount = 0) and (Tabs.Handle = PageHandle),
       'closing Spiderweb restores an empty native source host');
 
     MainForm.OpenFile(ProjectFile);
@@ -5391,12 +5409,12 @@ begin
 
     MainForm.OpenFile(Other);
     Active := B;
-    Check(Tabs.Visible and (MainForm.Editor = B) and B.Text.Focused,
+    Check(Tabs.Visible and OnTop(Tabs) and (MainForm.Editor = B) and B.Text.Focused,
       'opening an already-open destination reveals and focuses Source');
     TButton(Spider.FindComponent('SpiderwebGraph')).Click;
     CheckTabs('selector switch preserves the last source context');
     TButton(Spider.FindComponent('SpiderwebSource')).Click;
-    Check(Tabs.Visible and B.Text.Focused, 'Source selector restores editor focus');
+    Check(Tabs.Visible and OnTop(Tabs) and B.Text.Focused, 'Source selector shows the editor and restores its focus');
     Terminal := nil;
     for I := 0 to MainForm.MessageControl.PageCount - 1 do
       with MainForm.MessageControl.Pages[I] do
@@ -6297,7 +6315,7 @@ begin
     Press(VK_DOWN,[ssShift]);
     Press(VK_RIGHT,[ssShift]);
     B := C.NodeBox(Group);
-    Check((B.Left > A.Left) and (Pos('Pinned',TWinControl(C).Caption) > 0),
+    Check((B.Left > A.Left) and (Pos('pinned',TWinControl(C).Caption) > 0),
       'Shift+arrows move and pin the selected node and its accessible text says so');
     Press(VK_ESCAPE);
     PinBox := C.NodeBox(Group);
@@ -6353,18 +6371,19 @@ begin
     SpiderButton(Pane,2).Click;
     OK := AwaitSpiderView(Pane,PinKey,'');
     A := C.NodeBox(0);
-    OK := OK and (Pane.Scene.Nodes[0].Key = PinKey) and (Pos('Pinned',TWinControl(C).Caption) = 0);
+    OK := OK and (Pane.Scene.Nodes[0].Key = PinKey) and (Pos('pinned',TWinControl(C).Caption) = 0);
     SpiderButton(Pane,6).Click;
     OK := OK and AwaitSpiderView(Pane,'','');
     I := SpiderNode(Pane,PinKey);
-    Check(OK and (I > 0) and (C.NodeBox(I).Width = PinBox.Width) and (Pos('Pinned',TWinControl(C).Caption) > 0),
+    Check(OK and (I > 0) and (C.NodeBox(I).Width = PinBox.Width) and (Pos('pinned',TWinControl(C).Caption) > 0),
       'a pin applies in its own scope and survives Explore and Back');
     SpiderButton(Pane,8).Click;
     C.Update;
     I := SpiderNode(Pane,PinKey);
-    OK := (I > 0) and (Pos('Pinned',TWinControl(C).Caption) = 0);
+    OK := (I > 0) and (Pos('pinned',TWinControl(C).Caption) = 0);
     J := SpiderNamed(Pane,'G8');
-    Check(OK and (C.NodeBox(I).Left = C.NodeBox(J).Left),'Reset layout releases every pin');
+    Check(OK and (C.NodeBox(I).Left = C.NodeBox(J).Left) and (C.NodeBox(I).Width = PinBox.Width),
+      'Reset layout releases every pin and keeps the zoom');
 
     // Native key messages reach the canvas through the LCL dispatch.
     C.SetFocus;
@@ -6402,9 +6421,8 @@ begin
     Name := MsaaName(C);
     WriteLn('ACCESSIBLE canvas=',Name);
     WriteLn('ACCESSIBLE search=',MsaaName(Search),' results=',MsaaName(Hits),' grouping=',MsaaName(SpiderGroupingBox(Pane)));
-    Check((Pos('Workspace structure',Name) = 1) and
-      (Pos(Pane.Scene.Nodes[SpiderNode(Pane,Pane.SelectionKey)].Title,Name) > 0),
-      'the canvas reports its name and selection through MSAA');
+    Check((Pos(Pane.Scene.Nodes[SpiderNode(Pane,Pane.SelectionKey)].Title,Name) > 0) and (Pos(':\',Name) = 0),
+      'the canvas reports its selection through MSAA without a full path');
     Check((MsaaName(Search) <> '') and (MsaaName(Hits) <> '') and (MsaaName(SpiderGroupingBox(Pane)) <> ''),
       'search, results and grouping report names through MSAA');
     Check((Search.Text = '') and (Search.TextHint <> ''),'the search field starts empty behind its prompt');
