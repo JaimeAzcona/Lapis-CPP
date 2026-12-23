@@ -296,8 +296,7 @@ These approved decisions clarify the budgets above for M8.2. The original wordin
 - **Native control creation (R3)** · The 8 ms slice has one narrow exception: unavoidable, one-time creation of native Windows controls. Each such dispatch must take at most 40 ms. The 50 ms stall limit is unchanged. The 8 ms limit still covers application-owned processing, capture, layout computation, scene installation and incremental results. Time the opening command and every reveal dispatch explicitly.
 - **Sampler cadence (R4)** · Exactly five recorded M8.2 failures are excepted: `cad-high1/01-no-tab`, `cad-high1/03-active`, `verify/cad1/02-active`, `verify/cad2/02-no-tab` and `verify/f1000/02-active`. The decision relies on the continuous kernel job peak, the allocation high-water counters, private memory that did not change across those gaps, and the paired controls. It is not a pass. Windows scheduling is not established as the cause. All failed measurements are kept. The 20 ms target still applies to every other and future measurement, and no elevated trace was required at the time of the decision.
 - **First useful presentation (R8)** · An interactive, hit-testable structural canvas counts before the toolbar, grouping, search and results appear. Inspection, selection, pan and zoom must work. A blank canvas or a placeholder that cannot be used does not count. The existing useful-paint budgets are unchanged. Measure full-interface readiness separately.
-
-**Proposed, not approved** · Full-interface readiness p95 of at most 300 ms from the command, at every fixture size. The worst measured p95 is 229.4 ms, at 50 files.
+- **Full-interface readiness (approved 2026-12-23)** · Every control must exist and have painted within 300 ms p95 of the command, at every fixture size. This is a separate requirement. It does not replace or relax the first useful paint budget.
 
 ## 10. Verification and regression strategy
 

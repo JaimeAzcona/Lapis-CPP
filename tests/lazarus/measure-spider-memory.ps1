@@ -215,6 +215,9 @@ function Write-CleanupResults($Trace, $Marks, $Rows, [string]$Mode, [string]$Dir
     $result | Export-Csv -LiteralPath "$Dir\cleanup.csv" -NoTypeInformation
 }
 
+# EndNoGCRegion throws when a collection already ended the region.
+function Stop-NoGCRegion { try { [GC]::EndNoGCRegion() } catch { } }
+
 function Measure-Condition([int]$Pair, [string]$Mode) {
     $label = '{0:00}-{1}' -f $Pair, $Mode
     $dir = Join-Path $output $label
@@ -230,6 +233,8 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         '[Options.WindowState]', 'Left=40', 'Top=40', 'Right=1140', 'Bottom=750', 'ShowCmd=1', 'Flags=0'))
     # A collection in this process suspends the sampler thread. Reserve enough
     # memory for one condition. samples.csv still records any collection.
+    # An earlier condition can leave its region open or lost, so close it first.
+    Stop-NoGCRegion
     [GC]::Collect()
     $quiet = [GC]::TryStartNoGCRegion(200MB)
     $oldTrace = $env:LAPIS_SPIDER_MEMORY_TRACE
@@ -294,7 +299,7 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
         $code = $sample.WaitForExit(8000)
         if ($code -ne 0) { throw "IDE exited with code $code, PID $($p.Id)" }
         $jobPeak = $sample.Finish()
-        if ($quiet -and [Runtime.GCSettings]::LatencyMode -eq 'NoGCRegion') { [GC]::EndNoGCRegion() }
+        Stop-NoGCRegion
         $exitedQueries = $sample.ExitedChildQueries
     } catch {
         if ($null -ne $p -and !$p.HasExited -and $p.CloseMainWindow()) {
@@ -358,6 +363,8 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     $peaks.CadenceMet = ($gap * 1000.0 -le 20 * $freq)
     $peaks.GraphThroughExitMaxGapMs = [Math]::Round($graphGap * 1000.0 / $freq, 3)
     $peaks.Samples = $rows.Count
+    $peaks.NoGCRegion = $quiet
+    $peaks.Collections = [int]$rows[-1].gc - [int]$rows[0].gc
     $peaks.ExitedChildQueries = $exitedQueries
     $peaks.CanvasBitmapBytes = [long]$render.a
     $peaks.CanvasBitmapWidth = [long]$render.b

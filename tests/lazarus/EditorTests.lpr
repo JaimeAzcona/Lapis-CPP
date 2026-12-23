@@ -6836,6 +6836,7 @@ begin
       T := Percentile(Ready, 0.95);
       WriteLn(Format('PAINT-SUMMARY files=%d ready_median_ms=%.3f ready_p95_ms=%.3f ready_max_ms=%.3f',
         [N, Percentile(Ready, 0.5), T, Ready[High(Ready)]]));
+      Check(T <= 300, Format('full-interface readiness p95 %.1f ms within 300 ms for %d files', [T, N]));
       MainForm.Editor.Text.Modified := False;
       MenuPath('File|Close All').Click;
     finally MainForm.Free; MainForm := nil end;

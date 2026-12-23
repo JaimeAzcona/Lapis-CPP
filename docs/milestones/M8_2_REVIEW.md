@@ -1,6 +1,6 @@
 # M8.2.R · Independent acceptance review
 
-**Current decision: NO-GO, pending operator decisions.** Updated 2026-12-23 at `74a7d6b`. The product defects are fixed and tested. The 20 ms sampler cadence still fails, outside the approved exception. The manual checks have not been done.
+**Current decision: NO-GO, pending an elevated trace and the manual checks.** Updated 2026-12-23, product build `74a7d6b`. The product defects are fixed and tested. The 20 ms sampler cadence still fails, outside the approved exception, and more often with Spiderweb even against a matched control. The [second round](#second-round--2026-12-23) has the latest results.
 
 The remediation was done and checked by the same reviewer who wrote the findings, so this update is not an independent review of the fixes. The original review of `66da6b8` follows the update, unchanged.
 
@@ -10,12 +10,12 @@ The remediation was done and checked by the same reviewer who wrote the findings
 |---|---|---|
 | R1 | Fixed, `39dfc68` | Hiding the terminal focuses the canvas. Tested by menu and by native Ctrl+`, with and without an editor. The old code fails the same test |
 | R2 | Fixed, `39dfc68` and `74a7d6b` | Source commands are off while the graph is shown. Running renames and code actions are cancelled |
-| R3 | Exception approved. Two exceedances to judge | 2 of 1,200 opening commands took over 40 ms. No reveal dispatch did, in 4,800 |
-| R4 | **Open** | Five named failures excepted. 26 of 88 new conditions also failed |
+| R3 | Exception approved. **Three exceedances open** | 2 of 1,200 opening commands took over 40 ms, and later one reveal dispatch, 43.2 ms |
+| R4 | **Open** | Five named failures excepted. 38 of 122 new conditions also failed. The asymmetry persists against a matched control |
 | R5 | Fixed, `39dfc68` | The epoch check restarts the capture. Three held-worker rounds pass |
-| R6 | Measured. One interval over 50 ms | 1 of 1,200 openings, 57.3 ms, with 13.9 ms of UI-thread processor time |
+| R6 | Measured. **One interval over 50 ms open** | 1 of 1,200 openings, 57.3 ms, with 13.9 ms of UI-thread processor time |
 | R7 | Resolved, `af71418` | The control was slowed by Windows text input. The matched comparison passes |
-| R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists |
+| R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists. Full readiness is limited to 300 ms p95 |
 | R9 | Fixed, `39dfc68` | Names return after a window is recreated. A reservation failure is shown. Comments repaired |
 
 ### R2 · Commands and late replies
@@ -74,7 +74,7 @@ The closed condition has the control's window layout and is the closest match. T
 
 ### R8 · First use and full readiness
 
-First useful paint p95 on the final build was at most 46.1, 96.1 and 50.0 ms at 50, 1,000 and 10,000 files. The limits are 150, 300 and 600 ms. Full-interface readiness had a median of 122 to 138 ms, and its p95 ranged from 132.1 to 229.4 ms. The proposed limit is 300 ms p95 at every size.
+First useful paint p95 on the final build was at most 46.1, 96.1 and 50.0 ms at 50, 1,000 and 10,000 files. The limits are 150, 300 and 600 ms. Full-interface readiness had a median of 122 to 138 ms, and its p95 ranged from 132.1 to 229.4 ms. A limit of 300 ms p95 at every size was proposed and later approved.
 
 ### Final verification
 
@@ -90,7 +90,7 @@ Final build `74a7d6b`. IDE SHA-256 `20801086…`, audit IDE `14e7fb26…`, Edito
 | Slow I/O, child exit | 3 pass, 5 pass |
 | Typing, both input modes | Pass |
 | Memory, overlap, cleanup | **Exit 1 on cadence.** The script checks cadence last, after its phase and release checks |
-| Unused resources, on `14bb8ab` | 25 of 25 over four rounds. Not repeated on the final build |
+| Unused resources, on `14bb8ab` | 25 of 25 over four rounds. Repeated on the final build in the second round |
 
 **Failed runs that are kept:**
 
@@ -98,23 +98,42 @@ Final build `74a7d6b`. IDE SHA-256 `20801086…`, audit IDE `14e7fb26…`, Edito
 - `verify2/unused` failed two Python checks: working set +1.11 MiB and edit p95 +1.93 ms, each against a limit of 1. Both builds switch between a slow and a fast state, and the control was slow in 5 of 10 runs against 6 of 10. The builds match within each state. The longer repeat passed.
 - `verify2` cadence, overlap and cleanup did not start, because the script reused file names.
 
+### Second round · 2026-12-23
+
+The product build is unchanged, `74a7d6b`. The operator approved the 300 ms readiness limit, asked for a matched control, and kept the 40 ms, 50 ms and 20 ms limits.
+
+**Matched control.** Until now the control received no commands. It now does the same script work at each step and posts one theme switch where the graph run posts its command (`b9c87b3`). A theme switch holds the UI thread for about 40 ms, longer than opening the graph, and does no graph work.
+
+| `verify5` | With Spiderweb | Matched control |
+|---|---:|---:|
+| Conditions over 20 ms | 9 of 17 | 3 of 17 |
+| Gaps over 20 ms | 14 | 4 |
+| Gaps that begin within 5 ms of Open, Refresh or Close | 7 | 0 |
+| Longest gap, ms | 51.8 | 36.5 |
+
+- **The asymmetry persists.** One-sided Fisher p = 0.035. The rule was fixed before the run: asymmetric below 0.10. The unmatched script work does not explain it.
+- **One gap is a harness fault.** A garbage collection in the measuring process falls in the 51.8 ms gap. It also stopped the first run before its fourth pair, so 34 of 36 conditions were measured. The failure is kept. Without that condition the result is 8 of 17 against 3 of 17, p = 0.07. The harness now closes the region safely and reports collections.
+- **Attribution is still open.** In five of the seven gaps next to a command, a high-priority process that queries nothing also stopped for the whole gap, and the IDE had logged no graph event. User-mode timing cannot show what held the processors.
+- **Totals on the final design:** 30 of 61 conditions with Spiderweb and 8 of 61 without, over `verify2` to `verify5`. The first 88 used the unmatched control.
+
+**Opening time.** One reveal dispatch took 43.2 ms, over the 40 ms limit, at 1,000 files (`v5paint`). That run was about 20% slower than the earlier ones. The build without Spiderweb also started about 8% slower that day. The repeat passed, with a longest dispatch of 37.9 ms. The exceedances are now two commands and one dispatch. They remain failures.
+
+**Readiness.** The test now enforces 300 ms p95. The highest p95 values in the two runs were 297.9 and 212.3 ms, both at 10,000 files. The first leaves almost no margin.
+
+**Unused resources.** 25 of 25 pass on the final product build, over four rounds.
+
+**Trace.** `tests/lazarus/trace-spider-cadence.ps1` records one kernel scheduling trace. It covers the cadence run and twelve first openings, so one trace serves both questions. It needs administrator approval and has not been run.
+
 ### Decisions needed
 
-1. **Cadence.** Approve the elevated trace, or grant an exception that covers the new failures. The reviewer recommends the trace, because the failures are no longer balanced between the two modes.
-2. **Two opening commands over 40 ms**, one of them also over 50 ms, in 1,200. Accept them as attributed, or require more work.
-3. **Full-interface readiness.** Approve or change the proposed 300 ms p95.
+1. **Elevated trace.** Approve or decline it.
+2. **Manual checks.** Do them and report the results.
+
+After the trace, the cadence gate and the three opening exceedances need either a fix or a written decision based on its evidence.
 
 ### Operator checklist
 
-None of these has been done or confirmed.
-
-- [ ] With Spiderweb shown, press Ctrl+` on the physical keyboard to show and hide the terminal, and type in it. The graph stays, and typing goes to the terminal.
-- [ ] With the canvas focused, press Ctrl+Shift+I, Ctrl+R, F3 and F4. Return to Source and confirm that nothing changed.
-- [ ] Use the mouse to select, drag, pan and wheel-zoom the graph.
-- [ ] Click the editor gutter to set and clear a breakpoint in a C++ and a Python file.
-- [ ] Open Spiderweb several times. The structure appears first, then the controls, with no lasting blank area.
-- [ ] With a screen reader, move through the toolbar, grouping, search, results and canvas. Each has a name, and the canvas reads the selection.
-- [ ] At real display scaling of 100, 150 and 200%, in both themes, check for clipped text and at least three result rows.
+The seven checks, with exact steps and pass criteria, are in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None has been done or confirmed.
 
 ---
 

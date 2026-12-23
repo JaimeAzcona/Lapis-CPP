@@ -1,21 +1,20 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-23 · remediated, NO-GO pending operator decisions
+## Resume here · 2026-12-23 · NO-GO pending an elevated trace and the manual checks
 
-This section supersedes every list below. The [remediation update](M8_2_REVIEW.md#remediation-update) has the evidence for each finding. Product and tests are at `74a7d6b`. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the final acceptance decision is confirmed.
+This section supersedes every list below. The [review](M8_2_REVIEW.md#second-round--2026-12-23) has the evidence. The product build is `74a7d6b`; later commits change only tests and documents. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the operator confirms final acceptance.
 
-**Done:** R1, R2, R5, R7 and R9 are fixed or resolved. The operator decisions on R3, R4 and R8 are recorded in the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22).
+**Done:** R1, R2, R5, R7 and R9. The operator decisions on R3, R4 and R8 and the 300 ms readiness limit are in the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22). The unused comparison passes on the final build. Do not reopen these without new evidence.
 
 **Open:**
 
-1. **Cadence, R4.** 26 of 88 new conditions exceeded 20 ms: 21 of 44 with Spiderweb and 5 of 44 without. The exception covers only five earlier failures. The operator must approve an elevated trace or a wider exception. Do not elevate or extend the exception without that.
-2. **Opening command, R3 and R6.** 2 of 1,200 took over 40 ms, one of them 57 ms. The operator must accept them or ask for more work.
-3. **Full-interface readiness.** The proposed limit of 300 ms p95 needs approval.
-4. **Manual checks.** The operator checklist in the review has not been done.
+1. **Cadence, R4.** Against a control with equivalent commands, 9 of 17 graph conditions and 3 of 17 controls exceeded 20 ms. The exception covers only five earlier failures.
+2. **Opening, R3 and R6.** Two commands (57.2 and 47.5 ms) and one reveal dispatch (43.2 ms) exceeded 40 ms. The first also exceeded 50 ms. The limits stand.
+3. **Manual checks.** Seven, in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None is done.
 
-If the trace is approved, first give the no-tab control the same scripted commands as the active runs, without the graph. The control currently sends none.
+**Next:** with the operator's approval, run `tests/lazarus/trace-spider-cadence.ps1` elevated, and `third_party/out/m82/trace-work.ps1` unelevated once the trace folder contains `ready`. Attribute the gaps and any slow opening from that one trace. Then either fix the cause or ask for a written decision. Do not start another measurement campaign or extend the exception without that evidence.
 
-Evidence is local and ignored: `third_party/out/m82/final/verify2` to `verify4`, and `third_party/out/review-r/runs`. The scripts are `verify2.ps1` to `verify4.ps1` in `third_party/out/m82`, and `lat.ps1`, `latsum.py` and `gaps.py` in `third_party/out/review-r`.
+Evidence is local and ignored: `third_party/out/m82/final/verify2` to `verify5`, `v5paint` and `v5paint2`, and `third_party/out/review-r/runs`. The run script is `third_party/out/m82/verify5.ps1`.
 
 ## Review checkpoint · 2026-12-22 · superseded by the section above
 
