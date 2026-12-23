@@ -5630,6 +5630,72 @@ begin
   Check((R.Left=Original.Left-14) and (R.Top=Original.Top-10),'pan and drag offsets survive inverse wheel pairs');
 end;
 
+procedure TestSpiderStyles(Pane: TSpiderPane; const Dir: String);
+const PPI: array[0..2] of Integer = (96,144,192);
+var I,J,X,Y,Old,BeforeWidth: Integer; Light: TColor;
+    C: TSpiderCanvasAccess; Image: Graphics.TBitmap; Key: Word; OK: Boolean;
+begin
+  C := TSpiderCanvasAccess(Pane.GraphCanvas);
+  Old := MainForm.PixelsPerInch;
+  Light := clNone;
+  Image := Graphics.TBitmap.Create;
+  try
+    for J := 0 to 1 do begin
+      if J=0 then MenuPath('View|Lapis++ Light').Click
+      else MenuPath('View|Lapis++ Dark').Click;
+      Pump;
+      if J=0 then Light := Pane.Color;
+      BeforeWidth := 0;
+      for I := 0 to 2 do begin
+        MainForm.AutoAdjustLayout(lapAutoAdjustForDPI,MainForm.PixelsPerInch,PPI[I],
+          MainForm.Width,MainForm.Width);
+        MainForm.SetBounds(0,0,1920,1080);
+        Pump;
+        Key := VK_ESCAPE; C.KeyDown(Key,[]);
+        Key := VK_DOWN; C.KeyDown(Key,[]);
+        Key := VK_END; C.KeyDown(Key,[]);
+        C.Update;
+        OK := (MainForm.PixelsPerInch=PPI[I]) and ((J=0) or (Pane.Color<>Light)) and
+          (C.NodeBox(0).Right-C.NodeBox(0).Left>BeforeWidth);
+        BeforeWidth := C.NodeBox(0).Right-C.NodeBox(0).Left;
+        for X := 0 to 63 do
+          for Y := 0 to 31 do
+            OK := OK and (C.Hit(X*C.ClientWidth div 64,Y*C.ClientHeight div 32) =
+              C.Hit(X*C.ClientWidth div 64,Y*C.ClientHeight div 32,False));
+        Check(OK,Format('palette %d target DPI %d actual %d root width %d and indexed hits',
+          [J,PPI[I],MainForm.PixelsPerInch,BeforeWidth]));
+        Image.SetSize(Pane.Width,Pane.Height);
+        Pane.PaintTo(Image.Canvas,0,0);
+        Image.SaveToFile(Dir+Format('style-%d-%d.bmp',[J,PPI[I]]));
+      end;
+    end;
+  finally
+    Image.Free;
+    MainForm.AutoAdjustLayout(lapAutoAdjustForDPI,MainForm.PixelsPerInch,Old,MainForm.Width,MainForm.Width);
+    MenuPath('View|Lapis++ Light').Click;
+  end;
+end;
+
+// Diagnostic attribution only. Time between removed messages includes all
+// nested calls. The acceptance check measures the full pump independently.
+var PaintHook: HHOOK; LastDispatch: Double; PriorMessage: TMsg; Tracking: Boolean;
+
+function TrackPaintMessage(Code: Integer; W: WPARAM; L: LPARAM): LRESULT; stdcall;
+var Control: TWinControl; T: Double;
+begin
+  if Tracking and (Code = HC_ACTION) and (W = PM_REMOVE) then begin
+    T := PaintClock;
+    if (LastDispatch>0) and (T-LastDispatch>30) then begin
+      Control := FindControl(PriorMessage.hwnd);
+      if Control<>nil then WriteLn('SLOW dispatch ',PriorMessage.message,' ',Control.ClassName,' ',Control.Name,' ms=',T-LastDispatch:0:3)
+      else WriteLn('SLOW other ',PriorMessage.message,' ms=',T-LastDispatch:0:3);
+    end;
+    LastDispatch := T;
+    PriorMessage := PMsg(L)^;
+  end;
+  Result := CallNextHookEx(PaintHook,Code,W,L);
+end;
+
 // View > Spiderweb command to a painted scene, 20 openings per fixture size.
 // A useful scene represents all three roots, each with at least one placed
 // member, and carries its in-progress flag while it is a preview.
@@ -5643,7 +5709,8 @@ var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text:
     Pane: TSpiderPane; Started, T, FirstAt, SettledAt: Double; First, Settled: array of Double;
     Scene: TSpiderScene; Useful, Selected, Flagged: Boolean; Deadline: QWord; Key: Word;
     Canvas: TSpiderCanvasAccess; Coverage: TLabel; Body: TStringBuilder; Phases: TPaintPhases; Hits: TListView; Listed: Boolean;
-    LongestTick: Double;
+    LongestTick, PumpStart, MaxPump, RunPump, CheckedAt, ClosedAt, ReapedAt: Double;
+    Dummy: THandle; NowTick: QWord;
 
   function IsUseful(S: TSpiderScene): Boolean;
   var R, K, Count, WithChild: Integer;
@@ -5669,6 +5736,7 @@ var Size, Opening, I, N, PyFiles, Units: Integer; Base, Py, Dev, Template, Text:
 
 begin
   Phases := TPaintPhases.Create;
+  PaintHook := SetWindowsHookExW(WH_GETMESSAGE,@TrackPaintMessage,0,GetCurrentThreadId);
   SpiderPaneObserver := Phases.Observe;
   try
   for Size := 0 to High(Sizes) do begin
@@ -5718,6 +5786,7 @@ begin
       Check(AwaitPythonFiles(Py, PyFiles), Format('paint fixture %d lists its Python files', [N]));
       MainForm.OpenFile('');
       Useful := True; Selected := True; Flagged := True; Listed := True; LongestTick := 0;
+      RunPump := 0;
       for Opening := 0 to Openings-1 do begin
         Pump;
         Phases.Reset;
@@ -5727,10 +5796,19 @@ begin
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
         Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
         FirstAt := -1; SettledAt := -1;
+        MaxPump := 0;
         Deadline := GetTickCount64 + 20000;
         repeat
+          LastDispatch := 0;
+          Tracking := True;
+          PumpStart := PaintClock;
           Application.ProcessMessages;
           Pane.GraphCanvas.Update;
+          TListView(Pane.FindComponent('SpiderwebResults')).Update;
+          T := PaintClock - PumpStart;
+          Tracking := False;
+          LastDispatch := 0;
+          if T > MaxPump then MaxPump := T;
           Scene := Pane.Scene;
           if (Scene <> nil) and (Pane.GraphCanvas.Paints > 0) then begin
             T := PaintClock;
@@ -5755,13 +5833,21 @@ begin
             end;
             if not Scene.Preview and (FirstAt >= 0) then SettledAt := T - Started;
           end;
+          if (SettledAt < 0) and (ParamStr(5) = 'event') then begin
+            NowTick := GetTickCount64;
+            if NowTick < Deadline then
+              MsgWaitForMultipleObjectsEx(0,Dummy,Deadline-NowTick,QS_ALLINPUT,4);
+          end;
         until (SettledAt >= 0) or (GetTickCount64 >= Deadline);
         if (FirstAt < 0) or (SettledAt < 0) then Useful := False;
+        PumpStart := PaintClock;
         Hits := TListView(Pane.FindComponent('SpiderwebResults'));
         if (Pane.Scene = nil) or (Hits.Items.Count <> Length(Pane.Scene.Nodes)) then Listed := False
         else for I := 0 to High(Pane.Scene.Nodes) do
           if Hits.Items[I].Caption <> Pane.Scene.Nodes[I].Title then Listed := False;
         if Pane.LongestTick > LongestTick then LongestTick := Pane.LongestTick;
+        if MaxPump > RunPump then RunPump := MaxPump;
+        WriteLn(Format('PUMP files=%d opening=%d max_ms=%.3f',[N,Opening+1,MaxPump]));
         First[Opening] := FirstAt;
         Settled[Opening] := SettledAt;
         if Pane.Scene <> nil then
@@ -5779,8 +5865,18 @@ begin
           Pump;
           TestSpiderMotion(Pane,N);
         end;
+        if (Opening = Openings-1) and (ParamStr(5) = 'styles') then TestSpiderStyles(Pane,Dir);
+        CheckedAt := PaintClock;
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+        ClosedAt := PaintClock;
         TSpiderWorker.WaitForShutdown;
+        ReapedAt := PaintClock;
+        Application.ProcessMessages;
+        T := PaintClock-ReapedAt;
+        if T > RunPump then RunPump := T;
+        if ClosedAt-CheckedAt > RunPump then RunPump := ClosedAt-CheckedAt;
+        WriteLn(Format('DETACH opening=%d check=%.3f close=%.3f reap=%.3f pump=%.3f',
+          [Opening+1,CheckedAt-PumpStart,ClosedAt-CheckedAt,ReapedAt-ClosedAt,T]));
         // Diagnostic: a fifth argument 'pause' idles 3 s after each release.
         if ParamStr(5) = 'pause' then begin
           Deadline := GetTickCount64 + 3000;
@@ -5788,6 +5884,7 @@ begin
         end;
       end;
       Check(Useful, Format('every opening of the %d-file fixture paints a useful and a settled scene', [N]));
+      Check(RunPump <= 50, Format('longest open pump, close or source repaint %.3f ms for %d files',[RunPump,N]));
       Check(Listed, Format('result rows of every settled %d-file scene match its nodes in order', [N]));
       Check(Flagged, Format('preview scenes of the %d-file fixture are flagged in progress', [N]));
       if ParamStr(5) = 'noselect' then WriteLn('SKIP diagnostic without selection')
@@ -5811,6 +5908,7 @@ begin
   end;
   finally
     SpiderPaneObserver := nil;
+    UnhookWindowsHookEx(PaintHook);
     Phases.Free;
   end;
 end;
@@ -6298,6 +6396,57 @@ begin
   Check(Control = Candidate, 'Pyright capabilities and ordered methods match the no-tab control');
 end;
 
+procedure TestIsolatedPaint;
+var Form: TForm; List: TListBox; Probe: TPanel; Mode, I, J: Integer;
+    Start, Thaw, Blit, Longest: Double; Dummy: THandle;
+begin
+  Form := TForm.Create(nil);
+  try
+    Form.SetBounds(100,100,900,550);
+    Probe := TPanel.Create(Form);
+    Probe.Parent := Form;
+    Probe.Align := alClient;
+    Probe.DoubleBuffered := True;
+    Form.Show;
+    Application.ProcessMessages;
+    // Controls for native painting without a graph, an IDE or any workers.
+    // Sweep a short and a long quiescent interval before the measured calls.
+    for Mode := 0 to 3 do begin
+      Longest := 0;
+      for I := 1 to 20 do begin
+        List := TListBox.Create(Form);
+        try
+          List.Parent := Form;
+          List.Align := alRight;
+          List.Width := 240;
+          Application.ProcessMessages;
+          Start := PaintClock;
+          repeat
+            if MsgWaitForMultipleObjectsEx(0,Dummy,10,QS_ALLINPUT,4) = WAIT_OBJECT_0 then
+              Application.ProcessMessages;
+          until PaintClock-Start >= 50+450*(Mode div 2);
+          Start := PaintClock;
+          if Odd(Mode) then begin
+            SendMessage(List.Handle,WM_SETREDRAW,0,0);
+            for J := 1 to 300 do List.Items.Add('Row '+IntToStr(J));
+            SendMessage(List.Handle,WM_SETREDRAW,1,0);
+            List.Invalidate;
+          end;
+          Thaw := PaintClock-Start;
+          Start := PaintClock;
+          List.Update;
+          Probe.Repaint;
+          Blit := PaintClock-Start;
+          if Thaw>Longest then Longest := Thaw;
+          if Blit>Longest then Longest := Blit;
+          WriteLn(Format('ISOLATED mode=%d opening=%d fill_thaw_ms=%.3f paint_ms=%.3f',[Mode,I,Thaw,Blit]));
+        finally List.Free end;
+      end;
+      WriteLn(Format('ISOLATED-SUMMARY mode=%d max_ms=%.3f',[Mode,Longest]));
+    end;
+  finally Form.Free end;
+end;
+
 procedure RunSuite;
 var ArgCount: Integer; Argv: PPWideChar; Live: Boolean; InterpreterA, InterpreterB: String;
 begin
@@ -6319,6 +6468,10 @@ begin
     Exit;
   end;
   Application.Initialize;
+  if ParamStr(1) = '--spider-isolated-paint' then begin
+    TestIsolatedPaint;
+    Exit;
+  end;
   if ParamStr(1) = '--spider-python' then begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');

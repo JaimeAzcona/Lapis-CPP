@@ -1,5 +1,64 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
+## Resume here · 2026-12-22 · M8.2 remains open
+
+Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This section supersedes the earlier continuation lists below. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence is local in `third_party/out/m82/review/` unless specified. No semantic integration, merge or M8.3. [Architecture](M8_ARCHITECTURE.md) · [Contract tests](M8_CONTRACT_TESTS.md) · [M8.1](M8_1_HANDOFF.md).
+
+### What changed since d0842f0
+
+- `9b602c9` shares the typing sampler with a second-opening all-thread probe. `08446cd` replaces per-row native list inserts and WM_SETREDRAW with a read-only owner-data TListView. It also separates a pending source Git refresh from graph-only navigation. `v1` and `v2` each passed 124 host checks, including list Home/Down, 20 retirement cycles, one deferred source refresh and zero graph refreshes. The earlier uninstrumented Git failure cannot be attributed conclusively.
+- `786d0c0` added the deterministic TPyright peer. `peer2.log` passed 13 checks with matching capabilities and the full seven-message no-tab/graph trace through exit, no extra requests and no closed-member binding. `4260966` added indexed nodes and containment segments, hover, edge selection and Space. `motion1.log` passed 51 checks at 1920×1080, 120 DPI, 20 openings and 200 samples per action per size. See the next section for individual p95 values. Those checks missed long dispatches.
+- This checkpoint extends EditorTests to time the full open pump, close and source repaint separately from the 8 ms tick. It adds an isolated native control and DPI/theme captures. No experimental production buffering changes retained. Automated messages and direct LCL handlers only. No physical input, screen reader or compositor verification.
+
+### GDI finding and final verification
+
+**Confirmed.** The stall survives removing list redraw toggles. Both selection conditions blocked at NtGdiBitBlt. Keep `probe9` and `probe10` (stdout, module bases, thread samples). The message probe in `hooks2.log` observed 16 slow result-view WM_PAINT dispatches. Disabling that view's LCL buffer moved the block to close (18/20, maximum 414.184 ms in `native2.log`). Hiding the list did not eliminate it (`nolist1.log`). Disabling host buffering moved it to EditorPageControlLeft repaint (17/20, maximum 477.542 ms in `hostbuffer1.log`). Even a blank canvas reproduced it (`blank1.log`). A separate canvas bitmap failed at 393.626 ms (`dib1.log`). These were diagnostic variants only.
+
+**Independent control.** `isolated.log` has 20 trials per mode. A panel and standard list box without Spiderweb or workers showed maxima of 1.070/29.240 ms after 50 ms idle and 270.851/254.955 ms after 500 ms idle, without/with a 300-row frozen fill respectively. The long wait occurs even without filling. Test idle intervals are outside the measured calls and never used to defer IDE work. Windows 11 Home 10.0.26300, AMD Radeon display at 1920×1080 and NVIDIA RTX 4060 Laptop GPU. The initial AC display timeout was 120 seconds. An awake request alone did not eliminate stalls (`awake-isolated.log` mode 2 maximum 470.910 ms). The user reported the screen lit up during the prompt and disabled sleep. A display power-state effect is plausible. No driver or power-state cause proven.
+
+**Retained failures.** During that transition `awake1.log` failed small zoom, small useful p95 (169.134 ms), small/medium ticks (20.374/10.063 ms) and medium dispatch (54.614 ms). Large passed, with longest dispatch 32.332 ms. `styles1.log` passed all six light/dark 96/144/192 LCL DPI geometry comparisons but failed small tick (9.129 ms) and useful p95 (192.113 ms). The style test overlapped the start of the awake experiment. Inspect `styles1/style-*.bmp`. At 96 DPI some buttons clip, the search field displays its component name, and at 192 DPI the inspector can squeeze out the list. These are simulated DPI changes. Visual acceptance is open.
+
+**Wind-down checks.** The pinned Win64 incremental EditorTests build linked successfully (`winddown-build.log`, 47,214 lines, 126 warnings). After the user's display confirmation, `lit-isolated.log` completed all 80 trials. Modes 0–3 peaked at 1.596, 57.642, 29.790 and 66.033 ms. The independent long-idle empty repaint improved, while the old bulk fill still exceeded 50 ms. Screen power was not continuously monitored. `lit-paint.log` passed 15 checks with zero failures in 20 openings at 10,000 files. Useful/settled p95 134.077/617.629 ms, worst tick 5.471 ms and worst open pump, close or source repaint 22.036 ms. Opening two tick 4.001 ms, pump 10.572 ms, close 20.490 ms and source repaint 4.978 ms. This single repeat does not clear the intermittent blocker.
+
+**Ordinary cadence failed.** Pinned audit IDE built (`audit-IDE.log`, SHA in `ordinary1.log`). Matched 4,200-file pairs in `ordinary1/summary.csv` reached 16.997 ms no-tab then 14.090 active, 26.536 active then 16.550 no-tab. Private peak deltas 28,946,432 and 28,540,928 bytes. In `02-active/samples.csv` two intervals exceeded 20 ms after CloseTab. At QPC 2367768819326 and 2367779456485 the gaps were 26.5359 and 24.5716 ms. Prior queries took 0.0396 and 0.0325 ms, GC count unchanged at 294. Worker reap at 2367771000828 was between them. The missing time lies outside sampler queries. Scheduling is plausible, and an IDE regression is not established. Keep the full-run gate open.
+
+### Next actions in priority order
+
+1. Repeat isolated and integrated runs in matched, recorded display states. Check PUMP, DETACH, tick and sampled stacks together. Avoid moving a wait to the next control. No threshold changes. Check the full 20 ms cadence and query durations against both no-tab controls.
+2. Fix the screenshot defects and repeat style and keyboard checks. Add explicit crossing-edge, clipping, layout/pin stability and accessibility coverage. Confirm the remaining structural interaction requirements against section 7 and the contract.
+3. Repeat final pinned builds, toolchain regressions, native host including the Python pair, lifecycle, debugger, unused/active memory, typing and interaction pairs. Keep physical terminal and large-project input checks separate. Only then assess readiness for independent M8.2 review.
+
+### Reproduce from checkout root in PowerShell
+
+Use fresh paths, the pinned SDK, an idle desktop with the display lit, and run serially. The final incremental build used `powershell.exe -NoProfile -File third_party/out/m82/quick-build.ps1 EditorTests third_party/out/m82/review/winddown-build.log`. The tracked build command below also runs the editor regressions.
+
+```powershell
+$g = 'third_party/out/m82/review-next'
+$exe = 'third_party/out/EditorTests/EditorTests.exe'
+New-Item -ItemType Directory $g | Out-Null
+powershell.exe -NoProfile -File scripts/build-lazarus.ps1 -Target EditorTests
+& $exe --spider-isolated-paint *> "$g/isolated.log"
+foreach ($case in 'large','motion','styles','peer') {
+  $p = "$g/$case"
+  New-Item -ItemType Directory $p | Out-Null
+  @('[Options]','UseClangd=0','UseCMake=0','[Python]','UsePyright=0') | Set-Content "$p/devcpp.ini" -Encoding ASCII
+  switch ($case) {
+    large  { & $exe --spider-paint -c $p 10000 *> "$p.log" }
+    motion { & $exe --spider-paint -c $p all motion *> "$p.log" }
+    styles { & $exe --spider-paint -c $p 50 styles *> "$p.log" }
+    peer   { & $exe --spider-python -c $p *> "$p.log" }
+  }
+  "$case exit $LASTEXITCODE"
+}
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-paint.ps1 -OutputDir "$g/selected"
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-paint.ps1 -OutputDir "$g/unselected" -NoSelection
+powershell.exe -NoProfile -File tests/lazarus/watch-spider-tests.ps1 -Scenario Host -OutputDir "$g/host" -TimeoutMs 180000
+# Rebuild the audit IDE first using the windres/lazbuild commands in Close-audit commands below.
+powershell.exe -NoProfile -File tests/lazarus/measure-spider-memory.ps1 -OutputDir "$g/ordinary" -FixtureDir third_party/out/m82/native-memory/ordinary/fixture -Pairs 2 -Units 4200 -BuildMs 6000
+```
+
+## Session evidence and earlier checkpoints
+
 ## Indexed interaction and reproduced presentation stall from `786d0c0`
 
 M8.2 OPEN. Added a fixed 16×16 screen grid with bounded node and orthogonal segment masks, front-to-back picking and nearest edge distance. Rendering and hit testing use the same clipped projection. Hover highlights adjacency, click or Space selects containment with parent and child in the inspector. The structural graph has no semantic sites.
@@ -32,39 +91,9 @@ Evidence below third_party/out/m82/review. Three direct 10,000-file runs (base1�
 
 Probe1–5 used default profiles. Probe6 onward match watchdog settings with servers off. Odd probes sent Down/Right, even probes omitted them. Probe6 teardown and probe7 setup may overlap. Second-opening thaw in probes 1–7 was 2.448, 3.333, 2.020, 2.855, 2.768, 1.922 and 2.790 ms. No pending input at the marker. No reproduced long wait in these samples, so no causal attribution to selection or a specific kernel call. Historical g2 still shows 364.500 ms in redraw. Next replace bulk list mutation and synchronous redraw with a native virtual list, verify its keyboard and row behavior and repeat paint. All prior open gates remain pending.
 
-## Resume here
+## Historical implementation notes through d0842f0
 
-Use the W8 checkout at `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` on `m8-wip`. The last verified checkpoint is *Measure typing beside Spiderweb and fix the Source switch stall* on top of `0abf5f0`. It adds the typing pairs and fixes a 300 to 460 ms UI stall when leaving a freshly settled graph, described in [the typing section](#typing-pairs-and-the-source-switch-stall-from-0abf5f0). `0abf5f0` added the empty-workspace state, two fixes to result-list stalls and the active memory sweep, described in [the empty-state section](#empty-state-list-stalls-and-active-memory-from-2ba3255). `2ba3255` passed the paired unused-graph budget and recorded a cadence repeat that still misses, described in [the unused section](#unused-budget-and-cadence-repeat-from-246d77b). `246d77b` fixed two UI-thread defects found by the first-paint harness and added graph-shown live GDB and Python stops, described in [the first-paint section](#first-paint-ui-slices-and-live-debugger-stops-from-fa76c51). Nothing tracked is left local. Preserve the pre-existing untracked `sol-m82-code.txt` and `sol-m82-followup.txt`. Generated evidence stays local under `third_party/out/m82/`. This session's logs are in `third_party/out/m82/native/` and `third_party/out/m82/typing/`.
-
-**What to try in the IDE.** Items marked *manual* have no automated equivalent yet.
-
-1. Open a project and choose View → Spiderweb. Switch the grouping box between virtual folders, physical folders and project membership. Two roots with a folder of the same name, such as a project `src` and a CMake `src`, show as separate groups.
-2. Change the grouping twice, press graph **Back**, then **Forward**, then **Back** again. Each press moves one step. After Back, choose another grouping. Forward then does nothing, and Back returns to the view you left.
-3. Open a file from a graph search result, then use Search → Navigate Back and Forward. Source history holds only that jump, and graph Back/Forward are unaffected.
-4. With the graph shown, press Ctrl+Tab. Source appears on the next page.
-5. Open a project with several thousand units and choose View → Spiderweb. A preview marked *inventory in progress* appears at once, and the settled graph follows in well under a second. The result list on the right appears a few frames after the build finishes. Its vertical scroll bar is always shown, disabled until the rows overflow. Press **Source** right after the graph settles: the editor appears at once. *Manual:* type in the search box and drag the canvas while it collects, and say whether anything stutters. The automated check measures UI ticks, not perceived smoothness.
-6. While the graph is shown, add a unit with Project → New Unit or create a `.py` file in an open Python folder. The graph clears and then shows the new member. *Manual:* try this with a large project while the graph is still collecting.
-7. *Manual:* focus the Terminal with the graph shown and type, including Ctrl+F. Keys go to the shell, and the graph search does not take focus. The automated check posts window messages, not physical keys.
-8. Choose File → Close All, close any project and Python folder, then choose View → Spiderweb. The coverage text says to open a project, a Python folder or a file. Opening a file replaces that text with the file's root.
-9. Stop in GDB or the Python debugger, show the graph, then step into a file that is not open and step back out. Source appears at each stop line. This is now automated with live debuggers, so trying it is optional.
-
-**Verified at this checkpoint.** EditorTests 457 PASS. Host watchdog 122 PASS in two runs. The IDE and audit IDE build. Typing beside the graph passes against the no-tab control with 480 keys per condition and no key over 50 ms. First useful and settled paint pass in all three paint runs. The 8 ms slice check passed in one of three paint runs and failed in two, as below. At `0abf5f0`: the first-paint harness including the empty workspace passed 30 checks in `d3-full`, the host watchdog passed in five of six runs, the live GDB script passed and active peak private bytes passed at all three sizes. At `2ba3255`: the unused pair passed all 25 metrics and the sampler child-exit regression had 5 PASS lines. At `246d77b`: `-Toolchains` EditorTests 533 PASS. Fresh-profile watchdog host 122 PASS. The first-paint harness has 24 PASS lines and no FAIL. Live GDB with the graph shown has 3 PASS lines. The live Python widget suite has 205 PASS lines, including the graph-shown stops. Core 2,046 checks including 1,724 Spiderweb checks. IDE and audit IDE exit 0.
-
-**Still open in M8.2. None of these gates is passed, and the phase is not complete.**
-
-- **Ordinary sampler cadence.** Two repeats on the current build still missed the 20 ms full-run limit. The misses were 20.400 ms in a no-tab control at exit, 20.154 ms active at exit and 23.705 ms in a no-tab control at tab close. The other five conditions passed, including both active conditions of the second repeat at 10.228 and 9.313 ms. The 23.705 ms gap had no garbage collection in the measuring process and sub-millisecond queries before it. The sampler thread already runs at highest priority with 1 ms timer resolution. *Needs you:* the method calls for an idle desktop, and this one had other applications open. Close them and rerun the pair. See [the repeat](#unused-budget-and-cadence-repeat-from-246d77b).
-- **Post-close cleanup.** No graph-owned retention was confirmed. Revisit only if new evidence identifies some.
-- **Graph UI slices.** The 8 ms bound still fails intermittently. One call that re-enables result-list redraw (`WM_SETREDRAW`) blocked for 133 to 364 ms in 6 of 12 paint runs after the fix below. The call usually takes about 2 ms. Every block so far was on the second opening of the 10,000-file fixture. A 3 s idle after each release did not prevent it, and the cause is not established. See [the slice follow-up](#slice-follow-up-the-second-10000-file-opening).
-- **Intermittent host failure.** `d3-host` failed *graph-only switches, grouping and graph Back/Forward refresh no Git status and change no source* once. Seven later runs passed. The check now reports which wait timed out, the refresh count, the editor and the page count, so a repeat shows the cause.
-- **Step 5, remaining.** Pan, zoom and drag frame times and hit-test p95 at each size, and a Python-side protocol control with a deterministic Pyright peer. The unused pair, first useful paint, first settled projection, the empty state, active memory and typing pass on this machine.
-- **Step 4.** Edge and adjacency interaction, clipping, DPI and both themes. The scene has no spatial grid yet.
-- **Physical input.** Terminal typing and the large-project search and drag above are manual only.
-
-**Next action.** Find what blocks the result-list redraw on the second 10,000-file opening. Run `EditorTests.exe --spider-paint -c <profile> 10000` repeatedly; it blocks in about half of the runs. Add an all-thread sampler to the paint harness like `measure-spider-typing.ps1 -StackMs`, armed for opening 2. Also try the opening without the scripted Down/Right selection of opening 1, the only step that differs from later openings. If the block is outside the process, compare against a plain list-box fill outside Spiderweb. Then measure pan, zoom, drag and hit-test times per size. When you are back, rerun the cadence pair and the paint scenario on an idle desktop. Keep M8.2 structural-only. No semantic LSP traffic before M8.3a passes its isolation gate and the independent review.
-
-M8.2 is in progress on `m8-wip` from the approved baseline `478226527aa516d1ebea7324665680e9958f7520`. Milestone acceptance remains pending. M8.3 and independent review have not started. [Architecture](M8_ARCHITECTURE.md) · [Acceptance fixtures](M8_CONTRACT_TESTS.md) · [M8.1 handoff](M8_1_HANDOFF.md)
-
-The lifecycle and memory follow-up started from a clean `m8-wip` at `f620a8ce4cb1bae8bfdbb5cb75093f13c5b8865f`, which matched the local `origin/m8-wip` ref. Astra’s committed changes were preserved.
+Earlier results and plans below describe the builds named in their headings. Use the resume section above for current status and next actions. The approved M8.2 baseline is `478226527aa516d1ebea7324665680e9958f7520`. Keep the independent review boundary intact.
 
 ## Implementation at the checkpoint
 
