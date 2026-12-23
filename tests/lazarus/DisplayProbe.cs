@@ -5,6 +5,7 @@
 //   animate <stop-file>       a small unrelated window that repaints at about 60 Hz
 //   witness <csv> <stop-file> <normal|high>  1 ms sleep intervals of a thread that queries nothing
 //   ui <csv> <stop-file> <hwnd>              WM_NULL round trips to another process's UI thread
+//   awake <stop-file> <max-seconds>          idle-priority threads that keep processors from idling
 // Changes no power, display or driver setting.
 using System;
 using System.Collections.Generic;
