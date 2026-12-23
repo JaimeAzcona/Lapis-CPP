@@ -22,6 +22,8 @@ type
     destructor Destroy; override;
     procedure SwitchToGraph(Value: Boolean);
     procedure FocusGraph;
+    // Creates the selector buttons. True when this call showed them.
+    function ShowSelector: Boolean;
     property ShowingGraph: Boolean read FShowingGraph;
     property Surface: TPanel read FSurface;
   end;
@@ -40,6 +42,8 @@ constructor TSpiderHost.Create(AOwner: TComponent; Source: TPageControl;
       Scale96ToForm(ButtonWidth), Scale96ToForm(26));
     Result.Caption := Title;
     Result.OnClick := Handler;
+    // Their native windows follow the first graph paint, in a dispatch of their own.
+    Result.Visible := False;
   end;
 begin
   inherited Create(AOwner);
@@ -91,6 +95,20 @@ begin
   FShowingGraph := Value;
   FSurface.Visible := Value;
   FSource.Visible := not Value;
+end;
+
+function TSpiderHost.ShowSelector: Boolean;
+begin
+  Result := not FCloseButton.Visible;
+  if not Result then Exit;
+  FSelector.DisableAutoSizing;
+  try
+    FSourceButton.Visible := True;
+    FGraphButton.Visible := True;
+    FCloseButton.Visible := True;
+  finally
+    FSelector.EnableAutoSizing;
+  end;
 end;
 
 procedure TSpiderHost.FocusGraph;

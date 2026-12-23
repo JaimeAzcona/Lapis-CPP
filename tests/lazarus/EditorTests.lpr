@@ -5965,7 +5965,7 @@ end;
 // the later parts can appear while this looks.
 procedure TestSpiderFirstUse(const Dir: String);
 var Pane: TSpiderPane; C: TSpiderCanvas; M: TMsg; Deadline: QWord; I, X, Y: Integer; R, After: TRect; P: TPoint;
-    Bare, Inspected: Boolean; Title: String;
+    Bare, Inspected: Boolean; Title: String; Host: TComponent;
 begin
   ForceDirectories(Dir);
   TFile.WriteAllText(Dir + 'first.c', 'int first;'#13#10);
@@ -5989,6 +5989,9 @@ begin
       if (Pane.Components[I] is TButton) or (Pane.Components[I] is TCustomEdit) or
          (Pane.Components[I] is TCustomListView) or (Pane.Components[I] is TCustomComboBox) then
         if TWinControl(Pane.Components[I]).HandleAllocated then Bare := False;
+    Host := MainForm.FindComponent('SpiderwebHost');
+    for I := 0 to Host.ComponentCount-1 do
+      if (Host.Components[I] is TButton) and TButton(Host.Components[I]).HandleAllocated then Bare := False;
     Check((C.Paints > 0) and Bare and (Pane.Scene <> nil) and (Length(Pane.Scene.Nodes) > 2),
       'the structure is painted before any toolbar, grouping, search or result control exists');
     R := C.NodeBox(1);
@@ -6021,6 +6024,22 @@ begin
     repeat Application.ProcessMessages; Sleep(1) until Pane.ControlsShown or (GetTickCount64 >= Deadline);
     Check(Pane.ControlsShown, 'the other controls then follow');
     TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+    // Source returns before any part was shown, as a debugger stop can do.
+    MenuPath('View|Spiderweb').Click;
+    Host := MainForm.FindComponent('SpiderwebHost');
+    Bare := not TButton(Host.FindComponent('SpiderwebSource')).Visible;
+    TButton(Host.FindComponent('SpiderwebSource')).Click;
+    Check(Bare and TButton(Host.FindComponent('SpiderwebSource')).CanFocus and
+      Windows.IsWindowVisible(TButton(Host.FindComponent('SpiderwebGraph')).Handle) and
+      Windows.IsWindowVisible(TButton(Host.FindComponent('SpiderwebClose')).Handle),
+      'returning to Source at once still shows the Source, Spiderweb and Close buttons');
+    TButton(Host.FindComponent('SpiderwebGraph')).Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Deadline := GetTickCount64 + 5000;
+    repeat Application.ProcessMessages; Sleep(1) until Pane.ControlsShown or (GetTickCount64 >= Deadline);
+    Check(Pane.ControlsShown, 'reopening that graph shows its remaining controls');
+    TButton(Host.FindComponent('SpiderwebClose')).Click;
     TSpiderWorker.WaitForShutdown;
   finally MainForm.Free; MainForm := nil end;
 end;
@@ -6516,12 +6535,19 @@ end;
 var WatchedPane: TSpiderPane; WatchedPaints: QWord; UsefulAt, ReadyAt: Double;
 
 procedure NoteReady;
-var I: Integer; C: TWinControl;
+var I: Integer; C: TWinControl; Host: TComponent;
 begin
   if (WatchedPane = nil) or (ReadyAt >= 0) or not WatchedPane.ControlsShown then Exit;
   for I := 0 to WatchedPane.ComponentCount-1 do
     if WatchedPane.Components[I] is TWinControl then begin
       C := TWinControl(WatchedPane.Components[I]);
+      if C.HandleAllocated and Windows.IsWindowVisible(C.Handle) and
+         Windows.GetUpdateRect(C.Handle, nil, False) then Exit;
+    end;
+  Host := MainForm.FindComponent('SpiderwebHost');
+  for I := 0 to Host.ComponentCount-1 do
+    if Host.Components[I] is TWinControl then begin
+      C := TWinControl(Host.Components[I]);
       if C.HandleAllocated and Windows.IsWindowVisible(C.Handle) and
          Windows.GetUpdateRect(C.Handle, nil, False) then Exit;
     end;
@@ -6745,10 +6771,11 @@ begin
         if (FirstAt < 0) or (SettledAt < 0) or (ReadyAt < 0) then Useful := False;
         Ready[Opening] := ReadyAt-Started;
         Native := CommandMs;
-        for I := 0 to 3 do Native := Math.Max(Native, Pane.PartMs(I));
+        for I := 0 to SpiderLastPart do Native := Math.Max(Native, Pane.PartMs(I));
         LongestNative := Math.Max(LongestNative, Native);
-        WriteLn(Format('NATIVE files=%d opening=%d command_ms=%.3f part1_ms=%.3f part2_ms=%.3f part3_ms=%.3f part4_ms=%.3f ready_ms=%.3f',
-          [N, Opening+1, CommandMs, Pane.PartMs(0), Pane.PartMs(1), Pane.PartMs(2), Pane.PartMs(3), Ready[Opening]]));
+        Write(Format('NATIVE files=%d opening=%d command_ms=%.3f', [N, Opening+1, CommandMs]));
+        for I := 0 to SpiderLastPart do Write(Format(' part%d_ms=%.3f', [I+1, Pane.PartMs(I)]));
+        WriteLn(Format(' ready_ms=%.3f', [Ready[Opening]]));
         Sleep(3); // the probe finishes a send it has begun
         Application.ProcessMessages;
         Stall := Probe.TakeWorst;
@@ -6991,7 +7018,7 @@ begin
         LatencyOpening := 0;
         Write(Format('OPENED files=%d opening=%d worst_ms=%.3f command_ms=%.3f command_cpu_ms=%.3f first_iteration_ms=%.3f ready_ms=%.3f settled_ms=%.3f tick_ms=%.3f',
           [LatencyFiles, I, Worst, Command, CommandCpu, First, Ready, Settled, Pane.LongestTick]));
-        for K := 0 to 3 do Write(Format(' part%d_ms=%.3f', [K+1, Pane.PartMs(K)]));
+        for K := 0 to SpiderLastPart do Write(Format(' part%d_ms=%.3f', [K+1, Pane.PartMs(K)]));
         WriteLn;
         if (Settled < 0) or (ReadyAt < 0) then raise Exception.Create('An opening did not finish');
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;

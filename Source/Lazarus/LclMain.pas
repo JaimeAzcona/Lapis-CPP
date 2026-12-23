@@ -198,6 +198,7 @@ type
     procedure ApplyTheme;
     procedure ShowSpiderweb(Sender: TObject);
     procedure ThemeSpiderPart(Sender: TObject);
+    procedure ShowSpiderSelector(Sender: TObject);
     procedure ShowFileInSpiderweb(Sender: TObject);
     procedure SelectSource(Sender: TObject);
     procedure CloseSpiderweb(Sender: TObject);
@@ -1720,6 +1721,11 @@ begin
   ThemeControls(Sender as TWinControl, FPrefs.InterfaceStyle);
 end;
 
+procedure TMainForm.ShowSpiderSelector(Sender: TObject);
+begin
+  if FSpiderHost.ShowSelector then ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
+end;
+
 procedure TMainForm.ShowSpiderweb(Sender: TObject);
 var KeepTerminalFocus, Fresh: Boolean;
 begin
@@ -1733,6 +1739,7 @@ begin
         SelectSource, ShowSpiderweb, CloseSpiderweb);
       FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
       FSpiderPane.OnReveal := ThemeSpiderPart;
+      FSpiderPane.OnSelector := ShowSpiderSelector;
     end;
     FSpiderHost.SwitchToGraph(True);
   finally
@@ -1765,6 +1772,8 @@ begin
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('reveal_source');{$ENDIF}
   FSpiderPane.SetActive(False);
   FSpiderHost.SwitchToGraph(False);
+  // Source can return before the pane reached this part.
+  ShowSpiderSelector(nil);
   UpdateLanguageCommands;
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('revealed_source');{$ENDIF}
 end;

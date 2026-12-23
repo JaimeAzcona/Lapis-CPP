@@ -8,6 +8,10 @@ interface
 uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, LCLType, LMessages,
   SpiderStructure, SpiderWorker, SpiderGeometry;
 
+const
+  // Index of the last part of the controls that follow the first paint.
+  SpiderLastPart = 5;
+
 type
   // oleacc's annotation service. Only the two calls at slots 5 and 7 are used.
   IAccPropServices = interface(IUnknown)
@@ -86,17 +90,17 @@ type
     FCoverage, FInspector: TLabel;
     FHits: TListView;
     FTools: TFlowPanel;
-    // Two halves of the toolbar, grouping and search, results. FPart counts
-    // those shown.
+    // The Source selector, two halves of the toolbar, grouping, search and
+    // results. FPart counts those shown.
     FPart: Integer;
     FPartQueued: Boolean;
     FOpened: QWord;
-    FOnReveal: TNotifyEvent;
+    FOnReveal, FOnSelector: TNotifyEvent;
     FOpen, FExplore: TButton;
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
     FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
-    FPartMs: array[0..3] of Double;
+    FPartMs: array[0..SpiderLastPart] of Double;
     FLongestStage: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
@@ -174,6 +178,8 @@ type
     procedure FocusSearch;
     // Called with a panel after its controls get their native windows.
     property OnReveal: TNotifyEvent read FOnReveal write FOnReveal;
+    // Shows the host's selector buttons, the first part after the first paint.
+    property OnSelector: TNotifyEvent read FOnSelector write FOnSelector;
     property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
     property SelectionKey: String read FSelection;
@@ -202,7 +208,7 @@ const
   ClassAccPropServices: TGUID = '{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}';
   AccessibleNameProperty: TGUID = '{608D3DF8-8128-4AA7-A428-F55E49267291}';
   ObjectClient = DWORD(-4);
-  LastPart = 3;
+  LastPart = SpiderLastPart;
   FitAll = 0;
   FitSelected = 1;
   Explore = 2;
@@ -740,21 +746,23 @@ end;
 procedure TSpiderPane.ShowPart(Part: Integer);
 var I: Integer; Panel: TWinControl;
 begin
+  if Part = 0 then begin
+    if Assigned(FOnSelector) then FOnSelector(Self);
+    Exit;
+  end;
   Panel := FTools;
-  if Part > 1 then Panel := FSearch.Parent;
+  if Part > 2 then Panel := FSearch.Parent;
   DisableAutoSizing;
   try
     case Part of
-      0: for I := 0 to FTools.ControlCount div 2-1 do FTools.Controls[I].Visible := True;
-      1: begin
+      1: for I := 0 to FTools.ControlCount div 2-1 do FTools.Controls[I].Visible := True;
+      2: begin
         for I := 0 to FTools.ControlCount-1 do FTools.Controls[I].Visible := True;
         FTools.AutoSize := True;
       end;
-      2: begin
-        FGrouping.Visible := True;
-        FSearch.Visible := True;
-      end;
-      3: FHits.Visible := True;
+      3: FGrouping.Visible := True;
+      4: FSearch.Visible := True;
+      5: FHits.Visible := True;
     end;
   finally
     EnableAutoSizing;
