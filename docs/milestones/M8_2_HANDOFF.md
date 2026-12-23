@@ -2,7 +2,7 @@
 
 ## Final state · 2026-12-23 · GO, M8.2 complete
 
-This section supersedes everything below. The product build is `a9e3cab`; later commits change only tests and documents. The [closeout](M8_2_REVIEW.md#closeout--2026-12-23) lists what passed, the accepted exceptions, what is deferred and what was not tested. The operator's own results are in the [manual checks](M8_2_MANUAL_CHECKS.md).
+This section supersedes everything below. The product build is `a9e3cab` and the verification commit is `5d20ab1`; later commits change only tests and documents. The [closeout](M8_2_REVIEW.md#closeout--2026-12-23) lists what passed, the accepted exceptions, what is deferred and what was not tested. The operator's own results are in the [manual checks](M8_2_MANUAL_CHECKS.md).
 
 **Next:** the [M8.3a baton](M8_3A_BATON.md). Do not begin M8.3 or merge into `lazarus-migration` until the operator says so. Do not reopen accepted findings without new evidence. The M8.2 exceptions do not apply to later milestones.
 

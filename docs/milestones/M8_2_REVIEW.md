@@ -231,7 +231,7 @@ Also changed: an editor opened over the graph now has dark scroll bars, and **Re
 
 ### Closeout · 2026-12-23
 
-**M8.2 is GO and complete.** Product commit `a9e3cab`, IDE SHA-256 `3C175D03…`. Every later commit changes only tests and documents. M8.3 has not started, and nothing was merged.
+**M8.2 is GO and complete.** Product commit `a9e3cab`, IDE SHA-256 `3C175D03…`. Verification commit `5d20ab1`. Every later commit changes only tests and documents. M8.3 has not started, and nothing was merged.
 
 **Final qualification, `verify9`.** The memory and cadence runs had been done on `e08ebee`, so they were repeated on `a9e3cab`. The limits were written down first and no run was excluded. Everything ran on a hidden desktop.
 
