@@ -297,6 +297,8 @@ These approved decisions clarify the budgets above for M8.2. The original wordin
 - **Sampler cadence (R4)** · Exactly five recorded M8.2 failures are excepted: `cad-high1/01-no-tab`, `cad-high1/03-active`, `verify/cad1/02-active`, `verify/cad2/02-no-tab` and `verify/f1000/02-active`. The decision relies on the continuous kernel job peak, the allocation high-water counters, private memory that did not change across those gaps, and the paired controls. It is not a pass. Windows scheduling is not established as the cause. All failed measurements are kept. The 20 ms target still applies to every other and future measurement, and no elevated trace was required at the time of the decision.
 - **First useful presentation (R8)** · An interactive, hit-testable structural canvas counts before the toolbar, grouping, search and results appear. Inspection, selection, pan and zoom must work. A blank canvas or a placeholder that cannot be used does not count. The existing useful-paint budgets are unchanged. Measure full-interface readiness separately.
 - **Full-interface readiness (approved 2026-12-23)** · Every control must exist and have painted within 300 ms p95 of the command, at every fixture size. This is a separate requirement. It does not replace or relax the first useful paint budget.
+- **Kept-awake cadence (approved 2026-12-23, M8.2 only)** · Sampler runs with processors kept out of idle states (`-KeepAwake`) qualify the M8.2 cadence, provided that this condition is stated with the result. The 20 ms limit is unchanged. Cadence under ordinary conditions did not pass, and every such failure stays on record. Processor idle states, Windows scheduling and the hypervisor are not established as the cause. The product must not keep processors awake. Later milestones need their own decision.
+- **One slow opening (approved 2026-12-23, M8.2 only)** · In one of 660 openings, one step took 44.9 ms (limit 40) and one graph tick 9.4 ms (limit 8). Both are accepted exceptions, not passes, and their cause is not proven. The limits are unchanged and no other failure is covered.
 
 ## 10. Verification and regression strategy
 
@@ -350,4 +352,4 @@ Each phase builds on the previous one. Require focused build/test evidence, a cl
 
 Visualize, Explore, Trace and Analyze impact remain required. Static analysis cannot guarantee exhaustive coverage across configurations, server-index convergence or runtime behavior. The isolation decision and cost of independent validation are open engineering questions. M8.0.R authorizes no production work.
 
-The [M8.2 work-in-progress handoff](M8_2_HANDOFF.md) records the native integration checkpoint and the remaining verification gates.
+M8.2 was accepted on 2026-12-23 at product commit `a9e3cab`. See its [handoff](M8_2_HANDOFF.md) and the [M8.3a baton](M8_3A_BATON.md). M8.3a has not started.

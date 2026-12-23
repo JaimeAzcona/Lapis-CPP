@@ -1,6 +1,6 @@
 # M8.2.R · Independent acceptance review
 
-**Current decision: NO-GO, pending one decision on cadence and the manual retest.** Updated 2026-12-23, product build `a9e3cab`. The operator's manual checks found two blocking defects that the automated tests had missed: a blank editor after **Source**, and a terminal that received no letters. Both are fixed, and the [fourth round](#fourth-round--2026-12-23) explains them. The 20 ms sampler cadence passes only with processors kept out of idle states. Under ordinary conditions it still fails, outside the approved exception.
+**Current decision: GO.** Decided 2026-12-23 for product build `a9e3cab`. The operator confirmed all five manual retests and accepted the two exceptions below. The final qualification passes. The [closeout](#closeout--2026-12-23) separates what passed, what was accepted without passing, what is deferred and what was not tested.
 
 The remediation was done and checked by the same reviewer who wrote the findings, so this update is not an independent review of the fixes. The original review of `66da6b8` follows the update, unchanged.
 
@@ -10,8 +10,8 @@ The remediation was done and checked by the same reviewer who wrote the findings
 |---|---|---|
 | R1 | Fixed, `39dfc68` | Hiding the terminal focuses the canvas. Tested by menu and by native Ctrl+`, with and without an editor. The old code fails the same test |
 | R2 | Fixed, `39dfc68` and `74a7d6b` | Source commands are off while the graph is shown. Running renames and code actions are cancelled |
-| R3 | Exception approved. Fixed further, `e08ebee` | 0 of 600 openings on `e08ebee` had a step over 40 ms, and 1 of 660 on `a9e3cab`. Ten earlier exceedances on `74a7d6b` are kept |
-| R4 | **Open, decision needed** | Five named failures excepted. Fails at times under ordinary conditions. Passes 96 of 96 with processors kept awake |
+| R3 | Exception approved. Fixed further, `e08ebee` | 0 of 600 openings on `e08ebee` had a step over 40 ms, and 1 of 660 on `a9e3cab`, which is accepted as an isolated exception. Ten earlier exceedances on `74a7d6b` are kept |
+| R4 | Exceptions accepted, not a pass under ordinary conditions | Five named failures excepted. Kept-awake runs accepted for M8.2: 96 of 96 before the last fixes, 40 of 40 on `a9e3cab`. Ordinary conditions still fail at times |
 | R5 | Fixed, `39dfc68` | The epoch check restarts the capture. Three held-worker rounds pass |
 | R6 | Measured, `e08ebee` | 0 of 600 openings had a wait over 50 ms, longest 39.0 ms. The earlier 57.3 ms wait is kept |
 | R7 | Resolved, `af71418`. Remeasured on `a9e3cab` | The control was slowed by Windows text input. Earlier runs also typed into a covered editor. The comparison passes with the editor visible |
@@ -227,16 +227,53 @@ Also changed: an editor opened over the graph now has dark scroll bars, and **Re
 - **Conditions differ from `verify7`.** A hidden desktop avoids other programs' windows, so the shorter times are not a proven improvement.
 - **Test failures, corrected.** The first interaction run had three. Two tests assumed that Reset layout refits the view. The third counted a normal last paint of the opening as repainting: opening the empty graph painted 3 times in the 31 other runs examined, and this run had started counting after 2. The second interaction run had one, a node 61 pixels wide that rounded to 60 after a move. The first host run had one, because the test sent Enter before the letter had become a character. The product was not changed for any of these.
 - **Not covered.** Physical input, a real Narrator and 200% scaling. The Python debugger skipped 9 physical input checks, which need the visible desktop. `test-terminal.ps1` was not run, because it takes over the keyboard.
-- **Cadence was not measured again** and no earlier failure is withdrawn.
+- **Cadence was not measured again in this round.** The closeout below has the later runs. No earlier failure is withdrawn.
 
-### Decisions needed
+### Closeout · 2026-12-23
 
-1. **Cadence.** Decide whether runs with processors kept awake can satisfy the unchanged 20 ms gate for M8.2. This changes the measuring conditions, so it is not assumed here. Until it is decided, R4 is open.
-2. **Manual retest.** Five short checks on `a9e3cab`.
+**M8.2 is GO and complete.** Product commit `a9e3cab`, IDE SHA-256 `3C175D03…`. Every later commit changes only tests and documents. M8.3 has not started, and nothing was merged.
 
-### Operator checklist
+**Final qualification, `verify9`.** The memory and cadence runs had been done on `e08ebee`, so they were repeated on `a9e3cab`. The limits were written down first and no run was excluded. Everything ran on a hidden desktop.
 
-The first results and the five retest checks are in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None of the retest has been done or confirmed.
+| Check | Conditions | Result |
+|---|---|---|
+| Sampler cadence, limit 20 ms | **Kept awake** | 40 of 40, longest gap 4.6 ms |
+| Extra private memory at peak, limits 24, 64 and 128 MiB | Kept awake | 2.0, 16.9 and 31.1 MiB at 50, 1,000 and 10,000 files |
+| Forced overlap of two graphs at 4,200 files | Kept awake | 51.1 MiB extra. Accounted peak 89,556,507 bytes, reservation 96 MiB |
+| 20 open and close cycles, then 60 s | Kept awake | GDI and USER objects and handles do not grow. 1.5 MiB more private memory than the control |
+| Private memory left 5 s after closing, investigate above 5 MiB | Kept awake | At most 3.7 MiB more than the control |
+| Unused resources against M7 | Ordinary | 25 of 25 |
+| Native host, with cancellation, shutdown and language-server isolation | Ordinary | 170 pass |
+| Slow disk, child exit, real IDE views | Ordinary | 3, 5 and 39 pass |
+| 20 openings and an exit while a screen reader client listens | Ordinary | 7 pass |
+
+- **New check.** `test-spider-listener.ps1` covers a gap: the canvas gained an accessibility provider, and nothing had closed the graph or exited normally while a client was using it.
+- **Isolation.** The graph units import no language client. The transport, session and document units are identical to M7. With the graph open, neither fake server received a message, and the Python traffic matched the control.
+- **Core, EditorTests, GDB and Python debugger** results are those of the fourth round, on the same product build.
+
+**Two shifts inside the limits, from a direct comparison of M7, `e08ebee` and `a9e3cab`:**
+
+- Idle private memory is about 0.2 MiB above M7, limit 0.5. `e08ebee` did not show this. The accessibility libraries now loaded at startup are the likely reason.
+- Typing p95 fell from 4.6 to 2.6 ms. The old code set the tab caption twice for each key in a modified file. The new code sets it only when it changes. That explanation comes from reading the source.
+
+More private memory was left after closing than in `verify7`, where it was at most 1.2 MiB. The hidden desktop and the product both changed in between, so the reason is not known. It did not grow over 20 cycles.
+
+**Accepted exceptions. None of these is a pass.** Their causes are not proven, the limits are unchanged, and nothing carries over to later milestones.
+
+| Exception | Scope |
+|---|---|
+| Native control creation may take up to 40 ms in one step instead of 8 ms | One-time creation only |
+| Five named cadence failures | Those five only |
+| Cadence qualified with processors kept awake | M8.2 only. Ordinary conditions did not pass, and all their failures stay on record |
+| One step of 44.9 ms and one graph tick of 9.4 ms | One opening of 660 |
+
+The other [failures that are kept](#third-round--2026-12-23) came from earlier builds. They remain failures and are not covered by these exceptions.
+
+**Deferred.** Clicking an empty part of the graph does not clear the selection. This is for later Spiderweb polish.
+
+**Not tested.** AltGr typed by a person, 200% scaling on a real display, the light theme at 150%, `test-terminal.ps1`, and 9 physical-input checks that the Python debugger suite skipped. The operator tested C++ and Python gutter clicks by hand, on `e08ebee`. The [manual checks](M8_2_MANUAL_CHECKS.md) show what was confirmed on which build.
+
+**Next.** [M8.3a baton](M8_3A_BATON.md). It starts only when the operator says so.
 
 ---
 

@@ -1,5 +1,9 @@
 # Lapis++ handoff · Native Python debugging
 
+## M8.2 complete on m8-wip
+
+The structural Spiderweb graph was accepted on 2026-12-23. See the [M8.2 handoff](milestones/M8_2_HANDOFF.md) and the [M8.3a baton](milestones/M8_3A_BATON.md). M8.3a has not started.
+
 ## M8.1 checkpoint on m8-wip
 
 See the [graph core handoff](milestones/M8_1_HANDOFF.md) for the implementation, measurements and unresolved timing variance. Stop for independent review before M8.2. The M7 release remains the migration baseline.
