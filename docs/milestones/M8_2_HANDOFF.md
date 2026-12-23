@@ -1,8 +1,33 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-22 · ready for independent review with one gate unmet
+## Resume here · 2026-12-22 · independent review: NO-GO
 
-Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This section supersedes every continuation list below. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence for this pass is local in `third_party/out/m82/final/`. No semantic integration, merge or M8.3.
+The [M8.2.R review](M8_2_REVIEW.md) examined `66da6b8` (product `eacc6b5`) and decided **NO-GO**. This section supersedes every continuation list below. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No semantic integration, merge or M8.3 before a GO.
+
+The review changed no production source and granted no exception. The structural core, worker, memory bounds and language-service isolation held up.
+
+### Blockers
+
+1. **R1.** Hiding the terminal while Spiderweb is shown raises `EInvalidOperation` (`LclMain.pas:1394`). Reproduced.
+2. **R2.** Format Current File edits the hidden source while the canvas has focus. Only the Edit menu is disabled. Reproduced.
+3. **R3.** The opening command and control dispatches exceed the 8 ms slice limit, which has no one-time exemption.
+4. **R4.** The 20 ms sampler cadence is unmet: 44 of 48 conditions, plus one failure in the size sweep. Attribution is unresolved.
+
+### Next actions, in order
+
+1. Fix R1 and R2. Test them through native key messages, including Replace, Search Again, Rename, Completion, Code Actions and Toggle Breakpoint.
+2. Fix R5 in the same pass: returning to the graph after an interrupted refresh can leave it blank (`LclSpiderweb.pas:831`). Use the held-worker sequence as the regression test.
+3. Get the operator decisions on the 8 ms slice, on an elevated trace or written cadence exception, and on useful paint before the side controls appear. Do not elevate or waive a gate without them.
+4. If R3 is not excepted, split native control creation into slices of 8 ms or less. In both cases time the command and each reveal dispatch in the tests.
+5. Repeat the opening-stall check with witnesses (R6), and the typing pair with a matched control (R7).
+6. Rerun the host, editor, interaction, styles, paint and debugger suites on the final build.
+7. Complete the manual checks: physical input, a screen reader, real display scaling and what the screen shows while opening.
+
+The review harness is local in `third_party/out/review-r/`.
+
+## Checkpoint submitted for review · 2026-12-22 · superseded by the section above
+
+Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence for this pass is local in `third_party/out/m82/final/`. No semantic integration, merge or M8.3.
 
 ### Interaction, themes and DPI: done, pending independent review
 
