@@ -1,20 +1,19 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-23 · NO-GO pending an elevated trace and the manual checks
+## Resume here · 2026-12-23 · NO-GO pending a cadence decision and the manual checks
 
-This section supersedes every list below. The [review](M8_2_REVIEW.md#second-round--2026-12-23) has the evidence. The product build is `74a7d6b`; later commits change only tests and documents. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the operator confirms final acceptance.
+This section supersedes every list below. The [review](M8_2_REVIEW.md#third-round--2026-12-23) has the evidence. The product build is `e08ebee`; later commits change only documents. Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. No merge, semantic integration or M8.3 before the operator confirms final acceptance.
 
-**Done:** R1, R2, R5, R7 and R9. The operator decisions on R3, R4 and R8 and the 300 ms readiness limit are in the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22). The unused comparison passes on the final build. Do not reopen these without new evidence.
+**Done:** every finding except R4. The approved trace has run, and that approval is used up. The complete verification passes on the product build. Do not reopen these without new evidence.
 
-**Open:**
+**Open, both for the operator:**
 
-1. **Cadence, R4.** Against a control with equivalent commands, 9 of 17 graph conditions and 3 of 17 controls exceeded 20 ms. The exception covers only five earlier failures.
-2. **Opening, R3 and R6.** Two commands (57.2 and 47.5 ms) and one reveal dispatch (43.2 ms) exceeded 40 ms. The first also exceeded 50 ms. The limits stand.
-3. **Manual checks.** Seven, in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None is done.
+1. **Cadence, R4.** The 20 ms limit is met in 96 of 96 conditions with processors kept out of idle states (`-KeepAwake`), and fails at times without that. The operator decides whether the kept-awake runs satisfy the gate. Do not treat this as accepted, and do not extend the five-failure exception.
+2. **Manual checks.** Seven, in [M8.2 manual checks](M8_2_MANUAL_CHECKS.md). None is done.
 
-**Next:** with the operator's approval, run `tests/lazarus/trace-spider-cadence.ps1` elevated, and `third_party/out/m82/trace-work.ps1` unelevated once the trace folder contains `ready`. Attribute the gaps and any slow opening from that one trace. Then either fix the cause or ask for a written decision. Do not start another measurement campaign or extend the exception without that evidence.
+**Next:** record both answers. If the cadence evidence is accepted, write the decision into the [architecture](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) and [contract](M8_CONTRACT_TESTS.md#m82-approved-clarifications--2026-12-22). Fix anything the manual checks find, then ask for final acceptance. Do not start another measurement campaign.
 
-Evidence is local and ignored: `third_party/out/m82/final/verify2` to `verify5`, `v5paint` and `v5paint2`, and `third_party/out/review-r/runs`. The run script is `third_party/out/m82/verify5.ps1`.
+Evidence is local and ignored: `third_party/out/m82/final/` (`trace1`, `awake`, `verify6b`, `split-host1`, `verify7` and the earlier sets) and `third_party/out/review-r/runs`. The run script is `third_party/out/m82/verify7.ps1`. `trace1/kernel.etl` takes 4 GB and can be deleted once the operator no longer wants it.
 
 ## Review checkpoint · 2026-12-22 · superseded by the section above
 

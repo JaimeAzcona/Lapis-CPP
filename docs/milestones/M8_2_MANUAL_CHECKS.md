@@ -4,7 +4,7 @@ These seven checks need a person. None has been done or confirmed. Allow about 2
 
 ## Setup
 
-Run this in PowerShell from `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. It opens the final product build on a small project, with separate settings.
+Run this in PowerShell from `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. It opens the final product build, `e08ebee`, on a small project, with separate settings.
 
 ```powershell
 & .\third_party\out\IDE\devcpp.exe -c "$pwd\third_party\out\m82\manual\profile" "$pwd\third_party\out\m82\manual\demo\Manual.dev"
@@ -53,7 +53,7 @@ Run this in PowerShell from `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. 
 1. Click **Close Spiderweb**, then choose **View > Spiderweb**. Do this ten times and watch the editor area.
 2. On two of them, click a file as soon as the structure appears.
 
-**Pass:** the structure appears first and the controls follow at once. No blank or half-drawn area stays on screen, and the early click selects the file.
+**Pass:** the structure appears first and the controls follow at once, including the **Source** and **Spiderweb** tabs above it. No blank or half-drawn area stays on screen, and the early click selects the file.
 
 ## 6. Screen reader
 

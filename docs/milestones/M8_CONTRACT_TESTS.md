@@ -91,10 +91,10 @@ Also assert U stubs never join two unrelated inputs. Use identical paths and sym
 
 The [operator decisions](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) change how M8.2 is judged. The requirements above keep their original wording.
 
-- **Native control creation** · Assert at most 40 ms for the opening command and for each reveal dispatch, at most 8 ms for each graph UI tick, and at most 50 ms for any unanswered interval. `EditorTests --spider-paint` checks all three. `--spider-latency` logs them for repeated openings beside a witness process.
-- **First useful presentation** · With native messages, select, inspect, zoom and pan the first painted structure while no toolbar, grouping, search or result control has a window. `--spider-host` checks this.
+- **Native control creation** · Assert at most 40 ms for the opening command and for each of the six reveal dispatches, at most 8 ms for each graph UI tick, and at most 50 ms for any unanswered interval. `EditorTests --spider-paint` checks all three. `--spider-latency` logs them for repeated openings beside a witness process.
+- **First useful presentation** · With native messages, select, inspect, zoom and pan the first painted structure while no Source/Spiderweb selector, toolbar, grouping, search or result control has a window. `--spider-host` checks this.
 - **Full-interface readiness** · Every control exists and has painted within 300 ms p95 of the command, at every fixture size. Approved 2026-12-23, in addition to first useful paint. `--spider-paint` checks both.
-- **Sampler cadence** · Only the five failures named in the decision are excepted. Any other interval over 20 ms fails. The no-tab control gets the same scripted steps as the graph run, with a theme switch in place of each graph command. `-ControlWork Idle` repeats the earlier idle control.
+- **Sampler cadence** · Only the five failures named in the decision are excepted. Any other interval over 20 ms fails. The no-tab control gets the same scripted steps as the graph run, with a theme switch in place of each graph command. `-ControlWork Idle` repeats the earlier idle control. `-KeepAwake` keeps processors out of idle states and is stated in the log. Whether such runs satisfy this gate is **not yet decided** by the operator.
 - **Typing** · Compare against a no-tab control in the same text-input state. Run `measure-spider-typing.ps1` with `-Ime off` for the matched comparison and `-Ime count` for ordinary conditions. The `closed` mode has the control's window layout.
 
 ## Native host and release controls

@@ -1,6 +1,6 @@
 # M8.2.R · Independent acceptance review
 
-**Current decision: NO-GO, pending an elevated trace and the manual checks.** Updated 2026-12-23, product build `74a7d6b`. The product defects are fixed and tested. The 20 ms sampler cadence still fails, outside the approved exception, and more often with Spiderweb even against a matched control. The [second round](#second-round--2026-12-23) has the latest results.
+**Current decision: NO-GO, pending one decision on cadence and the manual checks.** Updated 2026-12-23, product build `e08ebee`. The product defects are fixed and tested, and the opening steps that exceeded their limit are now split. The 20 ms sampler cadence passes only with processors kept out of idle states. Under ordinary conditions it still fails, outside the approved exception. The [third round](#third-round--2026-12-23) has the latest results.
 
 The remediation was done and checked by the same reviewer who wrote the findings, so this update is not an independent review of the fixes. The original review of `66da6b8` follows the update, unchanged.
 
@@ -10,12 +10,12 @@ The remediation was done and checked by the same reviewer who wrote the findings
 |---|---|---|
 | R1 | Fixed, `39dfc68` | Hiding the terminal focuses the canvas. Tested by menu and by native Ctrl+`, with and without an editor. The old code fails the same test |
 | R2 | Fixed, `39dfc68` and `74a7d6b` | Source commands are off while the graph is shown. Running renames and code actions are cancelled |
-| R3 | Exception approved. **Three exceedances open** | 2 of 1,200 opening commands took over 40 ms, and later one reveal dispatch, 43.2 ms |
-| R4 | **Open** | Five named failures excepted. 38 of 122 new conditions also failed. The asymmetry persists against a matched control |
+| R3 | Exception approved. Fixed further, `e08ebee` | 0 of 600 openings had a step over 40 ms, longest 39.0 ms. Ten earlier exceedances on `74a7d6b` are kept |
+| R4 | **Open, decision needed** | Five named failures excepted. Fails at times under ordinary conditions. Passes 96 of 96 with processors kept awake |
 | R5 | Fixed, `39dfc68` | The epoch check restarts the capture. Three held-worker rounds pass |
-| R6 | Measured. **One interval over 50 ms open** | 1 of 1,200 openings, 57.3 ms, with 13.9 ms of UI-thread processor time |
+| R6 | Measured, `e08ebee` | 0 of 600 openings had a wait over 50 ms, longest 39.0 ms. The earlier 57.3 ms wait is kept |
 | R7 | Resolved, `af71418` | The control was slowed by Windows text input. The matched comparison passes |
-| R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists. Full readiness is limited to 300 ms p95 |
+| R8 | Decision applied and tested | Select, inspect, zoom and pan work before any other control exists. Full readiness p95 is at most 283.2 ms, limit 300 ms |
 | R9 | Fixed, `39dfc68` | Names return after a window is recreated. A reservation failure is shown. Comments repaired |
 
 ### R2 · Commands and late replies
@@ -124,12 +124,70 @@ The product build is unchanged, `74a7d6b`. The operator approved the 300 ms read
 
 **Trace.** `tests/lazarus/trace-spider-cadence.ps1` records one kernel scheduling trace. It covers the cadence run and twelve first openings, so one trace serves both questions. It needs administrator approval and has not been run.
 
+### Third round · 2026-12-23
+
+The operator approved one elevated trace. It ran, stayed local and changed no system setting. The investigation led to one product change, `e08ebee`, and the complete verification was repeated on that build. No limit was changed and no new exception is claimed.
+
+**What the trace shows.** It covers 221 s and all eight sampler conditions. It reached its 4 GB cap before the twelve planned first openings, and 33 buffers were lost.
+
+- **Cadence:** no sampler gap failed while tracing. The longest was 7.2 ms. The trace therefore cannot attribute the earlier failures directly.
+- **Interrupts and drivers:** no interrupt or deferred procedure call ran longer than 2 ms.
+- **Control creation:** over four openings, about 40% of the time was spent waiting for the lock that all programs share when they create or change windows. The display driver's helper process and other desktop programs held it most. The measuring script held it for 4 to 9 ms per opening. About half was processor time, part of it the cost of tracing.
+
+**Cadence: evidence for delayed processor wake-up.** `-KeepAwake` runs idle-priority threads that stop processors from entering idle states. The sampler, the 20 ms limit and the IDE's priority do not change. Conditions alternated between normal and awake on `74a7d6b`:
+
+| `awake` | Normal | Kept awake |
+|---|---:|---:|
+| Conditions over 20 ms | 3 of 16 | 0 of 16 |
+| Conditions with a gap over 10 ms | 6 of 16 | 0 of 16 |
+| Longest gap, ms | 32.3 | 3.0 |
+
+The 10 ms comparison gives p = 0.009. The 20 ms comparison alone is too small to be conclusive. All 80 later kept-awake conditions also pass: 40 on `74a7d6b` (`verify6b`) and 40 on `e08ebee` (`verify7`), with a longest gap of 3.6 ms.
+
+- **Supported:** the gaps depend on processors going idle, which is outside the IDE.
+- **Not separated:** Windows power management and the hypervisor. Either could delay the wake-up.
+- **Not explained:** why the failures fell more often on the Spiderweb side.
+- **Not measured:** the cadence of `e08ebee` under ordinary conditions. Expect it to fail at times, as before.
+- **One anomaly:** in `verify6b` both witnesses stopped for 367 and 396 ms in a no-tab condition while the sampler's longest gap was 2.5 ms.
+
+**Opening: the application's part is fixed.** About 23 of the 28 ms in the opening command was one layout pass that created many windows. An outside delay on top of that could pass 40 ms. The Source/Spiderweb/Close buttons and the search controls now get their windows in dispatches of their own, after the structure is painted. There are six parts instead of four.
+
+| Ordinary conditions | `74a7d6b`, `verify6b` | `e08ebee`, `verify7` |
+|---|---:|---:|
+| Openings | 200, at 50 files | 600, 200 at each size |
+| Steps over 40 ms | 7 | 0 |
+| Longest step, ms | 47.1 | **39.0** |
+| Longest wait, ms, limit 50 | 47.3 | 39.0 |
+| Highest readiness p95 per run, ms | 161.3 | 189.6 |
+
+- The 39.0 ms step was a first opening that used 8.8 ms of processor time. The rest was waiting. Outside delays still occur, so the margin is thin, and a later run could exceed 40 ms.
+- During the 600 openings a normal-priority witness had 68 gaps over 20 ms, up to 49.6 ms. The passes were not obtained on a quiet machine.
+- The cost is slightly later readiness. In the paint suite the highest p95 was 283.2 ms, against the 300 ms limit.
+
+**Final verification, `verify7`, product `e08ebee`.** IDE SHA-256 `8681874F…`, audit IDE `060CB1CC…`, EditorTests `264933B8…`. The rules were fixed before the run and nothing was excluded.
+
+| Check | Conditions | Result |
+|---|---|---|
+| Core with toolchains, EditorTests | Ordinary | 2,150 and 535 pass |
+| Native host | Ordinary | 170 pass |
+| Slow I/O, child exit, GDB, Python debugger | Ordinary | 3, 5, 3 and 198 pass. 2 physical gutter clicks skipped |
+| Paint and motion twice, interaction, styles | Ordinary | Pass. Useful paint p95 at most 54.0 ms, graph tick at most 4.1 ms, close at most 45.3 ms |
+| Typing, both input modes | Ordinary | Pass. Matched p95 changes −1.95, −2.11 and +0.08 ms, limit 2 ms |
+| Unused resources | Ordinary | 25 of 25 |
+| Sampler matrix, sizes, overlap, cleanup | **Kept awake** | 40 of 40 within 20 ms, longest 3.6 ms |
+| Kernel job peak, whole process tree | Kept awake | 11.7, 25.6 and 54.4 MB at 50, 1,000 and 10,000 files. 69.3 MB with a forced overlap |
+
+**Failures that are kept.** None of these is excused by the later passes:
+
+- 30 of 61 Spiderweb conditions and 8 of 61 controls over 20 ms in `verify2` to `verify5`, and 3 of 16 in the normal half of `awake`.
+- Opening on `74a7d6b`: commands of 57.2 and 47.5 ms, a dispatch of 43.2 ms, and seven steps over 40 ms in `verify6b`. The first was also over 50 ms.
+- One Close of 52 ms in a normal block of `awake`, over the 50 ms limit. Its cause was not found.
+- `verify6` was stopped and is not used. The first keep-awake helper did not exit and ran beside it. The helper was fixed and the run repeated as `verify6b`.
+
 ### Decisions needed
 
-1. **Elevated trace.** Approve or decline it.
-2. **Manual checks.** Do them and report the results.
-
-After the trace, the cadence gate and the three opening exceedances need either a fix or a written decision based on its evidence.
+1. **Cadence.** Decide whether runs with processors kept awake can satisfy the unchanged 20 ms gate for M8.2. This changes the measuring conditions, so it is not assumed here. Until it is decided, R4 is open.
+2. **Manual checks.** Do them on this build and report the results.
 
 ### Operator checklist
 
