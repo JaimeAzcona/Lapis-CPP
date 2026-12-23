@@ -1740,8 +1740,7 @@ begin
   end;
   // Dark painting needs the native handles, which exist once the surface shows.
   if Fresh then ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
-  // A completion list or tip belongs to the source that is now hidden.
-  if Assigned(FLanguage) then FLanguage.Dismiss(nil);
+  if Assigned(FLanguage) then FLanguage.SourceHidden;
   FSpiderPane.SetActive(True);
   GateSourceCommands;
   if not KeepTerminalFocus then FSpiderPane.FocusCanvas;

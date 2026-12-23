@@ -1367,6 +1367,23 @@ begin
     Src.Text.Undo;
     Src.Text.Modified := False;
     Check(Src.BufferText = Body, 'stale-rename fixture restored');
+    // M8.2: neither may a rename that is still running when Spiderweb hides it.
+    Preview := TPreviewDriver.Create(mrOK);
+    try
+      Show; // the canvas takes the focus
+      Src.Text.LogicalCaretXY := Point(20, 5);
+      Application.QueueAsyncCall(EnterName, 0);
+      MenuPath('Search|Rename Symbol').Click;
+      MenuPath('View|Spiderweb').Click;
+      Deadline := GetTickCount64 + 3000;
+      while GetTickCount64 < Deadline do Pump;
+      Check((Preview.Shown = 0) and (Src.BufferText = Body) and not Src.Text.Modified and
+        not EditorPageControlLeft.Visible and ContainsText(Statusbar.SimpleText, 'Cancelled'),
+        'opening Spiderweb cancels a running rename ' + Statusbar.SimpleText);
+      TButton(FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+      TSpiderWorker.WaitForShutdown;
+      Hide;
+    finally Preview.Free end;
     // M3.2: symbols in the file, filtered and opened through the history.
     Symbols := TSymbolDriver.Create('', 'main');
     try
@@ -1431,6 +1448,18 @@ begin
     Ed.Text.LogicalCaretXY := Point(5, 3);
     Preview := TPreviewDriver.Create(mrOK);
     try
+      Show;
+      Seen := Ed.BufferText;
+      MenuPath('Search|Code Actions').Click;
+      MenuPath('View|Spiderweb').Click;
+      Deadline := GetTickCount64 + 3000;
+      while GetTickCount64 < Deadline do Pump;
+      Check((Preview.Shown = 0) and (Ed.BufferText = Seen), 'opening Spiderweb cancels a running code action');
+      TButton(FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
+      TSpiderWorker.WaitForShutdown;
+      Hide;
+      Seen := FindOutput.Items.Text;
+      Ed.Text.LogicalCaretXY := Point(5, 3);
       MenuPath('Search|Code Actions').Click;
       Deadline := GetTickCount64 + 8000;
       while (Preview.Shown = 0) and (GetTickCount64 < Deadline) do Pump;

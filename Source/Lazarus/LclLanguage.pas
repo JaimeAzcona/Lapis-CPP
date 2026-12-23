@@ -110,6 +110,7 @@ type
     procedure Execute(Sender: TObject);
     procedure Attach(E: TEditor);
     procedure Dismiss(Sender: TObject);
+    procedure SourceHidden;
     property CompletionList: TListBox read FPopup;
     property SignatureTip: TStaticText read FTip;
     procedure Refresh;
@@ -847,6 +848,22 @@ begin
   FTip.Hide;
   if FBusy and ((FAction in [2, 3, 7]) or (MainForm.Editor = nil) or
     not SameFileName(MainForm.Editor.FileName, FRequested)) then CancelPending;
+end;
+
+// Spiderweb now covers the source. A completion, rename or code action still on
+// its way, or waiting for its preview, must not change text behind the graph.
+// Requests that only navigate go on: their answer shows Source.
+procedure TLanguageActions.SourceHidden;
+begin
+  Dismiss(nil);
+  if FBusy and (FAction in [2, 3, 5, 7, 12]) then begin
+    FUserCancel := True;
+    CancelPending;
+  end;
+  if (Length(FPlan) > 0) or (Length(FActions) > 0) then
+    MainForm.Statusbar.SimpleText := 'Cancelled. Nothing was changed.';
+  FPlan := nil;
+  FActions := nil;
 end;
 
 procedure TLanguageActions.Trigger(Sender: TObject);
