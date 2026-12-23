@@ -5307,7 +5307,8 @@ begin
     repeat
       Application.ProcessMessages;
       Pane.GraphCanvas.Update;
-      if (Pane.Scene <> nil) and not Pane.Scene.Preview then Break;
+      // The result list used below is revealed separately from the scene.
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview and Pane.ControlsShown then Break;
       Sleep(1);
     until GetTickCount64 >= Deadline;
     Check(Pane.GraphCanvas.PreviewPaints > 0, 'the native canvas paints a preview before settled inventory');
