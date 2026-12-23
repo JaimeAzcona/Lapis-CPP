@@ -83,7 +83,7 @@ function Wait-Graph {
     $deadline = (Get-Date).AddSeconds(6)
     do {
         Start-Sleep -Milliseconds 100
-        $graph = @(Get-Visible 'Window' | Where-Object { [LapisIde]::Title($_) -eq 'SpiderwebCanvas' })
+        $graph = @(Get-Visible 'Window' | Where-Object { [LapisIde]::Title($_) -like 'Workspace structure*' })
         if ($script:sourceTabs -eq [IntPtr]::Zero) {
             $hidden = @($before | Where-Object { ![LapisIde]::IsWindowVisible($_) })
             if ($hidden.Count -eq 1) { $script:sourceTabs = $hidden[0] }

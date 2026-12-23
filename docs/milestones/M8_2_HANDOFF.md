@@ -1,6 +1,6 @@
 # M8.2 · Structural Spiderweb work-in-progress checkpoint
 
-## Resume here · 2026-12-22 · M8.2 remains open
+## Resume here · 2026-12-22 · ready for independent review with one gate unmet
 
 Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This section supersedes every continuation list below. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence for this pass is local in `third_party/out/m82/final/`. No semantic integration, merge or M8.3.
 
@@ -51,14 +51,59 @@ External response sampling of the real IDE showed that View > Spiderweb itself b
 
 The control dispatches are one-time native window creation of roughly 15 to 35 ms each. They are under the 50 ms stall budget but above the 8 ms slice budget, which the tests apply to capture, scene and row work.
 
-### High-priority cadence so far: not a clean sweep
+### Ordinary cadence: gate not met
 
-`cad-high1` failed: one no-tab gap of 20.441 ms at Exit during a garbage collection in the measuring process, and one active gap of 32.547 ms at Open while an independent high-priority process stalled 31.570 ms. `cad-high2` passed 8 of 8 conditions and `ui-slice1` passed 8 of 8. The harness now reserves memory so that it should not collect while sampling.
+The 20 ms full-run threshold is unchanged and no run is discarded. With the sampler at high priority, six sets of four pairs on the 4,200-file fixture gave 44 passing conditions out of 48. Three of the six sets failed.
 
-### Next actions in priority order
+| Set | Conditions over 20 ms |
+|---|---|
+| `cad-high1` | no-tab 20.441 ms at Exit, during a garbage collection in the measuring process. Active 32.547 ms at Open |
+| `cad-high2`, `ui-slice1`, `verify/cad3` | none |
+| `verify/cad1` | active 22.142 ms at Open |
+| `verify/cad2` | no-tab 32.381 ms at Open |
 
-1. Rebuild the audit IDE and repeat the cadence pairs. Report every run.
-2. Run the final pinned verification list: Core, toolchain regressions, IDE, lifecycle, debuggers, unused and active memory, typing. Then stop for independent review.
+The size sweep `verify/f1000` also had one active gap of 26.283 ms, with no witness recorded. `f50`, `f10000`, overlap and cleanup had none.
+
+**Attribution.** Failures occur in both modes, two each in the 48 conditions. In both active failures an independent high-priority process that queries nothing stalled at the same instant, by 31.570 and 22.178 ms. In the `cad2` no-tab failure the witnesses kept running and the IDE answered in 0.062 ms, so only the sampler thread was delayed. Sampler queries took under 0.02 ms in every attributed gap. This points to Windows scheduling outside the IDE. It is not proven, because a kernel trace needs elevation, which this session did not have. **The reviewer must decide** whether to accept this evidence, ask for an elevated trace, or keep the gate closed. This pass does not waive it.
+
+### Presentation stall: the open question
+
+No long GDI wait recurred in this pass with the display recorded on, including 42,007 state samples across the final verification. A causal test would switch the display off during a run. That affects the operator's desktop and may lock the session, so it was not done.
+
+### Final verification
+
+Product sources are those of `eacc6b5`. Logs are in `third_party/out/m82/final/verify/`. AC power, display on, actual display at 120 DPI.
+
+| Check | Result |
+|---|---|
+| Core with toolchains | 2,150 checks, 1,724 of them Spiderweb |
+| IDE and audit IDE builds | exit 0 |
+| EditorTests with toolchains | `editor2`: 533 PASS, no FAIL or SKIP |
+| Native host, including the Python protocol pair | `host`, `host2`: 137 PASS each |
+| SlowIO, child exit | 3 PASS, 5 PASS |
+| Live GDB with Spiderweb | `gdb2`: 3 PASS |
+| Python debugger widgets, CPython 3.14.3 | 198 PASS, 2 SKIP: physical gutter clicks, IDE window not in the foreground |
+| Unused pair against the M7 control | 25 of 25 metrics |
+| Typing p95 increase, mid-build and settled | -5.05 and -5.51 ms, limit 2 ms |
+| Active private peak increase, 50 / 1,000 / 10,000 files | 2.1 / 18.4 / 29.4 MB at most |
+| Forced overlap, 20-cycle cleanup | exit 0. Accounted peak 89,555,801 bytes under the 96 MiB reservation |
+| Useful p95, two runs, 50 / 1,000 / 10,000 files | at most 35.6 / 44.2 / 46.7 ms |
+| Settled p95 | at most 149.2 / 150.2 / 546.6 ms |
+| Pan, zoom, drag p95 | at most 5.3 ms |
+| Longest unanswered interval while opening | 36.051 ms |
+| Real IDE response while opening, 12 active conditions | 21.7 to 33.3 ms |
+
+The first `editor` and `gdb` runs failed and are retained. `editor` had 15 failures because a scripted edit in `7291905` re-encoded the Unicode literals in `EditorTests.lpr`. All 38 affected lines now match `ee267a6`. `gdb` looked for the canvas by its former window title, which now carries the accessible text. Both were test defects. IDE response stalls of 40 to 76 ms at Exit occur equally without the graph.
+
+SHA-256: IDE `5FDA08A3…9B6`, EditorTests `89A234AB…464`, audit IDE `52DF6FF5…3AA`.
+
+### Not verified
+
+Physical keyboard and mouse, a screen reader, compositor output, and real display scaling other than 125%. The 100, 150 and 200% cases are simulated LCL changes.
+
+### Next action
+
+Independent M8.2 acceptance review. Do not begin M8.3 before it. The decisions for the reviewer are the cadence gate, the two paint measurement changes above, the one-time control dispatches above 8 ms, and whether to run the display-off or elevated-trace experiments.
 
 ## Presentation and visual state at `ee267a6`
 

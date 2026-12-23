@@ -146,7 +146,7 @@ var
   Line, Offset: Integer;
   Prefix: UTF8String;
 begin
-  Prefix := 'Ã©ä¸­ðŸ˜€';
+  Prefix := 'é中😀';
   E := TEditor.Create(Tabs);
   try
     E.PageControl := Tabs;
@@ -241,7 +241,7 @@ begin
     E.Text.LogicalCaretXY := Point(1, E.Text.Lines.Count);
     N := RunSearch(E.Text, S, True, True);
     Check((N = 1) and (Pos(#9'return 7;', E.Text.Text) > 0), 'replace all in the console template: ' + IntToStr(N));
-    E.Text.Text := UTF8String('Ã© foo ä¸­ foo');
+    E.Text.Text := UTF8String('é foo 中 foo');
     S := Default(TSearchSettings);
     S.Find := 'foo';
     E.Text.LogicalCaretXY := Point(1, 1);
@@ -256,7 +256,7 @@ var
   Ed: TEditor;
 begin
   Style := ExtractFilePath(Path) + '.clang-format';
-  Input := UTF8String('// cafÃ© ðŸ˜€'#13#10'int main(){return 42;}'#13#10);
+  Input := UTF8String('// café 😀'#13#10'int main(){return 42;}'#13#10);
   TFile.WriteAllText(Path, Input);
   TFile.WriteAllText(Style, 'BasedOnStyle: LLVM'#10'IndentWidth: 8'#10'AllowShortFunctionsOnASingleLine: None'#10);
   Ed := TEditor.Create(Tabs);
@@ -266,7 +266,7 @@ begin
     Ed.SetLspCaret(1, 11);
     Check(ClangFormatEditor(Ed, Err), 'format project style ' + Err);
     Check((Ed.Text.Lines.Count >= 4) and (Ed.Text.Lines[2] = '        return 42;') and
-      (Ed.Text.Lines[0] = UTF8String('// cafÃ© ðŸ˜€')), 'indent and UTF-8');
+      (Ed.Text.Lines[0] = UTF8String('// café 😀')), 'indent and UTF-8');
     Check(Ed.Text.LogicalCaretXY.Y = 3, 'formatter cursor');
     Check(TFile.ReadAllText(Path) = Input, 'format on buffer only');
     Ed.Text.Undo;
@@ -403,11 +403,11 @@ var Opt: TFolderSearchOptions;
 begin
   OnSearchBatch := Batch;
   try
-    TFile.WriteAllBytes(Path, BytesOf(UTF8String('ðŸ˜€ Ã‰cho Ã©chos Ã©cho')));
-    TFile.WriteAllBytes(Path + '.cpp', BytesOf('Ã©cho'#0'echo'));
-    TFile.WriteAllBytes(Path + '.log', BytesOf('Ã©cho'));
+    TFile.WriteAllBytes(Path, BytesOf(UTF8String('😀 Écho échos écho')));
+    TFile.WriteAllBytes(Path + '.cpp', BytesOf('écho'#0'echo'));
+    TFile.WriteAllBytes(Path + '.log', BytesOf('écho'));
     Opt := Default(TFolderSearchOptions);
-    Opt.Text := UTF8String('Ã©cho');
+    Opt.Text := UTF8String('écho');
     Opt.WholeWord := True;
     Opt.Folder := ExtractFileDir(Path);
     Opt.Masks := '*.cpp';
@@ -417,7 +417,7 @@ begin
     Matches := 0;
     Opt.Files := [Path];
     Opt.HasText := [True];
-    Opt.Texts := [UTF8String('Ã‰cho Ã©cho')];
+    Opt.Texts := [UTF8String('Écho écho')];
     Opt.MatchCase := True;
     StartFolderSearch(Opt);
     StopFolderSearch;
@@ -494,15 +494,15 @@ var Plan, Other: TEditPlan; M: String; W: TLspWorkspaceEdit; J: TJSONData;
     try Result := ParseWorkspaceEdit(J, W) finally J.Free end;
   end;
 begin
-  A := 'Ã© = foo + foo'#10'foo()'#10;
+  A := 'é = foo + foo'#10'foo()'#10;
   B := 'from a import foo'#10;
   Version := 3;
-  // Server order is not document order; Ã© is one UTF-16 unit and two UTF-8 bytes.
+  // Server order is not document order; é is one UTF-16 unit and two UTF-8 bytes.
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', 3, [Edit1(1, 11, 1, 14, 'bar'), Edit1(2, 1, 2, 4, 'bar'), Edit1(1, 5, 1, 8, 'bar')]),
     Files('C:\fixture\b.py', -1, [Edit1(1, 15, 1, 18, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Plan);
   Check((M = '') and (Length(Plan) = 2) and (PlanEditCount(Plan) = 4) and (Plan[0].Edits[0].StartX = 6) and
     (Plan[0].Edits[1].StartX = 12) and (Plan[0].Edits[2].Line = 2) and (Plan[0].Edits[0].OldText = 'foo') and
-    (Plan[0].Edits[0].Context = 'Ã© = foo + foo'), 'plan: multi-file rename sorted, UTF-16 columns converted ' + M);
+    (Plan[0].Edits[0].Context = 'é = foo + foo'), 'plan: multi-file rename sorted, UTF-16 columns converted ' + M);
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 8, 'bar')]),
     Files('C:\fixture\a.py', -1, [Edit1(1, 11, 1, 14, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Other);
   Check((M = '') and (Length(Other) = 1) and (Length(Other[0].Edits) = 2), 'plan: entries for one file merge');
@@ -519,7 +519,7 @@ begin
   Check(ContainsText(M, 'range outside'), 'plan: column beyond the line rejected');
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 8, 1, 5, 'x')])], lpeUtf16, Source, '', '', Plan);
   Check(ContainsText(M, 'range outside'), 'plan: reversed range rejected');
-  A := 'ðŸ˜€x'#10;
+  A := '😀x'#10;
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 2, 1, 3, 'x')])], lpeUtf16, Source, '', '', Plan);
   Check(ContainsText(M, 'range outside'), 'plan: split surrogate pair rejected');
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 3, 1, 4, 'y')])], lpeUtf16, Source, '', '', Plan);
@@ -547,7 +547,7 @@ begin
   M := Parse('{"changes":{"file:///C:/x.py":[]},"documentChanges":[{"textDocument":{"uri":"file:///C:/a%20b/%C3%A9.py","version":7},' +
     '"edits":[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},"newText":"n"}]},' +
     '{"textDocument":{"uri":"file:///C:/c.py","version":null},"edits":[]}]}');
-  Check((M = '') and (Length(W) = 1) and SameFileName(W[0].FileName, 'C:\a b\Ã©.py') and (W[0].Version = 7) and
+  Check((M = '') and (Length(W) = 1) and SameFileName(W[0].FileName, 'C:\a b\é.py') and (W[0].Version = 7) and
     (W[0].Edits[0].StartLine = 2) and (W[0].Edits[0].StartChar = 3), 'workspace edit: documentChanges first, version, Unicode path ' + M);
 end;
 
@@ -789,13 +789,13 @@ begin
     Server.ServerPath := ParamStr(0);
     Server.DriverPaths := 'lapis-incremental';
     Server.ReadBuffer := Read;
-    Buffer := UTF8String('line'#13#10'Ã©ðŸ˜€å¥½!');
+    Buffer := UTF8String('line'#13#10'é😀好!');
     Server.DocumentOpened(Name);
     Expect('open 1/0 v1 ' + Buffer);
     // The two emoji share three leading bytes. Never split the code point.
-    Buffer := UTF8String('line'#13#10'Ã©ðŸ˜å¥½!');
+    Buffer := UTF8String('line'#13#10'é😁好!');
     Server.DocumentChanged(Name);
-    Expect(UTF8String('range 1:2-1:6 ðŸ˜'));
+    Expect(UTF8String('range 1:2-1:6 😁'));
     Server.DocumentSaved(Name);
     Expect('save v2 ' + Buffer);
     Buffer := 'before crash';
@@ -2482,7 +2482,7 @@ procedure TestExternalTools(const Dir: String);
 var T, Loaded: TExternalTools; Context: TToolContext; Command, Work, Root: String;
   Test: TToolTest; Runner: TExternalRunner; Rejected: Boolean;
 begin
-  Root := Dir + 'tools Ã¼ ä¸­';
+  Root := Dir + 'tools ü 中';
   ForceDirectories(Root);
   SetLength(T, 1);
   T[0].Name := 'Fixture';
@@ -2491,7 +2491,7 @@ begin
   T[0].Arguments := '--external-child'#13#10'$(ProjectDir)\result.txt'#13#10'$(File)'#13#10'a & b'#13#10'a"b'#13#10'end\';
   Context := Default(TToolContext);
   Context.ProjectDir := Root;
-  Context.FileName := Root + '\file Ã¼.py';
+  Context.FileName := Root + '\file ü.py';
   SaveExternalTools(Root + '\tools.json', T);
   LoadExternalTools(Root + '\tools.json', Loaded);
   Check((Length(Loaded) = 1) and (Loaded[0].Arguments = T[0].Arguments), 'external tools settings round trip');
@@ -2739,7 +2739,7 @@ begin
   try
     S := FilePropertyText(Ed);
     Check((Pos('Untitled', S) > 0) and (Pos('Not saved', S) > 0), 'untitled file properties');
-    Name := Dir + 'properties Ã¼.py';
+    Name := Dir + 'properties ü.py';
     TFile.WriteAllText(Name, #$EF#$BB#$BF'print(1)'#10);
     Attr := GetFileAttributesW(PWideChar(UTF8Decode(Name)));
     SetFileAttributesW(PWideChar(UTF8Decode(Name)), Attr or FILE_ATTRIBUTE_READONLY);
@@ -2865,7 +2865,7 @@ begin
     TestTodoDialog(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
-      with TLanguageUI.Create do try Run(D + 'navigation Ã¼ ä¸­\') finally Free end;
+      with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Indexing(D + 'indexed\') finally Free end;
     // Discard only the fixture buffers before the isolated project-tree check.
@@ -2927,7 +2927,7 @@ begin
     raise Exception.Create('Expected -c, config directory and fixture file.');
   Application.CreateForm(TMainForm, MainForm);
   MainForm.Editor.Text.LogicalCaretXY := Point(1, 1);
-  MainForm.Editor.Text.SelText := UTF8String('// edited ä¸­ðŸ˜€');
+  MainForm.Editor.Text.SelText := UTF8String('// edited 中😀');
   MainForm.OpenFile('');
   MainForm.Editor.Text.SelText := 'int untitled_x;';
   Deadline := GetTickCount64 + 90000;
@@ -3122,13 +3122,13 @@ begin
   Dir := D + 'layout\';
   ForceDirectories(Dir);
   TFile.WriteAllText(Dir + 'a.cpp', Body);
-  TFile.WriteAllText(Dir + 'b.cpp', Body + '// Ã© b'#13#10);
+  TFile.WriteAllText(Dir + 'b.cpp', Body + '// é b'#13#10);
   Dev := Dir + 'Layout.dev';
   DevText := '[Project]'#13#10'Name=Layout'#13#10'Type=1'#13#10'UnitCount=2'#13#10#13#10'[Unit1]'#13#10 +
     'FileName=a.cpp'#13#10#13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10;
   TFile.WriteAllText(Dev, DevText);
   Layout := Dir + 'Layout.layout';
-  // A Delphi layout: b.cpp then a.cpp open, b.cpp focused, its caret on line 7 after the Ã© (UTF-16 column 5).
+  // A Delphi layout: b.cpp then a.cpp open, b.cpp focused, its caret on line 7 after the é (UTF-16 column 5).
   TFile.WriteAllText(Layout, '[Editors]'#13#10'Order=1,0'#13#10'Focused=1'#13#10#13#10'[Editor_1]'#13#10 +
     'CursorCol=5'#13#10'CursorRow=7'#13#10'TopLine=1'#13#10'LeftChar=1'#13#10);
   while Assigned(MainForm.Editor) do begin
@@ -3141,7 +3141,7 @@ begin
     (Ed.Text.CaretY = 7) and (Ed.Text.LogicalCaretXY.X = 6), 'Delphi layout reopens units, focus and UTF-16 caret');
   Ed.Fold(fcCollapseAll);
   State := Ed.FoldState;
-  // After the Ã© and the space: byte 7, UTF-16 column 6 (folding moves the caret, so set it after).
+  // After the é and the space: byte 7, UTF-16 column 6 (folding moves the caret, so set it after).
   Ed.Text.LogicalCaretXY := Point(7, 7);
   MenuPath('File|Close Project').Click;
   Check(not Assigned(MainForm.Project) and (TFile.ReadAllText(Dev) = DevText), 'project closed, .dev unchanged');
@@ -3196,7 +3196,7 @@ begin
   A.FindWords := True;
   A.FindPrompt := True;
   A.FindEntire := True;
-  A.ClangdPath := UTF8String('C:\è·¯å¾„ with spaces\clangd.exe');
+  A.ClangdPath := UTF8String('C:\路径 with spaces\clangd.exe');
   A.CMakePath := 'C:\tools\cmake.exe';
   A.UseCMake := False;
   A.UseClangd := False;
@@ -3663,7 +3663,7 @@ const
     'if m == "ok":'#10 +
     '    print("out line")'#10 +
     '    print("err line", file=sys.stderr)'#10 +
-    '    print("uni hÃ©llo ä¸­æ–‡ \U0001F600")'#10 +
+    '    print("uni héllo 中文 \U0001F600")'#10 +
     'elif m == "args":'#10 +
     '    print("ARGS", sys.argv[2:])'#10 +
     'elif m == "cwd":'#10 +
@@ -3698,9 +3698,9 @@ begin
     Run('ok');
     Check(Line('Exit code 0') and Line('out line') and Line('err line') and (Pos('"' + Probe + '" ok', Log) > 0),
       'Python run captures stdout, stderr, exit code and quotes the script path');
-    Check(Line(UTF8String('uni hÃ©llo ä¸­æ–‡ ðŸ˜€')), 'Python run Unicode output');
-    Run('args "two words" plain "cafÃ©"');
-    Check(Line(UTF8String('ARGS [''two words'', ''plain'', ''cafÃ©'']')), 'Python arguments with spaces and Unicode ' + Log);
+    Check(Line(UTF8String('uni héllo 中文 😀')), 'Python run Unicode output');
+    Run('args "two words" plain "café"');
+    Check(Line(UTF8String('ARGS [''two words'', ''plain'', ''café'']')), 'Python arguments with spaces and Unicode ' + Log);
     Settings.WorkDir := 'sub dir';
     Settings.Save;
     Run('cwd');
@@ -3710,10 +3710,10 @@ begin
     Run('cwd', 3000);
     Check(ContainsText(Log, 'working directory does not exist') and not Line('Exit code 0'), 'missing working directory reported');
     Settings.WorkDir := '';
-    Settings.Env := [UTF8String('LAPIS_RUN_VAR=hello wÃ¶rld')];
+    Settings.Env := [UTF8String('LAPIS_RUN_VAR=hello wörld')];
     Settings.Save;
     Run('env');
-    Check(Line(UTF8String('ENV hello wÃ¶rld utf-8')) and (GetEnvironmentVariable('LAPIS_RUN_VAR') = ''),
+    Check(Line(UTF8String('ENV hello wörld utf-8')) and (GetEnvironmentVariable('LAPIS_RUN_VAR') = ''),
       'per-run environment reaches the child only');
     Settings.Env := nil;
     Settings.Save;
@@ -4010,7 +4010,7 @@ begin
     Check((Clang is TClangd) and (Py is TPyright) and (ChildCount('clangd.exe') = 1) and (ChildCount('node.exe') = 1),
       'mixed folder routes C++ to clangd and Python to Pyright, each started on first use');
     // A second, independent root with a broken interpreter choice does not affect the first.
-    Other := Base + '\other root Ã©';
+    Other := Base + '\other root é';
     ForceDirectories(Other);
     TFile.WriteAllText(Other + '\pyproject.toml', '');
     TFile.WriteAllText(Other + '\solo.py', 'print("solo")'#10);
@@ -4131,8 +4131,8 @@ begin
   finally MainForm.Free; MainForm := nil end;
   Check(ServersGone, 'second close leaves no language server');
   // Notifications work without activation and update only the affected nodes.
-  RootA := Base + '\watch A Ã©';
-  RootB := Base + '\watch B Ã©';
+  RootA := Base + '\watch A é';
+  RootB := Base + '\watch B é';
   ForceDirectories(RootA);
   ForceDirectories(RootB);
   TFile.WriteAllText(RootA + '\a.py', 'pass');
@@ -4206,8 +4206,8 @@ begin
 
 
   // A moved project never inherits another root's interpreter or settings by name.
-  OldRoot := Base + '\old location\same name Ã©';
-  NewRoot := Base + '\new location\same name Ã©';
+  OldRoot := Base + '\old location\same name é';
+  NewRoot := Base + '\new location\same name é';
   ForceDirectories(OldRoot + '\src');
   ForceDirectories(ExtractFileDir(NewRoot));
   TFile.WriteAllText(OldRoot + '\main.py', 'import sys'#10'print("relocated", sys.argv[1:])'#10);
@@ -7076,7 +7076,7 @@ begin
   try
     Tabs := TPageControl.Create(Host);
     Tabs.Parent := Host;
-    RoundTrip('UTF-8 LF', UTF8String('Ã©ä¸­ðŸ˜€'#10'// ok'#10));
+    RoundTrip('UTF-8 LF', UTF8String('é中😀'#10'// ok'#10));
     RoundTrip('empty', '');
     RoundTrip('CRLF no final newline', 'abc'#13#10'xyz');
     RoundTrip('CRLF final newline', 'abc'#13#10'xyz'#13#10);
