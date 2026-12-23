@@ -18,7 +18,11 @@ param(
     # What the no-tab control does at each scripted step. Commands posts a theme
     # switch where the active run posts its graph command, after the same script
     # work. Idle posts nothing, as in the M8.2 runs up to 74a7d6b.
-    [ValidateSet('Commands','Idle')][string]$ControlWork = 'Commands'
+    [ValidateSet('Commands','Idle')][string]$ControlWork = 'Commands',
+    # Keeps the processors out of idle states with idle-priority threads (needs
+    # -Witness). Wake-up delays from idle otherwise stall the sampler and
+    # unrelated processes alike for 20 to 75 ms. The 20 ms limit is unchanged.
+    [switch]$KeepAwake
 )
 $ErrorActionPreference = 'Stop'
 if ($Cleanup -and $DirectRebuild) { throw 'Use ordinary Open and Close for cleanup cycles' }
@@ -33,6 +37,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'SpiderMemorySampler.cs')
 $freq = [Diagnostics.Stopwatch]::Frequency
 # Children of a High process still start at Normal, so the IDE is unaffected.
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = $SamplerPriority
+if ($KeepAwake -and !$Witness) { throw 'KeepAwake needs -Witness' }
 if ($Witness) { $Witness = (Resolve-Path -LiteralPath $Witness).Path }
 
 function New-Fixture([string]$Directory) {
@@ -391,7 +396,9 @@ if ($FixtureDir) {
 "IDE SHA256 $((Get-FileHash -LiteralPath $Exe).Hash)"
 "Fixture SHA256 $((Get-FileHash -LiteralPath "$fixture\Large.dev").Hash), populated files=$Units"
 "QPC frequency $freq"
-"No-tab control: $ControlWork"
+"No-tab control: $ControlWork, processors kept awake: $KeepAwake"
+$awake = if ($KeepAwake) { Start-Process $Witness "awake `"$output\awake.stop`" 1200" -WindowStyle Hidden -PassThru }
+try {
 $summary = @(foreach ($pair in 1..$Pairs) {
     $order = if ($pair % 2 -eq 1) { 'no-tab','active' } else { 'active','no-tab' }
     foreach ($mode in $order) {
@@ -400,6 +407,13 @@ $summary = @(foreach ($pair in 1..$Pairs) {
         $result
     }
 })
+} finally {
+    if ($awake) {
+        [void](New-Item -ItemType File -Path "$output\awake.stop" -Force)
+        [void]$awake.WaitForExit(5000)
+        $awake.Dispose()
+    }
+}
 $summary | Format-List
 $paired = foreach ($pair in 1..$Pairs) {
     $control = $summary | Where-Object { $_.Pair -eq $pair -and $_.Mode -eq 'no-tab' }

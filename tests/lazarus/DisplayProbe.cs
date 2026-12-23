@@ -278,6 +278,18 @@ public static class DisplayProbe
         }
     }
 
+    // Idle-priority threads that keep every processor out of its idle states. Any
+    // other thread preempts them. The time limit covers a caller that dies.
+    static void Awake(string stop, double seconds)
+    {
+        Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.Idle;
+        for (int i = 0; i < Environment.ProcessorCount; i++)
+            new Thread(() => { while (true) Thread.SpinWait(200); })
+                { IsBackground = true, Priority = ThreadPriority.Lowest }.Start();
+        var elapsed = Stopwatch.StartNew();
+        while (!File.Exists(stop) && elapsed.Elapsed.TotalSeconds < seconds) Thread.Sleep(100);
+    }
+
     static void Ui(string path, string stop, IntPtr window)
     {
         var stamps = new List<long>(400000);
@@ -309,6 +321,7 @@ public static class DisplayProbe
         else if (args.Length == 3 && args[0] == "blit") Blit(args[1], int.Parse(args[2]));
         else if (args.Length == 2 && args[0] == "animate") Animate(args[1]);
         else if (args.Length == 4 && args[0] == "witness") Witness(args[1], args[2], args[3] == "high");
+        else if (args.Length == 3 && args[0] == "awake") Awake(args[1], double.Parse(args[2], CultureInfo.InvariantCulture));
         else if (args.Length == 4 && args[0] == "ui") Ui(args[1], args[2], new IntPtr(long.Parse(args[3])));
         else return 2;
         return 0;
