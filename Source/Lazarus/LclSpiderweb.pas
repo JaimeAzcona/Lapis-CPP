@@ -5,10 +5,22 @@ unit LclSpiderweb;
 
 interface
 
-uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls,
+uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, LCLType,
   SpiderStructure, SpiderWorker, SpiderGeometry;
 
 type
+  // oleacc's annotation service. Only the two calls at slots 5 and 7 are used.
+  IAccPropServices = interface(IUnknown)
+    ['{6E26E776-04F0-495D-80E4-3330352E3169}']
+    procedure SetPropValue; stdcall;
+    procedure SetPropServer; stdcall;
+    procedure ClearProps; stdcall;
+    procedure SetHwndProp; stdcall;
+    function SetHwndPropStr(Wnd: HWND; ObjectId, ChildId: DWORD; const Prop: TGUID; Text: PWideChar): HRESULT; stdcall;
+    procedure SetHwndPropServer; stdcall;
+    function ClearHwndProps(Wnd: HWND; ObjectId, ChildId: DWORD; Props: PGUID; Count: Integer): HRESULT; stdcall;
+  end;
+
   TSpiderCursor = record
     Stage, Root, Index, RootId, DevId, OpenId: Integer;
   end;
@@ -35,8 +47,10 @@ type
     procedure SelectEdge(Child: Integer);
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
-    procedure ZoomAt(X, Y: Integer; Ratio: Double);
+    procedure MoveNode(Index: Integer; DX, DY: Double);
   protected
+    procedure ZoomAt(X, Y: Integer; Ratio: Double);
+    procedure Pan(DX, DY: Integer);
     procedure Paint; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
@@ -84,15 +98,29 @@ type
       X, Y, Zoom: Double;
     end;
     FHistoryPos, FHistoryCount: Integer;
+    // A pin fixes a world position within one projection, so a changed
+    // inventory lays out other nodes around it without moving it.
     FPins: array[0..31] of record
-      Key: String;
-      DX, DY: Double;
+      Key, Scope: String;
+      Grouping: TSpiderGrouping;
+      X, Y: Double;
     end;
+    // The selected node's row in the last settled projection. The camera
+    // follows it when a refreshed inventory shifts the rows.
+    FAnchor: record
+      Key, Scope: String;
+      Grouping: TSpiderGrouping;
+      Top: Integer;
+    end;
+    FNames: IAccPropServices;
+    FNamed: array[0..2] of HWND;
+    procedure NameControls;
     procedure Tick(Sender: TObject);
     procedure Step(Started: Int64);
     procedure Reproject;
     procedure UpdateScene;
     procedure UpdateInspector;
+    procedure DescribeSelection;
     procedure History(Delta: Integer);
     function OnHistoryEntry: Boolean;
     procedure RecordView;
@@ -109,10 +137,14 @@ type
     function Selected: Integer;
     function Selection(out V: TSpiderVisual): Boolean;
     function FirstMember(Index: Integer): Integer;
-    procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
     procedure ShowInGroup(const V: TSpiderVisual);
     procedure LocateInScene;
     function PinIndex(const Key: String): Integer;
+    function PinAt(const Key: String; X, Y: Double): Boolean;
+    function PinsOverlap(Index: Integer): Boolean;
+    procedure KeepAnchor;
+    procedure SideResized(Sender: TObject);
+    procedure HitsResized(Sender: TObject);
   public
     constructor Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
       OpenSource: TSpiderNavigate); reintroduce;
@@ -120,6 +152,7 @@ type
     procedure SetActive(Value: Boolean);
     procedure InventoryChanged;
     procedure Locate(const Source: String);
+    procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
     procedure FocusCanvas;
     procedure FocusSearch;
     property Scene: TSpiderScene read CurrentScene;
@@ -143,10 +176,13 @@ var SpiderPaneObserver: TSpiderObserver = nil;
 
 implementation
 
-uses Math, LCLType, LCLIntf, Windows
+uses Math, LCLIntf, Windows, ActiveX
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 const
+  ClassAccPropServices: TGUID = '{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}';
+  AccessibleNameProperty: TGUID = '{608D3DF8-8128-4AA7-A428-F55E49267291}';
+  ObjectClient = DWORD(-4);
   FitAll = 0;
   FitSelected = 1;
   Explore = 2;
@@ -171,7 +207,8 @@ begin
   FEdge := -1;
   FGrid := TSpiderGrid.Create;
   AccessibleName := 'Workspace structure';
-  Hint := 'Arrows follow membership. Space selects the incoming edge. Enter opens or explores.';
+  Hint := 'Arrows follow membership. Space selects the incoming edge. Enter opens or explores.' + LineEnding +
+    'Ctrl+arrows pan. Shift+arrows move and pin the selection. Plus and minus zoom.';
   ShowHint := True;
 end;
 
@@ -194,8 +231,8 @@ begin
   DY := 0;
   PinId := FPane.PinIndex(FPane.FScene.Nodes[Index].Key);
   if PinId >= 0 then begin
-    DX := FPane.FPins[PinId].DX;
-    DY := FPane.FPins[PinId].DY;
+    DX := FPane.FPins[PinId].X - World.Left;
+    DY := FPane.FPins[PinId].Y - World.Top;
   end;
   if FDragging and (Index = FDrag) then begin
     DX := DX + FDragX;
@@ -261,6 +298,7 @@ begin
   FZoom := EnsureRange(P, 0.025, 1.25);
   FX := (ClientWidth - (R.Right+R.Left)*FZoom) / 2;
   FY := (ClientHeight - (R.Bottom+R.Top)*FZoom) / 2;
+  FIndexed := False;
   Invalidate;
 end;
 
@@ -278,6 +316,7 @@ begin
      (R.Top >= Inner.Top) and (R.Bottom <= Inner.Bottom) then Exit;
   FX := FX + ClientWidth div 2 - (R.Left + R.Right) div 2;
   FY := FY + ClientHeight div 2 - (R.Top + R.Bottom) div 2;
+  FIndexed := False;
   Invalidate;
 end;
 
@@ -288,6 +327,15 @@ begin
   FX := X + (FX-X)*Zoom/FZoom;
   FY := Y + (FY-Y)*Zoom/FZoom;
   FZoom := Zoom;
+  FIndexed := False;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.Pan(DX, DY: Integer);
+begin
+  FX := FX + DX;
+  FY := FY + DY;
+  FIndexed := False;
   Invalidate;
 end;
 
@@ -359,6 +407,15 @@ begin
         Canvas.Pen.Width := 2;
       end;
       Canvas.RoundRect(B.Left, B.Top, B.Right, B.Bottom, 5, 5);
+      if FPane.PinIndex(Scene.Nodes[I].Key) >= 0 then begin
+        // A solid corner marks a pin without relying on colour.
+        Canvas.Brush.Color := Canvas.Font.Color;
+        X := Max(4, Min(Scale96ToForm(9), (B.Bottom-B.Top) div 2));
+        Canvas.Polygon([Types.Point(B.Right-X,B.Top), Types.Point(B.Right-1,B.Top),
+          Types.Point(B.Right-1,B.Top+X)]);
+        Canvas.Brush.Color := FPane.Color;
+        if I = SelectedIndex then Canvas.Brush.Color := clHighlight;
+      end;
       if B.Bottom-B.Top < 13 then Continue;
       InflateRect(B, -5, 0);
       Canvas.TextRect(B, B.Left, B.Top, NodeLabel(Scene.Nodes[I]), Style);
@@ -420,25 +477,32 @@ begin
 end;
 
 procedure TSpiderCanvas.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-var I: Integer; Key: String;
 begin
   inherited;
   if (Button <> mbLeft) or not FDragging then Exit;
-  if FMoved and (FDrag >= 0) and (FPane.Scene <> nil) then begin
-    Key := FPane.FScene.Nodes[FDrag].Key;
-    I := FPane.PinIndex(Key);
-    if I < 0 then begin
-      I := Low(FPane.FPins);
-      while (I <= High(FPane.FPins)) and (FPane.FPins[I].Key <> '') do Inc(I);
-    end;
-    if I <= High(FPane.FPins) then begin
-      FPane.FPins[I].Key := Key;
-      FPane.FPins[I].DX := FPane.FPins[I].DX + FDragX;
-      FPane.FPins[I].DY := FPane.FPins[I].DY + FDragY;
-    end;
-  end;
   FDragging := False;
   MouseCapture := False;
+  if FMoved and (FDrag >= 0) then MoveNode(FDrag, FDragX, FDragY);
+  FIndexed := False;
+  Invalidate;
+end;
+
+// Place a node at an offset from where it is shown and pin it there.
+procedure TSpiderCanvas.MoveNode(Index: Integer; DX, DY: Double);
+var I: Integer; Key: String; X, Y: Double;
+begin
+  if (FPane.Scene = nil) or (Index < 0) or (Index > High(FPane.FScene.Nodes)) then Exit;
+  Key := FPane.FScene.Nodes[Index].Key;
+  X := FPane.FScene.Nodes[Index].Bounds.Left;
+  Y := FPane.FScene.Nodes[Index].Bounds.Top;
+  I := FPane.PinIndex(Key);
+  if I >= 0 then begin
+    X := FPane.FPins[I].X;
+    Y := FPane.FPins[I].Y;
+  end;
+  FPane.PinAt(Key, X+DX, Y+DY);
+  FIndexed := False;
+  FPane.UpdateInspector;
   Invalidate;
 end;
 
@@ -459,10 +523,20 @@ begin
 end;
 
 procedure TSpiderCanvas.KeyDown(var Key: Word; Shift: TShiftState);
-var I: Integer;
+var I, DX, DY: Integer;
 begin
   if FPane.Scene <> nil then begin
     I := FPane.Selected;
+    // Keyboard equivalents of dragging: Ctrl moves the view, Shift moves and
+    // pins the selected node.
+    if (Key in [VK_LEFT,VK_RIGHT,VK_UP,VK_DOWN]) and (Shift * [ssCtrl,ssShift] <> []) then begin
+      DX := Ord(Key = VK_RIGHT) - Ord(Key = VK_LEFT);
+      DY := Ord(Key = VK_DOWN) - Ord(Key = VK_UP);
+      if ssCtrl in Shift then Pan(-DX * Max(1,ClientWidth div 8), -DY * Max(1,ClientHeight div 8))
+      else MoveNode(I, DX*15, DY*15);
+      Key := 0;
+      Exit;
+    end;
     case Key of
       // Tree moves: Left to the containing group, Right to the first shown
       // member, Up and Down between members of the same group.
@@ -509,14 +583,13 @@ end;
 
 constructor TSpiderPane.Create(AOwner: TComponent; Container: TWinControl; Capture: TSpiderCaptureStep;
   OpenSource: TSpiderNavigate);
-var Tools, Side, SearchBar: TPanel;
-  function Button(const Caption: String; Width, Id: Integer): TButton;
+var Tools: TFlowPanel; Side: TPanel;
+  function Button(const Caption: String; Id: Integer): TButton;
   begin
     Result := TButton.Create(Self);
     Result.Parent := Tools;
-    Result.Left := Tools.ControlCount * Scale96ToForm(120);
-    Result.Align := alLeft;
-    Result.Width := Scale96ToForm(Width);
+    // The caption sets the width at any font and DPI.
+    Result.AutoSize := True;
     Result.Caption := Caption;
     Result.Tag := Id;
     Result.OnClick := Action;
@@ -532,33 +605,29 @@ begin
   FView.Epoch := 1;
   FView.Layout := 1;
   FHistoryPos := -1;
-  Tools := TPanel.Create(Self);
+  // Buttons wrap to another row when the editor area is narrow.
+  Tools := TFlowPanel.Create(Self);
+  Tools.BevelOuter := bvNone;
   Tools.Parent := Self;
   Tools.Align := alTop;
-  Tools.Height := Scale96ToForm(30);
-  Tools.BevelOuter := bvNone;
-  Button('Fit all', 52, FitAll);
-  Button('Fit selection', 83, FitSelected);
-  FExplore := Button('Explore group', 95, Explore);
-  Button('Workspace', 76, Workspace);
-  Button('Back', 48, Back);
-  Button('Forward', 53, Forward);
-  Button('Reset layout', 79, ResetLayout);
-  Button('Refresh', 57, RefreshInventory);
-  Button('Pin / unpin', 76, Pin);
-  FOpen := Button('Open file', 72, OpenFile);
+  Tools.AutoSize := True;
+  Button('Fit all', FitAll);
+  Button('Fit selection', FitSelected);
+  FExplore := Button('Explore group', Explore);
+  Button('Workspace', Workspace);
+  Button('Back', Back);
+  Button('Forward', Forward);
+  Button('Reset layout', ResetLayout);
+  Button('Refresh', RefreshInventory);
+  Button('Pin / unpin', Pin);
+  FOpen := Button('Open file', OpenFile);
   Side := TPanel.Create(Self);
   Side.Parent := Self;
   Side.Align := alRight;
   Side.Width := Scale96ToForm(235);
   Side.BevelOuter := bvLowered;
-  SearchBar := TPanel.Create(Self);
-  SearchBar.Parent := Side;
-  SearchBar.Align := alTop;
-  SearchBar.Height := Scale96ToForm(62);
-  SearchBar.BevelOuter := bvNone;
   FGrouping := TComboBox.Create(Self);
-  FGrouping.Parent := SearchBar;
+  FGrouping.Parent := Side;
   FGrouping.Align := alTop;
   FGrouping.Style := csDropDownList;
   FGrouping.Items.Add('Virtual folders');
@@ -568,8 +637,9 @@ begin
   FGrouping.OnChange := GroupingChanged;
   FSearch := TEdit.Create(Self);
   FSearch.Name := 'SpiderwebSearch';
-  FSearch.Parent := SearchBar;
-  FSearch.Top := Scale96ToForm(28);
+  FSearch.Text := ''; // naming the control also sets its text
+  FSearch.Parent := Side;
+  FSearch.Top := FGrouping.Top + FGrouping.Height;
   FSearch.Align := alTop;
   FSearch.TextHint := 'Find files by name or path';
   FSearch.MaxLength := 160;
@@ -582,6 +652,7 @@ begin
   FInspector.Height := Scale96ToForm(105);
   FInspector.WordWrap := True;
   FInspector.BorderSpacing.Around := Scale96ToForm(5);
+  FInspector.ShowHint := True;
   // A virtual native report view requests only the visible labels. Publishing
   // a scene changes one count without inserting rows or suspending redraw.
   FHits := TListView.Create(Self);
@@ -596,7 +667,8 @@ begin
   FHits.Name := 'SpiderwebResults';
   FHits.Parent := Side;
   FHits.Align := alClient;
-  FHits.Columns.Add.Width := -2;
+  FHits.Columns.Add;
+  FHits.OnResize := HitsResized;
   FHits.OnSelectItem := SearchSelected;
   FHits.OnDblClick := SearchOpened;
   FHits.OnKeyDown := SearchKey;
@@ -617,11 +689,56 @@ begin
   FTimer.Enabled := False;
   FTimer.Interval := 12;
   FTimer.OnTimer := Tick;
+  Side.OnResize := SideResized;
+  SideResized(Side);
   UpdateInspector;
 end;
 
-destructor TSpiderPane.Destroy;
+// The inspector never takes more than a third of the side panel, so results
+// stay visible in a short editor area. Its hint holds the full text.
+procedure TSpiderPane.SideResized(Sender: TObject);
 begin
+  // Measuring text here would create every native handle before the layout.
+  FInspector.Height := Min(Scale96ToForm(105), Max(Scale96ToForm(18),
+    TWinControl(Sender).ClientHeight div 3));
+end;
+
+// One column inside the list needs no horizontal scroll bar. It always leaves
+// room for the vertical one, so publishing rows never resizes the column.
+procedure TSpiderPane.HitsResized(Sender: TObject);
+var Room: Integer;
+begin
+  Room := Max(1, FHits.Width - GetSystemMetrics(SM_CXVSCROLL) - 2*GetSystemMetrics(SM_CXEDGE));
+  if FHits.Columns[0].Width <> Room then FHits.Columns[0].Width := Room;
+end;
+
+// Windows names an edit, list or combo box after a preceding label window.
+// This pane has none, so it annotates the native handles directly.
+procedure TSpiderPane.NameControls;
+const
+  Titles: array[0..2] of UnicodeString = ('Group structure by', 'Find files by name or path', 'Spiderweb results');
+var I: Integer; Controls: array[0..2] of TWinControl;
+begin
+  Controls[0] := FGrouping;
+  Controls[1] := FSearch;
+  Controls[2] := FHits;
+  for I := 0 to High(Controls) do begin
+    if not Controls[I].HandleAllocated or (FNamed[I] = Controls[I].Handle) then Continue;
+    if (FNames = nil) and Failed(CoCreateInstance(ClassAccPropServices, nil, CLSCTX_INPROC_SERVER,
+      IAccPropServices, FNames)) then Exit;
+    if Succeeded(FNames.SetHwndPropStr(Controls[I].Handle, ObjectClient, 0, AccessibleNameProperty,
+      PWideChar(Titles[I]))) then FNamed[I] := Controls[I].Handle;
+  end;
+end;
+
+destructor TSpiderPane.Destroy;
+var I: Integer;
+begin
+  if FNames <> nil then
+    for I := 0 to High(FNamed) do
+      if Windows.IsWindow(FNamed[I]) then
+        FNames.ClearHwndProps(FNamed[I], ObjectClient, 0, @AccessibleNameProperty, 1);
+  FNames := nil;
   if FTimer <> nil then FTimer.Enabled := False;
   if FHits <> nil then FHits.OnData := nil;
   if FWorker <> nil then FWorker.Close(FScene, FInput);
@@ -800,7 +917,10 @@ begin
   FCoverage.Hint := Trim(FScene.Gaps);
   FCoverage.ShowHint := True;
   UpdateInspector;
+  KeepAnchor;
   if WasEmpty then FCanvas.Fit(False);
+  // The first paint does not wait for the annotation service.
+  if not FScene.Preview then NameControls;
   if FRevealPending and IsCurrent then begin
     FRevealPending := False;
     FCanvas.Reveal(Selected);
@@ -865,6 +985,16 @@ begin
 end;
 
 procedure TSpiderPane.UpdateInspector;
+begin
+  DescribeSelection;
+  FInspector.Hint := FInspector.Caption;
+  // The window text is the canvas's accessible name, so assistive tools read
+  // the selection from the focused canvas.
+  FCanvas.Caption := FCanvas.AccessibleName + '. ' +
+    StringReplace(FInspector.Caption, LineEnding, '. ', [rfReplaceAll]);
+end;
+
+procedure TSpiderPane.DescribeSelection;
 var V: TSpiderVisual;
 begin
   FOpen.Enabled := False;
@@ -894,6 +1024,11 @@ begin
     if V.State = spUnverified then
       FInspector.Caption := FInspector.Caption + LineEnding + 'Disk path checked when opened.';
   end;
+  if (Selected >= 0) and (PinIndex(V.Key) >= 0) then begin
+    FInspector.Caption := FInspector.Caption + LineEnding + 'Pinned';
+    if PinsOverlap(Selected) then
+      FInspector.Caption := FInspector.Caption + ' · overlaps another pinned item';
+  end;
 end;
 
 procedure TSpiderPane.SelectIndex(Index: Integer; Scroll: Boolean);
@@ -902,6 +1037,7 @@ begin
   if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
   else FSelection := '';
+  if FScene <> nil then KeepAnchor;
   UpdateInspector;
   // Pointer selection never pans under the cursor.
   if Scroll and (FSelection <> '') then FCanvas.Reveal(Index);
@@ -932,9 +1068,57 @@ end;
 function TSpiderPane.PinIndex(const Key: String): Integer;
 var I: Integer;
 begin
-  for I := Low(FPins) to High(FPins) do
-    if FPins[I].Key = Key then Exit(I);
   Result := -1;
+  if (Key = '') or (FScene = nil) then Exit;
+  for I := Low(FPins) to High(FPins) do
+    if (FPins[I].Key = Key) and (FPins[I].Grouping = FScene.View.Grouping) and
+       (FPins[I].Scope = FScene.View.Scope) then Exit(I);
+end;
+
+function TSpiderPane.PinAt(const Key: String; X, Y: Double): Boolean;
+var I: Integer;
+begin
+  I := PinIndex(Key);
+  if I < 0 then begin
+    I := Low(FPins);
+    while (I <= High(FPins)) and (FPins[I].Key <> '') do Inc(I);
+  end;
+  Result := (Key <> '') and (FScene <> nil) and (I <= High(FPins));
+  if not Result then begin
+    FCoverage.Caption := FCoverage.Caption + LineEnding + 'Every pin is in use. Unpin an item or reset the layout.';
+    Exit;
+  end;
+  FPins[I].Key := Key;
+  FPins[I].Grouping := FScene.View.Grouping;
+  FPins[I].Scope := FScene.View.Scope;
+  FPins[I].X := X;
+  FPins[I].Y := Y;
+end;
+
+// Overlapping pins are reported, never moved apart.
+function TSpiderPane.PinsOverlap(Index: Integer): Boolean;
+var I: Integer; R: TRect;
+begin
+  for I := 0 to High(FScene.Nodes) do
+    if (I <> Index) and (PinIndex(FScene.Nodes[I].Key) >= 0) and
+       IntersectRect(R, FCanvas.Box(I), FCanvas.Box(Index)) then Exit(True);
+  Result := False;
+end;
+
+procedure TSpiderPane.KeepAnchor;
+var I: Integer;
+begin
+  if FScene.Preview then Exit;
+  I := Selected;
+  if (I >= 0) and (FAnchor.Key = FSelection) and (FAnchor.Scope = FScene.View.Scope) and
+     (FAnchor.Grouping = FScene.View.Grouping) and (PinIndex(FSelection) < 0) then
+    FCanvas.FY := FCanvas.FY - (FScene.Nodes[I].Bounds.Top - FAnchor.Top) * FCanvas.Pixels;
+  FAnchor.Key := '';
+  if I < 0 then Exit;
+  FAnchor.Key := FSelection;
+  FAnchor.Scope := FScene.View.Scope;
+  FAnchor.Grouping := FScene.View.Grouping;
+  FAnchor.Top := FScene.Nodes[I].Bounds.Top;
 end;
 
 // True after Back or Forward until the view changes: the current view is then
@@ -1028,24 +1212,16 @@ begin
     Back: History(-1);
     Forward: History(1);
     ResetLayout: begin
-      for I := Low(FPins) to High(FPins) do begin
-        FPins[I].Key := '';
-        FPins[I].DX := 0;
-        FPins[I].DY := 0;
-      end;
+      for I := Low(FPins) to High(FPins) do FPins[I].Key := '';
+      UpdateInspector;
       FCanvas.Fit(False);
     end;
-    Pin: if FSelection <> '' then begin
+    Pin: if (Scene <> nil) and (Selected >= 0) then begin
       I := PinIndex(FSelection);
-      if I >= 0 then begin
-        FPins[I].Key := '';
-        FPins[I].DX := 0;
-        FPins[I].DY := 0;
-      end else begin
-        I := Low(FPins);
-        while (I <= High(FPins)) and (FPins[I].Key <> '') do Inc(I);
-        if I <= High(FPins) then FPins[I].Key := FSelection;
-      end;
+      if I >= 0 then FPins[I].Key := ''
+      else with FScene.Nodes[Selected].Bounds do PinAt(FSelection, Left, Top);
+      FCanvas.FIndexed := False;
+      UpdateInspector;
       FCanvas.Invalidate;
     end;
   end;

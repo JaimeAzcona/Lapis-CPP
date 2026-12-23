@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests;
+uses Interfaces, LazUTF8, Math, Variants, ComObj, ActiveX, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests;
 
 var
   Host: TForm;
@@ -146,7 +146,7 @@ var
   Line, Offset: Integer;
   Prefix: UTF8String;
 begin
-  Prefix := 'é中😀';
+  Prefix := 'Ã©ä¸­ðŸ˜€';
   E := TEditor.Create(Tabs);
   try
     E.PageControl := Tabs;
@@ -241,7 +241,7 @@ begin
     E.Text.LogicalCaretXY := Point(1, E.Text.Lines.Count);
     N := RunSearch(E.Text, S, True, True);
     Check((N = 1) and (Pos(#9'return 7;', E.Text.Text) > 0), 'replace all in the console template: ' + IntToStr(N));
-    E.Text.Text := UTF8String('é foo 中 foo');
+    E.Text.Text := UTF8String('Ã© foo ä¸­ foo');
     S := Default(TSearchSettings);
     S.Find := 'foo';
     E.Text.LogicalCaretXY := Point(1, 1);
@@ -256,7 +256,7 @@ var
   Ed: TEditor;
 begin
   Style := ExtractFilePath(Path) + '.clang-format';
-  Input := UTF8String('// café 😀'#13#10'int main(){return 42;}'#13#10);
+  Input := UTF8String('// cafÃ© ðŸ˜€'#13#10'int main(){return 42;}'#13#10);
   TFile.WriteAllText(Path, Input);
   TFile.WriteAllText(Style, 'BasedOnStyle: LLVM'#10'IndentWidth: 8'#10'AllowShortFunctionsOnASingleLine: None'#10);
   Ed := TEditor.Create(Tabs);
@@ -266,7 +266,7 @@ begin
     Ed.SetLspCaret(1, 11);
     Check(ClangFormatEditor(Ed, Err), 'format project style ' + Err);
     Check((Ed.Text.Lines.Count >= 4) and (Ed.Text.Lines[2] = '        return 42;') and
-      (Ed.Text.Lines[0] = UTF8String('// café 😀')), 'indent and UTF-8');
+      (Ed.Text.Lines[0] = UTF8String('// cafÃ© ðŸ˜€')), 'indent and UTF-8');
     Check(Ed.Text.LogicalCaretXY.Y = 3, 'formatter cursor');
     Check(TFile.ReadAllText(Path) = Input, 'format on buffer only');
     Ed.Text.Undo;
@@ -403,11 +403,11 @@ var Opt: TFolderSearchOptions;
 begin
   OnSearchBatch := Batch;
   try
-    TFile.WriteAllBytes(Path, BytesOf(UTF8String('😀 Écho échos écho')));
-    TFile.WriteAllBytes(Path + '.cpp', BytesOf('écho'#0'echo'));
-    TFile.WriteAllBytes(Path + '.log', BytesOf('écho'));
+    TFile.WriteAllBytes(Path, BytesOf(UTF8String('ðŸ˜€ Ã‰cho Ã©chos Ã©cho')));
+    TFile.WriteAllBytes(Path + '.cpp', BytesOf('Ã©cho'#0'echo'));
+    TFile.WriteAllBytes(Path + '.log', BytesOf('Ã©cho'));
     Opt := Default(TFolderSearchOptions);
-    Opt.Text := UTF8String('écho');
+    Opt.Text := UTF8String('Ã©cho');
     Opt.WholeWord := True;
     Opt.Folder := ExtractFileDir(Path);
     Opt.Masks := '*.cpp';
@@ -417,7 +417,7 @@ begin
     Matches := 0;
     Opt.Files := [Path];
     Opt.HasText := [True];
-    Opt.Texts := [UTF8String('Écho écho')];
+    Opt.Texts := [UTF8String('Ã‰cho Ã©cho')];
     Opt.MatchCase := True;
     StartFolderSearch(Opt);
     StopFolderSearch;
@@ -494,15 +494,15 @@ var Plan, Other: TEditPlan; M: String; W: TLspWorkspaceEdit; J: TJSONData;
     try Result := ParseWorkspaceEdit(J, W) finally J.Free end;
   end;
 begin
-  A := 'é = foo + foo'#10'foo()'#10;
+  A := 'Ã© = foo + foo'#10'foo()'#10;
   B := 'from a import foo'#10;
   Version := 3;
-  // Server order is not document order; é is one UTF-16 unit and two UTF-8 bytes.
+  // Server order is not document order; Ã© is one UTF-16 unit and two UTF-8 bytes.
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', 3, [Edit1(1, 11, 1, 14, 'bar'), Edit1(2, 1, 2, 4, 'bar'), Edit1(1, 5, 1, 8, 'bar')]),
     Files('C:\fixture\b.py', -1, [Edit1(1, 15, 1, 18, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Plan);
   Check((M = '') and (Length(Plan) = 2) and (PlanEditCount(Plan) = 4) and (Plan[0].Edits[0].StartX = 6) and
     (Plan[0].Edits[1].StartX = 12) and (Plan[0].Edits[2].Line = 2) and (Plan[0].Edits[0].OldText = 'foo') and
-    (Plan[0].Edits[0].Context = 'é = foo + foo'), 'plan: multi-file rename sorted, UTF-16 columns converted ' + M);
+    (Plan[0].Edits[0].Context = 'Ã© = foo + foo'), 'plan: multi-file rename sorted, UTF-16 columns converted ' + M);
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 5, 1, 8, 'bar')]),
     Files('C:\fixture\a.py', -1, [Edit1(1, 11, 1, 14, 'bar')])], lpeUtf16, Source, 'foo', 'bar', Other);
   Check((M = '') and (Length(Other) = 1) and (Length(Other[0].Edits) = 2), 'plan: entries for one file merge');
@@ -519,7 +519,7 @@ begin
   Check(ContainsText(M, 'range outside'), 'plan: column beyond the line rejected');
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 8, 1, 5, 'x')])], lpeUtf16, Source, '', '', Plan);
   Check(ContainsText(M, 'range outside'), 'plan: reversed range rejected');
-  A := '😀x'#10;
+  A := 'ðŸ˜€x'#10;
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 2, 1, 3, 'x')])], lpeUtf16, Source, '', '', Plan);
   Check(ContainsText(M, 'range outside'), 'plan: split surrogate pair rejected');
   M := PlanWorkspaceEdit([Files('C:\fixture\a.py', -1, [Edit1(1, 3, 1, 4, 'y')])], lpeUtf16, Source, '', '', Plan);
@@ -547,7 +547,7 @@ begin
   M := Parse('{"changes":{"file:///C:/x.py":[]},"documentChanges":[{"textDocument":{"uri":"file:///C:/a%20b/%C3%A9.py","version":7},' +
     '"edits":[{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},"newText":"n"}]},' +
     '{"textDocument":{"uri":"file:///C:/c.py","version":null},"edits":[]}]}');
-  Check((M = '') and (Length(W) = 1) and SameFileName(W[0].FileName, 'C:\a b\é.py') and (W[0].Version = 7) and
+  Check((M = '') and (Length(W) = 1) and SameFileName(W[0].FileName, 'C:\a b\Ã©.py') and (W[0].Version = 7) and
     (W[0].Edits[0].StartLine = 2) and (W[0].Edits[0].StartChar = 3), 'workspace edit: documentChanges first, version, Unicode path ' + M);
 end;
 
@@ -789,13 +789,13 @@ begin
     Server.ServerPath := ParamStr(0);
     Server.DriverPaths := 'lapis-incremental';
     Server.ReadBuffer := Read;
-    Buffer := UTF8String('line'#13#10'é😀好!');
+    Buffer := UTF8String('line'#13#10'Ã©ðŸ˜€å¥½!');
     Server.DocumentOpened(Name);
     Expect('open 1/0 v1 ' + Buffer);
     // The two emoji share three leading bytes. Never split the code point.
-    Buffer := UTF8String('line'#13#10'é😁好!');
+    Buffer := UTF8String('line'#13#10'Ã©ðŸ˜å¥½!');
     Server.DocumentChanged(Name);
-    Expect(UTF8String('range 1:2-1:6 😁'));
+    Expect(UTF8String('range 1:2-1:6 ðŸ˜'));
     Server.DocumentSaved(Name);
     Expect('save v2 ' + Buffer);
     Buffer := 'before crash';
@@ -2482,7 +2482,7 @@ procedure TestExternalTools(const Dir: String);
 var T, Loaded: TExternalTools; Context: TToolContext; Command, Work, Root: String;
   Test: TToolTest; Runner: TExternalRunner; Rejected: Boolean;
 begin
-  Root := Dir + 'tools ü 中';
+  Root := Dir + 'tools Ã¼ ä¸­';
   ForceDirectories(Root);
   SetLength(T, 1);
   T[0].Name := 'Fixture';
@@ -2491,7 +2491,7 @@ begin
   T[0].Arguments := '--external-child'#13#10'$(ProjectDir)\result.txt'#13#10'$(File)'#13#10'a & b'#13#10'a"b'#13#10'end\';
   Context := Default(TToolContext);
   Context.ProjectDir := Root;
-  Context.FileName := Root + '\file ü.py';
+  Context.FileName := Root + '\file Ã¼.py';
   SaveExternalTools(Root + '\tools.json', T);
   LoadExternalTools(Root + '\tools.json', Loaded);
   Check((Length(Loaded) = 1) and (Loaded[0].Arguments = T[0].Arguments), 'external tools settings round trip');
@@ -2739,7 +2739,7 @@ begin
   try
     S := FilePropertyText(Ed);
     Check((Pos('Untitled', S) > 0) and (Pos('Not saved', S) > 0), 'untitled file properties');
-    Name := Dir + 'properties ü.py';
+    Name := Dir + 'properties Ã¼.py';
     TFile.WriteAllText(Name, #$EF#$BB#$BF'print(1)'#10);
     Attr := GetFileAttributesW(PWideChar(UTF8Decode(Name)));
     SetFileAttributesW(PWideChar(UTF8Decode(Name)), Attr or FILE_ATTRIBUTE_READONLY);
@@ -2865,7 +2865,7 @@ begin
     TestTodoDialog(D);
     MenuPath('File|Close').Click;
     if ParamStr(1) = '--toolchains' then
-      with TLanguageUI.Create do try Run(D + 'navigation ü 中\') finally Free end;
+      with TLanguageUI.Create do try Run(D + 'navigation Ã¼ ä¸­\') finally Free end;
     if ParamStr(1) = '--toolchains' then
       with TLanguageUI.Create do try Indexing(D + 'indexed\') finally Free end;
     // Discard only the fixture buffers before the isolated project-tree check.
@@ -2927,7 +2927,7 @@ begin
     raise Exception.Create('Expected -c, config directory and fixture file.');
   Application.CreateForm(TMainForm, MainForm);
   MainForm.Editor.Text.LogicalCaretXY := Point(1, 1);
-  MainForm.Editor.Text.SelText := UTF8String('// edited 中😀');
+  MainForm.Editor.Text.SelText := UTF8String('// edited ä¸­ðŸ˜€');
   MainForm.OpenFile('');
   MainForm.Editor.Text.SelText := 'int untitled_x;';
   Deadline := GetTickCount64 + 90000;
@@ -3122,13 +3122,13 @@ begin
   Dir := D + 'layout\';
   ForceDirectories(Dir);
   TFile.WriteAllText(Dir + 'a.cpp', Body);
-  TFile.WriteAllText(Dir + 'b.cpp', Body + '// é b'#13#10);
+  TFile.WriteAllText(Dir + 'b.cpp', Body + '// Ã© b'#13#10);
   Dev := Dir + 'Layout.dev';
   DevText := '[Project]'#13#10'Name=Layout'#13#10'Type=1'#13#10'UnitCount=2'#13#10#13#10'[Unit1]'#13#10 +
     'FileName=a.cpp'#13#10#13#10'[Unit2]'#13#10'FileName=b.cpp'#13#10;
   TFile.WriteAllText(Dev, DevText);
   Layout := Dir + 'Layout.layout';
-  // A Delphi layout: b.cpp then a.cpp open, b.cpp focused, its caret on line 7 after the é (UTF-16 column 5).
+  // A Delphi layout: b.cpp then a.cpp open, b.cpp focused, its caret on line 7 after the Ã© (UTF-16 column 5).
   TFile.WriteAllText(Layout, '[Editors]'#13#10'Order=1,0'#13#10'Focused=1'#13#10#13#10'[Editor_1]'#13#10 +
     'CursorCol=5'#13#10'CursorRow=7'#13#10'TopLine=1'#13#10'LeftChar=1'#13#10);
   while Assigned(MainForm.Editor) do begin
@@ -3141,7 +3141,7 @@ begin
     (Ed.Text.CaretY = 7) and (Ed.Text.LogicalCaretXY.X = 6), 'Delphi layout reopens units, focus and UTF-16 caret');
   Ed.Fold(fcCollapseAll);
   State := Ed.FoldState;
-  // After the é and the space: byte 7, UTF-16 column 6 (folding moves the caret, so set it after).
+  // After the Ã© and the space: byte 7, UTF-16 column 6 (folding moves the caret, so set it after).
   Ed.Text.LogicalCaretXY := Point(7, 7);
   MenuPath('File|Close Project').Click;
   Check(not Assigned(MainForm.Project) and (TFile.ReadAllText(Dev) = DevText), 'project closed, .dev unchanged');
@@ -3196,7 +3196,7 @@ begin
   A.FindWords := True;
   A.FindPrompt := True;
   A.FindEntire := True;
-  A.ClangdPath := UTF8String('C:\路径 with spaces\clangd.exe');
+  A.ClangdPath := UTF8String('C:\è·¯å¾„ with spaces\clangd.exe');
   A.CMakePath := 'C:\tools\cmake.exe';
   A.UseCMake := False;
   A.UseClangd := False;
@@ -3663,7 +3663,7 @@ const
     'if m == "ok":'#10 +
     '    print("out line")'#10 +
     '    print("err line", file=sys.stderr)'#10 +
-    '    print("uni héllo 中文 \U0001F600")'#10 +
+    '    print("uni hÃ©llo ä¸­æ–‡ \U0001F600")'#10 +
     'elif m == "args":'#10 +
     '    print("ARGS", sys.argv[2:])'#10 +
     'elif m == "cwd":'#10 +
@@ -3698,9 +3698,9 @@ begin
     Run('ok');
     Check(Line('Exit code 0') and Line('out line') and Line('err line') and (Pos('"' + Probe + '" ok', Log) > 0),
       'Python run captures stdout, stderr, exit code and quotes the script path');
-    Check(Line(UTF8String('uni héllo 中文 😀')), 'Python run Unicode output');
-    Run('args "two words" plain "café"');
-    Check(Line(UTF8String('ARGS [''two words'', ''plain'', ''café'']')), 'Python arguments with spaces and Unicode ' + Log);
+    Check(Line(UTF8String('uni hÃ©llo ä¸­æ–‡ ðŸ˜€')), 'Python run Unicode output');
+    Run('args "two words" plain "cafÃ©"');
+    Check(Line(UTF8String('ARGS [''two words'', ''plain'', ''cafÃ©'']')), 'Python arguments with spaces and Unicode ' + Log);
     Settings.WorkDir := 'sub dir';
     Settings.Save;
     Run('cwd');
@@ -3710,10 +3710,10 @@ begin
     Run('cwd', 3000);
     Check(ContainsText(Log, 'working directory does not exist') and not Line('Exit code 0'), 'missing working directory reported');
     Settings.WorkDir := '';
-    Settings.Env := [UTF8String('LAPIS_RUN_VAR=hello wörld')];
+    Settings.Env := [UTF8String('LAPIS_RUN_VAR=hello wÃ¶rld')];
     Settings.Save;
     Run('env');
-    Check(Line(UTF8String('ENV hello wörld utf-8')) and (GetEnvironmentVariable('LAPIS_RUN_VAR') = ''),
+    Check(Line(UTF8String('ENV hello wÃ¶rld utf-8')) and (GetEnvironmentVariable('LAPIS_RUN_VAR') = ''),
       'per-run environment reaches the child only');
     Settings.Env := nil;
     Settings.Save;
@@ -4010,7 +4010,7 @@ begin
     Check((Clang is TClangd) and (Py is TPyright) and (ChildCount('clangd.exe') = 1) and (ChildCount('node.exe') = 1),
       'mixed folder routes C++ to clangd and Python to Pyright, each started on first use');
     // A second, independent root with a broken interpreter choice does not affect the first.
-    Other := Base + '\other root é';
+    Other := Base + '\other root Ã©';
     ForceDirectories(Other);
     TFile.WriteAllText(Other + '\pyproject.toml', '');
     TFile.WriteAllText(Other + '\solo.py', 'print("solo")'#10);
@@ -4131,8 +4131,8 @@ begin
   finally MainForm.Free; MainForm := nil end;
   Check(ServersGone, 'second close leaves no language server');
   // Notifications work without activation and update only the affected nodes.
-  RootA := Base + '\watch A é';
-  RootB := Base + '\watch B é';
+  RootA := Base + '\watch A Ã©';
+  RootB := Base + '\watch B Ã©';
   ForceDirectories(RootA);
   ForceDirectories(RootB);
   TFile.WriteAllText(RootA + '\a.py', 'pass');
@@ -4206,8 +4206,8 @@ begin
 
 
   // A moved project never inherits another root's interpreter or settings by name.
-  OldRoot := Base + '\old location\same name é';
-  NewRoot := Base + '\new location\same name é';
+  OldRoot := Base + '\old location\same name Ã©';
+  NewRoot := Base + '\new location\same name Ã©';
   ForceDirectories(OldRoot + '\src');
   ForceDirectories(ExtractFileDir(NewRoot));
   TFile.WriteAllText(OldRoot + '\main.py', 'import sys'#10'print("relocated", sys.argv[1:])'#10);
@@ -5630,6 +5630,445 @@ begin
   Check((R.Left=Original.Left-14) and (R.Top=Original.Top-10),'pan and drag offsets survive inverse wheel pairs');
 end;
 
+type
+  TPaneAccess = class(TWinControl);
+
+// The route and hit rules restated from node boxes alone, as an oracle for the
+// indexed canvas: nodes first, front to back, then the nearest segment.
+function SpiderOracle(C: TSpiderCanvasAccess; Scene: TSpiderScene; X, Y: Integer): Integer;
+var I, J, T, DX, DY, Best, Mid: Integer; R, A, B: TRect; P: array[0..3] of TPoint;
+begin
+  T := C.Scale96ToForm(3);
+  for I := High(Scene.Nodes) downto 0 do begin
+    R := C.NodeBox(I);
+    if (X >= R.Left-T) and (X < R.Right+T) and (Y >= R.Top-T) and (Y < R.Bottom+T) then Exit(I);
+  end;
+  Result := -1;
+  Best := MaxInt;
+  for I := High(Scene.Nodes) downto 1 do begin
+    A := C.NodeBox(Scene.Nodes[I].Parent);
+    B := C.NodeBox(I);
+    Mid := (A.Right+B.Left) div 2;
+    P[0] := Point(A.Right,(A.Top+A.Bottom) div 2);
+    P[1] := Point(Mid,P[0].Y);
+    P[3] := Point(B.Left,(B.Top+B.Bottom) div 2);
+    P[2] := Point(Mid,P[3].Y);
+    for J := 1 to 3 do begin
+      DX := Max(0,Max(Min(P[J-1].X,P[J].X)-X,X-Max(P[J-1].X,P[J].X)));
+      DY := Max(0,Max(Min(P[J-1].Y,P[J].Y)-Y,Y-Max(P[J-1].Y,P[J].Y)));
+      if (DX > T) or (DY > T) or (DX*DX+DY*DY > T*T) or (DX*DX+DY*DY >= Best) then Continue;
+      Best := DX*DX+DY*DY;
+      Result := -I-1;
+    end;
+  end;
+end;
+
+// The canvas as Windows holds it, not a second paint into a bitmap.
+procedure GrabSpider(C: TWinControl; Image: Graphics.TBitmap);
+var DC: HDC;
+begin
+  Image.PixelFormat := pf32bit;
+  Image.SetSize(C.ClientWidth,C.ClientHeight);
+  DC := Windows.GetDC(C.Handle);
+  try
+    if not Windows.BitBlt(Image.Canvas.Handle,0,0,Image.Width,Image.Height,DC,0,0,SRCCOPY) then RaiseLastOSError;
+  finally Windows.ReleaseDC(C.Handle,DC) end;
+end;
+
+function SamePixels(A, B: Graphics.TBitmap): Integer;
+var X, Y: Integer;
+begin
+  Result := 0;
+  for Y := 0 to A.Height-1 do
+    for X := 0 to A.Width-1 do
+      if A.Canvas.Pixels[X,Y] <> B.Canvas.Pixels[X,Y] then Inc(Result);
+end;
+
+function SpiderNamed(Pane: TSpiderPane; const Title: String): Integer;
+begin
+  if Pane.Scene <> nil then
+    for Result := 0 to High(Pane.Scene.Nodes) do
+      if Pane.Scene.Nodes[Result].Title = Title then Exit;
+  Result := -1;
+end;
+
+function AwaitMember(Pane: TSpiderPane; const Title: String; Present: Boolean): Boolean;
+var Deadline: QWord;
+begin
+  Deadline := GetTickCount64 + 10000;
+  repeat
+    Application.ProcessMessages;
+    Pane.GraphCanvas.Update;
+    if (Pane.Scene <> nil) and not Pane.Scene.Preview and ((SpiderNamed(Pane,Title) >= 0) = Present) then Exit(True);
+    Sleep(1);
+  until GetTickCount64 >= Deadline;
+  Result := False;
+end;
+
+function MsaaName(Control: TWinControl): String;
+const Accessible: TGUID = '{618736E0-3C3D-11CF-810C-00AA00389B71}';
+type TFromWindow = function(Wnd: HWND; Id: DWORD; const IID: TGUID; out Obj: IDispatch): HRESULT; stdcall;
+var From: TFromWindow; Obj: IDispatch; Value: OleVariant; Child: TVariantArg; Args: TDispParams;
+begin
+  Result := '';
+  From := TFromWindow(GetProcAddress(LoadLibrary('oleacc.dll'),'AccessibleObjectFromWindow'));
+  if not Assigned(From) or Failed(From(Control.Handle,DWORD(-4),Accessible,Obj)) or (Obj = nil) then Exit;
+  // accName validates the child id as a plain VT_I4.
+  FillChar(Child,SizeOf(Child),0);
+  Child.vt := VT_I4;
+  FillChar(Args,SizeOf(Args),0);
+  Args.rgvarg := @Child;
+  Args.cArgs := 1;
+  VarClear(Value);
+  if Succeeded(Obj.Invoke(-5003,GUID_NULL,0,DISPATCH_PROPERTYGET,Args,@Value,nil,nil)) and not VarIsNull(Value) and
+     not VarIsEmpty(Value) then Result := UTF8Encode(UnicodeString(Value));
+end;
+
+// Crossing edges, clipping, layout and pin stability, keyboard and names.
+procedure TestSpiderInteraction(Pane: TSpiderPane; const Py: String);
+const
+  Long = 'a_module_name_far_longer_than_any_projected_node_box_can_show_0001.py';
+  Second = 'aa_second.py';
+var C: TSpiderCanvasAccess; Scene: TSpiderScene; Full, Partial: Graphics.TBitmap;
+    I, J, X, Y, T, Mid, Group, Low1, High1, Crossings, Both, Bad, Shift, Count: Integer;
+    A, B, D, E, Before, PinBox: TRect; Key: Word; OK, Drawn: Boolean; Keys: TStringList; Tops: array of TRect;
+    PinKey, Name, Missing: String; Control: TWinControl; R: TRect; Search: TEdit; Hits: TListView;
+
+  procedure Press(Value: Word; State: TShiftState = []);
+  begin
+    Key := Value;
+    C.KeyDown(Key,State);
+  end;
+
+  procedure NativeKey(Value: Word);
+  begin
+    PostMessage(C.Handle,WM_KEYDOWN,Value,1);
+    PostMessage(C.Handle,WM_KEYUP,Value,LPARAM($C0000001));
+    Application.ProcessMessages;
+  end;
+
+  procedure Snapshot;
+  var K: Integer;
+  begin
+    Keys.Clear;
+    SetLength(Tops,Length(Pane.Scene.Nodes));
+    for K := 0 to High(Tops) do begin
+      Keys.Add(Pane.Scene.Nodes[K].Key);
+      Tops[K] := Pane.Scene.Nodes[K].Bounds;
+    end;
+  end;
+
+  // Every node kept from the snapshot stays in its column and moves by at
+  // most Rows rows.
+  function Stable(Rows: Integer): Boolean;
+  var K, N, Kept: Integer; W: TRect;
+  begin
+    Result := True;
+    Kept := 0;
+    for K := 0 to High(Pane.Scene.Nodes) do begin
+      N := Keys.IndexOf(Pane.Scene.Nodes[K].Key);
+      if N < 0 then Continue;
+      Inc(Kept);
+      W := Pane.Scene.Nodes[K].Bounds;
+      Result := Result and (W.Left = Tops[N].Left) and (Abs(W.Top-Tops[N].Top) <= 45*Rows);
+    end;
+    Result := Result and (Kept = Keys.Count);
+  end;
+
+begin
+  C := TSpiderCanvasAccess(Pane.GraphCanvas);
+  Search := TEdit(Pane.FindComponent('SpiderwebSearch'));
+  Hits := TListView(Pane.FindComponent('SpiderwebResults'));
+  Full := Graphics.TBitmap.Create;
+  Partial := Graphics.TBitmap.Create;
+  Keys := TStringList.Create;
+  Keys.CaseSensitive := True;
+  try
+    C.SetFocus;
+    SpiderButton(Pane,8).Click;
+    Press(VK_ESCAPE);
+    C.Update;
+    T := C.Scale96ToForm(3);
+
+    // Drag one group across the others so unrelated edges must cross.
+    Group := SpiderNamed(Pane,'G0');
+    Check(Group > 0,'crossing fixture has a group to move');
+    // Half a column gap to the right puts its trunk across their last runs.
+    A := C.NodeBox(Group);
+    B := C.NodeBox(Pane.Scene.Nodes[Group].Parent);
+    X := (A.Left+A.Right) div 2;
+    Y := (A.Top+A.Bottom) div 2;
+    Low1 := A.Bottom;
+    for I := 1 to High(Pane.Scene.Nodes) do Low1 := Max(Low1,C.NodeBox(I).Bottom);
+    C.MouseDown(mbLeft,[],X,Y);
+    C.MouseMove([ssLeft],X+(A.Left-B.Right) div 2,Low1);
+    C.MouseUp(mbLeft,[],X+(A.Left-B.Right) div 2,Low1);
+    Press(VK_ESCAPE);
+    A := C.NodeBox(Group);
+    C.ZoomAt((B.Right+A.Left) div 2,A.Top-A.Height*3,3);
+    C.Update;
+    GrabSpider(C,Full);
+    Scene := Pane.Scene;
+    Crossings := 0; OK := True; Drawn := True; Low1 := -1; High1 := -1; R := Rect(0,0,0,0);
+    for I := 1 to High(Scene.Nodes) do
+      for J := 1 to High(Scene.Nodes) do begin
+        if Scene.Nodes[I].Parent = Scene.Nodes[J].Parent then Continue;
+        // Vertical run of I against the final horizontal run of J.
+        A := C.NodeBox(Scene.Nodes[I].Parent); B := C.NodeBox(I);
+        D := C.NodeBox(Scene.Nodes[J].Parent); E := C.NodeBox(J);
+        X := (A.Right+B.Left) div 2;
+        Y := (E.Top+E.Bottom) div 2;
+        Mid := (D.Right+E.Left) div 2;
+        if (X <= Min(Mid,E.Left)+2*T) or (X >= Max(Mid,E.Left)-2*T) or
+           (Y <= Min((A.Top+A.Bottom) div 2,(B.Top+B.Bottom) div 2)+2*T) or
+           (Y >= Max((A.Top+A.Bottom) div 2,(B.Top+B.Bottom) div 2)-2*T) or
+           (X < 0) or (Y < 0) or (X >= C.ClientWidth) or (Y >= C.ClientHeight) or
+           (SpiderOracle(C,Scene,X,Y) >= 0) then Continue;
+        Inc(Crossings);
+        OK := OK and (C.Hit(X,Y) = SpiderOracle(C,Scene,X,Y)) and (C.Hit(X,Y,False) = C.Hit(X,Y)) and
+          (C.Hit(X,Y) <= -Max(I,J)-1);
+        Drawn := Drawn and (ColorToRGB(Full.Canvas.Pixels[X,Y]) <> ColorToRGB(Pane.Color));
+        if (Low1 < 0) and (SpiderOracle(C,Scene,X,Y-T-2) < -1) and (SpiderOracle(C,Scene,X-T-2,Y) < -1) and
+           (SpiderOracle(C,Scene,X,Y-T-2) <> SpiderOracle(C,Scene,X-T-2,Y)) then begin
+          Low1 := I; High1 := J;
+          R := Rect(X,Y,X,Y);
+        end;
+      end;
+    WriteLn(Format('CROSSING points=%d arms=%d,%d',[Crossings,Low1,High1]));
+    Check((Crossings > 0) and OK,'every edge crossing hits the front edge, as the brute-force oracle does');
+    Check((Crossings > 0) and Drawn,'every edge crossing is painted');
+    Bad := 0;
+    for X := 0 to (C.ClientWidth-1) div 7 do
+      for Y := 0 to (C.ClientHeight-1) div 7 do
+        if C.Hit(X*7,Y*7) <> SpiderOracle(C,Scene,X*7,Y*7) then Inc(Bad);
+    Check(Bad = 0,Format('indexed hits equal the oracle across the crossed canvas (%d differ)',[Bad]));
+    if Low1 > 0 then begin
+      I := -SpiderOracle(C,Scene,R.Left,R.Top-T-2)-1;
+      J := -SpiderOracle(C,Scene,R.Left-T-2,R.Top)-1;
+      C.MouseMove([],R.Left,R.Top-T-2);
+      C.MouseDown(mbLeft,[],R.Left,R.Top-T-2);
+      C.MouseUp(mbLeft,[],R.Left,R.Top-T-2);
+      OK := (C.SelectedEdge = I) and (Pane.SelectionKey = Scene.Nodes[I].Key);
+      C.MouseDown(mbLeft,[],R.Left-T-2,R.Top);
+      C.MouseUp(mbLeft,[],R.Left-T-2,R.Top);
+      OK := OK and (C.SelectedEdge = J) and (Pane.SelectionKey = Scene.Nodes[J].Key) and (I <> J);
+    end else OK := False;
+    Check(OK,'each arm beside a crossing selects its own edge and member');
+
+    // An edge that spans the view with both of its nodes outside it.
+    A := C.NodeBox(Pane.Scene.Nodes[Group].Parent);
+    B := C.NodeBox(Group);
+    C.Pan(C.ClientWidth div 2-(A.Right+B.Left) div 2,C.ClientHeight div 2-(A.Top+B.Bottom) div 2);
+    Press(VK_ESCAPE);
+    C.Update;
+    GrabSpider(C,Full);
+    Both := 0; OK := True;
+    for I := 1 to High(Scene.Nodes) do begin
+      A := C.NodeBox(Scene.Nodes[I].Parent);
+      B := C.NodeBox(I);
+      if IntersectRect(R,A,C.ClientRect) or IntersectRect(R,B,C.ClientRect) then Continue;
+      X := (A.Right+B.Left) div 2;
+      if (X < 0) or (X >= C.ClientWidth) then Continue;
+      Low1 := Min((A.Top+A.Bottom) div 2,(B.Top+B.Bottom) div 2);
+      High1 := Max((A.Top+A.Bottom) div 2,(B.Top+B.Bottom) div 2);
+      if (Low1 >= 0) or (High1 < C.ClientHeight) then Continue;
+      Inc(Both);
+      Y := C.ClientHeight div 2;
+      OK := OK and (ColorToRGB(Full.Canvas.Pixels[X,Y]) <> ColorToRGB(Pane.Color)) and
+        (C.Hit(X,Y) = SpiderOracle(C,Scene,X,Y)) and (C.Hit(X,Y) < -1);
+    end;
+    WriteLn('CLIPPING spanning_edges=',Both);
+    Check((Both > 0) and OK,'edges crossing the view stay painted and selectable with both nodes outside it');
+
+    // Windows clips a partial repaint. It must match the full one.
+    SpiderButton(Pane,8).Click;
+    C.Repaint;
+    GrabSpider(C,Full);
+    A := C.NodeBox(SpiderNamed(Pane,'G4'));
+    R := Rect(A.Left+A.Width div 3,A.Top-A.Height,A.Right+C.Scale96ToForm(30),A.Top+A.Height div 2);
+    Windows.InvalidateRect(C.Handle,@R,False);
+    C.Update;
+    GrabSpider(C,Partial);
+    Bad := SamePixels(Full,Partial);
+    Check(Bad = 0,Format('a partial repaint through a node and its edges matches the full paint (%d pixels differ)',[Bad]));
+
+    // A pinned node keeps its place while an inventory change moves rows.
+    Group := SpiderNamed(Pane,'G9');
+    Check(Group > 0,'stability fixture has a group to pin');
+    PinKey := Pane.Scene.Nodes[Group].Key;
+    Pane.SelectIndex(Group);
+    Press(VK_DOWN,[ssShift]);
+    Press(VK_RIGHT,[ssShift]);
+    B := C.NodeBox(Group);
+    Check((B.Left > A.Left) and (Pos('Pinned',TWinControl(C).Caption) > 0),
+      'Shift+arrows move and pin the selected node and its accessible text says so');
+    Press(VK_ESCAPE);
+    PinBox := C.NodeBox(Group);
+    Snapshot;
+    TFile.WriteAllText(Py+'\m0\'+Long,'x = 1'#10);
+    OK := AwaitMember(Pane,Long,True);
+    Check(OK and Stable(1),'adding a file moves no other node by more than one row or out of its column');
+    I := SpiderNode(Pane,PinKey);
+    if I >= 0 then R := C.NodeBox(I) else R := Rect(0,0,0,0);
+    Check((I >= 0) and EqualRect(R,PinBox),'a pinned node keeps its exact place through the inventory change');
+
+    // Label text ends inside its box.
+    I := SpiderNamed(Pane,Long);
+    Pane.SelectIndex(I);
+    Press(VK_END);
+    C.Repaint;
+    GrabSpider(C,Full);
+    B := C.NodeBox(I);
+    Count := 0;
+    for X := B.Left+4 to B.Right-4 do
+      if ColorToRGB(Full.Canvas.Pixels[X,(B.Top+B.Bottom) div 2]) <> ColorToRGB(Full.Canvas.Pixels[B.Left+3,B.Top+4]) then Inc(Count);
+    Bad := 0;
+    for X := B.Right+2 to Min(C.ClientWidth-4,B.Right+C.Scale96ToForm(60)) do
+      for Y := B.Top+3 to B.Bottom-3 do
+        if ColorToRGB(Full.Canvas.Pixels[X,Y]) <> ColorToRGB(Pane.Color) then Inc(Bad);
+    Check((I > 0) and (Count > 5) and (Bad = 0),
+      Format('a long label is cut inside its node (%d ink inside, %d outside)',[Count,Bad]));
+
+    // The camera follows the selected node when rows above it change.
+    I := SpiderNamed(Pane,'G5');
+    Pane.SelectIndex(I);
+    PinKey := Pane.SelectionKey;
+    Before := C.NodeBox(I);
+    Snapshot;
+    TFile.WriteAllText(Py+'\m0\'+Second,'x = 1'#10);
+    OK := AwaitMember(Pane,Second,True) and Stable(1);
+    I := SpiderNode(Pane,PinKey);
+    R := C.NodeBox(I);
+    Shift := Abs(R.Top-Before.Top)+Abs(R.Left-Before.Left);
+    Check(OK and (Pane.SelectionKey = PinKey) and (Shift <= 1),
+      Format('the selected node stays under the camera through a refresh (%d px)',[Shift]));
+    Sysutils.DeleteFile(Py+'\m0\'+Second);
+    Check(AwaitMember(Pane,Second,False) and Stable(0),'removing the file restores the exact previous layout');
+    Snapshot;
+    SpiderButton(Pane,5).Click;
+    Check(AwaitMember(Pane,Second,False) and Stable(0),'Refresh reproduces every node position');
+
+    // Pins belong to one projection and survive a visit to another.
+    I := SpiderNamed(Pane,'G9');
+    PinKey := Pane.Scene.Nodes[I].Key;
+    PinBox := C.NodeBox(I);
+    Pane.SelectIndex(I);
+    SpiderButton(Pane,2).Click;
+    OK := AwaitSpiderView(Pane,PinKey,'');
+    A := C.NodeBox(0);
+    OK := OK and (Pane.Scene.Nodes[0].Key = PinKey) and (Pos('Pinned',TWinControl(C).Caption) = 0);
+    SpiderButton(Pane,6).Click;
+    OK := OK and AwaitSpiderView(Pane,'','');
+    I := SpiderNode(Pane,PinKey);
+    Check(OK and (I > 0) and (C.NodeBox(I).Width = PinBox.Width) and (Pos('Pinned',TWinControl(C).Caption) > 0),
+      'a pin applies in its own scope and survives Explore and Back');
+    SpiderButton(Pane,8).Click;
+    C.Update;
+    I := SpiderNode(Pane,PinKey);
+    OK := (I > 0) and (Pos('Pinned',TWinControl(C).Caption) = 0);
+    J := SpiderNamed(Pane,'G8');
+    Check(OK and (C.NodeBox(I).Left = C.NodeBox(J).Left),'Reset layout releases every pin');
+
+    // Native key messages reach the canvas through the LCL dispatch.
+    C.SetFocus;
+    NativeKey(VK_ESCAPE);
+    NativeKey(VK_DOWN);
+    OK := Pane.SelectionKey = Pane.Scene.Nodes[0].Key;
+    NativeKey(VK_RIGHT);
+    OK := OK and (Pane.Scene.Nodes[SpiderNode(Pane,Pane.SelectionKey)].Parent = 0);
+    NativeKey(VK_SPACE);
+    OK := OK and (C.SelectedEdge = SpiderNode(Pane,Pane.SelectionKey)) and C.Focused;
+    Check(OK,'native arrow and Space messages select a member and its edge');
+    A := C.NodeBox(0);
+    Press(VK_RIGHT,[ssCtrl]);
+    B := C.NodeBox(0);
+    Check((B.Left = A.Left-C.ClientWidth div 8) and (B.Top = A.Top),'Ctrl+arrow pans the view');
+    Press(VK_HOME);
+
+    // Tab reaches every enabled control of the pane.
+    Missing := '';
+    Keys.Clear;
+    Control := C;
+    for I := 1 to 200 do begin
+      Control := TPaneAccess(MainForm).FindNextControl(Control,True,True,False);
+      if (Control = nil) or (Control = C) then Break;
+      if Pane.IsParentOf(Control) then Keys.Add(IntToStr(PtrInt(Control)));
+    end;
+    for I := 0 to Pane.ComponentCount-1 do
+      if (Pane.Components[I] is TWinControl) and TWinControl(Pane.Components[I]).TabStop and
+         TWinControl(Pane.Components[I]).CanFocus and (Pane.Components[I] <> C) and
+         (Keys.IndexOf(IntToStr(PtrInt(Pane.Components[I]))) < 0) then
+        Missing := Missing + ' ' + Pane.Components[I].ClassName;
+    Check((Keys.Count >= 10) and (Missing = ''),Format('Tab reaches the %d other pane controls%s',[Keys.Count,Missing]));
+
+    // Names that Windows reports to assistive tools.
+    Name := MsaaName(C);
+    WriteLn('ACCESSIBLE canvas=',Name);
+    WriteLn('ACCESSIBLE search=',MsaaName(Search),' results=',MsaaName(Hits),' grouping=',MsaaName(SpiderGroupingBox(Pane)));
+    Check((Pos('Workspace structure',Name) = 1) and
+      (Pos(Pane.Scene.Nodes[SpiderNode(Pane,Pane.SelectionKey)].Title,Name) > 0),
+      'the canvas reports its name and selection through MSAA');
+    Check((MsaaName(Search) <> '') and (MsaaName(Hits) <> '') and (MsaaName(SpiderGroupingBox(Pane)) <> ''),
+      'search, results and grouping report names through MSAA');
+    Check((Search.Text = '') and (Search.TextHint <> ''),'the search field starts empty behind its prompt');
+  finally
+    Keys.Free;
+    Partial.Free;
+    Full.Free;
+  end;
+end;
+
+// Toolbar captions, search and result rows fit the pane at its current size.
+procedure CheckSpiderFit(Pane: TSpiderPane; const State: String);
+var I, Buttons: Integer; OK: Boolean; B: TButton; Hits: TListView; Measure: TBitmap; Need: Integer;
+begin
+  Measure := Graphics.TBitmap.Create;
+  try
+    OK := True;
+    Buttons := 0;
+    for I := 0 to Pane.ComponentCount-1 do begin
+      if not (Pane.Components[I] is TButton) then Continue;
+      B := TButton(Pane.Components[I]);
+      Inc(Buttons);
+      Measure.Canvas.Font.Assign(B.Font);
+      Measure.Canvas.Font.PixelsPerInch := B.Font.PixelsPerInch;
+      Need := Measure.Canvas.TextWidth(B.Caption);
+      if (B.ClientWidth < Need+4) or (B.Left < 0) or (B.Left+B.Width > B.Parent.ClientWidth) or
+         (B.Top+B.Height > B.Parent.ClientHeight) then begin
+        OK := False;
+        WriteLn(Format('FIT button "%s" width=%d text=%d right=%d of %d bottom=%d of %d',[B.Caption,B.ClientWidth,Need,
+          B.Left+B.Width,B.Parent.ClientWidth,B.Top+B.Height,B.Parent.ClientHeight]));
+      end;
+    end;
+    Check(OK and (Buttons = 10),State+' toolbar captions fit their buttons and the pane');
+    Hits := TListView(Pane.FindComponent('SpiderwebResults'));
+    WriteLn(Format('FIT %s list=%dx%d rows=%d pane=%dx%d',[State,Hits.Width,Hits.Height,Hits.VisibleRowCount,Pane.Width,Pane.Height]));
+    Check((Hits.VisibleRowCount >= 3) and (TEdit(Pane.FindComponent('SpiderwebSearch')).Text = ''),
+      State+' keeps at least three result rows and an empty search field');
+  finally Measure.Free end;
+end;
+// The composed window, including controls whose theme paints them itself.
+procedure CaptureSpiderWindow(Image: Graphics.TBitmap; const Path: String);
+type TPrint = function(Wnd: HWND; DC: HDC; Flags: UINT): BOOL; stdcall;
+var Print: TPrint; Colors: TStringList; X, Y: Integer;
+begin
+  Print := TPrint(GetProcAddress(GetModuleHandle(user32),'PrintWindow'));
+  Pump;
+  Image.PixelFormat := pf32bit;
+  Image.SetSize(MainForm.Width,MainForm.Height);
+  Image.Canvas.FillRect(0,0,Image.Width,Image.Height);
+  if not Print(MainForm.Handle,Image.Canvas.Handle,2) then RaiseLastOSError;
+  Image.Canvas.Changed;
+  Image.SaveToFile(Path);
+  Colors := TStringList.Create;
+  try
+    Colors.Sorted := True;
+    Colors.Duplicates := dupIgnore;
+    for X := 0 to (Image.Width-1) div 16 do
+      for Y := 0 to (Image.Height-1) div 16 do Colors.Add(IntToStr(Image.Canvas.Pixels[X*16,Y*16]));
+    Check(Colors.Count >= 8,Format('window capture holds an image (%d sampled colors)',[Colors.Count]));
+  finally Colors.Free end;
+end;
 procedure TestSpiderStyles(Pane: TSpiderPane; const Dir: String);
 const PPI: array[0..2] of Integer = (96,144,192);
 var I,J,X,Y,Old,BeforeWidth: Integer; Light: TColor;
@@ -5664,9 +6103,8 @@ begin
               C.Hit(X*C.ClientWidth div 64,Y*C.ClientHeight div 32,False));
         Check(OK,Format('palette %d target DPI %d actual %d root width %d and indexed hits',
           [J,PPI[I],MainForm.PixelsPerInch,BeforeWidth]));
-        Image.SetSize(Pane.Width,Pane.Height);
-        Pane.PaintTo(Image.Canvas,0,0);
-        Image.SaveToFile(Dir+Format('style-%d-%d.bmp',[J,PPI[I]]));
+        CheckSpiderFit(Pane,Format('palette %d DPI %d',[J,PPI[I]]));
+        CaptureSpiderWindow(Image,Dir+Format('style-%d-%d.bmp',[J,PPI[I]]));
       end;
     end;
   finally
@@ -5792,6 +6230,7 @@ begin
         Phases.Reset;
         Started := PaintClock;
         MenuPath('View|Spiderweb').Click;
+        WriteLn(Format('OPEN files=%d opening=%d command_ms=%.3f',[N,Opening+1,PaintClock-Started]));
         Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
         Canvas := TSpiderCanvasAccess(Pane.GraphCanvas);
         Pane.LongestTick := 0; Pane.LongestStep := 0; Pane.LongestTake := 0; Pane.LongestFill := 0;
@@ -5866,6 +6305,12 @@ begin
           TestSpiderMotion(Pane,N);
         end;
         if (Opening = Openings-1) and (ParamStr(5) = 'styles') then TestSpiderStyles(Pane,Dir);
+        if (Opening = Openings-1) and (ParamStr(5) = 'interaction') then begin
+          MainForm.SetBounds(0,0,1920,1080);
+          Pump;
+          CheckSpiderFit(Pane,Format('actual DPI %d',[Screen.PixelsPerInch]));
+          TestSpiderInteraction(Pane,Py);
+        end;
         CheckedAt := PaintClock;
         TButton(MainForm.FindComponent('SpiderwebHost').FindComponent('SpiderwebClose')).Click;
         ClosedAt := PaintClock;
@@ -6551,7 +6996,7 @@ begin
   try
     Tabs := TPageControl.Create(Host);
     Tabs.Parent := Host;
-    RoundTrip('UTF-8 LF', UTF8String('é中😀'#10'// ok'#10));
+    RoundTrip('UTF-8 LF', UTF8String('Ã©ä¸­ðŸ˜€'#10'// ok'#10));
     RoundTrip('empty', '');
     RoundTrip('CRLF no final newline', 'abc'#13#10'xyz');
     RoundTrip('CRLF final newline', 'abc'#13#10'xyz'#13#10);

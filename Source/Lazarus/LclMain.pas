@@ -1693,16 +1693,24 @@ begin
 end;
 
 procedure TMainForm.ShowSpiderweb(Sender: TObject);
-var KeepTerminalFocus: Boolean;
+var KeepTerminalFocus, Fresh: Boolean;
 begin
   KeepTerminalFocus := (FTerminal <> nil) and FTerminal.Focused;
-  if FSpiderHost = nil then begin
-    FSpiderHost := TSpiderHost.Create(Self, EditorPageControlLeft,
-      SelectSource, ShowSpiderweb, CloseSpiderweb);
-    FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
-    ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
+  Fresh := FSpiderHost = nil;
+  // One layout pass for the whole pane, not one for each control added to it.
+  DisableAutoSizing;
+  try
+    if Fresh then begin
+      FSpiderHost := TSpiderHost.Create(Self, EditorPageControlLeft,
+        SelectSource, ShowSpiderweb, CloseSpiderweb);
+      FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
+    end;
+    FSpiderHost.SwitchToGraph(True);
+  finally
+    EnableAutoSizing;
   end;
-  FSpiderHost.SwitchToGraph(True);
+  // Dark painting needs the native handles, which exist once the surface shows.
+  if Fresh then ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
   FSpiderPane.SetActive(True);
   FSourceEditMenu.Enabled := False;
   if not KeepTerminalFocus then FSpiderPane.FocusCanvas;

@@ -9,7 +9,12 @@ param(
     [string]$Exe,
     [string]$FixtureDir,
     [switch]$DirectRebuild,
-    [switch]$Cleanup
+    [switch]$Cleanup,
+    # Priority class of this measuring process. At Normal, other processes preempt
+    # the sampler for over 20 ms while a High thread still runs on time.
+    [ValidateSet('Normal','High')][string]$SamplerPriority = 'High',
+    # A compiled DisplayProbe.cs. Records matched witness threads and IDE UI latency.
+    [string]$Witness
 )
 $ErrorActionPreference = 'Stop'
 if ($Cleanup -and $DirectRebuild) { throw 'Use ordinary Open and Close for cleanup cycles' }
@@ -22,6 +27,9 @@ if (Test-Path -LiteralPath $output) { throw "Use a fresh output directory: $outp
 Import-Module (Join-Path $root 'tests\ide\IdeDriver.psm1') -Force
 Add-Type -Path (Join-Path $PSScriptRoot 'SpiderMemorySampler.cs')
 $freq = [Diagnostics.Stopwatch]::Frequency
+# Children of a High process still start at Normal, so the IDE is unaffected.
+[Diagnostics.Process]::GetCurrentProcess().PriorityClass = $SamplerPriority
+if ($Witness) { $Witness = (Resolve-Path -LiteralPath $Witness).Path }
 
 function New-Fixture([string]$Directory) {
     [void][IO.Directory]::CreateDirectory($Directory)
@@ -213,6 +221,13 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
     }
     $marks = [ordered]@{}
     $p = $null
+    $witnesses = @()
+    if ($Witness) {
+        $witnesses = @(foreach ($class in 'normal','high') {
+            Start-Process $Witness "witness `"$dir\witness-$class.csv`" `"$dir\witness.stop`" $class" -WindowStyle Hidden -PassThru
+        })
+        $witnesses += Start-Process $Witness "record `"$dir\state.csv`" `"$dir\witness.stop`"" -WindowStyle Hidden -PassThru
+    }
     try {
         # Keep the PowerShell discovery pipeline idle during compiler probes.
         Start-Sleep -Milliseconds 2500
@@ -229,6 +244,9 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
             Start-Sleep -Milliseconds 50
         } while ($deadline.ElapsedMilliseconds -lt 45000)
         if ($main -eq [IntPtr]::Zero) { throw 'IDE did not report its native main form handle' }
+        if ($Witness) {
+            $witnesses += Start-Process $Witness "ui `"$dir\ui.csv`" `"$dir\witness.stop`" $main" -WindowStyle Hidden -PassThru
+        }
         Start-Sleep -Milliseconds 750
         if ($Cleanup) {
             Invoke-CleanupCycles $main $Mode $marks
@@ -260,6 +278,10 @@ function Measure-Condition([int]$Pair, [string]$Mode) {
             Export-Csv -LiteralPath "$dir\marks.csv" -NoTypeInformation
         if ($null -ne $p) { $p.Dispose() }
         $sample.Dispose()
+        if ($Witness) {
+            [void](New-Item -ItemType File -Path "$dir\witness.stop" -Force)
+            foreach ($child in $witnesses) { [void]$child.WaitForExit(10000); $child.Dispose() }
+        }
     }
 
     $trace = @(Read-Trace $dir)

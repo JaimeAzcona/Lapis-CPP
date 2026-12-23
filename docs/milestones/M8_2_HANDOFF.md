@@ -2,7 +2,44 @@
 
 ## Resume here · 2026-12-22 · M8.2 remains open
 
-Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This section supersedes the earlier continuation lists below. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence is local in `third_party/out/m82/review/` unless specified. No semantic integration, merge or M8.3. [Architecture](M8_ARCHITECTURE.md) · [Contract tests](M8_CONTRACT_TESTS.md) · [M8.1](M8_1_HANDOFF.md).
+Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. This section supersedes every continuation list below. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence for this pass is local in `third_party/out/m82/final/`. No semantic integration, merge or M8.3.
+
+### Interaction, themes and DPI: done, pending independent review
+
+- The toolbar wraps and sizes each button to its caption. The search field starts empty. The inspector takes at most a third of the side panel and keeps its full text in a hint. The result column leaves room for the vertical scroll bar, so the list has no horizontal one.
+- A pin stores a world position for one grouping and scope. An inventory change lays out other nodes around it. The selected node stays under the camera when rows above it change. Ctrl+arrows pan. Shift+arrows move and pin the selected node.
+- The canvas window text carries its name and selection. The grouping, search and result controls have native accessible names through the Windows annotation service. Opening the graph in the dark style now themes its native controls.
+- Opening the pane runs one layout pass instead of one per control.
+
+`EditorTests --spider-paint -c <fresh> 50 interaction` checks 57 real edge crossings and a grid over the canvas against an independent brute-force oracle, edges whose two nodes are outside the view, partial repaint equality, label clipping, layout and pin stability through file creation, removal and Refresh, native key messages, Tab order and MSAA names. `50 styles` checks caption fit, at least three result rows and an empty search field in both styles at 96, 144 and 192 DPI, and fails on a blank window capture.
+
+| Log | Result |
+|---|---|
+| `interaction-1`, `styles-1` | Failed. Test geometry produced no crossing, the MSAA read was malformed, two result rows at 192 DPI, useful p95 152.7 ms |
+| `interaction-2`, `styles-2` | Interaction assertions passed. Useful p95 170.0 and 151.0 ms failed. Captures were blank |
+| `styles-3`, `interaction-3`, `fifty-1`, `fifty-2` | One layout pass. Useful p95 144.8, 154.5, 146.9 and 150.5 ms. Ticks of 13.2 to 15.1 ms failed because publishing rows resized the column |
+| `styles-4`, `fifty-3` | Passed. Useful p95 143.7 and 139.4 ms, longest tick 4.731 and 4.862 ms |
+| `host-1` | 137 PASS, exit 0 |
+
+The 50-file useful p95 remains close to its 150 ms budget. The actual display ran at 120 DPI. The 96, 144 and 192 DPI cases are simulated LCL changes. Automated messages and direct handlers only. Physical keyboard and mouse, a screen reader and compositor output are unverified.
+
+### Presentation stall: not reproduced with the display on
+
+`DisplayProbe.cs` records the console display state beside each run. With it on throughout, `blit1` (a window with no LCL code) peaked at 3.41 ms after idle periods up to 1,000 ms. `large-1` to `large-3` opened the 10,000-file graph 60 times with a longest pump, close or repaint of 31.383 ms. This strengthens the display-state correlation. It does not prove the cause.
+
+### Ordinary cadence: gate still open
+
+`cad-normal1` ran four pairs with the original sampler priority and exited 1. No-tab/active maxima were 34.690/36.689, 11.190/34.882, 34.186/31.685 and 34.218/33.506 ms. A thread that queries nothing stalled at the same instants, while one in a high-priority process never exceeded 10.41 ms. The gaps are sampler scheduling, present in both modes. `measure-spider-memory.ps1` now runs its sampler at high priority and can record both witnesses and IDE response time. The threshold is unchanged. `analyze-spider-cadence.ps1` attributes each gap. The high-priority pairs have not run yet.
+
+### Next actions in priority order
+
+1. Rebuild the audit IDE and run the high-priority cadence pairs. Locate the IDE response maxima by phase.
+2. Repeat presentation runs at every size on the final build with display recording.
+3. Run the final pinned verification list: Core, toolchain regressions, IDE, lifecycle, debuggers, unused and active memory, typing and motion. Then stop for independent review.
+
+## Presentation and visual state at `ee267a6`
+
+Continue on `m8-wip` in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. Keep `sol-m82-code.txt` and `sol-m82-followup.txt` untracked. Evidence is local in `third_party/out/m82/review/` unless specified. No semantic integration, merge or M8.3. [Architecture](M8_ARCHITECTURE.md) · [Contract tests](M8_CONTRACT_TESTS.md) · [M8.1](M8_1_HANDOFF.md).
 
 ### What changed since d0842f0
 
