@@ -245,7 +245,8 @@ begin
   if FModel <> nil then OldBytes := FModel.Graph.AccountedBytes;
   // The unused part of the lease remains reserved during freeze and resize.
   // Reclaim the retired store here, before taking another input from the queue.
-  if not SpiderFitsReservation(OldBytes, SpiderStoreLimit) then Exit;
+  if not SpiderFitsReservation(OldBytes, SpiderStoreLimit) then
+    raise Exception.Create('The current graph leaves too little memory for a new one. Close and reopen Spiderweb.');
   {$IFDEF SPIDER_MEMORY_AUDIT}
   TraceSpiderMemory('build', Input.Epoch, Ord(Input.Preview), OldBytes, Input.Count);
   {$ENDIF}

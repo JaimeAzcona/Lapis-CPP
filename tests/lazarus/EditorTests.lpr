@@ -5547,7 +5547,7 @@ begin
   finally MainForm.Free; MainForm := nil end;
 end;
 
-// First useful structural paint and first settled projection, timed from the
+// Hit test, pan, zoom and node drag through the canvas update, 200 samples each.
 procedure TestSpiderMotion(Pane: TSpiderPane; N: Integer);
 const
   Labels: array[0..3] of String = ('hit','pan','zoom','drag');
@@ -5725,6 +5725,289 @@ begin
 end;
 
 // Crossing edges, clipping, layout and pin stability, keyboard and names.
+// Sends one key with its modifiers through the native message queue.
+procedure NativeKey(Wnd: HWND; Key: Word; Shift: TShiftState);
+var Keys, Saved: TKeyboardState;
+begin
+  GetKeyboardState(Saved);
+  Keys := Saved;
+  if ssCtrl in Shift then Keys[VK_CONTROL] := $80;
+  if ssShift in Shift then Keys[VK_SHIFT] := $80;
+  SetKeyboardState(Keys);
+  try
+    PostMessage(Wnd, WM_KEYDOWN, Key, 1);
+    Application.ProcessMessages;
+    Application.ProcessMessages;
+  finally SetKeyboardState(Saved) end;
+  PostMessage(Wnd, WM_KEYUP, Key, LPARAM($C0000001));
+  Application.ProcessMessages;
+end;
+
+type
+  // Stands in for every menu handler, so a shortcut is seen without its effect.
+  TMenuRecorder = class
+    Last: TObject;
+    procedure Click(Sender: TObject);
+  end;
+
+procedure TMenuRecorder.Click(Sender: TObject);
+begin
+  Last := Sender;
+end;
+
+procedure MenuLeaves(Item: TMenuItem; List: TList);
+var I: Integer;
+begin
+  if Item.Count = 0 then List.Add(Item);
+  for I := 0 to Item.Count-1 do MenuLeaves(Item.Items[I], List);
+end;
+
+function MenuStates: String;
+var I: Integer; List: TList;
+begin
+  Result := '';
+  List := TList.Create;
+  try
+    MenuLeaves(MainForm.MainMenu.Items, List);
+    for I := 0 to List.Count-1 do
+      if not TMenuItem(List[I]).Enabled or not TMenuItem(List[I]).Parent.Enabled then
+        Result := Result + TMenuItem(List[I]).Caption + '|';
+  finally List.Free end;
+end;
+
+// While the graph hides the source, commands that edit it or work at its caret
+// are off. Everything else keeps working, by native shortcut, in both views.
+procedure TestSpiderCommands(const Dir: String);
+const
+  // Shortcuts outside the Edit menu that need the visible source.
+  SourceOnly = '|Find|Replace|Search Again|Search Again Backwards|Go to Line|Goto Implementation|' +
+    'Goto Declaration|Code Completion|Signature Help|Find References|Rename Symbol|Hover Information|' +
+    'Code Actions|Go to Symbol in File|Format Current File|Toggle Breakpoint|Run to Cursor|';
+  Before = 'int main(){int foo=1;return foo;}';
+var Pane: TSpiderPane; Host: TComponent; Items: TList; Handlers: array of TNotifyEvent; Recorder: TMenuRecorder;
+    I, Gated, Kept: Integer; M, Top: TMenuItem; Key: Word; Shift: TShiftState; Name, Wrong, States: String;
+    InSource, InGraph, Want: Boolean; Stamp: Int64; C, Py: TEditor; Terminal: TTabSheet; Error: String;
+
+  procedure Graph;
+  begin
+    MenuPath('View|Spiderweb').Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Host := MainForm.FindComponent('SpiderwebHost');
+    AwaitSpiderScene(Pane);
+  end;
+
+  procedure Source;
+  begin
+    TButton(Host.FindComponent('SpiderwebSource')).Click;
+  end;
+
+  // Ctrl+` from the terminal, and the menu item, both hide the terminal page.
+  procedure HideTerminal(const Description: String; Native: Boolean);
+  begin
+    Terminal.TabVisible := True;
+    MainForm.MessageControl.ActivePage := Terminal;
+    Error := '';
+    try
+      if Native then begin
+        TWinControl(Terminal.Controls[0]).SetFocus;
+        NativeKey(TWinControl(Terminal.Controls[0]).Handle, VK_OEM_3, [ssCtrl]);
+      end else MenuPath('View|Toggle Integrated Terminal').Click;
+    except on E: Exception do Error := E.ClassName + ' ' + E.Message end;
+    Check((Error = '') and not Terminal.TabVisible, Description + ' ' + Error);
+  end;
+
+begin
+  ForceDirectories(Dir);
+  TFile.WriteAllText(Dir + 'hidden.cpp', Before + #13#10);
+  TFile.WriteAllText(Dir + 'hidden.py', 'x = 1'#10);
+  Application.CreateForm(TMainForm, MainForm);
+  Items := TList.Create;
+  Recorder := TMenuRecorder.Create;
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    Terminal := nil;
+    for I := 0 to MainForm.MessageControl.PageCount-1 do
+      if MainForm.MessageControl.Pages[I].Caption = 'Terminal' then Terminal := MainForm.MessageControl.Pages[I];
+    Graph;
+    for I := 0 to 1 do begin
+      HideTerminal('hiding the terminal with Spiderweb shown and no editor', I = 1);
+      Check(Pane.GraphCanvas.Focused, 'the canvas takes the focus the terminal gave up');
+    end;
+    States := MenuStates;
+    TButton(Host.FindComponent('SpiderwebClose')).Click;
+    HideTerminal('hiding the terminal without Spiderweb or an editor', False);
+
+    MainForm.OpenFile(Dir + 'hidden.py');
+    Py := MainForm.Editor;
+    MainForm.OpenFile(Dir + 'hidden.cpp');
+    C := MainForm.Editor;
+    States := MenuStates;
+    Graph;
+    for I := 0 to 1 do begin
+      HideTerminal('hiding the terminal with Spiderweb shown over an open editor', I = 1);
+      Check(Pane.GraphCanvas.Focused and not MainForm.EditorPageControlLeft.Visible,
+        'hiding the terminal keeps the graph shown and focused');
+    end;
+    Source;
+    HideTerminal('hiding the terminal with Source shown', False);
+    Check(C.Text.Focused, 'hiding the terminal with Source shown focuses the editor');
+    Check(MenuStates = States, 'Source restores every C++ command state');
+
+    // Effects first, with the real handlers.
+    Graph;
+    Pane.FocusCanvas;
+    NativeKey(Pane.GraphCanvas.Handle, Ord('I'), [ssCtrl, ssShift]);
+    NativeKey(Pane.GraphCanvas.Handle, Ord('D'), [ssCtrl]);
+    Check((C.Text.Lines[0] = Before) and not C.Text.Modified, 'native Format and Delete Line leave the hidden source unchanged');
+    // A state update while the graph is shown must not turn them back on.
+    MainForm.cmbCompilers.OnChange(MainForm.cmbCompilers);
+    MenuPath('File|Close').Click;
+    AwaitSpiderScene(Pane);
+    Check((MainForm.Editor = Py) and not MenuPath('Search|Replace').Enabled and
+      not MenuPath('Format|Format Current File').Enabled and not MenuPath('Debug|Toggle Breakpoint').Enabled and
+      not MenuPath('Edit').Enabled, 'closing a page behind the graph keeps source commands off');
+    Source;
+    States := MenuStates;
+    Check(MenuPath('Search|Replace').Enabled and MenuPath('Debug|Toggle Breakpoint').Enabled and
+      MenuPath('Edit').Enabled, 'Source turns the commands of a Python file on');
+    Graph; Source;
+    Check(MenuStates = States, 'Source restores every Python command state');
+    MainForm.OpenFile(Dir + 'hidden.cpp');
+    C := MainForm.Editor;
+
+    // Now every shortcut, recorded instead of run. Alt keys belong to the
+    // system menu loop and are left out.
+    MenuLeaves(MainForm.MainMenu.Items, Items);
+    SetLength(Handlers, Items.Count);
+    for I := 0 to Items.Count-1 do begin
+      Handlers[I] := TMenuItem(Items[I]).OnClick;
+      TMenuItem(Items[I]).OnClick := Recorder.Click;
+    end;
+    try
+      Gated := 0; Kept := 0; Wrong := '';
+      for I := 0 to Items.Count-1 do begin
+        M := TMenuItem(Items[I]);
+        if M.ShortCut = 0 then Continue;
+        ShortCutToKey(M.ShortCut, Key, Shift);
+        if ssAlt in Shift then Continue;
+        Top := M;
+        while Top.Parent <> MainForm.MainMenu.Items do Top := Top.Parent;
+        Name := StringReplace(StringReplace(M.Caption, '&', '', [rfReplaceAll]), '...', '', []);
+        Want := (Pos('Edit', StringReplace(Top.Caption, '&', '', [])) = 1) or (Pos('|' + Name + '|', SourceOnly) > 0);
+        TMenuItem(MenuPath('View|Spiderweb')).OnClick := nil;
+        if not MainForm.EditorPageControlLeft.Visible then Source;
+        C.Text.SetFocus;
+        if not M.Enabled then Continue; // off in this state without the graph
+        // SynEdit answers some keys itself, such as undo and the clipboard.
+        InSource := C.Text.Keystrokes.FindShortcut(M.ShortCut) >= 0;
+        if not InSource then begin
+          Recorder.Last := nil;
+          NativeKey(C.Text.Handle, Key, Shift);
+          InSource := Recorder.Last = M;
+        end;
+        Stamp := C.Text.ChangeStamp;
+        TButton(Host.FindComponent('SpiderwebGraph')).Click;
+        Pane.FocusCanvas;
+        Recorder.Last := nil;
+        NativeKey(Pane.GraphCanvas.Handle, Key, Shift);
+        InGraph := Recorder.Last = M;
+        if C.Text.ChangeStamp <> Stamp then Wrong := Wrong + ' [' + Name + ' changed the hidden source]';
+        if Want then Inc(Gated) else Inc(Kept);
+        if not InSource or (InGraph = Want) then
+          Wrong := Wrong + Format(' [%s source=%s graph=%s]', [Name, BoolToStr(InSource, True), BoolToStr(InGraph, True)]);
+      end;
+    finally
+      for I := 0 to Items.Count-1 do TMenuItem(Items[I]).OnClick := Handlers[I];
+    end;
+    WriteLn(Format('COMMANDS gated=%d kept=%d', [Gated, Kept]));
+    Check((Wrong = '') and (Gated >= 30) and (Kept >= 18),
+      'each native shortcut works in Source, and only those that need the source are off in Spiderweb' + Wrong);
+    Check((C.Text.Lines[0] = Before) and not C.Text.Modified, 'no shortcut changed the hidden source');
+    TButton(Host.FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+  finally Recorder.Free; Items.Free; MainForm.Free; MainForm := nil end;
+end;
+
+// Refresh, leave while the worker still holds the preview, and return. The
+// dropped captures must start again without another Refresh.
+procedure TestSpiderInterruptedRefresh(const Dir: String);
+var Gate: TPaneGate; Pane: TSpiderPane; Host: TComponent; Round, Old: Integer; Deadline: QWord; Hits: TListView;
+
+  function Settles: Boolean;
+  begin
+    Deadline := GetTickCount64 + 5000;
+    repeat
+      Application.ProcessMessages;
+      if (Pane.Scene <> nil) and not Pane.Scene.Preview then Exit(True);
+      Sleep(1);
+    until GetTickCount64 >= Deadline;
+    Result := False;
+  end;
+
+  procedure PumpFor(Ms: Integer);
+  begin
+    Deadline := GetTickCount64 + QWord(Ms);
+    repeat Application.ProcessMessages; Sleep(1) until GetTickCount64 >= Deadline;
+  end;
+
+begin
+  ForceDirectories(Dir);
+  TFile.WriteAllText(Dir + 'refresh.c', 'int refresh;'#13#10);
+  Gate := TPaneGate.Create;
+  SpiderPaneObserver := Gate.Observe;
+  Application.CreateForm(TMainForm, MainForm);
+  try
+    MainForm.Show;
+    Pump;
+    MenuPath('File|Close All').Click;
+    MainForm.OpenFile(Dir + 'refresh.c');
+    MenuPath('View|Spiderweb').Click;
+    Pane := MainForm.FindComponent('StructuralSpiderweb') as TSpiderPane;
+    Host := MainForm.FindComponent('SpiderwebHost');
+    Check(Settles, 'the graph settles before an interrupted refresh');
+    Old := Pane.Epoch;
+    TButton(Host.FindComponent('SpiderwebSource')).Click;
+    PumpFor(50);
+    TButton(Host.FindComponent('SpiderwebGraph')).Click;
+    Check((Pane.Epoch = Old) and (Pane.Scene <> nil) and not Pane.Scene.Preview,
+      'returning to a settled graph keeps its scene and starts no refresh');
+    for Round := 1 to 3 do begin
+      Gate.Arm(scBuild, Pane.Epoch);
+      SpiderButton(Pane, 5).Click;
+      Deadline := GetTickCount64 + 5000;
+      while (Gate.Arrived.WaitFor(0) <> wrSignaled) and (GetTickCount64 < Deadline) do begin
+        Application.ProcessMessages; Sleep(1);
+      end;
+      PumpFor(300); // the settled capture waits behind the held preview
+      TButton(Host.FindComponent('SpiderwebSource')).Click;
+      Gate.Resume.SetEvent;
+      PumpFor(100);
+      TButton(Host.FindComponent('SpiderwebGraph')).Click;
+      Check((Gate.Fired <> 0) and Settles and (Gate.Ready = 0),
+        Format('round %d: a refresh interrupted by Source starts again on return', [Round]));
+    end;
+    // A recreated native window gets its accessible name back.
+    Hits := TListView(Pane.FindComponent('SpiderwebResults'));
+    PumpFor(100);
+    Check(MsaaName(Hits) = 'Spiderweb results', 'the result list has its accessible name');
+    RecreateWnd(Hits);
+    Hits.HandleNeeded;
+    Pane.GraphCanvas.Invalidate;
+    PumpFor(100);
+    Check(MsaaName(Hits) = 'Spiderweb results', 'a recreated result list gets its accessible name back');
+    TButton(Host.FindComponent('SpiderwebClose')).Click;
+    TSpiderWorker.WaitForShutdown;
+  finally
+    Gate.Resume.SetEvent;
+    SpiderPaneObserver := nil;
+    MainForm.Free; MainForm := nil;
+    TSpiderWorker.WaitForShutdown;
+    Gate.Free;
+  end;
+end;
+
 procedure TestSpiderInteraction(Pane: TSpiderPane; const Py: String);
 const
   Long = 'a_module_name_far_longer_than_any_projected_node_box_can_show_0001.py';
@@ -6196,7 +6479,9 @@ begin
   Result := InterlockedExchange64(FWorst,0)*1000.0/F;
 end;
 
-// View > Spiderweb command to a painted scene, 20 openings per fixture size.// A useful scene represents all three roots, each with at least one placed
+// First useful structural paint and first settled projection, timed from the
+// View > Spiderweb command to a painted scene, 20 openings per fixture size.
+// A useful scene represents all three roots, each with at least one placed
 // member, and carries its in-progress flag while it is a preview.
 procedure TestSpiderFirstPaint(const Dir: String);
 const
@@ -7007,6 +7292,8 @@ begin
     if (ParamStr(2) <> '-c') or (ParamStr(3) = '') then
       raise Exception.Create('Pass -c and an isolated test directory');
     TestSpiderHost(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'host\');
+    TestSpiderCommands(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'commands\');
+    TestSpiderInterruptedRefresh(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'refresh\');
     TestSpiderNativeManifest(IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))),
       IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'native\m\');
     TestSpiderWorker(Check);

@@ -84,7 +84,6 @@ type
     FFullItem: TMenuItem;
     FSpiderHost: TSpiderHost;
     FSpiderPane: TSpiderPane;
-    FSourceEditMenu: TMenuItem;
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
@@ -109,6 +108,9 @@ type
     FFolderNodes: TStringList;    // folder path -> tree node
     FPythonFolders: TObjectList;
     FCppOnly, FPythonOnly: TArray<TMenuItem>; // enabled by the active editor's language
+    // Commands that edit the active source or work at its caret. They are off
+    // while Spiderweb hides it.
+    FSourceOnly: TArray<TMenuItem>;
     function PythonOwner(const Path: String): TPythonFolder;
     function ActivePython: TPythonFolder;
     function PythonFolderValue: TPythonProject;
@@ -117,6 +119,8 @@ type
     procedure StartPythonDebug(CurrentFile: Boolean);
   public
     procedure UpdateLanguageCommands;
+    function ShowingGraph: Boolean;
+    procedure GateSourceCommands;
     property PythonDebugger: TPythonDebugger read FPythonDebug;
   private
     procedure WindowAction(Sender: TObject);
@@ -364,7 +368,7 @@ begin
   Item('-', '', 0, nil);
   Item('E&xit', 'Alt+F4', 5, FileAction);
   Category('&Edit');
-  FSourceEditMenu := Group;
+  FSourceOnly := [Group];
   Item('&Undo', 'Ctrl+Z', 0, EditAction);
   Item('&Redo', 'Ctrl+Y', 1, EditAction);
   Item('Cu&t', 'Ctrl+X', 2, EditAction);
@@ -401,23 +405,37 @@ begin
   Item('Uncollapse Current Bloc&k', 'Ctrl+Shift+=', 9, EditAction);
   Category('&Search');
   Item('&Find...', 'Ctrl+F', 0, SearchAction);
+  Track(FSourceOnly);
   Item('&Replace...', 'Ctrl+R', 1, SearchAction);
+  Track(FSourceOnly);
   Item('Search Again', 'F3', 2, SearchAction);
+  Track(FSourceOnly);
   Item('Search Again Backwards', 'Shift+F3', 3, SearchAction);
+  Track(FSourceOnly);
   Item('Find in Files...', 'Ctrl+Shift+F', 0, FFind.Execute);
   Item('Stop Search', '', 1, FFind.Execute);
   Item('Go to Line...', 'Ctrl+G', 0, GoLine);
+  Track(FSourceOnly);
   Item('TODO and FIXME...', '', 0, TodoAction);
   Item('Goto Implementation', 'Shift+F12', 0, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Goto Declaration', 'Ctrl+Shift+F12', 1, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Code Completion', 'Ctrl+Space', 2, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Signature Help', 'Ctrl+Shift+Space', 3, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Find References', 'Shift+F6', 4, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Rename Symbol...', 'Ctrl+Shift+R', 5, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Diagnostics', '', 6, FLanguage.Execute);
   Item('Hover Information', 'Ctrl+Shift+H', 7, FLanguage.Execute);
+  Track(FSourceOnly);
   KeyItem('Code Actions...', VK_OEM_PERIOD, [ssCtrl, ssShift], 12, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Go to Symbol in File...', 'Ctrl+F12', 10, FLanguage.Execute);
+  Track(FSourceOnly);
   Item('Go to Symbol in Workspace...', 'Ctrl+T', 11, FLanguage.Execute);
   Item('Navigate Back', 'Alt+Left', 8, FLanguage.Execute);
   Item('Navigate Forward', 'Alt+Right', 9, FLanguage.Execute);
@@ -434,6 +452,7 @@ begin
   Item('Lapis++ Dark', '', 1, ThemeAction);
   Category('F&ormat');
   Item('Format Current File', 'Ctrl+Shift+I', 0, FormatAction);
+  Track(FSourceOnly);
   Track(FCppOnly);
   Item('Format on Save', '', 1, FormatAction);
   FFormatOnSave := Group.Items[1];
@@ -499,12 +518,14 @@ begin
   Category('&Debug');
   Item('Start Debugging', 'F5', 0, DebugAction);
   Item('Toggle Breakpoint', 'F4', 1, DebugAction);
+  Track(FSourceOnly);
   Item('Stop Debugging', 'Shift+F5', 2, DebugAction);
   Item('Continue', 'F6', 3, DebugAction);
   Item('Next Line', 'F7', 4, DebugAction);
   Item('Step Into', 'F8', 5, DebugAction);
   Item('Step Out', 'Shift+F8', 6, DebugAction);
   Item('Run to Cursor', 'Shift+F4', 7, DebugAction);
+  Track(FSourceOnly);
   Item('Evaluate...', 'Ctrl+F5', 8, DebugAction);
   Item('Add Watch...', '', 9, DebugAction);
   Item('Remove Watch', '', 10, DebugAction);
@@ -1326,8 +1347,7 @@ begin
     Key := 0; // terminal focus owns the key before IDE menu accelerators
     Exit;
   end;
-  if (FSpiderHost <> nil) and FSpiderHost.ShowingGraph and (Key = Ord('F')) and
-     (Shift = [ssCtrl]) then begin
+  if ShowingGraph and (Key = Ord('F')) and (Shift = [ssCtrl]) then begin
     FSpiderPane.FocusSearch;
     Key := 0;
   end;
@@ -1391,7 +1411,9 @@ begin
       if (FTerminalPrevious <> nil) and (FTerminalPrevious <> FTerminalSheet) then
         MessageControl.ActivePage := FTerminalPrevious
       else MessageControl.ActivePage := LogSheet;
-      if Assigned(Editor) then Editor.Text.SetFocus else SetFocus;
+      if ShowingGraph then FSpiderPane.FocusCanvas
+      else if Assigned(Editor) then Editor.Text.SetFocus
+      else SetFocus;
       Exit;
     end;
   end;
@@ -1718,8 +1740,10 @@ begin
   end;
   // Dark painting needs the native handles, which exist once the surface shows.
   if Fresh then ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
+  // A completion list or tip belongs to the source that is now hidden.
+  if Assigned(FLanguage) then FLanguage.Dismiss(nil);
   FSpiderPane.SetActive(True);
-  FSourceEditMenu.Enabled := False;
+  GateSourceCommands;
   if not KeepTerminalFocus then FSpiderPane.FocusCanvas;
 end;
 
@@ -1742,7 +1766,7 @@ begin
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('reveal_source');{$ENDIF}
   FSpiderPane.SetActive(False);
   FSpiderHost.SwitchToGraph(False);
-  FSourceEditMenu.Enabled := True;
+  UpdateLanguageCommands;
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('revealed_source');{$ENDIF}
 end;
 
@@ -1964,9 +1988,14 @@ var M: TMenuItem; Py, Live, Paused: Boolean; I: Integer; Settings: TPythonSettin
   P: TPythonFolder;
 begin
   Py := Assigned(Editor) and Editor.IsPython;
+  if not ShowingGraph then
+    for M in FSourceOnly do M.Enabled := True;
   for M in FCppOnly do M.Enabled := not Py;
   for M in FPythonOnly do M.Enabled := Py;
-  if not Assigned(FPythonDebug) or not Assigned(FDebugItems[0]) then Exit;
+  if not Assigned(FPythonDebug) or not Assigned(FDebugItems[0]) then begin
+    GateSourceCommands;
+    Exit;
+  end;
   Live := FPythonDebug.Active;
   Paused := FPythonDebug.State=dsStopped;
   if Assigned(FDebugButton) then
@@ -1993,6 +2022,22 @@ begin
     for I := 2 to 16 do FDebugItems[I].Enabled := Live and FPythonDebug.CanAction(I);
     FDebugItems[16].Checked := Live and FPythonDebug.Raised;
   end;
+  GateSourceCommands;
+end;
+
+function TMainForm.ShowingGraph: Boolean;
+begin
+  Result := (FSpiderHost <> nil) and FSpiderHost.ShowingGraph;
+end;
+
+// The hidden page stays the active editor, so saving, building, debugging,
+// Git and closing keep their target. Nothing may change it or use its caret
+// unseen. A disabled item also blocks its shortcut.
+procedure TMainForm.GateSourceCommands;
+var M: TMenuItem;
+begin
+  if ShowingGraph then
+    for M in FSourceOnly do M.Enabled := False;
 end;
 
 procedure TMainForm.GoLine(Sender: TObject);

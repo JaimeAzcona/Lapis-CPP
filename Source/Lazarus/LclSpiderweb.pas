@@ -96,6 +96,7 @@ type
     FActive, FInputReady, FMuted, FRevealPending, FLocatePending: Boolean;
     FStage: Integer;
     FLongestTick, FLongestStep, FLongestTake, FLongestFill: Double;
+    FPartMs: array[0..3] of Double;
     FLongestStage: Integer;
     FSelection: String;
     FOnCapture: TSpiderCaptureStep;
@@ -122,6 +123,9 @@ type
     end;
     FNames: IAccPropServices;
     FNamed: array[0..2] of HWND;
+    FNamesQueued: Boolean;
+    function NamesLost: Boolean;
+    procedure NameLater(Data: PtrInt);
     procedure NameControls;
     procedure ShowPart(Part: Integer);
     procedure QueuePart;
@@ -161,6 +165,7 @@ type
       OpenSource: TSpiderNavigate); reintroduce;
     destructor Destroy; override;
     procedure SetActive(Value: Boolean);
+    function PartMs(Part: Integer): Double;
     procedure InventoryChanged;
     procedure Locate(const Source: String);
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
@@ -382,6 +387,10 @@ begin
   if Scene <> nil then begin
     Inc(FPaints);
     if Scene.Preview then Inc(FPreviewPaints);
+    if not FPane.FNamesQueued and (FPane.FPart > LastPart) and FPane.NamesLost then begin
+      FPane.FNamesQueued := True;
+      Application.QueueAsyncCall(FPane.NameLater, 0);
+    end;
     {$IFDEF SPIDER_MEMORY_AUDIT}
     if not Scene.Preview and (FTracedEpoch <> Scene.View.Epoch) then begin
       FTracedEpoch := Scene.View.Epoch;
@@ -574,7 +583,7 @@ begin
           FPane.SelectIndex(I-1)
         else if FPane.FScene.Nodes[I].Parent >= 0 then FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
       VK_HOME: Fit(False);
-      VK_SPACE: SelectEdge(I);
+      VK_SPACE: if Shift = [] then SelectEdge(I);
       VK_END: Fit(True);
       VK_ADD, VK_OEM_PLUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1.2);
       VK_SUBTRACT, VK_OEM_MINUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1/1.2);
@@ -763,10 +772,32 @@ begin
   Application.QueueAsyncCall(RevealPart, 0);
 end;
 
+function SliceClock: Int64;
+begin
+  QueryPerformanceCounter(Result);
+end;
+
+function SliceMs(Start: Int64): Double;
+var Now, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Now);
+  QueryPerformanceFrequency(Frequency);
+  Result := (Now - Start) * 1000.0 / Frequency;
+end;
+
+// Time one dispatch took to create its native controls. Measurement only.
+function TSpiderPane.PartMs(Part: Integer): Double;
+begin
+  Result := FPartMs[Part];
+end;
+
 procedure TSpiderPane.RevealPart(Data: PtrInt);
+var Started: Int64;
 begin
   FPartQueued := False;
+  Started := SliceClock;
   ShowPart(FPart);
+  FPartMs[FPart] := SliceMs(Started);
   Inc(FPart);
   if FPart > LastPart then NameControls;
 end;
@@ -808,6 +839,21 @@ begin
   end;
 end;
 
+// A theme or DPI change can recreate a control's window, which drops its name.
+function TSpiderPane.NamesLost: Boolean;
+begin
+  Result := (FNames <> nil) and (
+    (FGrouping.HandleAllocated and (FNamed[0] <> FGrouping.Handle)) or
+    (FSearch.HandleAllocated and (FNamed[1] <> FSearch.Handle)) or
+    (FHits.HandleAllocated and (FNamed[2] <> FHits.Handle)));
+end;
+
+procedure TSpiderPane.NameLater(Data: PtrInt);
+begin
+  FNamesQueued := False;
+  NameControls;
+end;
+
 destructor TSpiderPane.Destroy;
 var I: Integer;
 begin
@@ -828,7 +874,10 @@ procedure TSpiderPane.SetActive(Value: Boolean);
 begin
   if FActive = Value then Exit;
   FActive := Value;
-  if Value and ((FStage < 2) or (FScene = nil) or FScene.Preview) then InventoryChanged;
+  // Hiding the graph drops captures the worker had not built. Without a settled
+  // scene of this epoch nothing else would ever deliver one.
+  if Value and ((FStage < 2) or (FScene = nil) or FScene.Preview or
+     (FScene.View.Epoch <> FView.Epoch)) then InventoryChanged;
   if FWorker <> nil then FWorker.SetView(FView, Value);
   FTimer.Enabled := Value;
   // The first capture slice starts now, not at the first timer message.
@@ -855,19 +904,6 @@ begin
   FHits.Items.Clear;
   FCoverage.Hint := '';
   UpdateInspector;
-end;
-
-function SliceClock: Int64;
-begin
-  QueryPerformanceCounter(Result);
-end;
-
-function SliceMs(Start: Int64): Double;
-var Now, Frequency: Int64;
-begin
-  QueryPerformanceCounter(Now);
-  QueryPerformanceFrequency(Frequency);
-  Result := (Now - Start) * 1000.0 / Frequency;
 end;
 
 procedure TSpiderPane.Tick(Sender: TObject);
