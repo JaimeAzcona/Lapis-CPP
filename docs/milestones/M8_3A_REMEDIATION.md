@@ -32,7 +32,12 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
   - Item 4: no server that the product starts by itself is such a launcher. A path typed by the user can be one. It goes on working if the launcher ends with exit code 0, and counts as crashed otherwise.
   - Item 5: checked by reading and with threads stuck for 9 s. The log lock was the one thing freed too early, now fixed.
   - Remaining: a server that ends with code 0, or closes its input, while another process holds the pipes is noticed only as a stall. Crashes 60 s or more apart still restart without end, as before.
-- Workers 1 and 5 are at work.
+- **Worker 1 has fixed I2, I3, I4 and I10** on `m83a-w1-framing`. The lead has read the whole diff and found no defect. Before the merge: the independent tests, and the operator's decision on the message limits.
+  - The memory estimate is 1.02 to 1.88 times the real heap, 0.93 for a few strings full of `\u` escapes. Of 512 MiB, the outline of a Python file with 20,000 functions takes 51% and 20,000 references take 13%. The 512 MiB were always reached before the 64 MiB of text.
+  - Open: `Content-Length: x` still loses a message without ending requests, because `IsolationTests.lpr:397` wants the request behind it to survive.
+- Worker 5 is at work.
+
+**Trial of all four together.** The local branch `m83a-integration`, worktree `lead-integration`, holds the four branches merged one at a time, in the order 1, 3, 4, 2. It is not on `m8-wip`, because the values are not approved. After each merge 1,098 isolation checks passed. With all four 2,152 core checks pass. The workers' own tests ran again on the merged source where branches meet: lost replies with the real `DropOwed` (workers 1 and 3), abandoned searches with the real `FailPending` (worker 4), 0 of 24 rounds broken with real Pyright. The lead added there that `FailPending` leaves out searches that were never sent.
 
 ## Findings from this stage
 
