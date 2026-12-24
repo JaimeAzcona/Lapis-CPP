@@ -47,7 +47,14 @@ begin
   Idle;
   for I := 1 to Roots do begin
     WireFinish(I, Samples[I]);
-    if Samples[I].Loose then Samples[I].Foreground := Appeared;
+    if Samples[I].Loose then begin
+      Samples[I].Foreground := Appeared;
+      // The diagnostic was faster than the request. No pressure, so once more.
+      if (Samples[I].Written = 0) and (Samples[I].Wire = 'missing') then begin
+        Samples[I].Wire := 'unsent';
+        Samples[I].Delivery := 'unsent';
+      end;
+    end;
     if Samples[I].ErrorCode <> 0 then
       WriteLn('graph ', Samples[I].Scenario, ' root=', I, ' ticket=', Samples[I].Ticket,
         ' server_error=', Samples[I].ErrorCode);

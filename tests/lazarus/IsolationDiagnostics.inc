@@ -113,7 +113,6 @@ begin
     StreamAll := Broker.Stats.Started - StreamFrom;
     StopStream;
   end;
-  if Asking then Submit(MainFile, LateMethod, LateParams);
   {$ENDIF}
   Main.Text.Undo;
   Need(Main.BufferText = Before, 'the text is restored');

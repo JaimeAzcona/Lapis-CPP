@@ -301,6 +301,7 @@ var Facts: TReplyFacts; Live: PLiveScenario;
 begin
   if Wire = 'off' then Exit(Delivery = 'off');
   if Wire = 'stream' then Exit((Files = 0) and (Written > 0));
+  if Wire = 'unsent' then Exit(Loose and (Written = 0) and (Bytes = 0));
   Result := False;
   if (Written <= 0) or (First <= 0) or (Last < First) or (Bytes <= 0) then Exit;
   if Wire = 'cancelled' then Exit(((Delivery = 'preempted') or Loose and (Delivery = 'stale')) and (Kind <> 'peer'));
@@ -331,7 +332,7 @@ function TPressureSample.Overlap(KeyStart: Int64): Boolean;
 begin
   if KeyStart = 0 then KeyStart := Foreground;
   if Wire = 'stream' then Exit(Valid);
-  if Loose then Exit(Valid and (Written < KeyStart));
+  if Loose then Exit(Valid and (Written > 0) and (Written < KeyStart));
   Result := (Wire = 'ok') and Valid and (Written < KeyStart) and (KeyStart < Last);
 end;
 

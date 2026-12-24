@@ -128,6 +128,9 @@ def check_response(lane, target, op, active, fields, foreground):
     if not active:
         require(fields == ["off", "off"] + ["0"] * 6, "unexpected graph activity")
         return False
+    if wire == "unsent":  # the diagnostic was there first
+        require(loose and delivery == "unsent" and not any((size, items, files, sent, first, last)), "unsent request")
+        return False
     require(0 < sent and 0 < first <= last and size > 0 and foreground > 0, "missing wire data")
     if wire == "cancelled":
         require(lane != "peer" and (delivery == "preempted" or loose and delivery == "stale")

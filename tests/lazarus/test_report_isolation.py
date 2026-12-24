@@ -240,7 +240,10 @@ class Evidence(unittest.TestCase):
             ("stream", {10: "10001"}, "diagnostic timing"), ("stream", {42: "0"}, "diagnostic timing"),
             ("stream", {19: "1"}, "bad stream"), ("stream", {20: "0"}, "bad stream"),
             ("outline", {14: "0"}, "inconsistent pressure"), ("outline", {42: "11"}, "waiting time"),
-            ("stream-free", {15: "ok"}, "bad stream")]:
+            ("stream-free", {15: "ok"}, "bad stream"),
+            ("outline", {15: "unsent"}, "unsent request"),
+            ("outline", {14: "0", 15: "unsent", 16: "unsent", **dict.fromkeys((17, 18, 19, 20, 22, 23), "0")},
+             "insufficient overlap")]:
             with self.subTest(name=name, values=values):
                 change(name, values)
                 self.assertIn(reason, self.report()[1])
