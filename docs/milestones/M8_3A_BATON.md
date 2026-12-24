@@ -2,29 +2,20 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · Phase 1 resumed, gate closed
+## State · 2026-12-24 · Phase 1 fixes wait for approval of the values, gate closed
 
 **Start with [the remediation page](M8_3A_REMEDIATION.md).** It has the state of each branch, the file ownership, the merge conflicts and the next steps.
 
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
 - The operator authorized **Phase 1**, the transport and editor fixes. Another team does **Phase 2**, the measurement harness. The [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) are in the architecture.
-- Five workers were stopped once at the usage limit and work again since `188333b`. **No fix is merged or pushed yet.** Their work is in local commits, in five worktrees under `C:\Users\jazco\.codex\worktrees\m83a-remediation`.
-
-The table shows where they resumed. The tip of each branch and its `WIP-NOTES.md` are newer.
-
-| Branch | Findings | State |
-|---|---|---|
-| `m83a-w1-framing` | I2, I3, I4, I10 | Written, does not compile |
-| `m83a-w2-lifecycle` | I5, I6, I7, I16 to I18 | Written, compiles, new behaviour untested |
-| `m83a-w3-broker` | I9, I11 to I15, I19, I20 | Written, partly tested |
-| `m83a-w4-editor` | I1, I8 | Causes found, no source change |
-| `m83a-w5-verify` | Independent tests | Partly written, never compiled |
+- All findings I1 to I20 have a fix or a recorded gap. The four fix branches, the independent tests and three further fixes are combined on the **local** branch `m83a-integration`, tip `0e9232b`, worktree `C:\Users\jazco\.codex\worktrees\m83a-remediation\lead-integration`. All regressions pass there. **Nothing of it is on `m8-wip` or pushed.**
+- **The operator has not yet approved the [proposed values](M8_3A_REMEDIATION.md#proposed-values).** They were asked on 2026-12-24.
 
 ### For the next session
 
-1. Continue Phase 1 with parallel coding agents, as the operator asked. Each worktree has a `WIP-NOTES.md`.
-2. The conflict over `fOwed` between workers 1 and 3 is settled: a dictionary, see `188333b`.
-3. Test before merging, merge one branch at a time, and push verified checkpoints to `origin/m8-wip`.
+1. Get the operator's answer on the proposed values. Change the ones that are refused on `m83a-integration` and test again.
+2. Merge `m83a-integration` into `m8-wip`. Its history has one merge for each worker, each tested on its own.
+3. Run the isolation and transport tests on `m8-wip`, then push it. The regressions need repeating only if the source differs from `0e9232b`.
 4. Ask the operator before full performance measurements. The other team uses the same machine.
 
 ### Rules

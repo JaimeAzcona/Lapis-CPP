@@ -2,9 +2,9 @@
 
 Fixes for the shared transport and the editor, from the [independent review](M8_3A_INDEPENDENT_REVIEW.md). Authorized by the operator on 2026-12-24, with the [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) recorded in the architecture.
 
-## Status · 2026-12-24 · paused, no fix is finished
+## Status · 2026-12-24 · fixes tested on a local trial branch, waiting for the operator
 
-**The isolation gate is closed. No finding is fixed on `m8-wip`.** Work stopped at the usage limit after about ten minutes. The branches below are local, unmerged and **not pushed**.
+**The isolation gate is closed. No finding is fixed on `m8-wip` yet.** All four fix branches are combined on the local branch `m83a-integration`, tip `0e9232b`, and pass every test. They are **not merged and not pushed**, because the [proposed values](#proposed-values) are not approved. The table shows where the workers stood when they paused. [Progress](#progress-since-188333b) has what followed.
 
 On `m8-wip` there are only two steps: `9dd8b2f` declares the interface shared by the workers and changes no behaviour (1,098 isolation checks pass), and `f6e1318` records the operator's decisions.
 
@@ -47,7 +47,17 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
 - **P3, new with these fixes:** a message without an owner before the answer to `initialize` ended a healthy server.
 - **P3, not reachable in the product:** a reused client gave up at once after an earlier shutdown had timed out.
 
-The full regressions on `0e9232b` are under way.
+**Regressions on `0e9232b`,** all with exit code 0 and without a failure:
+
+| Suite | Result |
+|---|---|
+| Isolation, core with toolchains, Spiderweb core | 1,098, 2,152 and 1,724 checks |
+| Editor with toolchains, `--documents` | 535 and 94 |
+| `--spider-host`, `--spider-python`, `test-spider-debug` | 170, 13, exit 0 |
+| `test-python`, `test-recovery`, `test-diagnostics`, `test-ide-views` | 190, exit 0, exit 0, 39 |
+| Independent transport tests, 31 | 139 checks for defects, 279 guards |
+
+Not run: the comparison of the IDE with M7 (startup, memory, edit time) and any other performance measurement. They need the operator's agreement.
 
 **Open after the attack:**
 
@@ -68,7 +78,7 @@ Reported by the workers. The lead has not checked them.
 
 ## Proposed values
 
-None is approved or measured in the IDE.
+None is approved or measured in the IDE. Also proposed: the note about missing clangd references appears from 5% below the limit.
 
 | Value | Proposal |
 |---|---|
