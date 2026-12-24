@@ -107,6 +107,8 @@ type
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
     function Pid: DWORD;
+    // The text the server has for this document now.
+    function Text(const Name: String): String;
     procedure Tell(const Method: String; const Params: String = '');
   end;
 
@@ -541,6 +543,21 @@ end;
 function TPeerSession.Pid: DWORD;
 begin
   if Client = nil then Result := 0 else Result := Client.ProcessId;
+end;
+
+function TPeerSession.Text(const Name: String): String;
+var Call: TCall; R: TReceiver;
+  function Ended: Boolean; begin Result := Call.Freed > 0 end;
+begin
+  Call := TCall.Create;
+  try
+    R := TReceiver.Create;
+    R.Call := Call;
+    Client.Request('t/text', TJSONObject.Create(['name', Name]), Call.Done, R);
+    if Await(Ended, 10000) and Call.Once then Result := Call.Text else Result := 'no answer: ' + Call.Error;
+  finally
+    if Call.Freed > 0 then Call.Free;
+  end;
 end;
 
 procedure TPeerSession.Tell(const Method, Params: String);

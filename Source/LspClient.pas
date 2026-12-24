@@ -117,8 +117,15 @@ type
     fWatching: Boolean; // Poll is due until it returns False
     fPolled: QWord;
     fSeen: Int64; // bytes written at the last poll
-    fQuiet, fLost: QWord; // ms without progress, now and in all
-    fStarved: Boolean; // ended because the server took no input
+    fQuiet, fLost: QWord; // ms in which the server took none of the waiting input, now and in all
+    fStuck: QWord; // ms of these in which nothing else came from it and it did not work either
+    fRested: QWord; // ms since it last showed any sign of life
+    fStarved: Boolean; // ended because of fStuck
+    fJob: THandle; // the server and what it starts, 0 if there is none. Only measured
+    fHeard, fUsed, fMoved: Int64; // at the last poll: bytes received, processor time, bytes read and written
+    // When a message was sent to a job whose first process had ended: bytes the job had
+    // read, or -1, and bytes received from it.
+    fUnread, fUnheard: Int64;
     fEnding: QWord; // ms since the connection failed
     fOnBusy: TNotifyEvent;
     fSideLane: ILspSideLane;
@@ -174,6 +181,13 @@ type
     // Ends the process. OnExit follows when the replies it still sent are read.
     procedure Fail(const Reason: String);
     procedure Watch(Sender: TObject);
+    function Received: Int64;
+    // What the server's processes used in all: time in 100 ns, bytes of any input and output.
+    procedure Measure(out Used, Moved, Taken: Int64);
+    // Whether they worked since the last call, Elapsed ms ago.
+    function Worked(Elapsed: QWord): Boolean;
+    // The first process has ended and nothing that it left behind reads our input.
+    function Orphaned: Boolean;
     function EndThreads: Boolean;
     {$ENDIF}
     procedure CloseHandles;
@@ -191,7 +205,8 @@ type
     function ReadyToFree(Force: Boolean): Boolean;
     // UI thread. Call it every LspPollMs from OnBusy on until it returns False.
     // It notices a server that takes no input, or that ended while another
-    // process holds its pipes. Nothing is due while nothing waits.
+    // process holds its pipes. Nothing is due while nothing waits. A server
+    // that sends anything or works is only slow: it is reported, never ended.
     function Poll: Boolean;
     {$ENDIF}
     // Polite shutdown (shutdown request + exit notification), then terminates the process if it is
@@ -230,6 +245,8 @@ type
     function OutboxIdle: Boolean;
     // Input waits, and the server has taken none of it for LspStallNotice.
     function Stalled: Boolean;
+    // While stalled: the server has worked or sent something since.
+    function Working: Boolean;
     // Editor requests without an answer.
     function PendingCount: Integer;
     // Graph requests the server still owes a reply, cancelled ones included.
@@ -246,7 +263,7 @@ type
     property Failing: Boolean read fOverflow;
     // How long, in all, input waited and the server took none of it, in ms.
     property LostTime: QWord read fLost;
-    // The connection ended because that went on for LspStallLimit.
+    // The connection ended because the server also did nothing else for LspStallLimit.
     property Starved: Boolean read fStarved;
     property OnBusy: TNotifyEvent read fOnBusy write fOnBusy;
     {$ENDIF}
@@ -286,8 +303,9 @@ const
 
 var
   LspProbe: TLspProbe = nil;
-  // A server that takes none of the waiting input for this long is reported, then
-  // ended and restarted. Variables only so that tests need not wait.
+  // A server that takes none of the waiting input for this long is reported. One that
+  // also sends nothing and does not work for the second time is ended and restarted.
+  // Variables only so that tests need not wait.
   LspStallNotice: Cardinal = 10000;
   LspStallLimit: Cardinal = 120000;
   // How long an abandoned request may hold back the next one of its method.
@@ -478,6 +496,7 @@ type
     fInbox: TQueue<TInboxItem>;
     fLoad: TLspLoad;
     fClosed: Boolean;
+    fReceived: Int64; // bytes read from the pipe
     procedure Deliver;
     procedure Post(const Item: TInboxItem);
     // Waits until the inbox can take a message. False if the connection is closing.
@@ -893,6 +912,7 @@ begin
     while not Terminated do begin
       if not ReadFile(fHandle, Chunk[0], Length(Chunk), Got, nil) or (Got = 0) then
         Break; // pipe closed: the server exited
+      InterlockedExchangeAdd64(fReceived, Got);
       Framer.Feed(@Chunk[0], Got);
       // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
       // for a graph reply, so it comes in portions until an editor request needs
@@ -997,6 +1017,20 @@ end;
 { TWriterThread }
 
 {$IFDEF FPC}
+type
+  TJobUse = record // JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION
+    UserTime, KernelTime, PeriodUser, PeriodKernel: Int64;
+    PageFaults, Processes, Active, Terminated: DWORD;
+    Io: record ReadCount, WriteCount, OtherCount, ReadBytes, WriteBytes, OtherBytes: Int64 end;
+  end;
+
+function CreateJobObjectW(Security: Pointer; Name: PWideChar): THandle; stdcall; external 'kernel32.dll';
+function AssignProcessToJobObject(Job, Process: THandle): BOOL; stdcall; external 'kernel32.dll';
+function QueryInformationJobObject(Job: THandle; Kind: Integer; Info: Pointer; Size: DWORD; Needed: PDWORD): BOOL; stdcall;
+  external 'kernel32.dll';
+
+function GetProcessIoCounters(Process: THandle; Io: Pointer): BOOL; stdcall; external 'kernel32.dll';
+
 function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
 
 // A server that ends by itself reports an error. One that ended with 0 can be a
@@ -1233,8 +1267,8 @@ begin
   {$ENDIF}
   UniqueString(Cmd);
   LogMessage('start', {$IFDEF FPC}UTF8Encode(Cmd){$ELSE}Cmd{$ENDIF});
-  if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, True, CREATE_NO_WINDOW, nil,
-    PWideChar(Dir), SI, fProcess) then begin
+  if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, True,
+    CREATE_NO_WINDOW {$IFDEF FPC}or CREATE_SUSPENDED{$ENDIF}, nil, PWideChar(Dir), SI, fProcess) then begin
     Error := SysErrorMessage(GetLastError);
     CloseHandle(StdinRead);
     CloseHandle(StdoutWrite);
@@ -1248,6 +1282,14 @@ begin
   CloseHandle(NulHandle);
 
   {$IFDEF FPC}
+  // The job has no limits and ends nothing. It only counts what the server and its
+  // children do, so it must have the server before the first child exists.
+  fJob := CreateJobObjectW(nil, nil);
+  if (fJob <> 0) and not AssignProcessToJobObject(fJob, fProcess.hProcess) then begin
+    CloseHandle(fJob);
+    fJob := 0;
+  end;
+  ResumeThread(fProcess.hThread);
   Result := True;
 end;
 
@@ -1262,6 +1304,7 @@ begin
   fWatching := False;
   fQuiet := 0;
   fLost := 0;
+  fUnread := -1;
   fStarved := False;
   fOwed.Clear;
   fHurry.ResetEvent;
@@ -1358,19 +1401,65 @@ begin
   fWatching := True;
   fPolled := GetTickCount64;
   fSeen := fOutQueue.Written;
+  fHeard := Received;
+  Worked(0);
   fQuiet := 0;
+  fStuck := 0;
+  fRested := 0;
   if Assigned(fOnBusy) then fOnBusy(Self);
 end;
 
+function TLspClient.Received: Int64;
+begin
+  Result := InterlockedExchangeAdd64(TReaderThread(fReader).fReceived, 0);
+end;
+
+procedure TLspClient.Measure(out Used, Moved, Taken: Int64);
+var Use: TJobUse; Born, Ended, Kernel, User: TFileTime;
+begin
+  Use := Default(TJobUse);
+  if (fJob <> 0) and QueryInformationJobObject(fJob, 8, @Use, SizeOf(Use), nil) then begin
+    Used := Use.UserTime + Use.KernelTime;
+  end else begin
+    Used := 0;
+    if GetProcessTimes(fProcess.hProcess, Born, Ended, Kernel, User) then Used := Int64(Kernel) + Int64(User);
+    GetProcessIoCounters(fProcess.hProcess, @Use.Io);
+  end;
+  Taken := Use.Io.ReadBytes;
+  Moved := Use.Io.ReadBytes + Use.Io.WriteBytes;
+end;
+
+// Working is a twentieth of one processor, or more than a few lines of a log. The
+// timers of an idle server stay far below both.
+function TLspClient.Worked(Elapsed: QWord): Boolean;
+const MsPerShare = 20; Units = 10000; FewBytes = 4096;
+var Used, Moved, Taken: Int64;
+begin
+  Measure(Used, Moved, Taken);
+  Result := ((Used > fUsed) and ((Used - fUsed) * MsPerShare >= Int64(Elapsed) * Units)) or (Moved - fMoved > FewBytes);
+  fUsed := Used;
+  fMoved := Moved;
+end;
+
+function TLspClient.Orphaned: Boolean;
+var Used, Moved, Taken: Int64;
+begin
+  if fUnread < 0 then Exit(False);
+  Measure(Used, Moved, Taken);
+  Result := (Taken = fUnread) and (Received = fUnheard);
+  if not Result then fUnread := -1;
+end;
+
 function TLspClient.Poll: Boolean;
-var Step: QWord; Done: Int64;
+var Elapsed, Step: QWord; Done, Heard: Int64; Busy: Boolean;
 begin
   if fClosing or not fRunning then fWatching := False;
   if not fWatching then Exit(False);
   // Time in which this thread did not run, or the computer slept, says nothing
   // about the server.
-  Step := GetTickCount64 - fPolled;
-  Inc(fPolled, Step);
+  Elapsed := GetTickCount64 - fPolled;
+  Inc(fPolled, Elapsed);
+  Step := Elapsed;
   if Step > 2 * LspPollMs then Step := 2 * LspPollMs;
   if Crashed(fProcess.hProcess) then Fail('');
   if fOverflow then begin
@@ -1381,27 +1470,40 @@ begin
     ReaderDone; // its receiver may free this client
     Exit(False);
   end;
-  if fOutQueue.Idle then begin
+  if fOutQueue.Idle and not Orphaned then begin
     fWatching := False;
     fQuiet := 0;
     Exit(False);
   end;
   Done := fOutQueue.Written;
+  Heard := Received;
+  Busy := Worked(Elapsed);
   if Done <> fSeen then fQuiet := 0
   else begin
     Inc(fQuiet, Step);
     Inc(fLost, Step);
   end;
+  // Work only stops this clock: it proves no progress, and a dead server may
+  // still have timers.
+  if (Done <> fSeen) or (Heard <> fHeard) then fStuck := 0
+  else if not Busy then Inc(fStuck, Step);
+  if Busy or (Heard <> fHeard) or (Done <> fSeen) then fRested := 0 else Inc(fRested, Step);
   fSeen := Done;
-  fStarved := fQuiet >= LspStallLimit;
+  fHeard := Heard;
+  fStarved := fStuck >= LspStallLimit;
   if fStarved then
-    Fail(Format('the server read none of its input for %d s', [LspStallLimit div 1000]));
+    Fail(Format('the server read none of its input and did nothing for %d s', [LspStallLimit div 1000]));
   Result := True;
 end;
 
 function TLspClient.Stalled: Boolean;
 begin
   Result := fRunning and fWatching and (fQuiet >= LspStallNotice);
+end;
+
+function TLspClient.Working: Boolean;
+begin
+  Result := Stalled and (fRested < LspStallNotice);
 end;
 
 // Ends both threads and waits for the killed process, together at most
@@ -1499,6 +1601,10 @@ begin
     CloseHandle(fProcess.hProcess);
     CloseHandle(fProcess.hThread);
     FillChar(fProcess, SizeOf(fProcess), 0);
+    {$IFDEF FPC}
+    if fJob <> 0 then CloseHandle(fJob);
+    fJob := 0;
+    {$ENDIF}
   end;
   CloseHandles;
   fPending.Clear;
@@ -1510,6 +1616,7 @@ procedure TLspClient.Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF})
 var
   Body: String;
   BodyBytes, Header, Data: TBytes;
+  {$IFDEF FPC}Used, Moved: Int64;{$ENDIF}
 begin
   try
     Body := Msg.ToJSON;
@@ -1536,6 +1643,12 @@ begin
     Exit;
   end;
   if Assigned(LspProbe) then LspProbe(lsQueued, Id, Length(Data));
+  // Before the server can read it. A child that only holds the pipes never does.
+  if (fJob <> 0) and (WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0) then begin
+    Watch(nil);
+    Measure(Used, Moved, fUnread);
+    fUnheard := Received;
+  end;
   fOutQueue.PushItem(Data, Id);
   {$ELSE}
   fOutQueue.PushItem(Data);

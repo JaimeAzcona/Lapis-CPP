@@ -8,7 +8,7 @@ interface
 
 uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   SynEditKeyCmds, LCLType,
-  LclEditor, ClangdSupport, LspManager, LspSession, CompilerProfile, LspEditPlan;
+  LclEditor, ClangdSupport, LspClient, LspManager, LspSession, CompilerProfile, LspEditPlan;
 
 const
   SymbolPickerCaption = 'Go to Symbol';
@@ -36,6 +36,8 @@ type
     FIncomplete: Boolean;
     FItems: TLspCompletionItems;
     FLocations: TLspLocations;
+    FHeader: Integer; // rows of the results list before the first location
+    FFailure: String; // why the command just answered failed
     FLocationsEncoding: TLspEncoding;
     FRequested, FOld, FNew: String;
     FStamp: Int64;
@@ -91,7 +93,7 @@ type
     procedure OnChange(Sender: TObject);
     procedure Definitions(const Locations: TLspLocations; const Error: String);
     function LineText(const FileName: String; Line: Integer; Cache: TStringList): String;
-    procedure ShowLocations(const Locations: TLspLocations);
+    procedure ShowLocations(const Locations: TLspLocations; const Warning: String = ''; const Remark: String = '');
     procedure GoTo1(I: Integer);
     procedure Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
     procedure Choose(Sender: TObject);
@@ -442,6 +444,8 @@ begin
   end;
   if FBusy then begin
     MainForm.Statusbar.SimpleText := FRequestSession.ServerName + ' is still answering the previous command. Press Esc to cancel it.';
+    if FRequestSession.Stalled then
+      MainForm.Statusbar.SimpleText := MainForm.Statusbar.SimpleText + ' ' + FRequestSession.NotReadyReason(FRequested);
     Exit;
   end;
   Server := FManager.Find(E.FileName);
@@ -480,6 +484,7 @@ begin
     Exit;
   end;
   FAction := Action;
+  FFailure := '';
   FRequested := E.FileName;
   FStamp := E.Text.ChangeStamp;
   FCaret := E.Text.LogicalCaretXY;
@@ -519,6 +524,7 @@ begin
     6: begin
       FLocationsEncoding := FRequestEncoding;
       FLocations := nil;
+      FHeader := 0;
       CancelFolderSearch;
       MainForm.FindOutput.Clear;
       for D in Server.Diagnostics(FRequested) do begin
@@ -538,8 +544,9 @@ begin
   if FBusy then begin
     FRequestSession := Server;
     if Server.Waiting(FRequestId) then
-      MainForm.Statusbar.SimpleText := Server.ServerName +
-        ' is still finishing the previous search. This one starts after it. Press Esc to cancel it.';
+      MainForm.Statusbar.SimpleText := Format('%s is still finishing the cancelled search. This one starts by itself after it, ' +
+        'within %d s at most. Press Esc to cancel it.', [Server.ServerName, (LspGiveUpLimit + 999) div 1000])
+    else if Server.Stalled then MainForm.Statusbar.SimpleText := Server.NotReadyReason(FRequested);
     Exit;
   end;
   Why := Server.NotReadyReason(FRequested);
@@ -724,7 +731,8 @@ begin
   if (Line >= 1) and (Line <= Lines.Count) then Result := Trim(Lines[Line - 1]);
 end;
 
-procedure TLanguageActions.ShowLocations(const Locations: TLspLocations);
+// Warning stands above the locations, Remark below. Neither leads anywhere.
+procedure TLanguageActions.ShowLocations(const Locations: TLspLocations; const Warning, Remark: String);
 var Loc: TLspLocation; Cache: TStringList; I: Integer; Name: String;
 begin
   CancelFolderSearch;
@@ -734,6 +742,8 @@ begin
   MainForm.FindOutput.Items.BeginUpdate;
   try
     MainForm.FindOutput.Clear;
+    FHeader := 0;
+    if Warning <> '' then FHeader := MainForm.FindOutput.Items.Add(Warning) + 1;
     for Loc in Locations do begin
       Name := Loc.FileName;
       if (ProjectDir <> '') and StartsText(IncludeTrailingPathDelimiter(ProjectDir), Name) then
@@ -741,6 +751,7 @@ begin
       MainForm.FindOutput.Items.Add(Format('%s  %d:%d   %s', [Name, Loc.Line, Loc.Char,
         Copy(LineText(Loc.FileName, Loc.Line, Cache), 1, 200)]));
     end;
+    if Remark <> '' then MainForm.FindOutput.Items.Add(Remark);
   finally
     MainForm.FindOutput.Items.EndUpdate;
     for I := 0 to Cache.Count - 1 do Cache.Objects[I].Free;
@@ -841,6 +852,7 @@ begin
       loDisconnected, loRetired:
         MainForm.Statusbar.SimpleText := TLspSession(Sender).ServerName + ' stopped before answering. Nothing was changed.';
     end;
+  FFailure := TLspSession(Sender).ReplyError;
   FUserCancel := False;
   FBusy := False;
   FRequestSession := nil;
@@ -1010,7 +1022,8 @@ begin
   FIncomplete := Incomplete;
   FStart := WordStart(MainForm.Editor.Text.LineText, FCaret.X);
   Filter;
-  if FPopup.Count = 0 then MainForm.Statusbar.SimpleText := 'No completions.';
+  if FFailure <> '' then MainForm.Statusbar.SimpleText := FFailure
+  else if FPopup.Count = 0 then MainForm.Statusbar.SimpleText := 'No completions.';
 end;
 
 procedure TLanguageActions.Choose(Sender: TObject);
@@ -1050,6 +1063,7 @@ begin
   FLabels := Labels;
   FLabel := 0;
   if Length(Labels) > 0 then ShowSignature
+  else if FFailure <> '' then MainForm.Statusbar.SimpleText := FFailure
   else MainForm.Statusbar.SimpleText := 'No signature found.';
 end;
 
@@ -1064,28 +1078,34 @@ begin
 end;
 
 procedure TLanguageActions.References(const Locations: TLspLocations; const Error: String);
-var Session: TLspSession; Note: String;
+var Session: TLspSession; Note, Scope: String;
 begin
   if not Current then begin
     MainForm.Statusbar.SimpleText := 'The references result is out of date (the editor changed or the caret moved).';
     Exit;
   end;
   if Error <> '' then begin MainForm.Statusbar.SimpleText := Error; Exit end;
+  Session := FManager.Find(FRequested);
+  Note := '';
+  Scope := '';
+  if Assigned(Session) then begin
+    Note := Session.ReferencesNote(Length(Locations));
+    Scope := Session.ReferencesScope;
+  end;
   if Length(Locations) = 0 then begin
-    MainForm.Statusbar.SimpleText := Format('No references found for %s.', [FOld]);
+    MainForm.Statusbar.SimpleText := TrimRight(Format('No references found for %s. ', [FOld]) + Scope);
     Exit;
   end;
-  Session := FManager.Find(FRequested);
-  if Assigned(Session) then Note := Session.ReferencesNote(Length(Locations)) else Note := '';
+  // The status bar shows the next message soon, so the list says it too.
+  ShowLocations(Locations, Note, Scope);
   if Note <> '' then Note := '. ' + Note;
-  ShowLocations(Locations);
   MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]) + Note;
 end;
 
 procedure TLanguageActions.Follow(Sender: TObject);
 var I: Integer;
 begin
-  I := MainForm.FindOutput.ItemIndex;
+  I := MainForm.FindOutput.ItemIndex - FHeader;
   if (I < 0) or (I >= Length(FLocations)) then Exit;
   GoTo1(I);
 end;
