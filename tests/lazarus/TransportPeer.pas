@@ -50,7 +50,7 @@ function Framed(const Body: String): String;
 
 implementation
 
-uses Windows, SysUtils, Classes, fpjson, jsonparser;
+uses Windows, SysUtils, Classes, Generics.Collections, fpjson, jsonparser;
 
 var
   Input, Output: THandle;
@@ -183,7 +183,7 @@ var
   Msg, P, Doc: TJSONObject;
   Body, Method, Uri, Text, Row: String;
   Gate: THandle;
-  Texts: TStringList; // name=text
+  Texts: TDictionary<String, String>;
 
   function Take(var Into; Most: Integer): Integer;
   var Got: DWORD;
@@ -309,8 +309,8 @@ var
       if SysUtils.GetEnvironmentVariable('TRANSPORT_DEAF') = '1' then Sleep(INFINITE);
     end else if Method = 't/sync' then Answer('"synced"')
     else if Method = 't/text' then begin
-      if Texts.IndexOfName(P.Get('name', '')) < 0 then Answer('null')
-      else Answer('"' + StringToJSONString(Texts.Values[P.Get('name', '')]) + '"');
+      if not Texts.TryGetValue(P.Get('name', ''), Text) then Answer('null')
+      else Answer('"' + StringToJSONString(Text) + '"');
     end else if Method = 't/mute' then
     else if Method = 't/items' then begin
       Text := RealItems(P.Get('kind', 'location'), Get('bytes', 1000), J);
@@ -336,7 +336,7 @@ begin
   Have := 0;
   Used := 0;
   Log := nil;
-  Texts := TStringList.Create;
+  Texts := TDictionary<String, String>.Create;
   Row := SysUtils.GetEnvironmentVariable('TRANSPORT_LOG');
   if Row <> '' then
     Log := TFileStream.Create(IncludeTrailingPathDelimiter(Row) + Format('%.12d-%d.log', [GetTickCount64, GetCurrentProcessId]),
@@ -369,10 +369,7 @@ begin
       if (Method = 'textDocument/didOpen') or (Method = 'textDocument/didChange') then begin
         if Method = 'textDocument/didOpen' then Text := Doc.Get('text', '')
         else Text := P.GetPath('contentChanges[0].text').AsString;
-        Method := Copy(Uri, LastDelimiter('/', Uri) + 1, MaxInt);
-        if Texts.IndexOfName(Method) >= 0 then Texts.Delete(Texts.IndexOfName(Method));
-        Texts.Add(Method + '=' + Text);
-        Method := Msg.Get('method', '');
+        Texts.AddOrSetValue(Copy(Uri, LastDelimiter('/', Uri) + 1, MaxInt), Text);
         // Its end tells the versions of one text apart.
         Row := Row + Format(' v%d len=%d end=%s', [Doc.Get('version', 0), Length(Text), Copy(Text, Length(Text) - 19, 20)]);
       end;

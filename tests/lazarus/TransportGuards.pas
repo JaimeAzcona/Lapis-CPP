@@ -342,7 +342,8 @@ begin
     finally H.Free end;
   end;
   Keep((Missed = '') and (Worst <= Acknowledge), Format('closing the last document of a stuck server takes %d ms at most, allowed are %d', [Worst, Acknowledge]) + Missed);
-  Keep(Await(Closed, 15000) and (Threads <= Threads0 + 1), Format('no process or thread stays (%d threads before, %d after, %d servers, %d processes)',
+  Await(Closed, 15000);
+  Keep(Closed and (Threads <= Threads0 + 1), Format('no process or thread stays (%d threads before, %d after, %d servers, %d processes)',
     [Threads0, Threads, PendingLspShutdowns, Children]));
 end;
 
