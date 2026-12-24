@@ -302,6 +302,18 @@ These approved decisions clarify the budgets above for M8.2. The original wordin
 - **Kept-awake cadence (approved 2026-12-23, M8.2 only)** · Sampler runs with processors kept out of idle states (`-KeepAwake`) qualify the M8.2 cadence, provided that this condition is stated with the result. The 20 ms limit is unchanged. Cadence under ordinary conditions did not pass, and every such failure stays on record. Processor idle states, Windows scheduling and the hypervisor are not established as the cause. The product must not keep processors awake. Later milestones need their own decision.
 - **One slow opening (approved 2026-12-23, M8.2 only)** · In one of 660 openings, one step took 44.9 ms (limit 40) and one graph tick 9.4 ms (limit 8). Both are accepted exceptions, not passes, and their cause is not proven. The limits are unchanged and no other failure is covered.
 
+### M8.3a operator decisions · 2026-12-24
+
+Made after the [independent review](M8_3A_INDEPENDENT_REVIEW.md), which is accepted as the basis for remediation. **The isolation gate stays closed**, and every performance limit is unchanged.
+
+- **Transport remediation and evidence repair** · Phases 1 and 2 of the [review's sequence](M8_3A_INDEPENDENT_REVIEW.md#8-remediation-sequence) are approved.
+- **Qualification in the test harness only** · Incremental discovery and size-checked clangd incoming calls may be qualified afterwards. This does not admit them to the product.
+- **Text search for candidate files** · A bounded, cancellable text search may choose which files to ask about. A text match never establishes a semantic fact, creates an edge or counts as validated evidence. No secondary semantic index is persisted. This extends section 5, which allowed only token hints for includes and imports from M8.5.
+- **Server processes** · The ban on additional language-server processes stands.
+- **Pyright file-based cancellation** · Rejected with the pinned package.
+- **Conservative fallback** · Not adopted as the final architecture.
+- **Objectives** · Meaningful Trace and Impact for C, C++ and Python remain eventual goals. Progressive results and explicit coverage gaps are acceptable. Silent incompleteness is not.
+
 ## 10. Verification and regression strategy
 
 Use [CoreTests](../../tests/lazarus/CoreTests.lpr), [EditorTests](../../tests/lazarus/EditorTests.lpr) and [LspTestPeer](../../tests/lazarus/LspTestPeer.pas), plus disposable live fixtures. Assert exact normalized tuples, spans, absence of false edges and stop reasons. An initialized tab, successful exit or nonempty graph alone fails the test design.

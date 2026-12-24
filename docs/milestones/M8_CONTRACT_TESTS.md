@@ -99,6 +99,14 @@ The [operator decisions](M8_ARCHITECTURE.md#m82-operator-decisions--2026-12-22) 
 - **Typing** · Compare against a no-tab control in the same text-input state. Run `measure-spider-typing.ps1` with `-Ime off` for the matched comparison and `-Ime count` for ordinary conditions. The `closed` mode has the control's window layout.
 - **View switching** · Judge what is on top, not what counts as visible. Run `test-ide-views.ps1` on the built IDE. It uses a hidden desktop and real window messages, and also covers terminal typing, file activation, accessibility events and dark colours.
 
+## M8.3a approved clarifications · 2026-12-24
+
+The [operator decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) keep the isolation gate and all its limits as written above.
+
+- **Candidate search** · Assert that a text match alone adds no node relationship, edge or validated evidence, that the search is bounded and can be cancelled, and that nothing semantic is persisted from it.
+- **Completeness** · A result that was cut off, or a direction that was never asked for, must say so. A silent gap fails.
+- **Processes** · Assert at most one server process per session. No server clones.
+
 ## Native host and release controls
 
 Start with two named dirty editors and an untitled buffer. With Spiderweb focused, exercise Save All with successful save, cancelled filename prompt and failed save in separate runs. Verify editor identity, page count/order, exact saved bytes and dirty flags against the unchanged control. Cancel project close and IDE exit. Require unchanged ownership and no premature graph teardown. Close the graph with no editors and with multiple editors. Check restored focus, source Back/Forward, graph history independence, Ctrl+Tab, search results, Git refresh count, terminal keys and source jumps to already-open and closed files from both debuggers. No graph-only switch may steal focus from a terminal or create a source jump.

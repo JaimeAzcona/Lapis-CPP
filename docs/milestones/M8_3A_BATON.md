@@ -2,53 +2,46 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · independently reviewed: NO-GO, gate closed
+## State · 2026-12-24 · Phase 1 paused, gate closed
 
-The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is complete. **The gate stays closed, no production graph requests, and M8.3b is not authorized.** Its recommendations are proposals. None is an approved decision until the operator records it.
+**Start with [the remediation page](M8_3A_REMEDIATION.md).** It has the state of each branch, the file ownership, the merge conflicts and the next steps.
 
-| Part | Verdict |
-|---|---|
-| Shared transport | Accept with changes |
-| Isolation evidence | Peer rows valid. Most passing live rows are not proof. All failed rows stand |
-| Architecture | Not accepted as it stands. No alternative is qualified |
-| Findings | P0: 0 · P1: 6 · P2: 29 · P3: 10 |
+- The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
+- The operator authorized **Phase 1**, the transport and editor fixes. Another team does **Phase 2**, the measurement harness. The [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) are in the architecture.
+- Five workers started and were stopped at the usage limit. **No fix is finished, merged or pushed.** Their work is in local commits, in five worktrees under `C:\Users\jazco\.codex\worktrees\m83a-remediation`.
 
-### What the next session must know
+| Branch | Findings | State |
+|---|---|---|
+| `m83a-w1-framing` | I2, I3, I4, I10 | Written, does not compile |
+| `m83a-w2-lifecycle` | I5, I6, I7, I16 to I18 | Written, compiles, new behaviour untested |
+| `m83a-w3-broker` | I9, I11 to I15, I19, I20 | Written, partly tested |
+| `m83a-w4-editor` | I1, I8 | Causes found, no source change |
+| `m83a-w5-verify` | Independent tests | Partly written, never compiled |
 
-- **Pyright 1.1.414:** cancelling a references request before it starts breaks every later one until restart (I1).
-- **Pyright `--cancellationReceive=file:`** removes all diagnostics in the pinned package (A2). Do not use it.
-- **clangd** blocks editor replies while it writes a large reply (A1). Its references are cut at 1,000 without a sign (I8).
-- **Harness:** "under pressure" did not mean that a reply was in progress (M1). Fix this before measuring again.
+### For the next session
 
-### Recommended direction, for experimental qualification only
+1. Continue Phase 1 with parallel coding agents, as the operator asked. Each worktree has a `WIP-NOTES.md`.
+2. First settle the conflict over `fOwed` between workers 1 and 3.
+3. Test before merging, merge one branch at a time, and push verified checkpoints to `origin/m8-wip`.
+4. Ask the operator before full performance measurements. The other team uses the same machine.
 
-Discovery in small units starting from the symbol in focus, clangd incoming calls only below a checked size, one server per language, and visible gaps. The conservative fallback serves only as an interim stop position.
+### Rules
 
-### Waiting for the operator
-
-1. Changes to the shared transport and repair of the harness (phases 1 and 2 of the [sequence](M8_3A_INDEPENDENT_REVIEW.md#8-remediation-sequence)).
-2. Harness-only qualification of incremental discovery and size-checked clangd incoming calls.
-3. Whether text search may choose which files to ask about.
-4. Confirmation that server clones stay banned and Pyright's option is not used.
-5. What to do about two editor problems that exist today: I1 and I8.
-6. What Spiderweb must at least offer for hubs and for Python callers.
-
-### Rules until then
-
-- Record decisions in [the architecture](M8_ARCHITECTURE.md) and in the [contract](M8_CONTRACT_TESTS.md) only after the operator has made them.
-- All performance requirements and all failed measurements stay. No timing exception is approved.
-- After any transport change, run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb) and the matrix again.
-- **Do not begin M8.3b**, create a broker in the product or merge into `lazarus-migration`.
+- **The gate stays closed.** No production graph requests, no M8.3b, no architectural alternative.
+- Do not edit the isolation harness, and do not merge or cherry-pick `m8-parallel-dev`.
+- No extra language-server processes and no Pyright file cancellation. Text search may only choose candidate files.
+- All performance limits and failed measurements stay. No timing exception is approved.
+- After the transport changes, run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb) again. The performance matrix follows once the harness is repaired.
 
 ### Commits
 
 | What | Commit |
 |---|---|
 | Base | `2a4075a` |
-| Implementation reviewed | `900b7bb`, range `2a4075a..900b7bb` |
-| Results | `50d9697` |
-| Review preparation, [M8_3A_REVIEW.md](M8_3A_REVIEW.md) | `e5024da` |
-| Branch tip reviewed | `405421b` |
+| Implementation reviewed | `900b7bb` |
+| Independent review | `b3ee17b` |
+| Shared interface for the workers, no behaviour change | `9dd8b2f` |
+| Operator decisions | `f6e1318` |
 | M7 control | `789d3fd` |
 
 The rest of this page is the original brief. It describes the state before M8.3a.
