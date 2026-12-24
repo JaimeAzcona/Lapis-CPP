@@ -2,7 +2,7 @@
 
 Work record and handoff. Branch `m8-wip`. Requirements: [baton](M8_3A_BATON.md), [architecture section 8](M8_ARCHITECTURE.md#8-scheduling-invalidation-and-safety), [isolation gate](M8_CONTRACT_TESTS.md#isolation-gate).
 
-**Recommendation: keep the gate closed and hold the architecture review.** The transport and the broker do what the design asks, but some required live cases fail, and the contract then leaves no other choice. M8.3b is not authorized, and nothing in the product creates a graph request broker.
+**The gate is closed by the operator's decision of 2026-12-24.** An independent review of the architecture and the implementation comes first. Its material is in [M8_3A_REVIEW.md](M8_3A_REVIEW.md), with the alternatives, the review targets and the open decisions. The transport and the broker do what the design asks, but some required live cases fail, and the contract then leaves no other choice. M8.3b is not authorized, and nothing in the product creates a graph request broker.
 
 | | |
 | --- | --- |
@@ -11,7 +11,7 @@ Work record and handoff. Branch `m8-wip`. Requirements: [baton](M8_3A_BATON.md),
 | Controls | M7 `789d3fd`, and the candidate with the graph off |
 | Passes | All latency and typing limits against the test peer. All 1,094 isolation checks. All regressions. No cost when unused |
 | Fails | `incomingCalls` on clangd with its background index. References and `incomingCalls` on Pyright |
-| Needs a ruling | 8 graph ticks over 8 ms in 3.7 million. Waits over 50 ms while the rename dialog opens, also without a graph |
+| Failed, cause open | 8 graph ticks over 8 ms in 3.7 million. Waits over 50 ms while the rename dialog opens, also without a graph |
 
 [Results](#results) · [Coverage of the contract](#coverage-of-the-contract) · [Limitations and risks](#limitations-and-risks) · [Decisions for the review](#decisions-for-the-review)
 
@@ -207,7 +207,7 @@ Rename stays within its latency limit everywhere except Pyright's incoming calls
 
 **Repeatable.** The complete run on the previous build, set aside because of its long ticks, had the same pattern. clangd exceeded the limit only for incoming calls with the index on, there by 25.9 to 40.5 ms, C++ without an edit included. Pyright exceeded it for the same methods and for plain references as well.
 
-**Cause.** A server busy with a graph query answers the editor late. In a separate diagnostic run Pyright did not react to `$/cancelRequest` while it computed. It did react to its own file-based cancellation, which cut the wait to about 4 to 14 ms. That is not implemented, see [decisions](#decisions-for-the-review).
+**Cause.** A server busy with a graph query answers the editor late. In a separate diagnostic run Pyright did not react to `$/cancelRequest` while it computed. It did react to its own file-based cancellation, which cut the wait to about 4 to 14 ms. That is not implemented, see the [review material](M8_3A_REVIEW.md#4-pyrights-file-based-cancellation).
 
 ### Graph ticks over 8 ms
 
@@ -292,18 +292,20 @@ Not run again: the Python debugger widgets and the M8.2 typing script. The peer 
 
 ## Decisions for the review
 
-The contract says that failure on any required valid case closes the gate and requires an architecture review. The frozen matrix says that a failing method is not eligible for that provider. **Both can hold only if the review decides that a smaller set of methods is enough.** That is not for this session to decide.
+**Nothing below is decided.** The contract says that failure on any required valid case closes the gate and requires an architecture review. The frozen matrix says that a failing method is not eligible for that provider. Whether a smaller set of methods could be enough is for the review. No additional timing exception is approved, and every requirement stays as it is.
 
-1. **Pyright: references and incoming calls.** They cannot be bounded with the approved design.
-   - *Leave them out (recommended).* Python then gets outline and workspace symbols only.
-   - *Use Pyright's file-based cancellation.* Worked in a diagnostic run, but it starts the server with another option and signals through files in the temporary folder. This departs from the approved design and depends on an internal mechanism.
-   - *Run a second server process for the graph.* Isolates it fully, but doubles memory and indexing and needs its own document synchronization.
-2. **clangd: incoming calls.** They pass with the index off, which is the default of the IDE, and fail with it on. *Recommended: admit them only while the index is off.*
-3. **Graph ticks over 8 ms.** 8 of 3.7 million. Accept, or ask for a kernel trace of such ticks. The trace needs administrator rights.
-4. **Rename dialog.** Rule on whether waits that occur as often without a graph count against it.
-5. **The shared transport** (`LspFrames`, `LspClient`, `LspOutbox`, `LspDocuments`, `LspSession`) needs its own independent review in any case. It is in use even without a graph.
+| Topic | State | Details |
+| --- | --- | --- |
+| Shared transport | Needs its own implementation review, as the editor uses it even without a graph | [Section 2](M8_3A_REVIEW.md#2-shared-transport) |
+| Pyright: file-based cancellation | Alternative. Short waits in probes, but a cancelled query starts again from nothing | [Section 4](M8_3A_REVIEW.md#4-pyrights-file-based-cancellation) |
+| Separate language-server process | Alternative. Helped Pyright in probes, not clangd. Excluded by the approved design | [Section 5](M8_3A_REVIEW.md#5-a-separate-language-server-process) |
+| Smaller queries, other ways to discover | Alternative within the approved design. Finds fewer callers | [Section 7](M8_3A_REVIEW.md#7-keeping-more-within-the-shared-server) |
+| **Restricted method set** | **Proposed conservative fallback only** | [Section 6](M8_3A_REVIEW.md#6-proposed-conservative-fallback) |
+| Graph ticks over 8 ms, waits in the rename dialog | Failed and open. No ruling, no exception | [Section 9](M8_3A_REVIEW.md#9-other-open-findings) |
 
-If the review accepts 1 to 4 as recommended, the eligible methods are **outline, workspace symbols and references on clangd, incoming calls on clangd without the background index, and outline and workspace symbols on Pyright**. Until then none is.
+The fallback is outline, workspace symbols and references on clangd, incoming calls on clangd only without the background index, and outline and workspace symbols on Pyright. An earlier version of this page recommended it. The probes made for the review weaken it: Pyright's workspace symbols grow with the project and took 33 ms with 150 modules, and incoming calls without the index see only open files. **No method is eligible today.**
+
+None of the alternatives is implemented.
 
 ## To repeat
 
