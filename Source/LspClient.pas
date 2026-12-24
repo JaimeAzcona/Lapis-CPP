@@ -619,7 +619,7 @@ begin
       else begin
         Inc(Portion, Got);
         if Portion >= PauseAfter(Framer) then begin
-          Dec(Portion, PauseAfter(Framer));
+          Portion := Portion mod PauseAfter(Framer); // it may stem from a larger body
           fClient.fHurry.WaitFor(1);
         end;
       end;
