@@ -70,6 +70,7 @@ try {
         }
         if ($Live) {
             $id = "live-$Live-$([int][bool]$Index)-$name-r$Round"
+            if ($Scenarios) { $id += '-' + ($Scenarios -replace ',','_') }
             Invoke-Harness $name "$OutputDir/$id.log" "--live -c `"$OutputDir/cfg-$Live-$([int][bool]$Index)-$name`" $Round $Attempts `"$OutputDir/$id.csv`" $Live $([int][bool]$Index) $Scenarios"
         }
     }
@@ -90,7 +91,7 @@ try {
                     $stalls[$key] = [Math]::Max([double]$stalls[$key], [double]::Parse($f[6], $culture))
                 }
             }
-            if (!$groups.Count) { continue }
+            if (!$groups.Count) { ''; "### $set"; ''; 'No data'; $failed++; continue }
             ''; "### $set"; ''
             '| Scenario | Command | n | M7 p95 | Graph off p95 | Graph on p50 / p95 / max | Increase | Limit | Result | Longest stall M7 / off / on | M7 unprotected p95 (n) |'
             '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |'
@@ -98,7 +99,7 @@ try {
                 $null, $scenario, $op = $key.Split('|')
                 $base = if ($scenario -like 'edit-*') { 'edit-off' } elseif ($scenario -like 'burst-*') { 'burst-off' } else { 'off' }
                 $m7 = $groups["m7|$base|$op"]; $off = $groups["candidate|$base|$op"]; $on = $groups[$key]
-                if (!$m7 -or !$off) { continue }
+                if (!$m7 -or !$off) { "| $scenario | $op | no control |"; $failed++; continue }
                 $a = P95 $m7; $b = P95 $off; $c = P95 $on; $sorted = @($on | Sort-Object)
                 $low = [Math]::Min($a, $b)
                 $limit = if ($op -like 'type*') { 2 } else { [Math]::Max(20, 0.1 * $low) }

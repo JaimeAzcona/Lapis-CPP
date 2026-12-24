@@ -4,6 +4,74 @@ Work record and handoff. Branch `m8-wip`. Requirements: [baton](M8_3A_BATON.md),
 
 **The gate is closed until an independent review opens it. M8.3b is not authorized, and nothing in the product creates a graph request broker.**
 
+## What was wrong with the shared path
+
+Every point was confirmed in the code of M7, which M8.2 had not changed.
+
+1. **One pipe, in order.** A server writes its answers one after the other. A foreground answer behind a large graph reply waits for every byte of it. Request priority cannot change that.
+2. **The reader made it far worse.** It copied its whole remaining buffer for each 8 KB it read and searched it from the start, so the cost grew with the square of the reply size. It then built a full JSON tree for every message, wanted or not.
+3. **The UI thread paid as well.** It received and freed those trees, including the ones for cancelled requests.
+4. **No limits.** Reply length, waiting messages, waiting bytes, nesting and outgoing bytes were all unbounded. A graph frame waited in the same queue as the editor's frames.
+5. **An unusable reply was silent.** A malformed answer to an editor request was dropped, and its command stayed busy until the user pressed Escape.
+
+## What changed
+
+| Unit | Change |
+| --- | --- |
+| `Source/Lazarus/LspFrames.pas` (new) | Reads frames in any fragmentation, holds at most one body, and finds out who owns a reply from its first bytes, before anything is parsed. A JSON scanner that allocates nothing |
+| `Source/LspClient.pas` | Graph replies go to a separate receiver as text and never enter the editor's inbox. Unwanted ones are read and dropped without being stored. The inbox has limits, and the reader waits when it is full. Graph requests have their own ID range, so the editor's IDs do not change |
+| `Source/Lazarus/LspOutbox.pas` | A second, small queue for graph frames, used only when no editor frame waits. A graph frame that has not been written can be taken back |
+| `Source/LspDocuments.pas` | Counts every change to any open document. Holds edits back while the server is far behind, then sends the latest text once |
+| `Source/LspSession.pas` | A lease that names one connection and is never reused, and the narrow set of calls the broker uses |
+| `Source/Lazarus/SpiderBroker.pas` (new) | Admission, scheduling, fences, cancellation, time limits and one outcome for each ticket. Replies are cut into items on a low-priority thread |
+
+**Editor first.** An editor request or edit ends all graph work on that connection first: a waiting graph frame is taken back, and one already sent is cancelled ahead of the editor's message. No new graph request starts while an editor request is pending, during 500 ms after input, or while any buffer of that language is unsent.
+
+**Nothing old is published.** A result needs the same connection, the same document revision and no change to any open document since it was asked for. An item can be sent back to the server only under the same conditions.
+
+**Closed by default.** `TGraphBroker` needs a permit that names the allowed server and method. There is no default permit, and no product unit refers to the broker, so the linker leaves it out of the IDE.
+
+### Limits
+
+| What | Limit | At the limit |
+| --- | --- | --- |
+| Messages waiting for the UI thread | 8 MiB of text or 1,024 messages | The reader stops reading, so the server waits. Nothing is lost or reordered. An empty inbox takes a message of any size |
+| One editor message | 256 MiB, 512 levels | Its request gets an error. The next message is read normally |
+| Header | 64 KiB | Dropped. The reader finds the next header |
+| Outgoing editor data, soft | 16 MiB | Edits wait and are sent once, later. Requests are refused with the usual message. A save is always sent |
+| Outgoing editor data, hard | 256 MiB | The server has stopped reading. The connection ends and the session restarts as after a crash |
+| Outgoing graph data | 64 KiB a request, 256 KiB waiting | Refused |
+| One graph reply | 8 MiB, 128 levels | Read and dropped, reported as too large |
+| Reading a graph reply | 128 KB, then a pause of 1 to 16 ms | No pauses while an editor request waits for its answer |
+| All graph replies in memory | 16 MiB | Read and dropped, reported as overloaded |
+| Kept from one graph reply | 1,000 items, 2 MiB | The rest is counted, never cut inside an item |
+| Graph requests | 1 for each server, 2 in all, 4 starts a second, 32 waiting | They wait, or are refused |
+| Answers a server may still owe | 4 | No further graph requests to it |
+| Time | 5 s for a request, 10 s for a batch | Timed out |
+
+M7 had no limits here, so none of these removes something that worked. A document larger than the soft limit is still sent, because the limit is checked before a frame is added.
+
+### Typing under a large reply
+
+This took a correction, and the first explanation was wrong, so the evidence is kept here.
+
+With large replies arriving, the first character after a pause took up to 6 ms longer at p95. The broker's own part of it was under 0.1 ms. The character used about the same processor cycles as before (10 against 9 million), but the UI thread was ready without a processor in 26 of 140 samples, against 7 of 145 with the graph off. It was blocked equally often in both, 4 times. So it was queueing for a processor, not waiting for a lock.
+
+An external cause was tested and ruled out. 100 first characters for each condition, p95:
+
+| Condition | p95 |
+| --- | ---: |
+| Graph off | 7.7 ms |
+| Requests sent, 1 KB replies after 40 ms | 6.8 ms |
+| Two servers sending 8 MiB replies without pause to another program | 8.0 ms |
+| Two 2 MiB replies into the IDE | 9.4 ms |
+| One 8 MiB reply into the IDE | 11.3 ms |
+| Two 8 MiB replies into the IDE | 13.8 ms |
+
+Load from the servers alone changes little. The delay follows the volume that the IDE itself reads at full speed. Changing thread priorities recovered at most about 2 ms. Reading in portions recovered nearly all of it: 9.2 ms with 256 KB, 7.6 ms with 128 KB, against 7.4 and 6.8 ms with the graph off in the same runs. 64 KB drained too slowly. These are trial runs that chose the value. The counted runs are below.
+
+**The cost.** An 8 MiB reply that nobody waits for now takes about 0.5 s to arrive, a 2 MiB reply about a quarter of that. Until then the server cannot send anything else, so diagnostics behind such a reply can be that much later. An editor request ends the pauses at once.
+
 ## Frozen measurement matrix · 2026-12-23
 
 Written and committed before the first counted run. Changes after a counted run must be listed here with their reason.
@@ -36,7 +104,7 @@ Typing scenarios: `off`, `2m-drip` (64 KiB pieces, 1 ms apart) and `8m-two-roots
 
 **Live scenarios.** clangd 23.1.7 with C++ and C, background index off and on, and Pyright 1.1.414 with Python 3.14.3. The fixture has 42 source files, a hub called 1,300 times in 2,600 places, and both project files open. Graph methods: `outline` (documentSymbol), `symbols` (workspace/symbol), `references` and `incoming` (callHierarchy/incomingCalls) on the hub. `edit-references` and `edit-incoming` repeat them right after a change to the shared file, with `edit-off` as their control. The command starts 0, 2, 5 or 15 ms after the graph request was written, in turn.
 
-**Counts and rules.** 40 attempts for each command, scenario and build in each of three rounds, 120 in all. Rounds alternate the order of the builds. Peer runs are alone on the machine. Up to four live configurations run at the same time, each with its own control in the same lane.
+**Counts and rules.** 40 attempts for each command, scenario and build in each of three rounds, 120 in all. Rounds alternate the order of the builds. Peer runs are alone on the machine. Live runs are also alone on the machine (changed, see below).
 
 - p95 is the nearest rank. The increase is measured against the *lower* of the two controls.
 - Completion, definition and rename may increase by at most 20 ms, or 10% of the control if that is more. Typing by at most 2 ms.
@@ -54,5 +122,10 @@ A counted run was started on 2026-12-23 and stopped after one of three rounds. I
 - **Candidate, memory.** A new test showed that 17 MiB stayed allocated after two 8 MiB replies. FPC returns a block to the thread that allocated it, and that thread was waiting for its next message. Reply text now comes straight from the system.
 - **Harness, typing.** The first character after a pause costs more than the next ones. Fewer characters fit into a short reply, so first characters were 40% of the candidate's samples and 20% of M7's. The two are now separate, each with at least 100 samples.
 - **Harness, server delay.** The peer's 10 and 40 ms delays used `Sleep`, which can be late by a whole timer interrupt of 15.6 ms. They are now exact. This makes `2m-delay10` easier than in the stopped run, where rename exceeded its limit by 0.9 ms at 40 samples. Its true delay was then not known.
+
+The peer matrix was then run in full. The first live run was discarded for two reasons:
+
+- **Harness, file names.** Each part of a live run overwrote the result file of the part before it. The report also skipped rows without a control and still said that nothing failed. No timing from this run was reported or used to choose anything. A missing control now counts as a failure.
+- **Live lanes ran three at a time**, as the matrix allowed. Graph ticks then took up to 29 ms by the clock, with at most 0.35 ms of processor time, always just after the request was handed to the writer thread. Unmodified M7 without any graph showed UI pauses of up to 17 ms in the same run, and 0.2 ms at most when alone. The candidate's longest tick was 1.7 ms in five lanes run alone. The lanes disturbed each other, so live runs now go one at a time.
 
 Limits, scenarios, reply sizes and counts did not change.
