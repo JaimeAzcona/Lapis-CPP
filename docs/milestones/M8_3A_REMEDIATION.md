@@ -18,6 +18,13 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
 | `w4-editor` | I1, I8 | `4f7ca9b` | **No source change.** Causes found, design drafted |
 | `w5-verify` | Independent tests | `d40caaf` | Tests written for I2 to I7 and I10, never compiled. No runner and no result on the base yet |
 
+### Progress since `188333b`
+
+- **Worker 3 is ready to merge** at `0901bc9`. The lead has read the whole diff and found no defect. The worker reports 1,098 isolation, 2,048 core and 457 editor checks passed, not yet repeated by the lead. Before the merge: the independent tests, and the operator's decision on the pacing.
+  - I20 was only read, not tested. The calls that report disk changes from `LclMain` and `LclGit` are compiled and read, not tested.
+  - Item 6 below is done on the branch, also for *Discard*. Item 7 stays open: no bound is provably safe, because a lost reply looks like a slow one.
+- Workers 1, 2, 4 and 5 are at work.
+
 ## Findings from this stage
 
 Reported by the workers. The lead has not checked them.
