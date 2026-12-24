@@ -113,6 +113,7 @@ type
     fSync: TLspSync;
     fWorkspace: TLspWorkspace;
     fLease: Int64;
+    fGiveUp: TTimer; // runs while an abandoned request is still with the server
     {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TLspDiagnostics>;
@@ -122,6 +123,7 @@ type
     {$IFDEF FPC}
     function GetEncoding: TLspEncoding;
     procedure Tick(Sender: TObject);
+    procedure GiveUp(Sender: TObject);
     procedure Detach;
     procedure Failed(const Reason: String; Retry: Boolean = False);
     {$ENDIF}
@@ -151,6 +153,11 @@ type
     function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
       RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
+    // The request waits here for an abandoned one that the server still works on.
+    function Waiting(RequestId: Integer): Boolean;
+    // False if a $/cancelRequest for this method can harm the server. Then the
+    // client never sends one, and the graph must not use the method at all.
+    function CancelSafe(const Method: String): Boolean; virtual;
     // textDocument/documentSymbol: hierarchical DocumentSymbol[] or flat SymbolInformation[].
     // textDocument/codeAction at Line:Char (1-based, negotiated units) with the diagnostics on that
     // line as context; only edit-only actions come back.
@@ -356,6 +363,33 @@ begin
   if not Assigned(fClient) then Exit;
   fDropReason := loCancelled;
   try fClient.Cancel(RequestId) finally fDropReason := loDisconnected end;
+  GiveUp(nil);
+end;
+
+procedure TLspSession.GiveUp(Sender: TObject);
+var Left: Cardinal;
+begin
+  Left := 0;
+  if Assigned(fClient) then Left := fClient.DropAbandoned;
+  if Assigned(fGiveUp) then fGiveUp.Enabled := False
+  else if Left > 0 then begin
+    fGiveUp := TTimer.Create(fTimer); // freed with it
+    fGiveUp.Enabled := False;
+    fGiveUp.OnTimer := GiveUp;
+  end;
+  if Left = 0 then Exit;
+  fGiveUp.Interval := Left;
+  fGiveUp.Enabled := True;
+end;
+
+function TLspSession.Waiting(RequestId: Integer): Boolean;
+begin
+  Result := Assigned(fClient) and fClient.Waiting(RequestId);
+end;
+
+function TLspSession.CancelSafe(const Method: String): Boolean;
+begin
+  Result := True;
 end;
 
 function TLspSession.Synchronized: Boolean;
@@ -413,7 +447,7 @@ end;
 
 function TLspSession.SideAllowed(const Method: String): Boolean;
 begin
-  Result := True;
+  Result := CancelSafe(Method);
 end;
 
 function TLspSession.Stalled: Boolean;
@@ -1347,7 +1381,8 @@ begin
   {$IFDEF FPC}
   Reply := TLspReply.Create(Self, FileName);
   Reply.Locations := OnResult;
-  Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
+  Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply,
+    not CancelSafe('textDocument/references'));
   if Assigned(RequestId) then RequestId^ := Id;
   if Id = 0 then Exit(False); // offline, receiver already disposed
   Reply.Id := Id;

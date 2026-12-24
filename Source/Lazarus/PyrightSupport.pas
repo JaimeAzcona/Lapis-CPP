@@ -18,6 +18,7 @@ type
     constructor Create; override;
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
+    function CancelSafe(const Method: String): Boolean; override;
     // Problem: a missing tool, so no server starts. Warning: the server runs, but
     // without a usable interpreter only the bundled standard library stubs resolve.
     property Problem: String read FProblem;
@@ -49,6 +50,15 @@ end;
 
 class function TPyright.ServerName: String;
 begin Result := 'Pyright' end;
+
+// Pyright keeps the cancellation source of the last search. A cancel that is read
+// before the search starts leaves a source without a cancel method there, and every
+// later search fails with "this._token.cancel is not a function" until a restart.
+// Long commands use the same pattern. The versions checked, 1.1.200 to 1.1.414, all do this.
+function TPyright.CancelSafe(const Method: String): Boolean;
+begin
+  Result := (Method <> 'textDocument/references') and (Method <> 'workspace/executeCommand');
+end;
 
 function TPyright.Setting(const Section, ScopeUri: String): TJSONData;
   function Analysis: TJSONObject;
