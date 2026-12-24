@@ -30,7 +30,7 @@ function PendingLspShutdowns: Integer;
 
 implementation
 
-uses ExtCtrls, SyncObjs, Generics.Collections;
+uses Windows, ExtCtrls, SyncObjs, Generics.Collections;
 
 type
   TClosingServers = class
@@ -39,11 +39,15 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Poll(Sender: TObject);
+    // Frees what has ended. AtExit gives no grace. True once nothing is left.
+    function Reap(AtExit: Boolean): Boolean;
   end;
 
 var
   Closing: TClosingServers;
   LaunchLock: TCriticalSection;
+
+function CancelThreadIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
 
 constructor TLspLaunch.Create(const Exe, Args: String);
 begin
@@ -103,23 +107,41 @@ begin
   Timer.OnTimer := Poll;
 end;
 
+// The IDE exits. All servers end side by side, so the wait is one LspStopLimit
+// however many there are. What has not ended by then may still be in use by a
+// thread: it is left to the operating system, which ends the process next.
 destructor TClosingServers.Destroy;
+var Limit: QWord;
 begin
   Timer.Free;
+  Limit := GetTickCount64 + LspStopLimit;
+  while not Reap(True) and (GetTickCount64 < Limit) do Sleep(5);
+  if Items.Count <> 0 then begin
+    Items.OwnsObjects := False;
+    LaunchLock := nil; // an unfinished launch may hold it
+  end;
   Items.Free;
   inherited;
 end;
 
-procedure TClosingServers.Poll(Sender: TObject);
+function TClosingServers.Reap(AtExit: Boolean): Boolean;
 var I: Integer; Job: TLspLaunch;
 begin
-  Timer.Enabled := False;
   for I := Items.Count - 1 downto 0 do begin
     Job := Items[I];
-    if Job.Finished and Job.FClient.ReadyToFree(GetTickCount64 >= Job.FDeadline) then
+    if not Job.Finished then begin
+      // Such as a server path on a network drive that does not answer.
+      if AtExit then CancelThreadIO(Job.Handle);
+    end else if Job.FClient.ReadyToFree(AtExit or (GetTickCount64 >= Job.FDeadline)) then
       Items.Delete(I);
   end;
-  Timer.Enabled := Items.Count <> 0;
+  Result := Items.Count = 0;
+end;
+
+procedure TClosingServers.Poll(Sender: TObject);
+begin
+  Timer.Enabled := False;
+  Timer.Enabled := not Reap(False);
 end;
 
 function PendingLspShutdowns: Integer;

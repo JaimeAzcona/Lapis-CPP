@@ -115,6 +115,7 @@ type
     fLease: Int64;
     fReferencesHere: Integer;
     fGiveUp: TTimer; // runs while an abandoned request is still with the server
+    fStalled: Boolean; // as last shown
     {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TLspDiagnostics>;
@@ -125,6 +126,8 @@ type
     function GetEncoding: TLspEncoding;
     procedure Tick(Sender: TObject);
     procedure GiveUp(Sender: TObject);
+    procedure Busy(Sender: TObject);
+    procedure Watch;
     procedure Detach;
     procedure Failed(const Reason: String; Retry: Boolean = False);
     function Relaunched: Boolean;
@@ -462,12 +465,25 @@ end;
 
 function TLspSession.Stalled: Boolean;
 begin
-  Result := False;
+  Result := (fState = csReady) and Assigned(fClient) and fClient.Stalled;
 end;
 
 function TLspSession.NotReadyReason(const FileName: String): String;
 begin
   Result := '';
+  if LanguageId(FileName) = '' then Exit;
+  case fState of
+    csNotFound: Result := ServerName + ' was not found.';
+    csStarting: Result := ServerName + ' is still starting.';
+    csStopped: Result := ServerName + ' is not running: ' + fLastError;
+    csReady:
+      if not Assigned(fClient) or fClient.Failing then Result := ServerName + ' is being restarted.'
+      else if fClient.Stalled then
+        Result := ServerName + ' is not reading its input. It is restarted if this goes on.'
+      else if fClient.Congested then
+        Result := Format('%s has %d MB of changes still to read. Try again in a moment.',
+          [ServerName, fClient.Load.OutBytes div (1024 * 1024)]);
+  end;
 end;
 
 function TLspSession.ReferencesNote(Count: Integer): String;
@@ -495,8 +511,29 @@ begin
   Changed('');
 end;
 
+// Something waits for the server. The timer runs until it does not.
+procedure TLspSession.Busy(Sender: TObject);
+begin
+  if (fState <> csReady) or fTimer.Enabled then Exit;
+  fTimer.Interval := LspPollMs;
+  fTimer.Enabled := True;
+end;
+
+procedure TLspSession.Watch;
+begin
+  // Can end the connection, which uses the timer for the restart.
+  if not fClient.Poll and (fState = csReady) then fTimer.Enabled := False;
+  if (fState <> csReady) or (fStalled = Stalled) then Exit;
+  fStalled := Stalled;
+  Changed('');
+end;
+
 procedure TLspSession.Tick(Sender: TObject);
 begin
+  if fState = csReady then begin
+    Watch;
+    Exit;
+  end;
   if fState = csStopped then begin
     fTimer.Enabled := False;
     if fDocuments.HasDocuments then begin
@@ -525,6 +562,7 @@ begin
   end;
   fClient.OnNotification := HandleNotification;
   fClient.OnExit := HandleExit;
+  fClient.OnBusy := Busy;
   fClient.OnRequest := fWorkspace.Request;
   fClient.Request('initialize', fWorkspace.InitializeParams, InitializeReply);
 end;
@@ -543,6 +581,7 @@ end;
 procedure TLspSession.Detach;
 begin
   fLease := 0;
+  fStalled := False;
   if Assigned(fTimer) then fTimer.Enabled := False;
   if Assigned(fDocuments) then fDocuments.Disconnect;
   if Assigned(fDiags) then fDiags.Clear;
@@ -644,6 +683,7 @@ begin
   fReadySince := RecoveryClock;
   Inc(LeaseCount);
   fLease := LeaseCount;
+  Busy(nil); // the client has been watching since the first request
   {$ENDIF}
   fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
   Changed('');
@@ -776,12 +816,19 @@ end;
 {$ENDIF}
 
 procedure TLspSession.HandleExit(Sender: TObject);
+{$IFDEF FPC}var Reason: String;{$ENDIF}
 begin
   {$IFDEF FPC}
   if Relaunched then Exit;
-  // Evaluate uptime at EOF. A handshake alone never refills the budget.
-  if (fState = csReady) and (RecoveryClock - fReadySince >= 60000) then fRestarts := 0;
-  Failed('server exited', True);
+  // Evaluate uptime at EOF. A handshake alone never refills the budget, and
+  // neither does the time in which the server took no input. A server that was
+  // ended for that is never healthy: it may just not have been used before, and
+  // would be restarted for ever.
+  if (fState = csReady) and not fClient.Starved and
+     (RecoveryClock - fReadySince >= 60000 + fClient.LostTime) then fRestarts := 0;
+  Reason := fClient.ExitReason;
+  if Reason = '' then Reason := 'server exited';
+  Failed(Reason, True);
   {$ELSE}
   fState := csStopped;
   fDocuments.Disconnect;
@@ -1593,6 +1640,7 @@ begin
   {$IFDEF FPC}
   if fState = csStopped then Exit(ServerName + ': ' + fLastError);
   if (fState = csNotFound) and (fExe <> '') then Exit(ServerName + ': not found ' + fExe);
+  if Stalled then Exit(ServerName + ': not responding, input is waiting');
   {$ENDIF}
   case fState of
     csNotFound: Exit(ServerName + ': not found');
