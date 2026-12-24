@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+procedure TBench.StartPressure(const Scenario, Op, Kind: String; Index, Both: Boolean);
+var I: Integer; Path: String;
+begin
+  Roots := 0;
+  KeyPress := StartsStr('type-', Op);
+  if not EndsStr('off', Scenario) then Roots := 1 + Ord(Both);
+  for I := 1 to 2 do begin
+    Samples[I] := Default(TPressureSample);
+    Samples[I].Scenario := Scenario;
+    Samples[I].Kind := Kind;
+    Samples[I].Indexed := Index;
+    if I > Roots then begin
+      Samples[I].Wire := 'off';
+      Samples[I].Delivery := 'off';
+      Continue;
+    end;
+    Samples[I].Delivery := 'missing';
+    if I = 1 then Path := MainFile else Path := SecondFile;
+    WireArm(I, TSessionAccess(Session(Path)).Client, Op);
+  end;
+end;
+
+procedure TBench.FinishPressure;
+var I: Integer;
+begin
+  if Roots = 0 then Exit;
+  // After visible completion. Account for preemption and delayed server replies
+  // separately. Never use the broker's idea of 'pending' to infer overlap.
+  Idle;
+  for I := 1 to Roots do begin
+    WireFinish(I, Samples[I]);
+    if Samples[I].ErrorCode <> 0 then
+      WriteLn('graph ', Samples[I].Scenario, ' root=', I, ' ticket=', Samples[I].Ticket,
+        ' server_error=', Samples[I].ErrorCode);
+  end;
+end;
+
+function TBench.PressureValid: Boolean;
+begin
+  Result := Samples[1].Valid and Samples[2].Valid and
+    ((Roots = 0) or KeyPress or (Samples[1].Foreground > 0)) and
+    (KeyPress or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
+end;
+
+function TBench.PressureOverlap(KeyStart: Int64): Boolean;
+begin
+  if KeyStart = 0 then KeyStart := Samples[1].Foreground;
+  Result := PressureValid and Samples[1].Overlap(KeyStart) and
+    ((Roots = 1) or Samples[2].Overlap(KeyStart));
+end;
+
+function TBench.PressureFields(KeyStart: Int64): String;
+begin
+  Result := Samples[1].Fields(True, KeyStart) + Samples[2].Fields(False, 0) + ',' + IntToStr(Ord(PressureValid));
+end;
+
+// A symbol in one translation unit is not proof the complete index is ready.
+// Wait for the actual result, including the declaration and all other units.
+procedure TBench.RequireIndex(const Params: String);
+var Deadline: QWord; Began: Int64;
+begin
+  Deadline := GetTickCount64 + 90000;
+  repeat
+    Idle;
+    {$IFDEF CONTROL}
+    Roots := 1;
+    Samples[1] := Default(TPressureSample);
+    Submit(MainFile, 'textDocument/references', Params);
+    Idle;
+    Roots := 0;
+    WriteLn('index check M7 items=', Samples[1].Items, ' files=', Samples[1].Files);
+    if (Samples[1].Items = 2601) and (Samples[1].Files = 42) then Exit;
+    {$ELSE}
+    StartPressure('references', 'setup', 'clangd', True, False);
+    Press('textDocument/references', Params, False);
+    FinishPressure;
+    WriteLn('index check', Samples[1].Fields(True, 0));
+    Roots := 0;
+    if Samples[1].Valid and (Samples[1].Delivery = 'capped') then Exit;
+    Need((Samples[1].Wire = 'ok') and ((Samples[1].Delivery = 'answered') or (Samples[1].Delivery = 'capped')), 'index probe answered');
+    {$ENDIF}
+    Began := Counter;
+    repeat Spin until Ms(Counter - Began) >= 250;
+  until GetTickCount64 > Deadline;
+  Need(False, 'indexed clangd references must include 2601 locations in 42 files');
+end;

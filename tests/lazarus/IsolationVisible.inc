@@ -1,0 +1,116 @@
+// Pump first. Recheck the visible result before any blocking wait.
+procedure WaitForInput;
+var None: THandle;
+begin
+  None := 0;
+  MsgWaitForMultipleObjects(0, None, False, 1, QS_ALLINPUT);
+end;
+
+function TBench.Completion(Expect: Integer; const First: String): Double;
+var T: QWord; L: TListBox;
+begin
+  L := MainForm.Language.CompletionList;
+  Need(not L.Visible, 'no popup before');
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Code Completion').Click;
+    T := GetTickCount64 + 10000;
+    while not L.Visible and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if not L.Visible then WaitForInput;
+    end;
+    L.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need(L.Visible, 'completion popup, status ' + MainForm.Statusbar.SimpleText);
+  if Expect > 0 then Need((L.Count = Expect) and (Pos(First, L.Items[0]) = 1), 'exact completion')
+  else Need(Pos(First, L.Items.Text) > 0, 'completion has ' + First + ': ' + L.Items.Text);
+  MainForm.Language.Dismiss(nil);
+end;
+
+function TBench.Definition(Line, Col: Integer): Double;
+var T: QWord; Other: TEditor;
+begin
+  Other := MainForm.FindEditor(OtherFile);
+  Other.Text.LogicalCaretXY := Point(1, 1);
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Goto Implementation').Click;
+    T := GetTickCount64 + 10000;
+    while (MainForm.Editor <> Other) and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if MainForm.Editor <> Other then WaitForInput;
+    end;
+    Other.Text.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need((MainForm.Editor = Other) and (Other.Text.LogicalCaretXY.Y = Line) and (Other.Text.LogicalCaretXY.X = Col),
+    'definition destination ' + MainForm.Statusbar.SimpleText);
+end;
+
+procedure TBench.EnterName(Data: PtrInt);
+var Form: TCustomForm; I: Integer;
+begin
+  Form := Screen.ActiveCustomForm;
+  if (Form = nil) or (Form.Caption <> 'Rename Symbol') or not Form.Visible then begin
+    Inc(Popups);
+    if Popups < 1000 then Application.QueueAsyncCall(EnterName, 0);
+    Exit;
+  end;
+  Form.Update;
+  Stall.DialogMs := Ms(Counter - T0);
+  for I := 0 to Form.ComponentCount - 1 do
+    if Form.Components[I] is TEdit then TEdit(Form.Components[I]).Text := NewName;
+  Form.ModalResult := mrOK;
+end;
+
+procedure TBench.FormShown(Sender: TObject; Form: TCustomForm);
+begin
+  if (Form <> nil) and (Form.Caption = PreviewCaption) and Form.Visible and (Shown = 0) then begin
+    Form.Update;
+    Shown := Counter;
+    Stall.Finish;
+    Application.QueueAsyncCall(ClosePreview, 0);
+  end;
+end;
+
+procedure TBench.ClosePreview(Data: PtrInt);
+var I, K, N: Integer; Form: TCustomForm;
+begin
+  for I := 0 to Screen.CustomFormCount - 1 do begin
+    Form := Screen.CustomForms[I];
+    if Form.Caption <> PreviewCaption then Continue;
+    Preview := '';
+    for K := 0 to Form.ComponentCount - 1 do
+      if Form.Components[K] is TTreeView then
+        for N := 0 to TTreeView(Form.Components[K]).Items.Count - 1 do
+          Preview := Preview + Trim(TTreeView(Form.Components[K]).Items[N].Text) + '|';
+    Form.ModalResult := mrCancel;
+  end;
+end;
+
+function TBench.Rename(const Expect: String): Double;
+var T: QWord; Before: String;
+begin
+  Shown := 0;
+  Popups := 0;
+  Preview := '';
+  Before := Main.BufferText;
+  Application.QueueAsyncCall(EnterName, 0);
+  Stall.Arm;
+  T0 := Counter;
+  MenuPath('Search|Rename Symbol').Click;
+  T := GetTickCount64 + 10000;
+  while (Preview = '') and (GetTickCount64 < T) do begin
+    Application.ProcessMessages;
+    if Preview = '' then WaitForInput;
+  end;
+  Result := Ms(Shown - T0);
+  Application.ProcessMessages;
+  Need((Stall.DialogMs > 0) and (Stall.DialogMs <= Result), 'rename dialog before preview');
+  Need((Shown > 0) and (Preview = Expect), 'exact preview, got ' + Preview + ' ' + MainForm.Statusbar.SimpleText);
+  Need((Main.BufferText = Before) and not Main.Text.Modified, 'a cancelled preview changes nothing');
+end;
+

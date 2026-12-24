@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Offline only. All replies, times, run receipts and logs below are synthetic."""
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import report_isolation as gate
+
+
+def response(lane, target, active, clock):
+    if not active:
+        return ["off", "off"] + [0] * 6
+    if lane == "peer":
+        size = (16 if target.startswith("16") else 8 if target.startswith("8")
+                else 0.25 if target in ("256k", "delay40") else 2)
+        files = 0 if target in ("2m-nested-two-roots", "2m-utf8", "8m-string") else 97
+        items = 1 if target == "8m-string" else 1200
+        size = int(size * 1048576)
+    else:
+        full = lane.endswith("1") or lane == "live-py-0"
+        if target.endswith("references"):
+            items, files = (2601, 42) if full else (601, 2)
+        elif target.endswith("incoming"):
+            items, files = (1300, 41) if full else (300, 1)
+        elif target == "symbols" and lane == "live-py-0":
+            items, files = 1300, 41
+        else:
+            items, files = 300, 1
+        size = items * 128
+    return ["ok", "preempted", size, items, files, clock, clock + 1, clock + 100]
+
+
+def synthetic(root, lane="peer", variant="candidate", n=1, scenarios="256k", serial=1):
+    uid = f"{serial:032x}"
+    base = root / f"{lane}-{variant}-r{n}-{uid}"
+    meta = dict(run=uid, set=lane, variant=variant, round=n, attempts=40,
+                seed=serial, scenarios=scenarios, status="complete")
+    selected = scenarios.split(",") if scenarios else gate.PEER if lane == "peer" else gate.LIVE
+    lines, log = [], []
+    for scenario in selected:
+        tick = "400 over2=0 over8=0 longest=0.20" if variant == "candidate" else "0 over2=0 over8=0 longest=0.00"
+        log.append(f"slices {scenario} witness 400 over2=0 over8=0 longest=0.10 ticks {tick}")
+        typing = scenario == "type"
+        for target in gate.TYPE if typing else [scenario]:
+            for attempt in range(1, 44):
+                for op in ["type"] if typing else gate.OPS:
+                    for active in ([False] if variant == "m7" else [attempt % 2 == 0, attempt % 2 != 0]):
+                        off = ("burst-off" if target.startswith("burst-") else
+                               "edit-off" if target.startswith("edit-") else "off")
+                        clock = 1000 * (len(lines) + 1)
+                        a = response(lane, target, active, clock)
+                        b = response(lane, target, active and target.endswith("two-roots"), clock)
+                        for key in range(1, 6) if typing else [0]:
+                            command = "type-first" if key == 1 else "type-next" if key else op
+                            fg = clock + 10 + 25 * (attempt % 4) + key if active or key else 0
+                            phase = 0 if lane == "peer" else (0, 2, 5, 15)[(attempt - 1) % 4]
+                            row = [uid, variant, n, len(lines)+1, target, target if active else off,
+                                   command, attempt, key, phase, 10 + serial * .00001, 1, 2,
+                                   3 if op == "rename" else 0, int(active),
+                                   *a[:6], fg, *a[6:], *b, 1, *([""] * 7), -1, 1]
+                            lines.append(",".join(map(str, row)))
+    log.extend([f"rows {len(lines)}", "DONE"])
+    save(base, meta, lines, log)
+    return base, meta, lines, log
+
+
+def save(base, meta, lines, log):
+    for ext, content in (("csv", lines), ("log", log)):
+        raw = ("\n".join(content) + "\n").encode()
+        base.with_suffix("." + ext).write_bytes(raw)
+        meta[ext] = sha256(raw).hexdigest().upper()
+    base.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def report(self, rounds=3):
+        result = StringIO()
+        with redirect_stdout(result):
+            status = gate.report(self.root, rounds)
+        return status, result.getvalue()
+
+    def test_complete_and_near_threshold(self):
+        serial = 0
+        for n in range(1, 11):
+            for lane in gate.LANES:
+                for variant in gate.VARIANTS:
+                    serial += 1
+                    synthetic(self.root, lane, variant, n, "", serial)
+            if n == 3:
+                code, text = self.report()
+                self.assertEqual(code, 1)
+                self.assertIn("need 400+", text)
+                self.assertNotIn("FAIL", text)
+        code, text = self.report(10)
+        self.assertEqual(code, 0, text[-2000:])
+
+    def test_missing_duplicate_failed(self):
+        self.assertIn("missing rounds", self.report()[1])
+        synthetic(self.root)
+        synthetic(self.root, serial=2)
+        self.assertIn("duplicate round", self.report()[1])
+        base, meta, lines, log = synthetic(self.root, n=2, serial=3)
+        meta["status"] = "failed"
+        save(base, meta, lines, log)
+        self.assertIn("run failed", self.report()[1])
+        meta["status"] = "complete"
+        save(base, meta, lines, ["FAIL wrong result", *log])
+        self.assertIn("failed log", self.report()[1])
+        save(base, meta, lines, ["EXPERIMENT rename", *log])
+        self.assertIn("experimental", self.report()[1])
+        base.with_suffix(".csv").write_bytes(b"")
+        self.assertIn("digest mismatch", self.report()[1])
+
+    def test_replayed_round(self):
+        _, _, first, _ = synthetic(self.root)
+        base, meta, _, log = synthetic(self.root, n=2, serial=2)
+        copied = [line.replace(f"{1:032x},candidate,1,", f"{2:032x},candidate,2,") for line in first]
+        save(base, meta, copied, log)
+        self.assertIn("replayed CSV", self.report()[1])
+
+    def test_invalid_or_insufficient(self):
+        base, meta, lines, log = synthetic(self.root, "live-cpp-1", scenarios="references")
+        for index, change, reason in [
+            (10, "nan", "invalid sample"), (12, "0", "unmeasured"), (15, "error", "bad graph"),
+            (17, "1", "body size"), (18, "997", "incomplete references"), (19, "7", "incomplete references"),
+            (21, "0", "missing wire"), (32, "0", "inconsistent pressure"), (33, "inf", "invalid sample"),
+            (3, "1", "sequence"), (7, "5", "duplicate or missing")
+        ]:
+            with self.subTest(index=index):
+                changed = lines.copy()
+                sample = lines[18].split(",")  # pressure, pair four
+                sample[index] = change
+                changed[18] = ",".join(sample)
+                save(base, meta, changed, log)
+                self.assertIn(reason, self.report()[1][:500])
+        for cancelled in (False, True):
+            changed = lines.copy()
+            row = lines[18].split(",")
+            row[14] = "0"
+            if cancelled:
+                row[15:20] = ["cancelled", "preempted", "50", "0", "0"]
+            else:
+                row[21] = row[23]
+            changed[18] = ",".join(row)
+            save(base, meta, changed, log)
+            self.assertIn("insufficient overlap", self.report()[1][:500])
+
+    def test_retry_until_first_qualifying_quota(self):
+        base, meta, lines, log = synthetic(self.root)
+        pair = [line.split(",") for line in lines[18:20]]
+        for i, row in enumerate(pair):
+            row[3], row[7] = str(len(lines) + 1), "44"
+            lines.append(",".join(row))
+        log[-2] = f"rows {len(lines)}"
+        save(base, meta, lines, log)
+        self.assertIn("after qualifying quota", self.report()[1])
+        missed = lines[18].split(",")
+        missed[14], missed[21] = "0", missed[23]
+        lines[18] = ",".join(missed)
+        save(base, meta, lines, log)
+        _, _, _, stats = gate.load_run(base.with_suffix(".json"), 3, set(), set())
+        sample = stats[("256k", "completion"), "on"]
+        self.assertEqual((len(sample.latency), sample.skipped), (40, 1))
+
+    def test_commands_in_blocks(self):
+        base, meta, lines, log = synthetic(self.root)
+        grouped = sorted((line.split(",") for line in lines), key=lambda row: row[6])
+        for i, row in enumerate(grouped, 1):
+            row[3] = str(i)
+        save(base, meta, [",".join(row) for row in grouped], log)
+        self.assertIn("commands in blocks", self.report()[1])
+
+    def test_ticks_and_absent_slice(self):
+        base, meta, lines, log = synthetic(self.root)
+        save(base, meta, lines, [log[0].replace("0.20", "8.01"), *log[1:]])
+        self.assertIn("exceeded 8 ms", self.report()[1])
+        save(base, meta, lines, log[1:])
+        self.assertIn("wrong slice", self.report()[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
