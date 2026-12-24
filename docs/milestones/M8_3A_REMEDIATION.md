@@ -1,0 +1,84 @@
+# M8.3a · Remediation, Phase 1
+
+Fixes for the shared transport and the editor, from the [independent review](M8_3A_INDEPENDENT_REVIEW.md). Authorized by the operator on 2026-12-24, with the [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) recorded in the architecture.
+
+## Status · 2026-12-24 · paused, no fix is finished
+
+**The isolation gate is closed. No finding is fixed on `m8-wip`.** Work stopped at the usage limit after about ten minutes. The branches below are local, unmerged and **not pushed**.
+
+On `m8-wip` there are only two steps: `9dd8b2f` declares the interface shared by the workers and changes no behaviour (1,098 isolation checks pass), and `f6e1318` records the operator's decisions.
+
+Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m83a-<name>`, base `9dd8b2f`. **Read `WIP-NOTES.md` in each first.** It has the design, the open points and the next steps. Delete it before merging.
+
+| Worker | Findings | Commit | State |
+|---|---|---|---|
+| `w1-framing` | I2, I3, I4, I10 | `bd01236` | Code written for all four. **Does not compile**, nothing tested |
+| `w2-lifecycle` | I5, I6, I7, I16, I17, I18 | `c45fcb9` | Code written for all six. Compiles, 1,098 isolation checks pass, but these **do not cover the new behaviour** |
+| `w3-broker` | I9, I11 to I15, I19, I20 | `a13215c` | Code written for all eight. The units compile in a scratch build, `LclMain.pas` was not compiled. Scratch tests that failed before now pass for I11 to I15 and I19. I9 was changed after its last test. Isolation, core and editor tests **not run** |
+| `w4-editor` | I1, I8 | `4f7ca9b` | **No source change.** Causes found, design drafted |
+| `w5-verify` | Independent tests | `d40caaf` | Tests written for I2 to I7 and I10, never compiled. No runner and no result on the base yet |
+
+## Findings from this stage
+
+Reported by the workers. The lead has not checked them.
+
+- **I1** · Reproduced through the real `TPyright` class: 24 of 24 rounds broke references. Only `textDocument/references` and `workspace/executeCommand` are affected. The only trigger found is a `$/cancelRequest` that is read before the request starts. A cancel never stops a running search, so leaving it out loses nothing.
+- **I8** · A result was cut whenever the total plus the uses in the asked file reached the limit, in all 24 runs. **Being near the limit is not a sufficient test:** 849 of 1,802 uses came back at a limit of 1,000.
+- **I4** · The worst case is 102 times the text (`{"":0}`), not 56.
+
+## Proposed values
+
+None is approved or measured in the IDE.
+
+| Value | Proposal |
+|---|---|
+| Text of one message | 64 MiB (now 256) |
+| Estimated memory of one message, and of waiting messages | 512 MiB, 64 MiB |
+| Body with unknown owner while graph replies are owed | 8 MiB |
+| Stalled server: report, then end the connection | 10 s, 120 s |
+| Shutdown | `Stop`: its timeout + 5 s. IDE exit: 5 s for all servers |
+| clangd references | 2,000, with a fallback for versions without the option |
+| Pauses per graph reply | At most 32 while it is stored (about 0.5 s), 8 while it is dropped (about 0.13 s) |
+| Pyright references | One at a time, the next waits up to 60 s |
+
+## Ownership
+
+Three workers need `LspClient.pas` and `LspSession.pas`. Each routine has one owner, so that the branches can be merged.
+
+| Worker | Whole files | Routines in shared files |
+|---|---|---|
+| 1 | `LspFrames` | Client: inbox constants and fields, `Post`, `Deliver`, `Load`, `TClientFramer`, `DispatchMessage`, `FailPending` |
+| 2 | `LspLifecycle`, `LspOutbox` | Client: `TWriterThread`, `Launch`, `BeginIO`, `BeginClose`, `ShutdownReply`, `ReadyToFree`, `Stop`, `Destroy`, `CloseHandles`, `Send`, `Congested`, `OutboxIdle`, `ReaderDone`. Session: start, exit, status, `Stalled`, `NotReadyReason` |
+| 3 | `SpiderBroker`, `LspDocuments` | Client: `TReaderThread.Execute`, lane and owed-reply routines, `SideRequest`, `SideCancel`, `PreemptSide`, `Unpend`. Session: document events, `FlushAll` calls. IDE: one-line calls that report disk changes |
+| 4 | `PyrightSupport`, `ClangdSupport`, `LclLanguage` | Client: `Cancel`, `Request`. Session: `Cancel`, `References`, `ReferencesResult`, `SideAllowed`, `ReferencesNote` |
+| 5 | `tests/lazarus/Transport*.pas`, `TransportTests.lpr`, `ReferenceTests.pas` | None |
+
+**Nobody edits** `IsolationBench.lpr`, `measure-isolation.ps1`, `IsolationTests.lpr` or `IsolationPeer.pas`. They belong to the team that repairs the evidence.
+
+## To check when merging
+
+1. **Workers 1 and 3 contradict each other:** worker 1 relies on `fOwed` staying an ascending `TList<Integer>`, and worker 3 made it a `TDictionary<Integer, Boolean>`. Settle this first. `DropOwed` must also end requests whose lane entry still waits. Worker 3 added two properties to `LspFrames.pas`, worker 1's file.
+2. **Workers 1 and 4:** in the draft, an abandoned Pyright search stays in `fPending` until its late answer. This also holds back the graph. `FailPending` must end it like any other request.
+3. **Worker 2, restarts:** worker 5 pointed out that 60 s of readiness refills the restart budget while a stall takes 120 s to end. Worker 2 reports that stalled time does not count. **Test that a server which always stalls does not restart forever.**
+4. **Worker 2, launchers:** a launcher that exits while its child goes on serving over the same pipes now counts as a dead server. Decide whether that is acceptable.
+5. **Worker 2, shutdown:** a thread that outlasts the limit is leaked on purpose. Check that nothing it uses is freed.
+
+6. **Worker 3, missing call:** `TGitWorker.Done` in `LclGit.pas` should also call `LspFilesChanged`. Nobody owns that file yet. Files changed outside that the IDE does not watch remain a gap.
+7. **Worker 3, a reply that never comes:** four such graph requests still hold that server until its connection ends.
+
+## Next steps
+
+1. Continue workers 1 to 4 in their worktrees, from their notes. Worker 1 first has to compile.
+2. Worker 5 finishes the tests **without reading the fixes**, and records that they fail on `9dd8b2f`.
+3. The lead reviews and merges one branch at a time, and runs the new tests and the isolation tests after each merge.
+4. Worker 5 reviews the merged result and tries to break it.
+5. Run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb), with editor tests on the hidden desktop. Push each verified checkpoint to `origin/m8-wip`.
+6. **Ask the operator before measuring performance.** I9 changes the pacing, so typing must be measured again.
+7. Resolve or record every remaining P2 and P3 finding here.
+
+## Practical notes
+
+- `third_party\lazarus\sdk`, `third_party\toolchains` and `third_party\out\python-tools-*` in the worktrees are **junctions to shared folders**. Never delete a worktree or its `third_party` recursively. Remove the junctions first with `cmd /c rmdir`.
+- The review's probes and raw results are in `third_party\out\m83a-review` of the `m8-wip` worktree. Drafts of the workers are in `third_party\out\remediation-scratch` of each worktree. Git ignores both, so they exist only on this machine.
+- Build: `scripts\build-lazarus.ps1 -Target Isolation`, about 75 s, no window.
+- The other team works on `m8-parallel-dev`. Do not merge or cherry-pick it. It also changes `EditorTests.lpr`, `SpiderTests.pas` and `SpiderGraph.pas`.
