@@ -2,29 +2,28 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · Phase 1 fixes wait for approval of the values, gate closed
+## State · 2026-12-24 · Phase 1 merged, Phase 2 in progress, gate closed
 
-**Start with [the remediation page](M8_3A_REMEDIATION.md).** It has the state of each branch, the file ownership, the merge conflicts and the next steps.
+**Start with [the remediation page](M8_3A_REMEDIATION.md#phase-2).** It has the branches, worktrees and open points.
 
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
-- The operator authorized **Phase 1**, the transport and editor fixes. Another team does **Phase 2**, the measurement harness. The [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) are in the architecture.
-- All findings I1 to I20 have a fix or a recorded gap. The four fix branches, the independent tests and three further fixes are combined on the **local** branch `m83a-integration`, tip `0e9232b`, worktree `C:\Users\jazco\.codex\worktrees\m83a-remediation\lead-integration`. All regressions pass there. **Nothing of it is on `m8-wip` or pushed.**
-- **The operator has not yet approved the [proposed values](M8_3A_REMEDIATION.md#proposed-values).** They were asked on 2026-12-24.
+- **Phase 1**, the transport and editor fixes, is on `m8-wip`. The operator approved its values provisionally, with [conditions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24).
+- **Phase 2**, the evidence repair, was taken over from the parallel team. Its commits are merged, its unfinished harness continues on `m83a-harness`.
+- The operator authorized the harness-only experiments (Phase 3) and performance measurements.
 
 ### For the next session
 
-1. Get the operator's answer on the proposed values. Change the ones that are refused on `m83a-integration` and test again.
-2. Merge `m83a-integration` into `m8-wip`. Its history has one merge for each worker, each tested on its own.
-3. Run the isolation and transport tests on `m8-wip`, then push it. The regressions need repeating only if the source differs from `0e9232b`.
-4. Ask the operator before full performance measurements. The other team uses the same machine.
+1. Read `WIP-NOTES.md` in the worktrees `w1-framing`, `w2-lifecycle` and `w3-broker`, and finish what is open there.
+2. Review and merge `m83a-safeguards`, `m83a-harness` and `m83a-methods`, one at a time, with the isolation and transport tests after each. Delete the notes before merging.
+3. Measure on an idle machine, one run at a time, with nothing else running.
+4. Have the result reviewed independently, then ask the operator about the gate.
 
 ### Rules
 
-- **The gate stays closed.** No production graph requests, no M8.3b, no architectural alternative.
-- Do not edit the isolation harness, and do not merge or cherry-pick `m8-parallel-dev`.
+- **The gate stays closed.** No production graph requests, no M8.3b. Discovery and size checks exist only in the test harness.
 - No extra language-server processes and no Pyright file cancellation. Text search may only choose candidate files.
 - All performance limits and failed measurements stay. No timing exception is approved.
-- After the transport changes, run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb) again. The performance matrix follows once the harness is repaired.
+- Do not change `C:\Users\jazco\Projects\Lapis-CPP-parallel`. It holds the other team's uncommitted files.
 
 ### Commits
 
@@ -36,6 +35,8 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 | Shared interface for the workers, no behaviour change | `9dd8b2f` |
 | Operator decisions | `f6e1318` |
 | Shared set of owed replies, no behaviour change | `188333b` |
+| Phase 1 merged | `a6b9637` |
+| Commits of the parallel team merged | `c52cd04`, `1ece6a7` |
 | M7 control | `789d3fd` |
 
 The rest of this page is the original brief. It describes the state before M8.3a.
@@ -85,8 +86,6 @@ A large valid reply holds up everything behind it on the same connection. Priori
 
 | Item | When |
 |---|---|
-| Binding competition, P2 from M8.1 | Before M8.3b |
-| Clicking an empty part of the graph should clear the selection | Later Spiderweb polish, M8.6 at the latest |
 | Organic layout, semantic zoom, visual polish | M8.6 |
 | AltGr in the terminal, 200% scaling, physical-input checks skipped by the suites | When the hardware or desktop allows, M8.7 at the latest |
 | Cause of the ordinary-condition cadence gaps and of the one slow opening | Open. Investigate only if they recur or block a gate |

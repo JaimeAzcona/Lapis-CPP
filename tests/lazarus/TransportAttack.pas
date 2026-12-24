@@ -777,7 +777,14 @@ procedure TestWild;
 const Seeds = 6; Steps = 700;
 var W: TWild; I, N, Baseline: Integer; Ok: Boolean; Used, Left: Int64; Lost: Boolean;
   function Closed: Boolean; begin Result := (Children = 0) and (Threads <= Baseline) end;
-  function Empty: Boolean; begin Result := W.H.Broker.Stored.Stored = 0 end;
+  // A cancelled request stays owed until its late reply has arrived.
+  function Settled: Boolean;
+  var K: Integer;
+  begin
+    Result := W.H.Broker.Stored.Stored = 0;
+    for K := 0 to 1 do
+      Result := Result and (W.Sessions[K].State = csReady) and (W.Sessions[K].Pending = 0) and (W.Sessions[K].SideOwed = 0);
+  end;
 begin
   RecoverySpeed := 1000;
   CountHeap;
@@ -790,9 +797,7 @@ begin
       Ok := W.Finish;
       Keep(Ok and (W.Extra = 0), Format('seed %d: %d requests, %d tickets, %d crashes, broker freed %d times: each has one outcome; open %d, extra %d',
         [I, W.Asked, W.Submitted, W.Crashes, W.Freed, W.Open.Count, W.Extra]));
-      for N := 0 to 1 do
-        Ok := Ok and (W.Sessions[N].State = csReady) and (W.Sessions[N].Pending = 0) and (W.Sessions[N].SideOwed = 0);
-      Lost := not Await(Empty, 3000);
+      Lost := not Await(Settled, 3000);
       if not Ok or Lost then
         for N := 0 to 1 do with W.Sessions[N] do
           WriteLn(Format('       server %d: state %d, pending %d, owed %d, stored %d, "%s"',

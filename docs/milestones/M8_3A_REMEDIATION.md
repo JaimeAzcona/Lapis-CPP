@@ -2,11 +2,11 @@
 
 Fixes for the shared transport and the editor, from the [independent review](M8_3A_INDEPENDENT_REVIEW.md). Authorized by the operator on 2026-12-24, with the [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) recorded in the architecture.
 
-## Status · 2026-12-24 · fixes tested on a local trial branch, waiting for the operator
+## Status · 2026-12-24 · merged into `m8-wip`, values approved provisionally
 
-**The isolation gate is closed. No finding is fixed on `m8-wip` yet.** All four fix branches are combined on the local branch `m83a-integration`, tip `0e9232b`, and pass every test. They are **not merged and not pushed**, because the [proposed values](#proposed-values) are not approved. The table shows where the workers stood when they paused. [Progress](#progress-since-188333b) has what followed.
+**The isolation gate is closed.** The operator approved the [values](#values) with [conditions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24). The fixes are on `m8-wip` with `a6b9637`. The verified commits of `m8-parallel-dev` followed in two steps, `c52cd04` (product fixes) and `1ece6a7` (tests and matrix). [Phase 2](#phase-2) has the work in progress.
 
-On `m8-wip` there are only two steps: `9dd8b2f` declares the interface shared by the workers and changes no behaviour (1,098 isolation checks pass), and `f6e1318` records the operator's decisions.
+The table shows where the workers stood when they first paused. [Progress](#progress-since-188333b) has what followed.
 
 Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m83a-<name>`, base `9dd8b2f`. **Read `WIP-NOTES.md` in each first.** It has the design, the open points and the next steps. Delete it before merging.
 
@@ -76,13 +76,15 @@ Reported by the workers. The lead has not checked them.
 - **I8** · A result was cut whenever the total plus the uses in the asked file reached the limit, in all 24 runs. **Being near the limit is not a sufficient test:** 849 of 1,802 uses came back at a limit of 1,000.
 - **I4** · The worst case is 102 times the text (`{"":0}`), not 56.
 
-## Proposed values
+## Values
 
-None is approved or measured in the IDE. Also proposed: the note about missing clangd references appears from 5% below the limit.
+Approved provisionally on 2026-12-24, subject to conditions and performance qualification.
 
-| Value | Proposal |
+None is measured in the IDE yet. Also approved: the note about missing clangd references appears from 5% below the limit.
+
+| Value | Limit |
 |---|---|
-| Text of one message | 64 MiB (now 256) |
+| Text of one message | 64 MiB (256 before) |
 | Estimated memory of one message, and of waiting messages | 512 MiB, 64 MiB |
 | Body with unknown owner while graph replies are owed | 8 MiB |
 | Stalled server: report, then end the connection | 10 s, 120 s |
@@ -116,15 +118,31 @@ Three workers need `LspClient.pas` and `LspSession.pas`. Each routine has one ow
 6. **Worker 3, missing call:** `TGitWorker.Done` in `LclGit.pas` should also call `LspFilesChanged`. Nobody owns that file yet. Files changed outside that the IDE does not watch remain a gap.
 7. **Worker 3, a reply that never comes:** four such graph requests still hold that server until its connection ends.
 
-## Next steps
+## Phase 2
 
-1. Continue workers 1 to 4 in their worktrees, from their notes. Worker 1 first has to compile.
-2. Worker 5 finishes the tests **without reading the fixes**, and records that they fail on `9dd8b2f`.
-3. The lead reviews and merges one branch at a time, and runs the new tests and the isolation tests after each merge.
-4. Worker 5 reviews the merged result and tries to break it.
-5. Run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb), with editor tests on the hidden desktop. Push each verified checkpoint to `origin/m8-wip`.
-6. **Ask the operator before measuring performance.** I9 changes the pacing, so typing must be measured again.
-7. Resolve or record every remaining P2 and P3 finding here.
+The parallel team stopped at its usage limit. Its eight commits (`f607930`) were complete and pushed, and are merged unchanged. Its unfinished harness was never committed. It stays untouched in `C:\Users\jazco\Projects\Lapis-CPP-parallel`, a copy with checksums is in `C:\Users\jazco\.codex\worktrees\m83a-remediation\parallel-dev-snapshot-20261224`, and commit `cfbc184` holds it unmodified.
+
+| Branch | Worktree | Work |
+|---|---|---|
+| `m83a-harness` | `w3-broker` | Finish the harness: findings M1 to M8 and M11, memory, tick steps |
+| `m83a-safeguards` | `w2-lifecycle` | The operator's conditions on the values |
+| `m83a-methods` | `w1-framing` | Harness only: candidate search, short requests, size check for clangd callers |
+
+`WIP-NOTES.md` in each worktree has the current state. The lead reviews and merges one branch at a time, then measures alone on an idle machine, then has the result reviewed independently.
+
+**Checks on the merged branch.** One random transport test (seed 5) failed once, and again in 1 of 9 repeats. It was a race in the test: it read the number of owed replies at once, although a cancelled request stays owed until its late reply arrives. It now waits up to 3 s for the same conditions, and 12 of 12 repeats pass under load.
+
+| Suite on `342edde` | Result |
+|---|---|
+| Isolation / core / Spiderweb core | 1,431 / 2,221 / 1,793 checks passed |
+| Editor / documents / Spiderweb host / Spiderweb Python | 535 / 94 / 179 / 13 passed |
+| Python, recovery, diagnostics, Spiderweb debugger | exit 0 |
+| IDE views | 39 passed |
+| Transport | 139 must and 279 keep passed |
+| Breakpoint model, offline widgets | 30 passed. 457 + 36 + 179 passed |
+| Fixture and matrix generators | 2 + 3 tests passed |
+
+The IDE builds, and `devcpp.exe` contains no graph broker (0 names, 3 for a control class). The only language-server method that `Source` gained since `9dd8b2f` is `workspace/executeCommand`, in a list of methods that Pyright must not have cancelled.
 
 ## Practical notes
 
