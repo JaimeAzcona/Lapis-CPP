@@ -6,7 +6,8 @@ Rules: no product edits, no push, no full suite, no performance measurements.
 
 ## State
 
-1. The lead ran the 22 tests on 4e5c3d3: 120 of 124 must and 183 of 191 keep pass. 12 checks fail in i2, i6, i10, i12, i14, i17. To do: prove each a defect or correct the test.
+1. The lead ran the 22 tests on 4e5c3d3: 120 of 124 must and 183 of 191 keep pass. 12 checks fail in i2, i6, i10, i12, i14, i17. All six were the tests: corrected, and proven on both sources (merged: i2 i6 i10 i12 i14 i17 pass, base: every must fails).
+   To do: run these six twice on 9dd8b2f and update `TransportTests.base.txt`. The base source lies in `third_party/out/remediation-scratch/base`, build with `third_party/out/remediation-scratch/build.sh <source root> <out>`.
 2. Read: whole diff of `Source`.
 3. Plan: `tests/lazarus/TransportAttack.pas` with tests that combine faults.
 

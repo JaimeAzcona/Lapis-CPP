@@ -230,6 +230,7 @@ begin
       'for every document');
     Must(Answered and (H.Ended[Id] <> loSuccess) and (H.Twice = 0) and (H.Answers = 0), 'the request before the stall ends once, without a result');
     Id := 0;
+    H.Ended.Clear; // a new connection counts its requests from the start
     Must((S.Pid <> Pid) and S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and Await(Answered, 5000) and (H.Answers = 1),
       'and the editor works again');
     Must((S.Lease <> Lease) and not S.Stalled and (S.NotReadyReason(Files + 'a.cpp') = ''), 'nothing is reported any more');
@@ -443,8 +444,9 @@ end;
 { I17: one document larger than the soft limit }
 
 procedure TestI17;
-var H: THost; S: TPeerSession; Id: Integer; Sent: Boolean;
-  function Ready: Boolean; begin Result := S.Quiet end;
+const Large = LspBacklogSoft + 2 * MiB;
+var H: THost; S: TPeerSession; Id, I: Integer; Sent: Boolean; Name, Gate: String; Door: THandle; Reason: String;
+  function Ready: Boolean; begin Result := S.Quiet and S.Synchronized end;
   function Answered: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
 begin
   KeepLogs;
@@ -452,16 +454,37 @@ begin
   try
     S := H.Open('a.cpp', 'int a;');
     H.Settle;
-    S.Tell('t/deaf', '{"ms":1500}');
-    H.Open('b.cpp', StringOfChar('b', LspBacklogSoft + 2 * MiB));
+    Gate := Format('Local\transport-i17-%d', [GetCurrentProcessId]);
+    Door := CreateEventA(nil, True, False, PChar(Gate));
+    S.Tell('t/gate', '{"name":"' + StringToJSONString(Gate) + '"}');
+    H.Open('b.cpp', StringOfChar('b', Large));
     Sent := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
-    Keep(not Sent, 'a command is refused while the large document waits');
-    Must(not Sent and (S.NotReadyReason(Files + 'a.cpp') <> ''), 'and there is a reason to show: "' + S.NotReadyReason(Files + 'a.cpp') + '"');
-    Keep(Await(Ready, 20000) and (S.State = csReady), 'the server takes the document');
+    Must(Sent and (Id <> 0), 'a command is accepted while one large document waits');
+
+    // The second is a sign of a slow server.
+    H.Open('c.cpp', StringOfChar('c', Large));
+    I := 0;
+    Sent := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @I);
+    Reason := S.NotReadyReason(Files + 'a.cpp');
+    Keep(not Sent, 'a command is refused while two of them wait');
+    Must(not Sent and (Reason <> ''), 'and there is a reason to show: "' + Reason + '"');
+    for I := 1 to 5 do begin
+      for Name in TArray<String>.Create('b.cpp', 'c.cpp') do H.Edit(Name, StringOfChar(Chr(100 + I), Large + I));
+      PumpFor(450); // the timer of the documents runs
+    end;
+    Keep(S.Load.OutPeak <= 2 * Large + MiB, Format('edits of both do not pile up, %.1f MiB at most', [S.Load.OutPeak / MiB]));
+
+    SetEvent(Door);
+    CloseHandle(Door);
+    Keep(Await(Ready, 20000) and (S.State = csReady), 'the server takes all of it');
+    Must((Id <> 0) and Await(Answered, 5000) and (H.Answers = 1), 'the accepted command is answered');
     Sent := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
-    Keep(Sent and Await(Answered, 5000) and (H.Answers = 1), 'then commands work');
+    Keep(Sent and Await(Answered, 5000) and (H.Ended[Id] = loSuccess), 'then commands work');
     Keep(S.NotReadyReason(Files + 'a.cpp') = '', 'and no reason is left');
-    Keep(InLogs(Format('didOpen b.cpp v1 len=%d ', [LspBacklogSoft + 2 * MiB])) = 1, 'the document arrived whole');
+    Keep((InLogs(Format('didOpen b.cpp v1 len=%d ', [Large])) = 1) and (InLogs(Format('didOpen c.cpp v1 len=%d ', [Large])) = 1),
+      'both documents arrived whole');
+    Keep((InLogs(Format('b.cpp v2 len=%d ', [Large + 5])) = 1) and (InLogs(Format('c.cpp v2 len=%d ', [Large + 5])) = 1),
+      'and then only their latest texts');
   finally H.Free end;
 end;
 

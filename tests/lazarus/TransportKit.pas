@@ -65,6 +65,7 @@ type
   public
     Refuse: Boolean;
     Expected, Taken, Received, DroppedCount, Withdrawn, Downs: Integer;
+    Bytes: Int64; // of all texts received
     constructor Create;
     destructor Destroy; override;
     function Accept(Id, Size: Integer): Boolean;
@@ -122,6 +123,7 @@ type
     Unreadable: String;
     Changes: Integer; // OnChange events
     Reads: Integer; // buffers handed out
+    Order: TStringList; // their names, if assigned
     // Editor requests: outcome per ID, and how often one ended twice.
     Ended: TDictionary<Integer, TLspOutcome>;
     Twice, Answers: Integer;
@@ -437,7 +439,13 @@ begin
   Result := not Refuse and (Downs = 0);
 end;
 
-procedure TPlainLane.Receive(Id: Integer; const Text: ILspText); begin InterlockedIncrement(Received) end;
+
+procedure TPlainLane.Receive(Id: Integer; const Text: ILspText);
+begin
+  InterlockedExchangeAdd64(Bytes, Text.Size);
+  InterlockedIncrement(Received);
+end;
+
 procedure TPlainLane.Dropped(Id: Integer); begin InterlockedIncrement(DroppedCount) end;
 procedure TPlainLane.Expect(Id: Integer); begin InterlockedIncrement(Expected) end;
 procedure TPlainLane.Unsent(Id: Integer); begin InterlockedIncrement(Withdrawn) end;
@@ -581,6 +589,7 @@ end;
 function THost.Read(const FileName: String; out Text: String): Boolean;
 begin
   Inc(Reads);
+  if Order <> nil then Order.Add(ExtractFileName(FileName));
   Result := not SameText(ExtractFileName(FileName), Unreadable) and Texts.TryGetValue(LowerCase(ExtractFileName(FileName)), Text);
 end;
 

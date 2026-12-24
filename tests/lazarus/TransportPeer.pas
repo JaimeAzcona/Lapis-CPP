@@ -301,7 +301,9 @@ begin
         Row := Row + Format(' v%d len=%d end=%s', [Doc.Get('version', 0), Length(Text), Copy(Text, Length(Text) - 19, 20)]);
       end;
       Note(Row);
-      if Method = 'exit' then Halt(0)
+      if Method = '' then // the answer to a request of this server
+        Note('answer #' + IntToStr(Id) + ' ' + Msg.FormatJSON([foSingleLineArray, foSingleLineObject]))
+      else if Method = 'exit' then Halt(0)
       else if (Method = 'textDocument/didOpen') or (Method = 'textDocument/didChange') then Publish(Doc.Get('version', 0), Length(Text))
       else if Method = 't/raw' then WriteAll(P.Get('text', ''))
       else if Method = 't/burst' then begin

@@ -94,8 +94,9 @@ var W: TWire; Deep: String;
     Keep(Call.Answered('mine'), Name + ' fails nobody');
   end;
 
-var A, B, C: TCall; R: TReentry; Over: String;
+var A, B, C: TCall; R: TReentry; Over, Note, Row: String;
 begin
+  KeepLogs;
   W := TWire.Create;
   try
     Deep := StringOfChar('[', 700) + StringOfChar(']', 700);
@@ -103,7 +104,7 @@ begin
     Keep(W.Works, 'the connection works');
     Lost('malformed before the ID', True, '{"jsonrpc":"2.0","result":[1,,],"id":7}');
     Lost('cut off before the ID', True, '{"jsonrpc":"2.0","result":[1,2');
-    Lost('more than 512 levels before the ID', True, '{"jsonrpc":"2.0","result":' + Deep + ',"id":1}');
+    Lost('more than 512 levels before the ID', True, '{"jsonrpc":"2.0","result":' + Deep + ',"id":$}');
     Lost('ID as a string', True, '{"jsonrpc":"2.0","id":"$","result":"x"}', '', True);
     Lost('reply in a batch', True, '[{"jsonrpc":"2.0","id":$,"result":"x"}]', '', True);
     Lost('over the size limit, ID after 20 KB', True, '', '{"id":$,"lead":20000,"total":' + Over + '}');
@@ -118,6 +119,11 @@ begin
     Bystander('a notification over the size limit', '', '{"note":true,"total":' + Over + '}');
     // The server numbers its own requests, so the same number means nothing.
     Bystander('a malformed request of the server with the same ID', '{"jsonrpc":"2.0","id":$,"method":"x","params":[1,,]}');
+    Note := '';
+    for Row in ServerLogs do Note := Note + Row;
+    Observe(Pos('answer #', Note) > 0, 'that request got an answer: ' + Copy(Note, Pos('answer #', Note), 160));
+    // ID 1 was answered at the start. Its name is known, so nobody else is meant.
+    Bystander('a second reply to a request that has ended, with more than 512 levels', '{"jsonrpc":"2.0","result":' + Deep + ',"id":1}');
     Bystander('a malformed reply to an unknown request', '{"jsonrpc":"2.0","id":900000,"result":[1,,]}');
     Bystander('server output with a blank line', 'a warning'#13#10#13#10);
 
@@ -381,7 +387,8 @@ begin
       [L.FramePeak / MiB, (HeapPeak - Before) / MiB, L.Skipped / MiB]));
     Must(L.FramePeak <= Cap, 'a graph reply of 40 MiB is never held in full');
     Must(HeapPeak - Before <= Cap, 'nor anywhere else on the heap');
-    Must(Settled and (Lane.Received = 0), 'the graph request is settled and got nothing');
+    // This lane takes any size, so it may get an empty text: the reply cannot be used.
+    Must(Settled and (Lane.Bytes = 0) and (Lane.Received <= 1), 'the graph request is settled and got no byte of the reply');
 
     // The editor's own reply of that shape is valid work while no graph reply is owed.
     Call := W.Ask('t/mute');
@@ -414,6 +421,8 @@ begin
     Keep(H.Run('{"last":true,"total":' + IntToStr(Huge) + '}', 4000) and (H.Last <> goAnswered) and (H.Last <> goTimedOut),
       'the large one ends its ticket with an outcome of its own, ' + OutcomeName[H.Last]);
     Await(Free, 10000);
+    Must(S.Load.FramePeak <= Cap, Format('the graph''s own lane refuses it before it is held, frame peak %.1f MiB', [S.Load.FramePeak / MiB]));
+    Keep(H.Broker.Stored.Peak <= 200000, 'and it never counts as stored');
     Keep(H.Broker.Stored.Stored = 0, 'no graph storage is left');
     Keep(H.Run('{"total":3000}') and (H.Last = goAnswered), 'the graph goes on');
     Keep(H.EveryTicketOnce(3) and (S.State = csReady), 'each ticket ended once');
