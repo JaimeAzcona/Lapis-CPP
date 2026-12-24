@@ -106,7 +106,9 @@ type
     fWatching: Boolean; // Poll is due until it returns False
     fPolled: QWord;
     fSeen: Int64; // bytes written at the last poll
-    fQuiet, fEnding: QWord; // ms without progress, ms since the connection failed
+    fQuiet, fLost: QWord; // ms without progress, now and in all
+    fStarved: Boolean; // ended because the server took no input
+    fEnding: QWord; // ms since the connection failed
     fOnBusy: TNotifyEvent;
     fSideLane: ILspSideLane;
     fNextSideId: Integer;
@@ -194,8 +196,10 @@ type
     property ExitReason: String read fExitReason;
     // The connection failed and OnExit is about to come.
     property Failing: Boolean read fOverflow;
-    // How long the server had taken no input at the last poll, in ms.
-    property QuietTime: QWord read fQuiet;
+    // How long, in all, input waited and the server took none of it, in ms.
+    property LostTime: QWord read fLost;
+    // The connection ended because that went on for LspStallLimit.
+    property Starved: Boolean read fStarved;
     property OnBusy: TNotifyEvent read fOnBusy write fOnBusy;
     {$ENDIF}
     property Running: boolean read fRunning;
@@ -728,6 +732,15 @@ end;
 {$IFDEF FPC}
 function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
 
+// A server that ends by itself reports an error. One that ended with 0 can be a
+// launcher, whose child goes on serving over the same pipes.
+function Crashed(Process: THandle): Boolean;
+var Code: DWORD;
+begin
+  Result := (WaitForSingleObject(Process, 0) = WAIT_OBJECT_0) and
+    not (GetExitCodeProcess(Process, Code) and (Code = 0));
+end;
+
 procedure TWriterThread.Execute;
 const
   Portion = 64 * 1024; // a large document shows progress while it is written
@@ -739,7 +752,16 @@ var
 begin
   Stopped := False;
   try
-    while not Terminated and (fQueue.PopItem(Data, Id) = wrSignaled) do begin
+    while not Terminated do begin
+      case fQueue.PopItem(Data, Id) of
+        wrSignaled: ;
+        wrAbandoned: begin
+          if Crashed(fProcess) then Break;
+          fQueue.Server := 0; // only the pipes tell from now on
+          Continue;
+        end;
+        else Break;
+      end;
       if Length(Data) = 0 then begin
         Stopped := True; // only the stop marker ends the loop on purpose
         Break;
@@ -935,6 +957,8 @@ begin
   fExitReason := '';
   fWatching := False;
   fQuiet := 0;
+  fLost := 0;
+  fStarved := False;
   fOwed.Clear;
   fHurry.ResetEvent;
   fOutQueue.Server := fProcess.hProcess;
@@ -1043,7 +1067,7 @@ begin
   Step := GetTickCount64 - fPolled;
   Inc(fPolled, Step);
   if Step > 2 * LspPollMs then Step := 2 * LspPollMs;
-  if WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0 then Fail('');
+  if Crashed(fProcess.hProcess) then Fail('');
   if fOverflow then begin
     if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
     // Something else keeps the pipe busy, or the process cannot be ended.
@@ -1057,9 +1081,14 @@ begin
     Exit(False);
   end;
   Done := fOutQueue.Written;
-  if Done <> fSeen then fQuiet := 0 else Inc(fQuiet, Step);
+  if Done <> fSeen then fQuiet := 0
+  else begin
+    Inc(fQuiet, Step);
+    Inc(fLost, Step);
+  end;
   fSeen := Done;
-  if fQuiet >= LspStallLimit then
+  fStarved := fQuiet >= LspStallLimit;
+  if fStarved then
     Fail(Format('the server read none of its input for %d s', [LspStallLimit div 1000]));
   Result := True;
 end;

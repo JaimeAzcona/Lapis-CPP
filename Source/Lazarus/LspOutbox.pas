@@ -32,7 +32,7 @@ type
     FBytes, FSideBytes, FWriting, FPeak, FSidePeak, FWritten: Int64;
   public
     // The server process, if any. PopItem returns wrAbandoned once it has ended
-    // and no frame is waiting. Set before the writer starts.
+    // and no frame is waiting. Set before the writer starts, then only by it.
     Server: THandle;
     // Producer thread, after a frame was queued.
     OnQueued: TNotifyEvent;

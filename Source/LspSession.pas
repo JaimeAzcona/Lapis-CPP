@@ -760,9 +760,11 @@ procedure TLspSession.HandleExit(Sender: TObject);
 begin
   {$IFDEF FPC}
   // Evaluate uptime at EOF. A handshake alone never refills the budget, and
-  // neither does the time in which the server took no input: a server that
-  // always gets stuck would otherwise be restarted for ever.
-  if (fState = csReady) and (RecoveryClock - fReadySince >= 60000 + fClient.QuietTime) then fRestarts := 0;
+  // neither does the time in which the server took no input. A server that was
+  // ended for that is never healthy: it may just not have been used before, and
+  // would be restarted for ever.
+  if (fState = csReady) and not fClient.Starved and
+     (RecoveryClock - fReadySince >= 60000 + fClient.LostTime) then fRestarts := 0;
   Reason := fClient.ExitReason;
   if Reason = '' then Reason := 'server exited';
   Failed(Reason, True);
