@@ -1,0 +1,525 @@
+TransportTests on the base commit, before any fix
+
+Product source   9dd8b2f, unchanged (git diff 9dd8b2f -- Source is empty)
+Tests            0b39e10. i2, i6, i10, i12, i14 and i17 were corrected after the merge of the fixes and
+                 ran again, twice, at 8d65898 (see below)
+Date             2026-12-24, Windows 11, FPC 3.2.2, Pyright 1.1.414, clangd 23.1.7
+Command          powershell -NoProfile -ExecutionPolicy Bypass -File tests/lazarus/test-transport.ps1 -Repeat 2
+Result           In both runs: 133 of 133 "must" fail, 195 of 195 "keep" pass, no test hangs.
+
+must   Required by an open finding. Has to pass after the fix.
+keep   Holds on the base. Has to go on passing.
+note   Behaviour that nobody has decided about. Never a failure.
+
+Corrected on 2026-12-24. Each assumed something of the old client that the review does not ask for.
+Every "must" still fails here, and all six pass on the merge 4e5c3d3, twice.
+  i2   Named ID 1, which had been answered, where the caller's own ID was meant. The peer replied to an
+       answer as if it were a request.
+  i6   Took the outcome of an old request for that of a new one with the same number.
+  i10  A lane that takes any size may get an empty text. Now counts bytes, also with the broker's lane.
+  i12  One call now has to end every ticket. Before, the test called again after each exception.
+  i14  Needs two large documents where one no longer holds back the others.
+  i17  One large document must not block commands. Two must, with a reason.
+To build on 9dd8b2f, pass -dBASE to the compiler. It leaves out TransportAttack, which uses the fixes.
+
+Findings without a failing check on the base
+  I20  A missed ID cannot be provoked reliably. i20 only guards against damage.
+A launcher that exits while its server goes on (test "launcher") is an observation.
+
+Limits chosen by these tests, none of them approved
+  i4   96 MiB of heap for all waiting messages. An estimate of at least 2/3 of the heap really used.
+  i5   1.5 s for Stop(0), 6 s for the end of the program.
+  i6   With notice at 0.5 s and limit at 1.5 s. A server that is always stuck: 2 to 5 starts.
+  i9   600 ms behind 8 MiB, 1200 ms behind 32 and 64 MiB, 400 ms for the rest of a reply after an edit,
+       1500 ms from an edit to its diagnostics.
+  i10  24 MiB for a graph reply of 40 MiB.
+  i11  2.5 s until a lost reply ends its request.
+
+The report below is run 1. Numbers in messages differ a little between runs. A check that differed in
+its result would be marked, and none did.
+
+== i1 (I1)  the graph sends a method that the session does not allow
+  FAIL must a method that the session does not allow ends as unsupported
+  FAIL must and never reaches the server
+  pass keep an allowed method is answered
+  pass keep each ticket ends once
+  pass keep the editor's requests work
+
+== i2 (I2)  replies that cannot be matched with a request
+  pass keep the connection works
+  FAIL must malformed before the ID: the caller gets exactly one answer, an error
+  pass keep malformed before the ID: a late reply is ignored and the next request works
+  FAIL must cut off before the ID: the caller gets exactly one answer, an error
+  pass keep cut off before the ID: a late reply is ignored and the next request works
+  FAIL must more than 512 levels before the ID: the caller gets exactly one answer, an error
+  pass keep more than 512 levels before the ID: a late reply is ignored and the next request works
+  FAIL must ID as a string: the caller gets exactly one answer, an error
+  pass keep ID as a string: a late reply is ignored and the next request works
+  FAIL must reply in a batch: the caller gets exactly one answer, an error
+  pass keep reply in a batch: a late reply is ignored and the next request works
+  FAIL must over the size limit, ID after 20 KB: the caller gets exactly one answer, an error
+  pass keep over the size limit, ID after 20 KB: a late reply is ignored and the next request works
+  FAIL must over the size limit, ID last: the caller gets exactly one answer, an error
+  pass keep over the size limit, ID last: a late reply is ignored and the next request works
+  FAIL must length beyond 2 GiB: the caller gets exactly one answer, an error
+  pass keep length beyond 2 GiB: a late reply is ignored and the next request works
+  pass keep malformed after the ID: the caller gets exactly one answer, an error
+  pass keep malformed after the ID: a late reply is ignored and the next request works
+  pass keep more than 512 levels after the ID: the caller gets exactly one answer, an error
+  pass keep more than 512 levels after the ID: a late reply is ignored and the next request works
+  pass keep over the size limit, ID first: the caller gets exactly one answer, an error
+  pass keep over the size limit, ID first: a late reply is ignored and the next request works
+  pass keep a malformed notification fails nobody
+  pass keep a notification with more than 512 levels fails nobody
+  pass keep a notification over the size limit fails nobody
+  pass keep a malformed request of the server with the same ID fails nobody
+  no   note that request got an answer: t/sync #1
+t/mute #2
+t/raw
+cancel #2
+t/raw
+t/sync #3
+t/mute #4
+t/raw
+cancel #4
+t/raw
+t/sync #5
+t/mute #6
+t/raw
+cancel #6
+t/raw
+t/sync #7
+t/mute #8
+t/raw
+cancel #
+  pass keep a second reply to a request that has ended, with more than 512 levels fails nobody
+  pass keep a malformed reply to an unknown request fails nobody
+  pass keep server output with a blank line fails nobody
+  FAIL must all requests that may have lost their reply end once
+  pass keep a request sent after the lost reply arrived keeps its own answer
+  FAIL must a request made by a receiver of the error works
+  FAIL must a request cancelled by such a receiver is not called
+  pass keep nothing stays pending, and the connection is the same
+
+== i3 (I3)  header lines ending in a lone LF
+  pass keep length CRLF, empty line CRLF, at every cut
+  FAIL must length CRLF, empty line LF, at every cut
+  FAIL must length LF, empty line CRLF, at every cut
+  FAIL must length LF, empty line LF, at every cut
+  pass keep two header lines CRLF, CRLF, empty line CRLF, at every cut
+  FAIL must two header lines CRLF, CRLF, empty line LF, at every cut
+  FAIL must two header lines CRLF, LF, empty line CRLF, at every cut
+  FAIL must two header lines CRLF, LF, empty line LF, at every cut
+  FAIL must two header lines LF, CRLF, empty line CRLF, at every cut
+  FAIL must two header lines LF, CRLF, empty line LF, at every cut
+  FAIL must two header lines LF, LF, empty line CRLF, at every cut
+  FAIL must two header lines LF, LF, empty line LF, at every cut
+  pass keep a printed line ending in CRLF before a header with CRLF, at every cut
+  pass keep printed lines with an empty one, CRLF, before a header with CRLF, at every cut
+  FAIL must a printed line ending in CRLF before a header with LF, at every cut
+  FAIL must printed lines with an empty one, CRLF, before a header with LF, at every cut
+  FAIL must a printed line ending in LF before a header with CRLF, at every cut
+  FAIL must printed lines with an empty one, LF, before a header with CRLF, at every cut
+  FAIL must a printed line ending in LF before a header with LF, at every cut
+  FAIL must printed lines with an empty one, LF, before a header with LF, at every cut
+  pass keep a header without a usable length costs one message only
+  FAIL must a server that prints a line ending in LF still answers
+  pass keep and goes on working
+
+== i4 (I4)  memory of messages waiting for the UI thread
+  pass keep location: the connection works
+       location: 127 messages with 8.0 MiB of text wait and take 163.2 MiB of heap, factor 20.5. The client estimates 0.0 MiB
+  FAIL must location: waiting messages take at most 96 MiB
+  FAIL must location: the estimate is not far below what is really used
+  FAIL must location: the peak of the estimate is kept
+  pass keep location: nothing lost or reordered, and the counters return to zero
+  pass keep location: the memory is released
+  pass keep diagnostic: the connection works
+       diagnostic: 127 messages with 7.9 MiB of text wait and take 111.8 MiB of heap, factor 14.1. The client estimates 0.0 MiB
+  FAIL must diagnostic: waiting messages take at most 96 MiB
+  FAIL must diagnostic: the estimate is not far below what is really used
+  FAIL must diagnostic: the peak of the estimate is kept
+  pass keep diagnostic: nothing lost or reordered, and the counters return to zero
+  pass keep diagnostic: the memory is released
+  pass keep completion: the connection works
+       completion: 127 messages with 8.0 MiB of text wait and take 116.4 MiB of heap, factor 14.6. The client estimates 0.0 MiB
+  FAIL must completion: waiting messages take at most 96 MiB
+  FAIL must completion: the estimate is not far below what is really used
+  FAIL must completion: the peak of the estimate is kept
+  pass keep completion: nothing lost or reordered, and the counters return to zero
+  pass keep completion: the memory is released
+  pass keep number: the connection works
+       number: 127 messages with 7.9 MiB of text wait and take 132.0 MiB of heap, factor 16.6. The client estimates 0.0 MiB
+  FAIL must number: waiting messages take at most 96 MiB
+  FAIL must number: the estimate is not far below what is really used
+  FAIL must number: the peak of the estimate is kept
+  pass keep number: nothing lost or reordered, and the counters return to zero
+  pass keep number: the memory is released
+  pass keep object: the connection works
+       object: 127 messages with 7.9 MiB of text wait and take 364.5 MiB of heap, factor 45.9. The client estimates 0.0 MiB
+  FAIL must object: waiting messages take at most 96 MiB
+  FAIL must object: the estimate is not far below what is really used
+  FAIL must object: the peak of the estimate is kept
+  pass keep object: nothing lost or reordered, and the counters return to zero
+  pass keep object: the memory is released
+  pass keep member: the connection works
+       member: 127 messages with 7.9 MiB of text wait and take 750.2 MiB of heap, factor 94.4. The client estimates 0.0 MiB
+  FAIL must member: waiting messages take at most 96 MiB
+  FAIL must member: the estimate is not far below what is really used
+  FAIL must member: the peak of the estimate is kept
+  pass keep member: nothing lost or reordered, and the counters return to zero
+  pass keep member: the memory is released
+  pass keep one reply with 10 MiB of locations arrives whole
+       8 MiB of numbers in one reply: 4194305 of 4194305
+  pass keep the densest reply of 8 MiB ends once, whole or refused
+  pass keep the reader lives
+  pass keep one body over the limit is an error, not silence
+  pass keep and is never stored
+  pass keep the reader lives after it
+  pass keep the server has ended
+
+== i5 (I5)  Stop waits without limit
+       an idle connection: 0 of 6 stops took more than 1500 ms, longest 16 ms
+  pass keep Stop is bounded with a grandchild on the pipes and an idle connection
+  pass keep Stop reports no exit and releases every receiver, an idle connection
+       an editor reply arriving: 4 of 5 stops took more than 1500 ms, longest 3531 ms
+  FAIL must Stop is bounded with a grandchild on the pipes and an editor reply arriving
+  pass keep Stop reports no exit and releases every receiver, an editor reply arriving
+       a full inbox: 4 of 4 stops took more than 1500 ms, longest 3437 ms
+  FAIL must Stop is bounded with a grandchild on the pipes and a full inbox
+  pass keep Stop reports no exit and releases every receiver, a full inbox
+       a graph reply arriving: 4 of 4 stops took more than 1500 ms, longest 3516 ms
+  FAIL must Stop is bounded with a grandchild on the pipes and a graph reply arriving
+  pass keep Stop reports no exit and releases every receiver, a graph reply arriving
+       a grandchild that goes on writing: 4 of 4 stops took more than 1500 ms, longest 3610 ms
+  FAIL must Stop is bounded with a grandchild on the pipes and a grandchild that goes on writing
+  pass keep Stop reports no exit and releases every receiver, a grandchild that goes on writing
+  pass keep handles return, 138 then 138
+  pass keep threads return, 4 then 1
+  pass keep no server is left
+  pass keep a retired connection ends within its 2 s and a little
+       ending the program with a connection to close: 3 hung, longest 6063 ms
+  FAIL must the process ends when the program does
+  FAIL must also if a launcher left its server on the pipes
+
+== i6 (I6)  a server that does not read
+  pass keep both documents are sent
+  pass keep a request is accepted before anyone can know
+  FAIL must the stall is reported before the server is ended
+  FAIL must with a reason for refused commands: ""
+  FAIL must and in the status text: "Peer: checking"
+  FAIL must and the editor is told to show it
+  FAIL must a new server is started
+  FAIL must the stuck process is ended
+  FAIL must both documents reach the new server
+  FAIL must with the text typed meanwhile, once
+  FAIL must for every document
+  FAIL must the request before the stall ends once, without a result
+  FAIL must and the editor works again
+  FAIL must nothing is reported any more
+         many small messages took 3938 ms to send
+  pass keep a slow server that takes many small messages is not ended
+  pass keep nor called stuck
+         one message of 2.4 MB took 4796 ms to send
+  pass keep a slow server that takes one message of 2.4 MB is not ended
+  pass keep nor called stuck
+  pass keep an idle server is left alone
+  pass keep so is one that computes for long while nothing waits for it
+         a server that is always stuck was started 1 times, state 3, "Peer: checking"
+  FAIL must recovery gives up in the end
+  FAIL must after a few attempts
+  FAIL must and stays so
+  FAIL must the status says so
+         a server that is always stuck was started 1 times, state 3, "Peer: checking"
+  FAIL must recovery gives up in the end, with the real proportions of the limits
+  FAIL must after a few attempts, with the real proportions of the limits
+  FAIL must and stays so, with the real proportions of the limits
+  FAIL must the status says so, with the real proportions of the limits
+
+== i7 (I7)  the writer ends without notice
+  pass keep the connection works
+  FAIL must a server that closes its input and lives on ends the connection
+  FAIL must with exactly one exit event
+  FAIL must the request waiting for it is released once
+  FAIL must the event has a reason: ""
+  FAIL must its process is ended
+  pass keep the connection works with a grandchild on the output
+  FAIL must it ends too while another process holds the output
+  FAIL must with exactly one exit event and a reason: ""
+  FAIL must and the waiting request is released once
+  pass keep one exit event when both ends fail together, wrong in 0 of 20
+  pass keep a client started again is not ended by its former writer
+  pass keep a polite stop reports nothing
+  FAIL must the session starts a new server
+  FAIL must and says why: ""
+  FAIL must the request ends once, without a result
+  FAIL must the new server has the current text
+
+== i9 (I9)  text that nobody wants is read slowly
+       a notification behind 8 MiB of refused graph text took 1000 ms
+  FAIL must it arrives within 600 ms
+  pass keep the graph text was dropped
+       a notification behind 32 MiB of refused graph text took 4093 ms
+  FAIL must it arrives within 1200 ms
+  pass keep the graph text was dropped
+       a notification behind 64 MiB of refused graph text took 8296 ms
+  FAIL must it arrives within 1200 ms
+  pass keep the graph text was dropped
+  pass keep a wanted reply of 8 MiB is delivered, capped
+  pass keep a wanted reply of 8 MiB is arriving
+       the rest of it was read 1015 ms after an edit
+  FAIL must an edit ends the pauses of a reply that arrives
+  pass keep a reply of 32 MiB is refused
+       the diagnostics for an edit behind it appeared after 4110 ms, 32.0 MiB dropped
+  FAIL must diagnostics are not held up by it
+
+== i10 (I10)  a graph reply with its result before its ID
+  pass keep the connection works
+  pass keep a graph request is sent
+  pass keep the connection works after it
+         graph reply of 40 MiB, result first: frame peak 40.0 MiB, heap peak +40.0 MiB, skipped 0.0 MiB
+  FAIL must a graph reply of 40 MiB is never held in full
+  FAIL must nor anywhere else on the heap
+  FAIL must the graph request is settled and got no byte of the reply
+  pass keep the same reply for the editor arrives whole
+  pass keep an editor reply of 2 MiB, result first, arrives while a graph reply is owed
+  pass keep an editor reply of 40 MiB meanwhile is delivered or refused, never silent
+  pass keep the connection works at the end
+  pass keep every reply offered to the graph ended once
+  pass keep a small graph reply with its result first is answered
+  pass keep the large one ends its ticket with an outcome of its own, oversized
+  FAIL must the graph's own lane refuses it before it is held, frame peak 40.0 MiB
+  pass keep and it never counts as stored
+  pass keep no graph storage is left
+  pass keep the graph goes on
+  pass keep each ticket ended once
+
+== i11 (I11)  lost replies block the graph
+  pass keep the graph works
+       unusable graph reply 1, malformed: no outcome in 2.5 s, still owed: 1
+       unusable graph reply 2, deep: cancelled, still owed: 2
+       unusable graph reply 3, truncated: cancelled, still owed: 3
+       unusable graph reply 4, malformed: cancelled, still owed: 4
+       unusable graph reply 5, deep: cancelled, still owed: 4
+       unusable graph reply 6, truncated: cancelled, still owed: 4
+  FAIL must a graph reply that cannot be read ends its ticket within 2.5 s, 0 of 6
+  FAIL must and is no longer owed
+  FAIL must the graph goes on after six of them
+  pass keep late replies to all of them change nothing
+  pass keep and the graph works after them
+  pass keep each ticket ended once
+  pass keep the editor asks
+  FAIL must a lost editor reply does not stay pending
+  FAIL must and does not hold the graph
+  pass keep at the latest the user's cancel frees the graph
+  pass keep the connection is the same
+
+== i12 (I12)  receivers that raise
+  FAIL must BeginBatch with 1 of 3 receivers raising: one call ends every ticket once
+  pass keep BeginBatch with 1 of 3 receivers raising: and the caller learns of it
+  pass keep BeginBatch with 1 of 3 receivers raising: the broker works afterwards
+  FAIL must BeginBatch with 1 of 3 receivers raising: freeing the broker changes no foreign memory, 1 bytes
+  FAIL must BeginBatch with 2 of 3 receivers raising: one call ends every ticket once
+  pass keep BeginBatch with 2 of 3 receivers raising: and the caller learns of it
+  pass keep BeginBatch with 2 of 3 receivers raising: the broker works afterwards
+  FAIL must BeginBatch with 2 of 3 receivers raising: freeing the broker changes no foreign memory, 1 bytes
+  FAIL must BeginBatch with 3 of 3 receivers raising: one call ends every ticket once
+  pass keep BeginBatch with 3 of 3 receivers raising: and the caller learns of it
+  pass keep BeginBatch with 3 of 3 receivers raising: the broker works afterwards
+  FAIL must BeginBatch with 3 of 3 receivers raising: freeing the broker changes no foreign memory, 1 bytes
+  FAIL must CancelAll with 1 of 3 receivers raising: one call ends every ticket once
+  pass keep CancelAll with 1 of 3 receivers raising: and the caller learns of it
+  pass keep CancelAll with 1 of 3 receivers raising: the broker works afterwards
+  pass keep CancelAll with 1 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  FAIL must CancelAll with 2 of 3 receivers raising: one call ends every ticket once
+  pass keep CancelAll with 2 of 3 receivers raising: and the caller learns of it
+  pass keep CancelAll with 2 of 3 receivers raising: the broker works afterwards
+  pass keep CancelAll with 2 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  FAIL must CancelAll with 3 of 3 receivers raising: one call ends every ticket once
+  pass keep CancelAll with 3 of 3 receivers raising: and the caller learns of it
+  pass keep CancelAll with 3 of 3 receivers raising: the broker works afterwards
+  pass keep CancelAll with 3 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  pass keep Tick with 1 of 3 receivers raising: every ticket ends once
+  pass keep Tick with 1 of 3 receivers raising: the broker works afterwards
+  pass keep Tick with 1 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  pass keep Tick with 2 of 3 receivers raising: every ticket ends once
+  pass keep Tick with 2 of 3 receivers raising: the broker works afterwards
+  pass keep Tick with 2 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  pass keep Tick with 3 of 3 receivers raising: every ticket ends once
+  pass keep Tick with 3 of 3 receivers raising: the broker works afterwards
+  pass keep Tick with 3 of 3 receivers raising: freeing the broker changes no foreign memory, 0 bytes
+  no   note freeing the broker while a receiver raises: no exception reaches the caller, tickets ended: 1 of 3
+
+== i13 (I13)  saves and files changed on disk
+  pass keep a graph reply is current as long as nothing happens
+  FAIL must saving a header makes a reply in progress outdated, it was answered
+  FAIL must saving a header makes a reply that has arrived outdated, it was answered
+  pass keep saving a header leaves one outcome for a request that waits, answered
+  pass keep saving a header does not discard the user's definition
+  pass keep saving a header does not discard the user's rename
+  pass keep saving a header does not discard the user's code actions
+  pass keep a graph reply is current as long as nothing happens
+  FAIL must files changed on disk makes a reply in progress outdated, it was answered
+  FAIL must files changed on disk makes a reply that has arrived outdated, it was answered
+  pass keep files changed on disk leaves one outcome for a request that waits, answered
+  pass keep files changed on disk does not discard the user's definition
+  pass keep files changed on disk does not discard the user's rename
+  pass keep files changed on disk does not discard the user's code actions
+  pass keep everything ended once
+  pass keep the documents are in step
+
+== i14 (I14)  the backlog drains while the timer runs
+  pass keep 6000 documents are open
+         try 1, never above 32 MiB
+         try 7, paused 2200 us after the large text was queued: number 6 of the round was held back, 5309 of 6000 handed out, later 5309, all sent: False
+  FAIL must every edit is sent although the backlog drained while the timer ran
+  pass keep the test reached the moment it is about, 1 times
+  pass keep the next edit sends all
+
+== i15 (I15)  a request that needs every buffer
+  FAIL must rename is refused when a changed buffer cannot be read
+  pass keep rename works when it can
+  pass keep and the buffer was sent first
+  pass keep rename is not sent before buffers that are held back, 0 of 60 were
+  pass keep all of them are sent in the end
+  FAIL must code actions is refused when a changed buffer cannot be read
+  pass keep code actions works when it can
+  pass keep and the buffer was sent first
+  pass keep code actions is not sent before buffers that are held back, 0 of 60 were
+  pass keep all of them are sent in the end
+  FAIL must workspace symbols is refused when a changed buffer cannot be read
+  pass keep workspace symbols works when it can
+  pass keep and the buffer was sent first
+  FAIL must workspace symbols is not sent before buffers that are held back, 36 of 60 were
+  pass keep all of them are sent in the end
+
+== i16 (I16)  the hard limit reports only "server exited"
+  pass keep a server with too much input waiting is replaced
+       meanwhile the status is "Peer: server exited, restarting"
+  FAIL must the status names the reason, not only that the server exited
+  pass keep the new server has the documents
+
+== i17 (I17)  one document over 16 MiB
+  FAIL must a command is accepted while one large document waits
+  pass keep a command is refused while two of them wait
+  FAIL must and there is a reason to show: ""
+  pass keep edits of both do not pile up, 36.0 MiB at most
+  pass keep the server takes all of it
+  FAIL must the accepted command is answered
+  pass keep then commands work
+  pass keep and no reason is left
+  pass keep both documents arrived whole
+  pass keep and then only their latest texts
+
+== i18 (I18)  a crash while another process holds the pipes
+  pass keep a crash is noticed when nobody else has the pipes
+  FAIL must a crash is noticed while another process holds the pipes
+  FAIL must with one exit event, and the waiting request ends
+  pass keep a reply written before the crash is delivered
+  pass keep the session works, with another process on the pipes
+  FAIL must the session starts a new server
+  FAIL must which gets the documents
+
+== i19 (I19)  a request is cancelled twice
+  FAIL must a request preempted by an editor request is cancelled once, 2 times, and ends as preempted
+  FAIL must a request preempted by an edit is cancelled once, 2 times, and ends as stale
+  pass keep a request cancelled by the user is cancelled once, 1 times, and ends as cancelled
+  pass keep a request cancelled with all others is cancelled once, 1 times, and ends as cancelled
+  pass keep a request timed out is cancelled once, 1 times, and ends as timed out
+
+== i20 (I20)  connections closed while replies arrive, guard only
+  pass keep 60 lanes closed while 40 replies arrive, 0 wrong
+  pass keep no reply is owed afterwards, 0 times
+  pass keep the connection works
+
+== launcher (-)  a launcher that ends before the server it started
+  pass keep the connection works
+  pass keep the launcher has ended
+  yes  note the server that it started goes on answering after 3 s
+  no   note the client reports the end of the connection, reason ""
+  pass keep either it works or its end is reported, never neither
+  yes  note Stop took 0 ms
+  yes  note the started server was asked to exit
+  yes  note the session keeps this connection, servers initialized: 1
+  yes  note and the editor's requests are answered
+  pass keep a ready session answers
+
+== pyright (I1)  i1 with the real server: a cancelled search breaks Find References
+  FAIL must the graph may not send references to this Pyright
+  pass keep it may send other methods
+  pass keep Pyright is ready
+  pass keep a search that nobody cancels finds all, 401 of 401 uses
+  pass keep the next Find References ends
+       it took 10359 ms, 0 uses, error "Request textDocument/references failed with message: this._token.cancel is not a function"
+  FAIL must cancelled searches do not break Find References, with every use
+  pass keep 8 cancelled searches ended at once as cancelled and never delivered
+  pass keep so does one after an edit
+       0 uses, error "Request textDocument/references failed with message: this._token.cancel is not a function"
+  FAIL must and it finds the new use
+  pass keep other commands work
+  pass keep nothing stays pending, and the server is the same
+  pass keep closing the file afterwards calls nobody
+
+== clangd (I8)  i8 with the real server: Find References omits files
+  pass keep clangd is ready
+  pass keep the index covers all files, 13 uses in 13 files
+  pass keep a small complete result has no note
+       "rare": 13 of 13 uses, from 13 of 13 files, error "", note ""
+  pass keep a few uses are complete, without a note
+       "some": 481 of 481 uses, from 13 of 13 files, error "", note ""
+  pass keep some hundred uses are complete
+       "common": 850 of 1801 uses, from 6 of 13 files, error "", note ""
+  FAIL must 1801 uses are complete, or the user is told
+       "many": 2500 of 30001 uses, from 1 of 13 files, error "", note ""
+  FAIL must 30001 uses are complete, or the user is told
+  pass keep every search ended once
+
+-- totals, run 1
+i1           must   0 passed   2 failed   keep   3 passed   0 failed     516 ms
+i2           must   0 passed  11 failed   keep  24 passed   0 failed   26937 ms
+i3           must   0 passed  17 failed   keep   6 passed   0 failed    2579 ms
+i4           must   0 passed  18 failed   keep  25 passed   0 failed   28531 ms
+i5           must   0 passed   6 failed   keep  10 passed   0 failed   88563 ms
+i6           must   0 passed  20 failed   keep   8 passed   0 failed   79438 ms
+i7           must   0 passed  12 failed   keep   5 passed   0 failed   29860 ms
+i9           must   0 passed   5 failed   keep   6 passed   0 failed   20125 ms
+i10          must   0 passed   4 failed   keep  14 passed   0 failed    2281 ms
+i11          must   0 passed   5 failed   keep   7 passed   0 failed   31172 ms
+i12          must   0 passed   9 failed   keep  24 passed   0 failed     969 ms
+i13          must   0 passed   4 failed   keep  12 passed   0 failed    6218 ms
+i14          must   0 passed   1 failed   keep   3 passed   0 failed   19109 ms
+i15          must   0 passed   4 failed   keep  11 passed   0 failed    4312 ms
+i16          must   0 passed   1 failed   keep   2 passed   0 failed    6750 ms
+i17          must   0 passed   3 failed   keep   7 passed   0 failed    3969 ms
+i18          must   0 passed   4 failed   keep   3 passed   0 failed   17594 ms
+i19          must   0 passed   2 failed   keep   3 passed   0 failed    7860 ms
+i20          must   0 passed   0 failed   keep   3 passed   0 failed    4265 ms
+launcher     must   0 passed   0 failed   keep   4 passed   0 failed    7594 ms
+pyright      must   0 passed   3 failed   keep   9 passed   0 failed   31266 ms
+clangd       must   0 passed   2 failed   keep   6 passed   0 failed    1515 ms
+22 tests, 20 not passed. Must 0 passed, 133 failed. Keep 195 passed, 0 failed.
+
+-- totals, run 2
+i1           must   0 passed   2 failed   keep   3 passed   0 failed     516 ms
+i2           must   0 passed  11 failed   keep  24 passed   0 failed   26875 ms
+i3           must   0 passed  17 failed   keep   6 passed   0 failed    2578 ms
+i4           must   0 passed  18 failed   keep  25 passed   0 failed   26875 ms
+i5           must   0 passed   6 failed   keep  10 passed   0 failed   88094 ms
+i6           must   0 passed  20 failed   keep   8 passed   0 failed   79469 ms
+i7           must   0 passed  12 failed   keep   5 passed   0 failed   29843 ms
+i9           must   0 passed   5 failed   keep   6 passed   0 failed   19485 ms
+i10          must   0 passed   4 failed   keep  14 passed   0 failed    2125 ms
+i11          must   0 passed   5 failed   keep   7 passed   0 failed   31156 ms
+i12          must   0 passed   9 failed   keep  24 passed   0 failed     953 ms
+i13          must   0 passed   4 failed   keep  12 passed   0 failed    6235 ms
+i14          must   0 passed   1 failed   keep   3 passed   0 failed   20031 ms
+i15          must   0 passed   4 failed   keep  11 passed   0 failed    4312 ms
+i16          must   0 passed   1 failed   keep   2 passed   0 failed    5453 ms
+i17          must   0 passed   3 failed   keep   7 passed   0 failed    3860 ms
+i18          must   0 passed   4 failed   keep   3 passed   0 failed   17672 ms
+i19          must   0 passed   2 failed   keep   3 passed   0 failed    7890 ms
+i20          must   0 passed   0 failed   keep   3 passed   0 failed    8188 ms
+launcher     must   0 passed   0 failed   keep   4 passed   0 failed    7578 ms
+pyright      must   0 passed   3 failed   keep   9 passed   0 failed   30156 ms
+clangd       must   0 passed   2 failed   keep   6 passed   0 failed    1688 ms
+22 tests, 20 not passed. Must 0 passed, 133 failed. Keep 195 passed, 0 failed.

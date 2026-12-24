@@ -84,7 +84,7 @@ type
   TGraphDecoder = class;
 
   // One connection. Outlives the broker while the client's reader needs it.
-  TGraphLane = class(TInterfacedObject, ILspSideLane)
+  TGraphLane = class(TInterfacedObject, ILspSideLane, ILspSideLoss)
   private type
     TEntry = class
       State: TLaneState;
@@ -109,6 +109,7 @@ type
     procedure Dropped(Id: Integer);
     procedure Expect(Id: Integer);
     procedure Unsent(Id: Integer);
+    procedure Lost(Id: Integer);
     function Preempt: TArray<Integer>;
     procedure Down;
     // Decoder thread
@@ -168,6 +169,10 @@ type
     FAlive: PBoolean;
     FStats: TGraphStats;
     procedure Timer(Sender: TObject);
+    // Around everything that calls receivers: any of them may free the broker,
+    // raise, or come back in. Unguard may run when the broker is gone.
+    procedure Guard(var Alive: Boolean; out Outer: PBoolean);
+    procedure Unguard(const Alive: Boolean; Outer: PBoolean);
     function Finish(Work: TWork; Outcome: TGraphOutcome; Reply: TGraphReply = nil): Boolean;
     function Current(Work: TWork): Boolean;
     // The session that still has this work's connection and document, or nil.
@@ -185,14 +190,18 @@ type
     Limits: TGraphLimits;
     // Without a timer the owner calls Tick, as the tests do.
     constructor Create(Servers: TLspManager; Permit: TGraphPermit; WithTimer: Boolean = True);
-    // Ends every ticket with goCancelled. May be called from a receiver.
+    // Ends every ticket with goCancelled. May be called from a receiver. What a
+    // receiver raises meanwhile goes to the debugger only, since cleanup must finish.
     destructor Destroy; override;
     // Permits this many starts within Limits.BatchMs and cancels older work.
+    // If CancelAll raises, the batch is open all the same.
     procedure BeginBatch(Starts: Integer);
     // Zero: refused, and the receiver will not run. Only an open batch accepts work. An intent equal to waiting
     // work of the same receiver joins it and returns its ticket.
     function Submit(const Intent: TGraphIntent): Int64;
     procedure Cancel(Ticket: Int64);
+    // Every ticket gets its outcome even if receivers raise. The first of their
+    // exceptions is then raised again, after the last receiver.
     procedure CancelAll;
     // Typing, clicking or scrolling anywhere in the IDE.
     procedure NoteInput;
@@ -425,6 +434,16 @@ begin
   finally FLock.Leave end;
 end;
 
+// The ticket ends in the next tick. A reply that has already arrived counts.
+procedure TGraphLane.Lost(Id: Integer);
+var E: TEntry;
+begin
+  FLock.Enter;
+  try
+    if FEntries.TryGetValue(Id, E) and (E.State = lnWaiting) then E.State := lnInvalid;
+  finally FLock.Leave end;
+end;
+
 function TGraphLane.Accept(Id, Size: Integer): Boolean;
 var E: TEntry;
 begin
@@ -649,7 +668,13 @@ begin
   if FAlive <> nil then FAlive^ := False;
   FAlive := nil;
   FGone := True;
-  if FWork <> nil then CancelAll;
+  if FWork <> nil then
+    try
+      CancelAll;
+    except
+      on E: Exception do OutputDebugString(PChar('A graph receiver failed: ' + E.Message));
+    else OutputDebugString('A graph receiver failed');
+    end;
   if FLanes <> nil then
     for Session in FServers.All do
       if FLanes.TryGetValue(Session.Lease, Lane) then Session.DetachSide(Lane);
@@ -701,6 +726,19 @@ begin
   Result.StoredPeak := FMeter.Peak;
 end;
 
+procedure TGraphBroker.Guard(var Alive: Boolean; out Outer: PBoolean);
+begin
+  Alive := True;
+  Outer := FAlive;
+  FAlive := @Alive;
+end;
+
+procedure TGraphBroker.Unguard(const Alive: Boolean; Outer: PBoolean);
+begin
+  if Alive then FAlive := Outer
+  else if Outer <> nil then Outer^ := False;
+end;
+
 // Removes the work before the receiver runs, so a receiver can cancel, submit,
 // pump messages or free the broker. False if the broker is gone.
 function TGraphBroker.Finish(Work: TWork; Outcome: TGraphOutcome; Reply: TGraphReply): Boolean;
@@ -709,16 +747,13 @@ begin
   FWork.Remove(Work);
   Inc(FStats.Finished);
   Inc(FStats.Outcomes[Outcome]);
-  Alive := True;
-  Outer := FAlive;
-  FAlive := @Alive;
+  Guard(Alive, Outer);
   try
     if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);
   finally
     Reply.Free;
     Work.Free;
-    if Alive then FAlive := Outer
-    else if Outer <> nil then Outer^ := False;
+    Unguard(Alive, Outer);
   end;
   Result := Alive;
 end;
@@ -745,7 +780,7 @@ begin
 end;
 
 function TGraphBroker.Submit(const Intent: TGraphIntent): Int64;
-var Work: TWork; Session: TLspSession;
+var Work: TWork; Session: TLspSession; Permitted: Boolean;
   procedure Doom(Why: TGraphOutcome);
   begin
     if Work.Doomed then Exit;
@@ -763,19 +798,22 @@ begin
       Exit(Work.Ticket);
     end;
   if Waiting >= Limits.Queued then Exit(0);
+  Session := FServers.Find(Intent.Path);
+  // Foreign code, called while nothing of this ticket exists yet.
+  Permitted := (Session <> nil) and (Session.Lease <> 0) and Assigned(FPermit) and
+    FPermit(Session, Intent.Method) and Session.SideAllowed(Intent.Method);
   Work := TWork.Create;
   Inc(FNext);
   Work.Ticket := FNext;
   Work.Intent := Intent;
   Work.Origin.Stamp := LspMutations;
-  Session := FServers.Find(Intent.Path);
   if (Session = nil) or (Session.Lease = 0) then Doom(goUnavailable)
   else begin
     Work.Origin.Lease := Session.Lease;
     Work.Revision := Session.DocumentRevision(Intent.Path);
     if (Intent.Origin.Lease <> 0) and ((Intent.Origin.Lease <> Work.Origin.Lease) or
        (Intent.Origin.Stamp <> Work.Origin.Stamp)) then Doom(goStale);
-    if not Assigned(FPermit) or not FPermit(Session, Intent.Method) or (Intent.Needs - Session.Features <> []) then
+    if not Permitted or (Intent.Needs - Session.Features <> []) then
       Doom(goUnsupported);
   end;
   FWork.Add(Work);
@@ -786,17 +824,16 @@ end;
 procedure TGraphBroker.BeginBatch(Starts: Integer);
 var Alive: Boolean; Outer: PBoolean;
 begin
-  Alive := True;
-  Outer := FAlive;
-  FAlive := @Alive;
-  CancelAll;
-  if not Alive then begin
-    if Outer <> nil then Outer^ := False;
-    Exit;
+  Guard(Alive, Outer);
+  try
+    CancelAll;
+  finally
+    Unguard(Alive, Outer);
+    if Alive then begin
+      FBatchLeft := Starts;
+      FBatchEnd := Clock + QWord(Limits.BatchMs);
+    end;
   end;
-  FAlive := Outer;
-  FBatchLeft := Starts;
-  FBatchEnd := Clock + QWord(Limits.BatchMs);
 end;
 
 // The server may go on working, but its reply has nowhere to go any more.
@@ -815,22 +852,28 @@ var Work: TWork;
 begin
   for Work in FWork do
     if Work.Ticket = Ticket then begin
-      StopRequest(Work);
-      Finish(Work, goCancelled);
+      try StopRequest(Work) finally Finish(Work, goCancelled) end;
       Exit;
     end;
 end;
 
 procedure TGraphBroker.CancelAll;
-var Last: Int64; Work: TWork;
+var Last: Int64; Work: TWork; Alive: Boolean; Outer: PBoolean; Failure: TObject;
 begin
   // Not what a receiver submits meanwhile.
   Last := FNext;
-  while (FWork.Count > 0) and (FWork[0].Ticket <= Last) do begin
-    Work := FWork[0];
-    StopRequest(Work);
-    if not Finish(Work, goCancelled) then Exit;
-  end;
+  Failure := nil;
+  Guard(Alive, Outer);
+  try
+    while Alive and (FWork.Count > 0) and (FWork[0].Ticket <= Last) do
+      try
+        Work := FWork[0];
+        try StopRequest(Work) finally Finish(Work, goCancelled) end;
+      except
+        if Failure = nil then Failure := TObject(AcquireExceptionObject);
+      end;
+  finally Unguard(Alive, Outer) end;
+  if Failure <> nil then raise Failure;
 end;
 
 procedure TGraphBroker.SetVisible(Value: Boolean);
@@ -1000,16 +1043,12 @@ begin
   QueryPerformanceCounter(Began);
   QueryThreadCycleTime(GetCurrentThread, Used);
   FTicking := True;
-  Alive := True;
-  Outer := FAlive;
-  FAlive := @Alive;
+  Guard(Alive, Outer);
   try
     Collect;
   finally
-    if Alive then begin
-      FAlive := Outer;
-      FTicking := False;
-    end else if Outer <> nil then Outer^ := False;
+    Unguard(Alive, Outer);
+    if Alive then FTicking := False;
   end;
   if not Alive then Exit;
   Work := Choose(Session, Why);

@@ -51,7 +51,8 @@ type
     ['{6E0C9B0B-5C1C-4F0E-9B5E-0E3C2B4D7A11}']
     // Reader thread. Accept decides from the ID and the size whether to store
     // a reply, Wanted whether to go on storing it. Every reply then ends in
-    // exactly one Receive or Dropped.
+    // exactly one Receive or Dropped. An empty text: the reply cannot be used.
+    // Accept can come twice for one reply, if there was no memory for it.
     function Accept(Id, Size: Integer): Boolean;
     function Wanted(Id: Integer): Boolean;
     procedure Receive(Id: Integer; const Text: ILspText);
@@ -65,6 +66,16 @@ type
     // The connection is over. No reply comes after this.
     procedure Down;
   end;
+
+  // Optional for a lane. UI thread: the reply to this request cannot be found,
+  // so the request must end now. If the reply still comes, it is dropped.
+  ILspSideLoss = interface
+    ['{0B5F2C9E-7D0A-4C53-9C0B-6B1D9B6E2F47}']
+    procedure Lost(Id: Integer);
+  end;
+
+  // System.PInteger points to 16 bits in FPC, too few for a request ID.
+  PLspId = ^Integer;
 
   // Highest and current sizes of everything the connection stores.
   TLspLoad = record
@@ -99,16 +110,31 @@ type
     {$IFDEF FPC}fReplyOwners: TObjectDictionary<Integer, TObject>;{$ENDIF}
     fRunning: boolean;
     {$IFDEF FPC}
-    fClosing, fOverflow: Boolean;
+    fClosing, fMarked: Boolean; // closing has begun; the writer's stop marker is queued
+    fGaveUp: Boolean; // a thread outlasted LspStopLimit
+    fOverflow: Boolean; // the connection failed: nothing more is sent, OnExit follows
     fExitReason: String;
+    fWatching: Boolean; // Poll is due until it returns False
+    fPolled: QWord;
+    fSeen: Int64; // bytes written at the last poll
+    fQuiet, fLost: QWord; // ms without progress, now and in all
+    fStarved: Boolean; // ended because the server took no input
+    fEnding: QWord; // ms since the connection failed
+    fOnBusy: TNotifyEvent;
     fSideLane: ILspSideLane;
     fNextSideId: Integer;
     // Graph requests the server has not answered yet. True: it was told to stop.
     fOwed: TDictionary<Integer, Boolean>;
+    fHurryTo: Integer; // see HurrySide. Written by the UI thread, read by the reader
     fSideLock: TCriticalSection; // guards fSideLane and fOwed
     fHurry: TEvent; // set while an editor request waits for its answer
     {$ENDIF}
     {$IFDEF FPC}fOnRequest: TLspRequestHandler;{$ENDIF}
+    {$IFDEF FPC}
+    // Set when a callback of FailPending frees the client.
+    fGone: PBoolean;
+    fHandshake: Integer;
+    {$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
     {$IFDEF FPC}
@@ -124,16 +150,37 @@ type
     // The highest ID still owed, 0 if there is none. Any thread.
     function LastOwed: Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
-    // ID stop being owed; their late replies are dropped.
+    // ID stop being owed; their late replies are dropped. The lane may raise, pump
+    // messages or free this client: every request ends, and the first exception is
+    // raised again after the last.
     procedure DropOwed(UpTo: Integer);
+    // True: the request was still queued and is never written. Otherwise the server
+    // is told to stop, but only once.
+    function TakeBack(RequestId: Integer): Boolean;
+    // Sends the requests that waited for an abandoned one, oldest first.
+    procedure SendWaiting;
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
+    {$IFDEF FPC}
+    // The highest IDs given out so far, for the editor and for the graph. Any thread.
+    procedure Issued(out Id, SideId: Integer);
+    // Somebody's reply was lost. Every request up to these IDs ends with an error.
+    procedure FailPending(UpTo, SideUpTo: Integer; const Why: String); // UI thread
+    {$ENDIF}
     procedure ReaderDone; // UI thread
+    {$IFDEF FPC}
+    procedure WriterDone; // UI thread
+    // Ends the process. OnExit follows when the replies it still sent are read.
+    procedure Fail(const Reason: String);
+    procedure Watch(Sender: TObject);
+    function EndThreads: Boolean;
+    {$ENDIF}
     procedure CloseHandles;
   public
     constructor Create;
     destructor Destroy; override;
+    {$IFDEF FPC}procedure FreeInstance; override;{$ENDIF}
     // Starts Exe with CommandLineArgs (already quoted as needed). Returns false with Error on failure.
     function Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
     {$IFDEF FPC}
@@ -142,17 +189,32 @@ type
     procedure BeginIO;
     procedure BeginClose;
     function ReadyToFree(Force: Boolean): Boolean;
+    // UI thread. Call it every LspPollMs from OnBusy on until it returns False.
+    // It notices a server that takes no input, or that ended while another
+    // process holds its pipes. Nothing is due while nothing waits.
+    function Poll: Boolean;
     {$ENDIF}
     // Polite shutdown (shutdown request + exit notification), then terminates the process if it is
     // still running after TimeoutMs. Safe to call more than once.
+    {$IFDEF FPC}
+    // Never waits longer than TimeoutMs and LspStopLimit.
+    {$ENDIF}
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
     // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
     function Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     {$IFDEF FPC}
+    // NoCancel requests are for methods the server cannot cancel safely. Only one
+    // per method is with the server; the next waits here. Cancel takes a waiting
+    // one back. One already sent is abandoned: its receiver is freed at once, and
+    // it stays pending until its late answer or DropAbandoned.
+    function Waiting(RequestId: Integer): Boolean;
+    // Forgets requests abandoned for LspGiveUpLimit, so that a lost answer blocks
+    // nothing for good. Returns the ms until the next one is due, 0 if there is none.
+    function DropAbandoned: Cardinal;
     // A graph request. Params is JSON text, sent as it is. Zero means refused:
     // offline, no lane, a frame over LspSideFrame, or too many of them waiting.
     function SideRequest(const Method, Params: String): Integer;
@@ -160,17 +222,33 @@ type
     procedure SideCancel(RequestId: Integer);
     // Cancels all graph requests before the editor's next message.
     procedure PreemptSide;
+    // The editor has sent a document, and the server's diagnostics may come behind
+    // graph replies. Those asked for until now are read without pauses.
+    procedure HurrySide;
     // Too much waits for the server: hold back edits and refuse requests.
     function Congested: Boolean;
     function OutboxIdle: Boolean;
+    // Input waits, and the server has taken none of it for LspStallNotice.
+    function Stalled: Boolean;
     // Editor requests without an answer.
     function PendingCount: Integer;
     // Graph requests the server still owes a reply, cancelled ones included.
     function SideOwed: Integer;
     function Load: TLspLoad;
+    procedure BeforeDestruction; override;
     property SideLane: ILspSideLane read GetLane write SetLane;
+    // The request that a lost reply does not end, since servers may write anything
+    // before they answer it. Its sender has a time limit.
+    property Handshake: Integer read fHandshake write fHandshake;
     // Why the connection ended, if the client knows. Valid in OnExit.
     property ExitReason: String read fExitReason;
+    // The connection failed and OnExit is about to come.
+    property Failing: Boolean read fOverflow;
+    // How long, in all, input waited and the server took none of it, in ms.
+    property LostTime: QWord read fLost;
+    // The connection ended because that went on for LspStallLimit.
+    property Starved: Boolean read fStarved;
+    property OnBusy: TNotifyEvent read fOnBusy write fOnBusy;
     {$ENDIF}
     property Running: boolean read fRunning;
     // Zero before launch and after teardown. Diagnostics and tests only.
@@ -189,8 +267,22 @@ const
   // Text of parsed messages that may wait for the UI thread, and their number.
   LspInboxBytes = 8 * 1024 * 1024;
   LspInboxCount = 1024;
-  // Read from a graph reply before the reader pauses.
+  // Estimated memory of the same messages. Lists of small objects take 15 to 30
+  // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
+  LspInboxCost = 64 * 1024 * 1024;
+  // The same for one message. A larger one is refused before it is parsed. This
+  // leaves room for about 150,000 locations, far more than any list can show.
+  LspMessageCost = 512 * 1024 * 1024;
+  // While the server owes a graph reply, a longer body must name its owner within
+  // the first LspLastPeek bytes. The graph takes no longer reply either.
+  LspUnknownLimit = 8 * 1024 * 1024;
+  // The reader pauses while it takes in a graph reply, 1 to 16 ms each time. At least
+  // this much is read before a pause, and a reply of any size gets at most this many.
   SidePortion = 128 * 1024;
+  SidePauses = 32;
+  // The same for text that is only read and dropped, such as a cancelled reply.
+  SideDropPortion = 1024 * 1024;
+  SideDropPauses = 8;
 
 var
   LspProbe: TLspProbe = nil;
@@ -198,6 +290,16 @@ var
   // ended and restarted. Variables only so that tests need not wait.
   LspStallNotice: Cardinal = 10000;
   LspStallLimit: Cardinal = 120000;
+  // How long an abandoned request may hold back the next one of its method.
+  LspGiveUpLimit: Cardinal = 60000;
+
+const
+  // Longest wait for a killed process and the two threads, in ms. Stop takes at
+  // most this and its own timeout.
+  LspStopLimit = 5000;
+
+// Time between two calls of TLspClient.Poll.
+function LspPollMs: Cardinal;
 
 // When the editor last asked a server for something or changed a document.
 function LspActivity: QWord;
@@ -207,7 +309,9 @@ procedure NoteLspActivity;
 implementation
 
 {$IFDEF FPC}
-var LastActivity: QWord;
+var
+  LastActivity: QWord;
+  Connected: Integer; // clients whose threads may still run. UI thread
 
 function LspActivity: QWord;
 begin
@@ -217,6 +321,13 @@ end;
 procedure NoteLspActivity;
 begin
   LastActivity := GetTickCount64;
+end;
+
+function LspPollMs: Cardinal;
+begin
+  Result := LspStallNotice div 4; // for tests with short limits
+  if Result > 1000 then Result := 1000;
+  if Result < 10 then Result := 10;
 end;
 {$ENDIF}
 
@@ -319,21 +430,39 @@ end;
 
 type
   {$IFDEF FPC}
-  TInboxItem = record Value: TJSONValue; Bytes, Id: Integer end;
+  // A message, an answer to a request of the server that could not be read, or
+  // the news that a reply was lost, in the order in which they arrived.
+  TInboxKind = (ikMessage, ikAnswer, ikLost);
+  TInboxItem = record
+    Kind: TInboxKind;
+    Value: TJSONValue;
+    Bytes, Id, SideId: Integer; // ikLost: the last IDs that may be meant
+    Cost: Int64;
+    Why: String;
+  end;
 
   TClientFramer = class(TLspFramer)
   private
     fReader: TThread;
     fLane: ILspSideLane;
-    fId: Integer; // of the current body, 0 if unknown or not a reply
+    // Of the current body: the ID, 0 if unknown or not a reply. fKnown and fCall
+    // (it has a method) say what its first bytes proved, fBad that they are no JSON.
+    fId: Integer;
+    fKnown, fCall, fBad: Boolean;
+    fLastId, fLastSide: Integer; // issued before the body began
   protected
+    procedure Started; override;
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
     function Wanted: Boolean; override;
+    function Keep: Boolean; override;
     procedure Frame(var Body: String); override;
     procedure SideFrame(const Text: ILspText); override;
     procedure Skipped(Size: Integer); override;
     procedure Malformed; override;
-    procedure Refuse(const Why: String);
+    procedure TooLong; override;
+    procedure Refuse(const Why: String; Size: Integer; Trust: Boolean = True);
+    procedure Lose(Id, SideId: Integer; const Why: String);
+    procedure SpoilSide(Id, Size: Integer);
   public
     destructor Destroy; override;
   end;
@@ -350,7 +479,9 @@ type
     fLoad: TLspLoad;
     fClosed: Boolean;
     procedure Deliver;
-    procedure Post(Value: TJSONValue; Bytes, Id: Integer);
+    procedure Post(const Item: TInboxItem);
+    // Waits until the inbox can take a message. False if the connection is closing.
+    function Admit(Bytes: Integer; Cost: Int64): Boolean;
     // Ends any wait for the UI thread. Later messages are dropped.
     procedure Close;
     function Load: TLspLoad;
@@ -366,6 +497,12 @@ type
   private
     fQueue: TLspOutbox;
     fHandle: THandle;
+    {$IFDEF FPC}
+    fClient: TLspClient;
+    fReader: TThread; // outlives this thread
+    fProcess: THandle;
+    procedure Lost;
+    {$ENDIF}
   protected
     procedure Execute; override;
   end;
@@ -409,59 +546,118 @@ begin
   try Result := fLoad finally fLock.Leave end;
 end;
 
-procedure TReaderThread.Post(Value: TJSONValue; Bytes, Id: Integer);
-var Item: TInboxItem; Room: Boolean;
+function TReaderThread.Admit(Bytes: Integer; Cost: Int64): Boolean;
 begin
-  Item.Value := Value;
-  Item.Bytes := Bytes;
-  Item.Id := Id;
   repeat
     fLock.Enter;
     try
-      if fClosed then begin
-        Value.Free;
-        Exit;
-      end;
+      if fClosed then Exit(False);
       // An empty inbox takes any message, so no size is ever refused here. A
       // callback that opens a dialog has left the inbox, so it cannot block it.
-      Room := (fInbox.Count = 0) or
-        ((fLoad.InboxBytes + Bytes <= LspInboxBytes) and (fInbox.Count < LspInboxCount));
-      if Room then begin
-        fInbox.Enqueue(Item);
-        Inc(fLoad.InboxBytes, Bytes);
-        fLoad.InboxCount := fInbox.Count;
-        if fLoad.InboxBytes > fLoad.InboxPeak then fLoad.InboxPeak := fLoad.InboxBytes;
-        if fLoad.InboxCount > fLoad.InboxMost then fLoad.InboxMost := fLoad.InboxCount;
-      end else begin
+      Result := (fInbox.Count = 0) or ((fLoad.InboxBytes + Bytes <= LspInboxBytes) and
+        (fLoad.InboxCost + Cost <= LspInboxCost) and (fInbox.Count < LspInboxCount));
+      if not Result then begin
         Inc(fLoad.Waits);
         fRoom.ResetEvent;
       end;
     finally fLock.Leave end;
     // The pipe fills meanwhile and the server waits. Nothing is lost or reordered.
-    if not Room then fRoom.WaitFor(INFINITE);
-  until Room;
+    if not Result then fRoom.WaitFor(INFINITE);
+  until Result;
+end;
+
+procedure TReaderThread.Post(const Item: TInboxItem);
+begin
+  // Only this thread adds messages, so the room cannot go again.
+  if not Admit(Item.Bytes, Item.Cost) then begin
+    Item.Value.Free;
+    Exit;
+  end;
+  fLock.Enter;
+  try
+    fInbox.Enqueue(Item);
+    Inc(fLoad.InboxBytes, Item.Bytes);
+    Inc(fLoad.InboxCost, Item.Cost);
+    fLoad.InboxCount := fInbox.Count;
+    if fLoad.InboxBytes > fLoad.InboxPeak then fLoad.InboxPeak := fLoad.InboxBytes;
+    if fLoad.InboxCost > fLoad.InboxCostPeak then fLoad.InboxCostPeak := fLoad.InboxCost;
+    if fLoad.InboxCount > fLoad.InboxMost then fLoad.InboxMost := fLoad.InboxCount;
+  finally fLock.Leave end;
   Queue(Deliver);
 end;
 
 procedure TReaderThread.Deliver;
-var Item: TInboxItem;
+var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
 begin
+  Client := fClient;
   fLock.Enter;
   try
     Item := fInbox.Dequeue;
     Dec(fLoad.InboxBytes, Item.Bytes);
+    Dec(fLoad.InboxCost, Item.Cost);
     fLoad.InboxCount := fInbox.Count;
     fRoom.SetEvent;
   finally fLock.Leave end;
+  // A callback may free the client and this thread.
   try
     if Assigned(LspProbe) then LspProbe(lsDispatch, Item.Id, Item.Bytes);
-    if fClient.Running then fClient.DispatchMessage(Item.Value);
+    if Client.Running then
+      case Item.Kind of
+        ikMessage: Client.DispatchMessage(Item.Value);
+        ikLost: Client.FailPending(Item.Id, Item.SideId, Item.Why);
+        ikAnswer: begin
+          Answer := TJSONObject(Item.Value);
+          Item.Value := nil;
+          Client.Send(Answer);
+        end;
+      end;
     if Assigned(LspProbe) then LspProbe(lsHandled, Item.Id, Item.Bytes);
   finally Item.Value.Free end;
   if Assigned(LspProbe) then LspProbe(lsFreed, Item.Id, Item.Bytes);
 end;
 
 { TClientFramer }
+
+const
+  // For the small messages made here.
+  SmallCost = 4096;
+  SLost = 'The language server sent a reply that belongs to no request. Try again.';
+  SInvalid = 'The language server sent an invalid reply.';
+  STooLarge = 'The language server sent a reply that is too large.';
+  STooDeep = 'The language server sent a reply that is nested too deeply.';
+  SNoMemory = 'There is not enough memory for the reply of the language server.';
+
+type TParsed = (paCall, paReply, paNobody);
+
+// The ID of a reply as a number. Outside our own range it is 0, which is never used.
+function ReplyId(Value: TJSONValue; out Id: Integer): Boolean;
+var N: Double;
+begin
+  Id := 0;
+  Result := Value is TJSONNumber;
+  if not Result then Exit;
+  N := Value.AsFloat;
+  if (N <= 0) or (N > High(Integer)) then Exit;
+  Id := Trunc(N);
+  if Id <> N then Exit(False);
+end;
+
+// Who is meant by a message, as its handler will see it.
+function Addressee(Value: TJSONValue; out Id: Integer): TParsed;
+var I: Integer;
+begin
+  Result := paNobody;
+  Id := 0;
+  if Value is TJSONObject then begin
+    if ReplyId(TJSONObject(Value).Find('id'), Id) then Result := paReply;
+    if TJSONObject(Value).Find('method') <> nil then Result := paCall;
+  end else if (Value is TJSONArray) and (Value.Count > 0) then begin
+    // LSP has no batches. One without replies does no harm.
+    for I := 0 to Value.Count - 1 do
+      if not (Value.Items[I] is TJSONObject) or (TJSONObject(Value.Items[I]).Find('method') = nil) then Exit;
+    Result := paCall;
+  end;
+end;
 
 // The connection ended inside a reply. The lane still learns that it is over.
 destructor TClientFramer.Destroy;
@@ -470,19 +666,41 @@ begin
   inherited;
 end;
 
-function TClientFramer.Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute;
-var E: TLspEnvelope; Known: Boolean;
+procedure TClientFramer.Started;
 begin
-  Known := (ReadEnvelope(P, P + Have, E) = jsOk) and E.HasId and E.HasAnswer and not E.HasMethod;
-  if Known then fId := E.Id else fId := 0;
-  if Known and (E.Id >= LspSideIds) then begin
+  fId := 0;
+  fKnown := False;
+  fCall := False;
+  fBad := False;
+  // The server had seen the request before it began to answer.
+  TReaderThread(fReader).fClient.Issued(fLastId, fLastSide);
+end;
+
+function TClientFramer.Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute;
+var E: TLspEnvelope; Scan: TJsonScan; Id: Int64;
+begin
+  Scan := ReadEnvelope(P, P + Have, E);
+  fBad := Scan = jsBad;
+  fCall := (Scan = jsOk) and E.HasMethod;
+  fKnown := (Scan = jsOk) and E.HasId and E.HasAnswer and not fCall;
+  if (Scan = jsDeep) and (Have = Need) and Watch.Whole and Watch.HasAnswer and not Watch.HasMethod and
+     Watch.IdNumber(Id) and (Id >= 0) and (Id <= High(Integer)) then begin
+    // The ID stands behind a result that is too deep for the envelope.
+    fKnown := True;
+    E.Id := Id;
+  end;
+  if fKnown then fId := E.Id else fId := 0;
+  if fKnown and (E.Id >= LspSideIds) then begin
     fLane := TReaderThread(fReader).fClient.GetLane;
     if Assigned(fLane) and fLane.Accept(E.Id, Need) then Result := frSide else Result := frSkip;
-  end else if Need > LspFrameLimit then begin
-    // Look for the ID as far as the framer allows, then give up on the body.
-    if Known or E.HasMethod or (Have >= 16 * 1024) then Result := frSkip else Result := frUnknown;
-  end else if Known or E.HasMethod or (Have = Need) then Result := frMain
+  end else if fKnown or fCall or (Have = Need) then Result := frMain
   else Result := frUnknown;
+  // What may still be a graph reply gets no more room than one. The rest is only
+  // looked through for its owner.
+  if ((Need > LspFrameLimit) and ((Result = frMain) or (Have >= LspLastPeek))) or
+     ((Result = frUnknown) and (Have >= LspLastPeek) and (fLastSide > 0) and (Need > LspUnknownLimit)) then
+    Result := frSkip;
+  if (Result = frSkip) and fKnown then Watching := False;
 end;
 
 function TClientFramer.Wanted: Boolean;
@@ -490,15 +708,68 @@ begin
   Result := fLane.Wanted(fId);
 end;
 
-// The caller of a reply that cannot be used gets an error instead of silence.
-procedure TClientFramer.Refuse(const Why: String);
-var Reader: TReaderThread;
+function TClientFramer.Keep: Boolean;
 begin
-  Reader := TReaderThread(fReader);
+  Result := Watch.Cost <= LspMessageCost;
+end;
+
+procedure TClientFramer.Lose(Id, SideId: Integer; const Why: String);
+var Item: TInboxItem;
+begin
+  Item := Default(TInboxItem);
+  Item.Kind := ikLost;
+  Item.Id := Id;
+  Item.SideId := SideId;
+  Item.Cost := SmallCost;
+  Item.Why := Why;
+  TReaderThread(fReader).Post(Item);
+end;
+
+// The reply to one graph request arrived, but its text is of no use. The lane
+// takes note of a reply that is too large. Otherwise it gets an empty text.
+procedure TClientFramer.SpoilSide(Id, Size: Integer);
+var Client: TLspClient; Lane: ILspSideLane;
+begin
+  Client := TReaderThread(fReader).fClient;
+  Lane := Client.GetLane;
+  if Size <= LspUnknownLimit then Size := 0;
+  if Assigned(Lane) then
+    if Lane.Accept(Id, Size) then Lane.Receive(Id, NewLspText(0)) else Lane.Dropped(Id);
+  Client.Settle(Id);
+end;
+
+// A body of Size bytes cannot be used. The caller gets an error instead of
+// silence, and so does the server if it asked for something. If the caller cannot
+// be told, every request that was open when the body began ends. Trust: the
+// parser has not found the text invalid, so an ID far inside it counts.
+procedure TClientFramer.Refuse(const Why: String; Size: Integer; Trust: Boolean);
+var Item: TInboxItem; Id: Int64; Asked: TJSONValue;
+begin
   Malformed;
   LogMessage('invalid', Why);
-  if (fId > 0) and (fId < LspSideIds) then
-    Reader.Post(TJSONObject.Create(['id', fId, 'error', TJSONObject.Create(['code', -32603, 'message', Why])]), 0, fId);
+  if not fKnown and not fCall and Watch.Whole then
+    if Watch.HasMethod and not Watch.HasAnswer then fCall := True
+    else if Trust and not fBad and Watch.HasAnswer and not Watch.HasMethod and Watch.IdNumber(Id) then begin
+      fKnown := True;
+      if (Id > 0) and (Id <= High(Integer)) then fId := Id;
+    end;
+  Item := Default(TInboxItem);
+  Item.Cost := SmallCost;
+  if fCall then begin
+    // Nobody waits for a notification. It is only counted and logged.
+    if (Watch.IdText = '') or not (Watch.IdText[1] in ['"', '-', '0'..'9']) then Exit;
+    try Asked := TJSONObject.ParseJSONValue(Watch.IdText) except on Exception do Exit end;
+    Item.Kind := ikAnswer;
+    Item.Value := TJSONObject.Create(['jsonrpc', '2.0', 'id', Asked,
+      'error', TJSONObject.Create(['code', -32603, 'message', 'The message could not be read'])]);
+    TReaderThread(fReader).Post(Item);
+  end else if not fKnown then Lose(fLastId, fLastSide, SLost)
+  else if fId >= LspSideIds then SpoilSide(fId, Size) // its ID came too late
+  else if fId > 0 then begin
+    Item.Id := fId;
+    Item.Value := TJSONObject.Create(['id', fId, 'error', TJSONObject.Create(['code', -32603, 'message', Why])]);
+    TReaderThread(fReader).Post(Item);
+  end;
 end;
 
 procedure TClientFramer.Malformed;
@@ -509,17 +780,27 @@ begin
   try Inc(Reader.fLoad.Rejected) finally Reader.fLock.Leave end;
 end;
 
+procedure TClientFramer.TooLong;
+begin
+  Malformed;
+  LogMessage('invalid', 'a body of more than 2 GiB');
+  TReaderThread(fReader).fClient.Issued(fLastId, fLastSide);
+  Lose(fLastId, fLastSide, SLost);
+end;
+
 procedure TClientFramer.Skipped(Size: Integer);
 var Reader: TReaderThread;
 begin
   Reader := TReaderThread(fReader);
   Reader.fLock.Enter;
   try Inc(Reader.fLoad.Skipped, Size) finally Reader.fLock.Leave end;
-  if fId >= LspSideIds then begin
+  if fKnown and (fId >= LspSideIds) then begin
     if Assigned(fLane) then fLane.Dropped(fId);
     fLane := nil;
-    Reader.fClient.Settle(fId);
-  end else Refuse('The language server sent a reply that is too large.');
+    // Without memory the lane had taken it and still waits.
+    if Starved then SpoilSide(fId, 0) else Reader.fClient.Settle(fId);
+  end else if Starved then Refuse(SNoMemory, Size)
+  else Refuse(STooLarge, Size);
 end;
 
 procedure TClientFramer.SideFrame(const Text: ILspText);
@@ -536,28 +817,65 @@ begin
 end;
 
 procedure TClientFramer.Frame(var Body: String);
-var Value: TJSONValue; Id, Size: Integer;
+var Item: TInboxItem; Size, Id: Integer; Kind: TParsed; Why: String;
 begin
   Size := Length(Body);
-  Id := fId;
-  if Assigned(LspProbe) then LspProbe(lsFrame, Id, Size);
+  if Assigned(LspProbe) then LspProbe(lsFrame, fId, Size);
   LogMessage('<-', Body);
-  if JsonDepth(PAnsiChar(Body), PAnsiChar(Body) + Size) > LspDepthLimit then begin
-    Refuse('The language server sent a reply that is nested too deeply.');
+  Why := '';
+  if Watch.Deepest > LspDepthLimit then Why := STooDeep
+  else if Watch.Cost > LspMessageCost then Why := STooLarge;
+  if Why <> '' then begin
+    Refuse(Why, Size);
     Exit;
   end;
-  Value := nil;
+  // Text in single quotes can hide any depth from the watch.
+  if Watch.Foreign then begin
+    Refuse(SInvalid, Size, False);
+    Exit;
+  end;
+  Item := Default(TInboxItem);
+  Item.Bytes := Size;
+  Item.Cost := Watch.Cost + SmallCost;
+  Item.Id := fId;
+  // The tree is built only when there is room for it.
+  if not TReaderThread(fReader).Admit(Item.Bytes, Item.Cost) then Exit;
   try
-    Value := TJSONObject.ParseJSONValue(Body);
+    Item.Value := TJSONObject.ParseJSONValue(Body);
   except
     on E: Exception do begin
       LogMessage('invalid', E.Message);
-      Refuse('The language server sent an invalid reply.');
+      if E is EOutOfMemory then Refuse(SNoMemory, Size) else Refuse(SInvalid, Size, False);
       Exit;
     end;
   end;
-  if Assigned(LspProbe) then LspProbe(lsParsed, Id, Size);
-  if Assigned(Value) then TReaderThread(fReader).Post(Value, Size, Id);
+  Body := '';
+  if Assigned(LspProbe) then LspProbe(lsParsed, fId, Size);
+  Kind := Addressee(Item.Value, Id);
+  if (Kind = paReply) and (Id >= LspSideIds) then begin
+    // A graph reply with an unusual ID, such as 1073741824.0.
+    Item.Value.Free;
+    Malformed;
+    SpoilSide(Id, Size);
+  end else if Kind = paNobody then begin
+    Item.Value.Free;
+    Refuse(SLost, Size, False);
+  end else TReaderThread(fReader).Post(Item);
+end;
+
+// What to read of the current body before the next pause. It grows with the body,
+// so the delay for the messages behind it does not.
+function PauseAfter(Framer: TClientFramer): Integer;
+var Most: Integer;
+begin
+  if Framer.BodyRoute = frSide then begin
+    Result := SidePortion;
+    Most := SidePauses;
+  end else begin
+    Result := SideDropPortion;
+    Most := SideDropPauses;
+  end;
+  if Framer.BodySize div Most >= Result then Result := Framer.BodySize div Most + 1;
 end;
 
 procedure TReaderThread.Execute;
@@ -578,12 +896,12 @@ begin
       Framer.Feed(@Chunk[0], Got);
       // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
       // for a graph reply, so it comes in portions until an editor request needs
-      // the pipe. A pause lasts 1 to 16 ms.
-      if not Framer.InSideBody then Portion := 0
+      // the pipe or the editor has sent a document since.
+      if not Framer.InSideBody or ((Framer.fId >= LspSideIds) and (Framer.fId <= fClient.fHurryTo)) then Portion := 0
       else begin
         Inc(Portion, Got);
-        if Portion >= SidePortion then begin
-          Portion := 0;
+        if Portion >= PauseAfter(Framer) then begin
+          Portion := Portion mod PauseAfter(Framer); // it may stem from a larger body
           fClient.fHurry.WaitFor(1);
         end;
       end;
@@ -678,13 +996,83 @@ end;
 
 { TWriterThread }
 
+{$IFDEF FPC}
+function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
+
+// A server that ends by itself reports an error. One that ended with 0 can be a
+// launcher, whose child goes on serving over the same pipes.
+function Crashed(Process: THandle): Boolean;
+var Code: DWORD;
+begin
+  Result := (WaitForSingleObject(Process, 0) = WAIT_OBJECT_0) and
+    not (GetExitCodeProcess(Process, Code) and (Code = 0));
+end;
+
+procedure TWriterThread.Execute;
+const
+  Portion = 64 * 1024; // a large document shows progress while it is written
+var
+  Data: TBytes;
+  Written, Offset, Size: DWORD;
+  Id: Integer;
+  Stopped: Boolean;
+begin
+  Stopped := False;
+  try
+    while not Terminated do begin
+      case fQueue.PopItem(Data, Id) of
+        wrSignaled: ;
+        wrAbandoned: begin
+          if Crashed(fProcess) then Break;
+          fQueue.Server := 0; // only the pipes tell from now on
+          Continue;
+        end;
+        else Break;
+      end;
+      if Length(Data) = 0 then begin
+        Stopped := True; // only the stop marker ends the loop on purpose
+        Break;
+      end;
+      Offset := 0;
+      while Offset < DWORD(Length(Data)) do begin
+        Size := DWORD(Length(Data)) - Offset;
+        if Size > Portion then Size := Portion;
+        if Terminated or not WriteFile(fHandle, Data[Offset], Size, Written, nil) then
+          Exit; // pipe closed
+        Inc(Offset, Written);
+        fQueue.Wrote(Written);
+      end;
+      if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));
+    end;
+  finally
+    // Also after an exception.
+    if not Stopped and not Terminated then Lost;
+  end;
+end;
+
+// The server has ended or closed its input, or this thread failed.
+procedure TWriterThread.Lost;
+begin
+  // A crash closes the pipe a moment before the process counts as ended.
+  WaitForSingleObject(fProcess, 200);
+  Queue(fClient.WriterDone);
+  // That ends the process, unless the connection is closing anyway.
+  while not Terminated and (WaitForSingleObject(fProcess, 0) <> WAIT_OBJECT_0) do Sleep(10);
+  // A process started by the server may still hold the pipe, so its end never
+  // shows. A read waits only while the pipe is empty: nothing the server wrote
+  // is lost by cancelling it.
+  while not Terminated and not fReader.Finished do begin
+    CancelPipeIO(fReader.Handle);
+    Sleep(10);
+  end;
+end;
+{$ELSE}
 procedure TWriterThread.Execute;
 var
   Data: TBytes;
   Written, Offset: DWORD;
-  {$IFDEF FPC}Id: Integer;{$ENDIF}
 begin
-  while fQueue.PopItem(Data{$IFDEF FPC}, Id{$ENDIF}) = wrSignaled do begin
+  while fQueue.PopItem(Data) = wrSignaled do begin
     if Length(Data) = 0 then
       Break; // stop marker
     Offset := 0;
@@ -693,9 +1081,44 @@ begin
         Exit; // pipe closed
       Inc(Offset, Written);
     end;
-    {$IFDEF FPC}if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));{$ENDIF}
   end;
 end;
+{$ENDIF}
+
+{$IFDEF FPC}
+{ THeldRequest }
+
+type
+  // A NoCancel request. Owned by fReplyOwners in place of the receiver, so it
+  // ends with the answer or with the connection, like any other.
+  THeldRequest = class
+    FClient: TLspClient;
+    FId: Integer;
+    FMethod: String;
+    FMessage: TJSONObject; // while it waits, nil once it is sent
+    FOnResponse: TLspResponseProc;
+    FReceiver: TObject;
+    FGivenUp: Boolean;
+    FSince: QWord; // when it was given up
+    destructor Destroy; override;
+    procedure Reply(Value: TJSONValue; const Error: String);
+  end;
+
+destructor THeldRequest.Destroy;
+begin
+  FMessage.Free;
+  FReceiver.Free;
+  inherited;
+end;
+
+// The client has already let go of this request, so the next one may start. It
+// starts first, because the callback may show a dialog or retire the session.
+procedure THeldRequest.Reply(Value: TJSONValue; const Error: String);
+begin
+  FClient.SendWaiting;
+  if not FGivenUp then FOnResponse(Value, Error);
+end;
+{$ENDIF}
 
 { TLspClient }
 
@@ -704,6 +1127,7 @@ begin
   inherited Create;
   fPending := TDictionary<integer, TLspResponseProc>.Create;
   {$IFDEF FPC}fOutQueue := TLspOutbox.Create;
+  fOutQueue.OnQueued := Watch;
   {$ELSE}fOutQueue := TLspOutbox.Create(1024, INFINITE, INFINITE);{$ENDIF}
   {$IFDEF FPC}
   fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);
@@ -720,6 +1144,9 @@ end;
 destructor TLspClient.Destroy;
 begin
   Stop(0);
+  {$IFDEF FPC}
+  if Assigned(fReader) then Exit; // see FreeInstance
+  {$ENDIF}
   FreeAndNil(fOutQueue);
   FreeAndNil(fPending);
   {$IFDEF FPC}
@@ -730,6 +1157,15 @@ begin
   {$ENDIF}
   inherited;
 end;
+
+{$IFDEF FPC}
+// A thread that did not end in time still uses this object. Both then stay in
+// memory until the program ends, which is better than waiting without limit.
+procedure TLspClient.FreeInstance;
+begin
+  if fReader = nil then inherited;
+end;
+{$ENDIF}
 
 function TLspClient.Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
 {$IFDEF FPC}
@@ -752,6 +1188,12 @@ begin
   Error := '';
   if fRunning then
     Exit(True);
+  {$IFDEF FPC}
+  if Assigned(fReader) then begin
+    Error := 'the previous connection has not ended';
+    Exit;
+  end;
+  {$ENDIF}
 
   {$IFNDEF FPC}if Assigned(fReader) then Stop(0);{$ENDIF}
   SA.nLength := SizeOf(SA);
@@ -812,8 +1254,18 @@ end;
 procedure TLspClient.BeginIO;
 begin
   fClosing := False;
+  fGaveUp := False;
+  fHandshake := 0;
+  fMarked := False;
   fOverflow := False;
+  fExitReason := '';
+  fWatching := False;
+  fQuiet := 0;
+  fLost := 0;
+  fStarved := False;
   fOwed.Clear;
+  fHurry.ResetEvent;
+  fOutQueue.Server := fProcess.hProcess;
   fReader := TReaderThread.Create(Self, fStdoutRead);
   {$ELSE}
   fReader := TReaderThread.Create(True);
@@ -823,8 +1275,14 @@ begin
   fWriter := TWriterThread.Create(True);
   TWriterThread(fWriter).fQueue := fOutQueue;
   TWriterThread(fWriter).fHandle := fStdinWrite;
+  {$IFDEF FPC}
+  TWriterThread(fWriter).fClient := Self;
+  TWriterThread(fWriter).fReader := fReader;
+  TWriterThread(fWriter).fProcess := fProcess.hProcess;
+  {$ENDIF}
   fReader.Start;
   fWriter.Start;
+  {$IFDEF FPC}Inc(Connected);{$ENDIF}
   fRunning := True;
   {$IFNDEF FPC}Result := True;{$ENDIF}
 end;
@@ -832,9 +1290,12 @@ end;
 {$IFDEF FPC}
 procedure TLspClient.BeginClose;
 begin
+  // From here on a server may close its input or end without being told off.
+  fClosing := True;
   fOnRequest := nil;
   fOnNotification := nil;
   fOnExit := nil;
+  fOnBusy := nil;
   DropLane;
   fPending.Clear;
   fReplyOwners.Clear;
@@ -847,8 +1308,6 @@ begin
   fRunning := False;
 end;
 
-function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
-
 function TLspClient.ReadyToFree(Force: Boolean): Boolean;
 begin
   if fProcess.hProcess = 0 then Exit(True);
@@ -857,18 +1316,123 @@ begin
     if Force or not Assigned(fReader) then TerminateProcess(fProcess.hProcess, 1);
     Exit(False);
   end;
-  if Assigned(fWriter) and not fClosing then begin
-    fClosing := True;
+  if Assigned(fWriter) and not fMarked then begin
+    fMarked := True;
     fOutQueue.PushItem(nil);
   end;
   // Another process may still hold an inherited pipe handle.
   if Force then begin
     if Assigned(fReader) then TReaderThread(fReader).Close;
+    if Assigned(fReader) then fReader.Terminate;
+    if Assigned(fWriter) then fWriter.Terminate;
     if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
     if Assigned(fWriter) and not fWriter.Finished then CancelPipeIO(fWriter.Handle);
   end;
   Result := (not Assigned(fReader) or fReader.Finished) and
             (not Assigned(fWriter) or fWriter.Finished);
+end;
+
+procedure TLspClient.Fail(const Reason: String);
+begin
+  if not fRunning or fClosing or fOverflow then Exit;
+  fOverflow := True;
+  fExitReason := Reason;
+  fEnding := 0;
+  if Reason <> '' then LogMessage('failed', Reason);
+  TerminateProcess(fProcess.hProcess, 1);
+  // Another process may hold the other end of the pipe this thread writes to.
+  if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+  Watch(nil);
+end;
+
+procedure TLspClient.WriterDone;
+begin
+  if fClosing or not fRunning then Exit;
+  if WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0 then Fail('')
+  else Fail('the server closed the connection');
+end;
+
+procedure TLspClient.Watch(Sender: TObject);
+begin
+  if fWatching or fClosing or not fRunning then Exit;
+  fWatching := True;
+  fPolled := GetTickCount64;
+  fSeen := fOutQueue.Written;
+  fQuiet := 0;
+  if Assigned(fOnBusy) then fOnBusy(Self);
+end;
+
+function TLspClient.Poll: Boolean;
+var Step: QWord; Done: Int64;
+begin
+  if fClosing or not fRunning then fWatching := False;
+  if not fWatching then Exit(False);
+  // Time in which this thread did not run, or the computer slept, says nothing
+  // about the server.
+  Step := GetTickCount64 - fPolled;
+  Inc(fPolled, Step);
+  if Step > 2 * LspPollMs then Step := 2 * LspPollMs;
+  if Crashed(fProcess.hProcess) then Fail('');
+  if fOverflow then begin
+    if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+    // Something else keeps the pipe busy, or the process cannot be ended.
+    Inc(fEnding, Step);
+    if fEnding < LspStopLimit then Exit(True);
+    ReaderDone; // its receiver may free this client
+    Exit(False);
+  end;
+  if fOutQueue.Idle then begin
+    fWatching := False;
+    fQuiet := 0;
+    Exit(False);
+  end;
+  Done := fOutQueue.Written;
+  if Done <> fSeen then fQuiet := 0
+  else begin
+    Inc(fQuiet, Step);
+    Inc(fLost, Step);
+  end;
+  fSeen := Done;
+  fStarved := fQuiet >= LspStallLimit;
+  if fStarved then
+    Fail(Format('the server read none of its input for %d s', [LspStallLimit div 1000]));
+  Result := True;
+end;
+
+function TLspClient.Stalled: Boolean;
+begin
+  Result := fRunning and fWatching and (fQuiet >= LspStallNotice);
+end;
+
+// Ends both threads and waits for the killed process, together at most
+// LspStopLimit. A cancel only reaches a thread that is inside a pipe call at
+// that moment, so it is repeated. Dispatches nothing, unlike TThread.WaitFor.
+function TLspClient.EndThreads: Boolean;
+var Limit: QWord;
+
+  function Ended(Thread: TThread): Boolean;
+  begin
+    Result := WaitForSingleObject(Thread.Handle, 0) = WAIT_OBJECT_0;
+    if not Result then CancelPipeIO(Thread.Handle);
+  end;
+
+begin
+  Limit := GetTickCount64;
+  if not fGaveUp then Inc(Limit, LspStopLimit);
+  fReader.Terminate;
+  fWriter.Terminate;
+  repeat
+    Result := Ended(fReader);
+    Result := Ended(fWriter) and Result;
+    if Result and (WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0) then Exit;
+    if GetTickCount64 >= Limit then begin
+      fGaveUp := not Result; // the next call only looks
+      Exit;
+    end;
+    if Result then WaitForSingleObject(fProcess.hProcess, 5)
+    else if WaitForSingleObject(fWriter.Handle, 0) = WAIT_OBJECT_0 then WaitForSingleObject(fReader.Handle, 5)
+    else WaitForSingleObject(fWriter.Handle, 5);
+  until False;
 end;
 {$ENDIF}
 
@@ -887,6 +1451,7 @@ var
   Shutdown: TJSONObject;
 begin
   {$IFDEF FPC}
+  fClosing := True;
   DropLane;
   // This thread dispatches nothing from here on, so the reader must not wait for it.
   if Assigned(fReader) then TReaderThread(fReader).Close;
@@ -906,20 +1471,25 @@ begin
     fOutQueue.PushItem(nil); // stop marker for the writer
     if WaitForSingleObject(fProcess.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then
       TerminateProcess(fProcess.hProcess, 1);
-    WaitForSingleObject(fProcess.hProcess, 5000);
     {$IFDEF FPC}
-    if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
-    if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
-    {$ENDIF}
+    fPending.Clear;
+    fReplyOwners.Clear;
+    // The threads still use the pipes and this object: nothing is closed or freed.
+    if not EndThreads then Exit;
+    TThread.RemoveQueuedEvents(fWriter);
+    {$ELSE}
+    WaitForSingleObject(fProcess.hProcess, 5000);
     fWriter.WaitFor;
+    {$ENDIF}
     FreeAndNil(fWriter);
     {$IFDEF FPC}fOutQueue.Clear;{$ENDIF}
   end;
   // The pipe is closed once the process is gone, so the reader finishes
   if Assigned(fReader) then begin
-    fReader.WaitFor;
+    {$IFNDEF FPC}fReader.WaitFor;{$ENDIF}
     TThread.RemoveQueuedEvents(fReader); // nothing may run after the client is gone
     FreeAndNil(fReader);
+    {$IFDEF FPC}Dec(Connected);{$ENDIF}
   end;
   if fProcess.hProcess <> 0 then begin
     {$IFDEF FPC}
@@ -962,9 +1532,7 @@ begin
     // The server has not read for a long time. Dropping one message would leave
     // it with wrong documents, so the connection ends and the session recovers
     // as after a crash: it starts a new server with the current buffers.
-    fOverflow := True;
-    LogMessage('overflow', 'the server does not read its input');
-    TerminateProcess(fProcess.hProcess, 1);
+    Fail(Format('the server fell behind by %d MB of input', [LspBacklogHard div (1024 * 1024)]));
     Exit;
   end;
   if Assigned(LspProbe) then LspProbe(lsQueued, Id, Length(Data));
@@ -1020,7 +1588,28 @@ begin
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
+var Id: Integer; Ids: TArray<Integer>; Lane: ILspSideLane; Loss: ILspSideLoss; Failure: TObject;
 begin
+  Ids := OwedIds;
+  Lane := GetLane;
+  if not Supports(Lane, ILspSideLoss, Loss) then Loss := nil;
+  // A reply may still come in meanwhile. It then counts, and nothing below harms it.
+  for Id in Ids do
+    if Id <= UpTo then begin
+      TakeBack(Id);
+      Settle(Id);
+    end;
+  if Lane = nil then Exit;
+  // Only local variables from here on: the client may be gone.
+  Failure := nil;
+  for Id in Ids do
+    if Id <= UpTo then
+      try
+        if Assigned(Loss) then Loss.Lost(Id) else Lane.Unsent(Id);
+      except
+        if Failure = nil then Failure := TObject(AcquireExceptionObject);
+      end;
+  if Failure <> nil then raise Failure;
 end;
 
 procedure TLspClient.Settle(RequestId: Integer);
@@ -1042,6 +1631,8 @@ begin
   if not fRunning or fOverflow or (Lane = nil) or (fNextSideId = High(Integer)) or
      (Length(Params) > LspSideFrame) then Exit(0);
   Result := fNextSideId;
+  // Also if the queue refuses it: LastOwed may have named this ID already.
+  Inc(fNextSideId);
   Body := '{"jsonrpc":"2.0","id":' + IntToStr(Result) + ',"method":"' + Method + '","params":' + Params + '}';
   fSideLock.Enter;
   try fOwed.Add(Result, False) finally fSideLock.Leave end;
@@ -1053,21 +1644,31 @@ begin
     Exit(0);
   end;
   LogMessage('->', Body);
-  Inc(fNextSideId);
 end;
 
 procedure TLspClient.SideCancel(RequestId: Integer);
-var Lane: ILspSideLane; Owed: Boolean;
+var Lane: ILspSideLane;
 begin
-  if fOutQueue.Withdraw(RequestId) then begin
+  if not TakeBack(RequestId) then Exit;
+  Lane := GetLane;
+  if Assigned(Lane) then Lane.Unsent(RequestId);
+end;
+
+function TLspClient.TakeBack(RequestId: Integer): Boolean;
+var Told, Tell: Boolean;
+begin
+  Result := fOutQueue.Withdraw(RequestId);
+  if Result then begin
     Settle(RequestId);
-    Lane := GetLane;
-    if Assigned(Lane) then Lane.Unsent(RequestId);
     Exit;
   end;
+  // Both the editor's preemption and the owner of the request come here.
   fSideLock.Enter;
-  try Owed := fOwed.ContainsKey(RequestId) finally fSideLock.Leave end;
-  if Owed and fRunning then
+  try
+    Tell := fOwed.TryGetValue(RequestId, Told) and not Told;
+    if Tell then fOwed[RequestId] := True;
+  finally fSideLock.Leave end;
+  if Tell and fRunning then
     Notify('$/cancelRequest', TJSONObject.Create(['id', RequestId]));
 end;
 
@@ -1085,9 +1686,14 @@ begin
     for Id in Lane.Preempt do SideCancel(Id);
 end;
 
+procedure TLspClient.HurrySide;
+begin
+  fHurryTo := fNextSideId - 1;
+end;
+
 function TLspClient.Congested: Boolean;
 begin
-  Result := fOverflow or (fOutQueue.Backlog > LspBacklogSoft);
+  Result := fOverflow or fOutQueue.Crowded;
 end;
 
 function TLspClient.OutboxIdle: Boolean;
@@ -1122,10 +1728,67 @@ begin
   Send(Msg);
 end;
 
+{$IFDEF FPC}
+procedure TLspClient.SendWaiting;
+var Owner: TObject; Held, Next: THeldRequest; Msg: TJSONObject; Sent: TStringList;
+begin
+  Sent := TStringList.Create;
+  try
+    for Owner in fReplyOwners.Values do
+      if (Owner is THeldRequest) and (THeldRequest(Owner).FMessage = nil) then Sent.Add(THeldRequest(Owner).FMethod);
+    repeat
+      Next := nil;
+      for Owner in fReplyOwners.Values do begin
+        if not (Owner is THeldRequest) then Continue;
+        Held := THeldRequest(Owner);
+        if Assigned(Held.FMessage) and (Sent.IndexOf(Held.FMethod) < 0) and
+           ((Next = nil) or (Held.FId < Next.FId)) then Next := Held;
+      end;
+      if Next = nil then Break;
+      Sent.Add(Next.FMethod);
+      Msg := Next.FMessage;
+      Next.FMessage := nil;
+      NoteLspActivity;
+      PreemptSide;
+      Send(Msg, Next.FId);
+    until False;
+  finally Sent.Free end;
+end;
+
+function TLspClient.Waiting(RequestId: Integer): Boolean;
+var Owner: TObject;
+begin
+  Result := fReplyOwners.TryGetValue(RequestId, Owner) and (Owner is THeldRequest) and
+    Assigned(THeldRequest(Owner).FMessage);
+end;
+
+function TLspClient.DropAbandoned: Cardinal;
+var Owner: TObject; Held: THeldRequest; Id: Integer; Late: TArray<Integer>; Age: QWord;
+begin
+  Result := 0;
+  Late := nil;
+  for Owner in fReplyOwners.Values do begin
+    if not (Owner is THeldRequest) then Continue;
+    Held := THeldRequest(Owner);
+    if not Held.FGivenUp then Continue;
+    Age := GetTickCount64 - Held.FSince;
+    if Age >= LspGiveUpLimit then Late := Late + [Held.FId]
+    else if (Result = 0) or (LspGiveUpLimit - Age < Result) then Result := LspGiveUpLimit - Age;
+  end;
+  if Late = nil then Exit;
+  for Id in Late do begin
+    Unpend(Id);
+    fReplyOwners.Remove(Id);
+  end;
+  SendWaiting;
+end;
+{$ENDIF}
+
 function TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
 var
   Msg: TJSONObject;
+  {$IFDEF FPC}Held: THeldRequest;{$ENDIF}
 begin
   if not fRunning then begin
     Params.Free;
@@ -1144,6 +1807,22 @@ begin
   if Assigned(Params) then
     Msg.AddPair('params', Params);
   Inc(fNextId);
+  {$IFDEF FPC}
+  if NoCancel and Assigned(OnResponse) then begin
+    Held := THeldRequest.Create;
+    Held.FClient := Self;
+    Held.FId := Result;
+    Held.FMethod := Method;
+    Held.FMessage := Msg;
+    Held.FOnResponse := OnResponse;
+    Held.FReceiver := Owner;
+    fPending.Add(Result, Held.Reply);
+    fHurry.SetEvent;
+    fReplyOwners.Add(Result, Held);
+    SendWaiting;
+    Exit;
+  end;
+  {$ENDIF}
   if Assigned(OnResponse) then begin
     fPending.Add(Result, OnResponse);
     {$IFDEF FPC}fHurry.SetEvent;
@@ -1155,8 +1834,23 @@ begin
 end;
 
 procedure TLspClient.Cancel(RequestId: Integer);
+{$IFDEF FPC}var Owner: TObject; Held: THeldRequest;{$ENDIF}
 begin
   if not fPending.ContainsKey(RequestId) then Exit;
+  {$IFDEF FPC}
+  if fReplyOwners.TryGetValue(RequestId, Owner) and (Owner is THeldRequest) then begin
+    Held := THeldRequest(Owner);
+    if Assigned(Held.FMessage) then begin // never sent
+      Unpend(RequestId);
+      fReplyOwners.Remove(RequestId);
+    end else if not Held.FGivenUp then begin
+      Held.FGivenUp := True;
+      Held.FSince := GetTickCount64;
+      FreeAndNil(Held.FReceiver);
+    end;
+    Exit;
+  end;
+  {$ENDIF}
   {$IFDEF FPC}Unpend(RequestId){$ELSE}fPending.Remove(RequestId){$ENDIF};
   {$IFDEF FPC}fReplyOwners.Remove(RequestId);{$ENDIF}
   if fRunning then
@@ -1180,6 +1874,11 @@ begin
   IdValue := Obj.GetValue('id');
   Method := '';
   Obj.TryGetValue<String>('method', Method);
+
+  {$IFDEF FPC}
+  // An ID with an answer is a reply, whatever else stands beside it.
+  if Assigned(IdValue) and (Assigned(Obj.Find('result')) or Assigned(Obj.Find('error'))) then Method := '';
+  {$ENDIF}
 
   if Method <> '' then begin
     if Assigned(IdValue) then begin
@@ -1219,7 +1918,7 @@ begin
 
   // A response to one of our requests
   if Assigned(IdValue) and (IdValue is TJSONNumber) then begin
-    {$IFDEF FPC}Id := IdValue.AsInteger;{$ELSE}Id := TJSONNumber(IdValue).AsInt;{$ENDIF}
+    {$IFDEF FPC}if not ReplyId(IdValue, Id) then Exit;{$ELSE}Id := TJSONNumber(IdValue).AsInt;{$ENDIF}
     if fPending.TryGetValue(Id, Handler) then begin
       {$IFDEF FPC}Unpend(Id){$ELSE}fPending.Remove(Id){$ENDIF};
       {$IFDEF FPC}
@@ -1241,6 +1940,70 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
+procedure TLspClient.Issued(out Id, SideId: Integer);
+begin
+  // The UI thread counts on before it sends a request.
+  Id := InterlockedExchangeAdd(fNextId, 0) - 1;
+  SideId := LastOwed;
+end;
+
+procedure TLspClient.BeforeDestruction;
+begin
+  if fGone <> nil then fGone^ := True;
+  inherited;
+end;
+
+// A callback can pump messages, cancel or send requests, close the connection or
+// free the client, so each request is looked up again when its turn comes. An
+// exception does not keep the others from their error.
+procedure TLspClient.FailPending(UpTo, SideUpTo: Integer; const Why: String);
+var
+  Ids: TArray<Integer>;
+  Id: Integer;
+  Handler: TLspResponseProc;
+  Owner, Failure: TObject;
+  Gone: Boolean;
+  Outer: PBoolean;
+begin
+  Gone := False;
+  Outer := fGone;
+  fGone := @Gone;
+  Failure := nil;
+  Ids := nil;
+  try
+    // The lane may raise as well.
+    try
+      if SideUpTo > 0 then DropOwed(SideUpTo);
+    except
+      Failure := TObject(AcquireExceptionObject);
+    end;
+    // Not what still waits here: it was never sent. It is sent when the request
+    // before it ends below, and can then be answered.
+    if not Gone then
+      for Id in fPending.Keys do if (Id <= UpTo) and (Id <> fHandshake) and not Waiting(Id) then Ids := Ids + [Id];
+    TArrayHelper<Integer>.Sort(Ids);
+    for Id in Ids do begin
+      if not fPending.TryGetValue(Id, Handler) then Continue;
+      Unpend(Id);
+      Owner := fReplyOwners.ExtractPair(Id).Value;
+      try
+        try
+          Handler(nil, Why);
+        except
+          if Failure = nil then Failure := TObject(AcquireExceptionObject);
+        end;
+      finally Owner.Free end;
+      if Gone then Break;
+    end;
+  finally
+    if not Gone then fGone := Outer
+    else if Outer <> nil then Outer^ := True;
+  end;
+  if Failure <> nil then raise Failure;
+end;
+{$ENDIF}
+
 procedure TLspClient.ReaderDone;
 begin
   if not fRunning then Exit;
@@ -1257,6 +2020,10 @@ initialization
   LogFile := GetEnvironmentVariable('LAPIS_LSP_LOG');
 
 finalization
+  {$IFDEF FPC}
+  // A thread that did not end in time may still write to the log.
+  if Connected = 0 then
+  {$ENDIF}
   FreeAndNil(LogLock);
 
 end.
