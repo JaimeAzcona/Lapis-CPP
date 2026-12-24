@@ -12,7 +12,8 @@
 //   t/deaf {ms}           read nothing for so long
 //   t/gate {name}         read nothing until this event is set
 //   t/slow {piece,ms}     from now on read piece bytes, then pause ms
-//   t/spawn {ms,chatty}   start a grandchild, which writes if chatty
+//   t/spawn {ms,chatty,output}  start a grandchild, which writes if chatty and
+//                         gets only the output pipe with "output"
 //   t/closeinput {ms}     close the input, live on for ms, then exit
 //   t/pad                 ignored without being parsed
 // Requests: t/sync answers "synced", t/mute never answers, t/items {kind,bytes}
@@ -68,6 +69,7 @@ begin
           '"textEdit":{"newText":"name%d","range":{"end":{"character":9,"line":7},"start":{"character":4,"line":7}}}}', [I, I, I, I, I])
       else if Kind = 'number' then S := '1'
       else if Kind = 'object' then S := '{}'
+      else if Kind = 'member' then S := '{"":0}' // the most memory for its text
       else S := '"' + StringOfChar('x', 60000) + '"';
       if I > 0 then B.Append(',');
       B.Append(S);
@@ -119,13 +121,13 @@ begin
   end;
 end;
 
-procedure Spawn(Ms: Integer; Chatty: Boolean);
+procedure Spawn(Ms: Integer; Chatty, OnlyOutput: Boolean);
 var SI: TStartupInfoA; PI: TProcessInformation; Command: String;
 begin
   SI := Default(TStartupInfoA);
   SI.cb := SizeOf(SI);
   SI.dwFlags := STARTF_USESTDHANDLES;
-  SI.hStdInput := Input;
+  if OnlyOutput then SetHandleInformation(Input, HANDLE_FLAG_INHERIT, 0) else SI.hStdInput := Input;
   SI.hStdOutput := Output;
   SI.hStdError := GetStdHandle(STD_ERROR_HANDLE);
   Command := '"' + ParamStr(0) + '" --transport-grandchild ' + IntToStr(Ord(Chatty)) + ' ' + IntToStr(Ms);
@@ -265,7 +267,7 @@ begin
       fmCreate or fmShareDenyNone);
   repeat
     Body := NextBody;
-    if Pos('"method":"t/pad"', Copy(Body, 1, 64)) > 0 then Continue;
+    if Pos('"t/pad"', Copy(Body, 1, 80)) > 0 then Continue;
     Msg := GetJSON(Body, True) as TJSONObject;
     try
       Body := '';
@@ -317,7 +319,7 @@ begin
         Piece := Get('piece', 0);
         Pause := Get('ms', 0);
         Taken := 0;
-      end else if Method = 't/spawn' then Spawn(Get('ms', 0), P.Get('chatty', False))
+      end else if Method = 't/spawn' then Spawn(Get('ms', 0), P.Get('chatty', False), P.Get('output', False))
       else if Method = 't/closeinput' then begin
         CloseHandle(Input);
         Sleep(Get('ms', 0));

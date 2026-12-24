@@ -266,7 +266,7 @@ procedure TestI4;
 const
   Most = 96 * MiB; // 12 times the 8 MiB of text. The base holds 120 to 280 MiB
   Messages = 400;
-  Kinds: array[0..4] of String = ('location', 'diagnostic', 'completion', 'number', 'object');
+  Kinds: array[0..5] of String = ('location', 'diagnostic', 'completion', 'number', 'object', 'member');
 var W: TWire; O: TOrder; Kind, Items: String; N: Integer; Before, Held: Int64; L: TLspLoad; Call: TCall; Factor: Double;
 
   // The reader stops because of this thread, which dispatches nothing.
@@ -309,7 +309,7 @@ begin
         [Kind, L.InboxCount, L.InboxBytes / MiB, Held / MiB, Factor, L.InboxCost / MiB]));
       Must(Held <= Most, Format('%s: waiting messages take at most %d MiB', [Kind, Most div MiB]));
       Must((L.InboxCost > 0) and (L.InboxCost >= Held * 2 div 3), Kind + ': the estimate is not far below what is really used');
-      Must(L.InboxCostPeak >= L.InboxCost, Kind + ': the peak of the estimate is kept');
+      Must((L.InboxCost > 0) and (L.InboxCostPeak >= L.InboxCost), Kind + ': the peak of the estimate is kept');
       Await(Arrived, 60000);
       Await(Drained, 5000);
       L := W.Client.Load;

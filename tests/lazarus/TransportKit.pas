@@ -21,6 +21,9 @@ var
 
 function Must(Ok: Boolean; const What: String): Boolean;
 function Keep(Ok: Boolean; const What: String): Boolean;
+// Records what happens where nobody has decided what should. Never a failure.
+procedure Observe(Ok: Boolean; const What: String);
+procedure Skip(const Why: String);
 procedure Say(const S: String);
 
 procedure Pump(Ms: Integer = 1);
@@ -163,7 +166,7 @@ function CountIn(const Part, Text: String): Integer;
 
 implementation
 
-uses TlHelp32;
+uses JwaTlHelp32;
 
 procedure Say(const S: String);
 begin
@@ -190,6 +193,18 @@ begin
   if Ok then Inc(KeepPassed) else Inc(KeepFailed);
   Print(Ok, 'keep', What);
   Result := Ok;
+end;
+
+procedure Observe(Ok: Boolean; const What: String);
+begin
+  if Ok then WriteLn('  yes  note ', What) else WriteLn('  no   note ', What);
+  Flush(Output);
+end;
+
+procedure Skip(const Why: String);
+begin
+  WriteLn('  SKIP ', Why);
+  Flush(Output);
 end;
 
 procedure Pump(Ms: Integer);

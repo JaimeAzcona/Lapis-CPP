@@ -152,7 +152,6 @@ begin
   H := THost.Create;
   S := H.Open('a.cpp');
   S.Tell('t/spawn', '{"ms":20000,"chatty":' + LowerCase(BoolToStr(Phase > 6, True)) + '}');
-  S.Tell('t/burst', '{"count":1,"text":"{\"method\":\"n#\",\"params\":1}"}');
   PumpFor(300);
   S.Tell('t/big', '{"id":1,"total":' + IntToStr(24 * MiB) + '}');
   Sleep(Phase * 5);
@@ -162,11 +161,19 @@ end;
 
 { I6 }
 
+// Servers that wrote it, and how often it was written.
 function LogsWith(const Part: String): Integer;
 var S: String;
 begin
   Result := 0;
   for S in ServerLogs do if Pos(Part, S) > 0 then Inc(Result);
+end;
+
+function InLogs(const Part: String): Integer;
+var S: String;
+begin
+  Result := 0;
+  for S in ServerLogs do Inc(Result, CountIn(Part, S));
 end;
 
 procedure TestI6;
@@ -208,8 +215,8 @@ begin
     Must(not ProcessRuns(Pid), 'the stuck process is ended');
     Must(H.Settle, 'both documents reach the new server');
     PumpFor(300);
-    Must(LogsWith('didOpen a.cpp v1 len=1016 end=aaaathe current text') = 1, 'with the text typed meanwhile, once');
-    Must(LogsWith('didOpen b.cpp v1 len=21 end=also the current text'#10) + LogsWith('didOpen b.cpp v1 len=21 end=lso the current text'#10) = 1,
+    Must(InLogs('didOpen a.cpp v1 len=1016 end=aaaathe current text'#10) = 1, 'with the text typed meanwhile, once');
+    Must(InLogs('didOpen b.cpp v1 len=21 end=lso the current text'#10) = 1,
       'for every document');
     Must(Answered and (H.Ended[Id] <> loSuccess) and (H.Twice = 0) and (H.Answers = 0), 'the request before the stall ends once, without a result');
     Id := 0;
@@ -318,14 +325,17 @@ begin
 
   W := TWire.Create;
   try
-    // The grandchild keeps the output pipe open after the process has gone.
-    W.Tell('t/spawn', '{"ms":6000}');
-    Keep(W.Works, 'the connection works');
+    // The grandchild keeps the output pipe open after the process has gone, so
+    // ending the process alone is not enough for the reader to notice.
+    W.Tell('t/spawn', '{"ms":60000,"output":true}');
+    Keep(W.Works, 'the connection works with a grandchild on the output');
     W.Tell('t/closeinput', '{"ms":60000}');
-    // Its own copy of the input dies with it, so the write must fail in time.
     Sleep(300);
-    W.Ask('t/sync');
-    Must(True, 'reached');
+    Call := W.Ask('t/sync');
+    Must(Await(Gone, 5000), 'it ends too while another process holds the output');
+    PumpFor(500);
+    Must((W.Exits = 1) and (W.Reason <> ''), 'with exactly one exit event and a reason: "' + W.Reason + '"');
+    Must((Call.Freed = 1) and (Call.Seen <= 1), 'and the waiting request is released once');
   finally W.Free end;
 
   // The end of the output and the failed write come at nearly the same time.
@@ -385,7 +395,7 @@ begin
     Must(Answered and (H.Ended[Id] <> loSuccess) and (H.Twice = 0) and (H.Answers = 0), 'the request ends once, without a result');
     H.Settle(3000);
     PumpFor(200);
-    Must(LogsWith('didOpen a.cpp v1 len=25 end=before it was known'#10) + LogsWith('didOpen a.cpp v1 len=25 end= before it was known'#10) = 1,
+    Must(InLogs('didOpen a.cpp v1 len=25 end= before it was known'#10) = 1,
       'the new server has the current text');
   finally H.Free end;
 end;
