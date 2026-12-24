@@ -2,7 +2,7 @@
 
 ## M8.2 complete on m8-wip
 
-The structural Spiderweb graph was accepted on 2026-12-23. See the [M8.2 handoff](milestones/M8_2_HANDOFF.md) and the [M8.3a baton](milestones/M8_3A_BATON.md). M8.3a has not started.
+The structural Spiderweb graph was accepted on 2026-12-23. See the [M8.2 handoff](milestones/M8_2_HANDOFF.md) and the [M8.3a baton](milestones/M8_3A_BATON.md). M8.3a changed the transport and is waiting for review with its gate closed, see its [handoff](milestones/M8_3A_HANDOFF.md).
 
 ## M8.1 checkpoint on m8-wip
 

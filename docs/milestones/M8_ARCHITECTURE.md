@@ -224,6 +224,8 @@ Test actual [EditorPageChanged](../../Source/Lazarus/LclMain.pas#L1659-L1672) si
 
 #### What the existing FPC client actually does
 
+This describes M7. M8.3a changed the transport, see [what changed](M8_3A_HANDOFF.md#what-changed). The line links below no longer match.
+
 1. [Reader](../../Source/LspClient.pas#L276-L350) appends bytes, searches headers, buffers and copies each body, logs when enabled, parses a complete JSON value on the reader thread and queues Deliver per value. [Deliver](../../Source/LspClient.pas#L231-L255) removes inbox index zero, dispatches on the UI thread then frees the JSON tree. Pending deliveries own memory even after cancellation. A per-result item cap cannot limit upstream buffering, parse time, queue delay or UI destruction cost.
 2. [Send](../../Source/LspClient.pas#L602-L624) serializes and assembles bytes on the caller before [TLspOutbox](../../Source/Lazarus/LspOutbox.pas#L41-L67) enqueues them. The [writer](../../Source/LspClient.pas#L368-L384) drains the FIFO with blocking pipe writes. The FPC queue has no explicit byte ceiling. Serialization still consumes caller time and queued frames can delay foreground traffic.
 3. [Document tracking](../../Source/LspDocuments.pas#L199-L255) touches local revision on an active edit. BeforeRequest flushes one document. FlushAll tries dirty documents but returns no aggregate success. A failed read or lcNone can leave dirty data. Version increments during change construction, with [v1 on open](../../Source/LspDocuments.pas#L133-L151). It is neither a server acknowledgement nor a dependency-version vector. [Workspace symbols](../../Source/LspSession.pas#L912-L925) flush all but their reply is still source-anchored.
@@ -352,4 +354,4 @@ Each phase builds on the previous one. Require focused build/test evidence, a cl
 
 Visualize, Explore, Trace and Analyze impact remain required. Static analysis cannot guarantee exhaustive coverage across configurations, server-index convergence or runtime behavior. The isolation decision and cost of independent validation are open engineering questions. M8.0.R authorizes no production work.
 
-M8.2 was accepted on 2026-12-23 at product commit `a9e3cab`. See its [handoff](M8_2_HANDOFF.md) and the [M8.3a baton](M8_3A_BATON.md). M8.3a has not started.
+M8.2 was accepted on 2026-12-23 at product commit `a9e3cab`. See its [handoff](M8_2_HANDOFF.md) and the [M8.3a baton](M8_3A_BATON.md). M8.3a was implemented and measured on 2026-12-24 at product commit `900b7bb`. **Its gate is closed** and waits for the independent review, see the [M8.3a handoff](M8_3A_HANDOFF.md).

@@ -1,6 +1,19 @@
 # M8.3a · Baton
 
-M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.** Not started.
+M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
+
+## State · 2026-12-24 · waiting for independent review
+
+The work is done and the **gate is closed**. Product commit `900b7bb`. The recommendation is to keep it closed and hold the architecture review, because incoming calls on clangd with the background index, and references and incoming calls on Pyright, delay the editor too much.
+
+**Next session, in this order:**
+
+1. Read the [handoff](M8_3A_HANDOFF.md) from the top, then its [decisions](M8_3A_HANDOFF.md#decisions-for-the-review). Every measured row is in the [results](M8_3A_RESULTS.md).
+2. Review the shared transport independently: `git diff 2a4075a 900b7bb -- Source`. It is in use even without a graph.
+3. Get the operator's decisions. Record them in [the architecture](M8_ARCHITECTURE.md) and in the [contract](M8_CONTRACT_TESTS.md).
+4. **Do not begin M8.3b**, create a broker in the product or merge into `lazarus-migration` before the review has opened the gate and the operator has said so.
+
+The rest of this page is the original brief. It describes the state before M8.3a.
 
 ## Start here
 

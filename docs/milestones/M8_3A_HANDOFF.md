@@ -2,7 +2,18 @@
 
 Work record and handoff. Branch `m8-wip`. Requirements: [baton](M8_3A_BATON.md), [architecture section 8](M8_ARCHITECTURE.md#8-scheduling-invalidation-and-safety), [isolation gate](M8_CONTRACT_TESTS.md#isolation-gate).
 
-**The gate is closed until an independent review opens it. M8.3b is not authorized, and nothing in the product creates a graph request broker.**
+**Recommendation: keep the gate closed and hold the architecture review.** The transport and the broker do what the design asks, but some required live cases fail, and the contract then leaves no other choice. M8.3b is not authorized, and nothing in the product creates a graph request broker.
+
+| | |
+| --- | --- |
+| Product commit | `900b7bb`, on top of `20fc384` and `17bc1cf` |
+| Verification | Harness, tests and frozen matrix also at `900b7bb`. Results in [M8_3A_RESULTS.md](M8_3A_RESULTS.md), recorded in the commit named in the [baton](M8_3A_BATON.md) |
+| Controls | M7 `789d3fd`, and the candidate with the graph off |
+| Passes | All latency and typing limits against the test peer. All 1,094 isolation checks. All regressions. No cost when unused |
+| Fails | `incomingCalls` on clangd with its background index. References and `incomingCalls` on Pyright |
+| Needs a ruling | 8 graph ticks over 8 ms in 3.7 million. Waits over 50 ms while the rename dialog opens, also without a graph |
+
+[Results](#results) · [Coverage of the contract](#coverage-of-the-contract) · [Limitations and risks](#limitations-and-risks) · [Decisions for the review](#decisions-for-the-review)
 
 ## What was wrong with the shared path
 
@@ -86,7 +97,7 @@ Timing each step of a tick put the time into one place: handing the request to t
 | Signal after releasing it | 15,361 | 10 | 4 | 9.7 ms |
 | No signal, a timer wakes the writer | 107,018 | 1 | 0 | 3.3 ms |
 
-The third version is in the product. A graph request now leaves one clock tick later, up to about 16 ms and more on a busy machine. The editor's own messages are signalled as before, but after the lock is released.
+The third version is in the product. A graph request now leaves one clock tick later, up to about 16 ms and more on a busy machine. The editor's own messages are signalled as before, but after the lock is released. The counted run still had 8 long ticks in 3.7 million, see [graph ticks over 8 ms](#graph-ticks-over-8-ms).
 
 ## Frozen measurement matrix · 2026-12-23
 
@@ -151,3 +162,149 @@ A complete counted run of the peer matrix and all five live lanes followed. It i
 - **Report, stalls.** A wait counts in full if the UI thread was already busy when the command began. For rename this includes the opening of its name dialog, about 30 ms of processor time in every build. M7 without a graph reaches 57 ms this way. The rule stays strict. The report now also shows how many waits exceed 50 ms in each build and how many began before the command.
 
 Limits, scenarios, reply sizes and counts did not change.
+
+## Results
+
+Counted run of 2026-12-24 on `900b7bb`, one run at a time on an otherwise idle machine: Ryzen 7 8845HS, Windows 11 build 26300. 111 harness runs, all complete, with no timeout, no wrong result and no failed attempt. [M8_3A_RESULTS.md](M8_3A_RESULTS.md) has every row.
+
+### Before and after, test peer
+
+p95 in ms for completion / definition / rename. *Before* sends the same graph request through the M7 client (6 samples each, so the largest). *After* is the increase over the lower control, 120 samples each. The limit is 20.
+
+| Graph reply | Before | After, increase |
+| --- | ---: | ---: |
+| 256 KiB | 46 / 46 / 39 | 1.8 / -0.4 / -4.7 |
+| 2 MiB in small pieces | 205 / 204 / 207 | 8.0 / 7.6 / -1.7 |
+| 2 MiB, multi-byte text | 157 / 162 / 166 | 1.8 / 1.2 / -3.9 |
+| 2 MiB after 10 ms of server work | 203 / 189 / 224 | 17.2 / 15.4 / 7.3 |
+| 2 MiB nested, two servers | 899 / 884 / 806 | 1.9 / 6.2 / -3.6 |
+| 2 MiB with 64 × 64 KiB diagnostics | 252 / 251 / 190 | 1.9 / 1.7 / 1.5 |
+| 8 MiB | 722 / 685 / 725 | 8.1 / 8.9 / 0.1 |
+| 8 MiB, one string | 141 / 141 / 171 | 8.2 / 9.1 / 0.0 |
+| 8 MiB, two servers | 1,026 / 1,071 / 1,014 | 8.5 / 8.9 / 1.0 |
+| 16 MiB, over the maximum | not run | 17.3 / 14.7 / 4.9 |
+
+Every judged row passes, and no judged row has a wait over 50 ms. Without a graph the p95 values are 14 to 25 ms, and 27 to 100 ms with the burst of diagnostics.
+
+Typing p95 rises by 0.2 ms (first character) and 0.1 ms (next ones) with two 8 MiB replies, and by 1.2 and 0.4 ms with a steady 2 MiB reply. The limit is 2 ms. The first character under two 8 MiB replies took 85.8 ms in M7.
+
+`delay40` is not judged. It adds 36 to 43 ms, as expected: **the client cannot shorten work that the server has already begun.** This decides the live results.
+
+### Live servers
+
+The larger increase of the p95 of completion and definition, in ms, limit 20. Each cell: C++ / C.
+
+| Method | clangd, index off (IDE default) | clangd, index on | Pyright |
+| --- | ---: | ---: | ---: |
+| Outline | 5.5 / 5.4 | 5.6 / 6.7 | 0.4 |
+| Workspace symbols | 0.9 / 0.2 | 0.6 / -5.9 | 0.3 |
+| References | 5.7 / 5.5 | 5.9 / 6.6 | 15.6, but 21.7 in the set-aside run |
+| References right after an edit | 6.5 / 0.8 | 0.2 / 6.8 | **48.0** |
+| Incoming calls | 5.1 / 5.2 | 16.6 / **25.2** | **48.0** |
+| Incoming calls right after an edit | 0.2 / 1.2 | **26.5** / **33.5** | **79.4** |
+
+Rename stays within its latency limit everywhere except Pyright's incoming calls right after an edit (+48.7).
+
+**Repeatable.** The complete run on the previous build, set aside because of its long ticks, had the same pattern. clangd exceeded the limit only for incoming calls with the index on, there by 25.9 to 40.5 ms, C++ without an edit included. Pyright exceeded it for the same methods and for plain references as well.
+
+**Cause.** A server busy with a graph query answers the editor late. In a separate diagnostic run Pyright did not react to `$/cancelRequest` while it computed. It did react to its own file-based cancellation, which cut the wait to about 4 to 14 ms. That is not implemented, see [decisions](#decisions-for-the-review).
+
+### Graph ticks over 8 ms
+
+The strict rule fails in all six sets. The timer removed the defect described [above](#long-graph-ticks), but not every long tick:
+
+| UI thread | Count | Over 2 ms | Over 8 ms | Longest |
+| --- | ---: | ---: | ---: | ---: |
+| Graph ticks, graph on | 3,680,159 | 47 | 8 | 25.9 ms |
+| Fixed slice, graph on | 304,250 | 39 | 9 | 18.2 ms |
+| Fixed slice, graph off | 67,773 | 7 | 0 | 5.7 ms |
+| Fixed slice, M7 without graph | 67,916 | 3 | 0 | 6.1 ms |
+| Fixed slice, M7 unprotected | 31,244 | 5 | 1 | 13.7 ms |
+
+- In none of the 84 candidate runs did a tick use more than 1.32 ms of processor time. The eight long ones came from eight different runs.
+- The fixed slice is pure arithmetic without locks or calls into our code, and it is delayed in the same way. So the remaining delays need no work or lock of ours to happen.
+- **What this does not show.** The eight ticks were not traced one by one, so it is not proven that none of them waited for a lock. A tick is also much shorter than the fixed slice, so the counts cannot be compared one to one. Long slices were seen only while graph work kept the machine busy. The load that the graph causes may therefore play a part. Windows is not established as the cause.
+
+### Waits over 50 ms
+
+All of them in the live runs were in rename. All but one began 40 to 73 ms *before* the measured command, while the name dialog opened. That takes 23 to 48 ms of UI processor time in every build. The exception was M7 without a graph.
+
+| Rename right after an edit | clangd, four lanes | Pyright |
+| --- | ---: | ---: |
+| M7, no graph | 1 of 480 | 1 of 120 |
+| Candidate, graph off | 8 of 480 | 0 of 120 |
+| Candidate, references | 9 of 480 | **8 of 120** |
+| Candidate, incoming calls | 4 of 480 | **4 of 120** |
+
+- **clangd.** As frequent without graph requests as with them, so the graph is not the cause. The strict table still says `stall`, also for the four rows without a graph.
+- **Pyright.** More frequent with the graph. Treat this as caused by it. Both methods fail for their latency anyway.
+- **Candidate against M7, graph off.** 8 against 1 in this run. In the two earlier sets it was 2 of 600 against 0 of 600, and 0 of 320 against 3 of 320. Together 10 against 4 of 1,400. A small effect of the new transport on this dialog is neither shown nor excluded.
+
+### Memory, limits and lifecycle
+
+| Check | Result |
+| --- | --- |
+| Two 8 MiB replies at once, 12 times | +17.1 MiB private memory at the peak, about +1 MiB afterwards. Budget 24 MiB |
+| Reply text in memory | At most 16,777,216 bytes, exactly the limit |
+| Inbox while the UI thread stands still | 8,359,267 bytes of at most 8 MiB, 1,024 messages. All 3,512 messages arrived in order |
+| Server that stops reading | Connection ended at 268,438,400 outgoing bytes (limit 256 MiB) |
+| 20 cycles of pressure, cancellation and an editor request | 5.1 to 4.9 MiB private, 149 to 149 handles |
+| Cancelling and closing | The ticket ends at once. Longest local stop below 1 ms, also with a blocked writer or a full inbox |
+| After each harness run | No decoder thread left |
+| Leak check | No unfreed block in the test process |
+| Editor's own traffic | Identical messages with and without the graph, for all three kinds of synchronization. Identical event trace of 137 lines in M7, graph off and graph on |
+
+### Regressions on `900b7bb`
+
+| Suite | Result |
+| --- | --- |
+| Isolation tests, repeated 3 times | 1,094 checks pass |
+| Core tests with toolchains, Spiderweb core | 2,152 and 1,724 checks pass |
+| Editor tests with toolchains, `--documents` | 535 and 94 pass, 0 fail |
+| `--spider-host`, `--spider-python`, `test-spider-debug` with GDB | 170 and 13 pass, exit 0 |
+| `test-python`, `test-recovery`, `test-diagnostics`, `test-ide-views` | 190 pass, exit 0, exit 0, 39 pass |
+| IDE without Spiderweb against M7, 25 measurements | All pass. Startup at most +7 ms, private memory at most +0.17 MiB. Edit p95 is 2 ms lower |
+| Broker in `devcpp.exe` | Absent |
+
+Not run again: the Python debugger widgets and the M8.2 typing script. The peer matrix covers typing.
+
+## Coverage of the contract
+
+| [Workload](M8_CONTRACT_TESTS.md#workloads) | Where | State |
+| --- | --- | --- |
+| 1 · Large, broken and late replies, slow peer, limits | `IsolationTests`: frames, slices, outbox, client, outcomes, memory. Peer matrix | Covered |
+| 2 · Foreground commands under pressure | `IsolationBench`: completion, definition, rename, typing, two servers | Covered, except hover dismissal and navigation history in the real UI |
+| 3 · Synchronization and invalidation | `IsolationTests`: fences, wire | Covered |
+| 4 · Cancellation, crash, restart, teardown | `IsolationTests`: outcomes, fences, scheduling, teardown, cycles | Covered |
+| 5 · Order of callbacks | `measure-isolation.ps1 -Trace`, `EditorTests` | Covered, with hover and code actions |
+| 6 · Live servers | `measure-isolation.ps1 -Live`: C++, C, Python, index off and on | Run. **Some methods fail** |
+
+## Limitations and risks
+
+- **Servers that cannot be interrupted.** A method can only be admitted if the server's longest uninterruptible work on it stays well below 20 ms. This depends on the size of the project, and the fixture has only 42 source files.
+- **Diagnostics behind a large reply** can come up to about 0.5 s later, because replies are read in portions.
+- **`2m-delay10` and `16m-over-cap`** pass with less than 3 ms to spare.
+- **Outline and workspace symbols right after an edit** were not measured. The product would wait 500 ms after input, the harness does not.
+- **Hover dismissal and navigation history** were tested without graph pressure only. Hover and code actions under pressure were tested at the session, not in the UI.
+- **Live runs** used one server and one project at a time. Memory and processor use of the servers were not recorded.
+- **One machine**, on a hidden desktop. No manual check was made.
+- **M8.3b must still supply** the limit of 4,000 sites a reply and the limits for each user action. The broker only takes the number of starts for a batch.
+
+## Decisions for the review
+
+The contract says that failure on any required valid case closes the gate and requires an architecture review. The frozen matrix says that a failing method is not eligible for that provider. **Both can hold only if the review decides that a smaller set of methods is enough.** That is not for this session to decide.
+
+1. **Pyright: references and incoming calls.** They cannot be bounded with the approved design.
+   - *Leave them out (recommended).* Python then gets outline and workspace symbols only.
+   - *Use Pyright's file-based cancellation.* Worked in a diagnostic run, but it starts the server with another option and signals through files in the temporary folder. This departs from the approved design and depends on an internal mechanism.
+   - *Run a second server process for the graph.* Isolates it fully, but doubles memory and indexing and needs its own document synchronization.
+2. **clangd: incoming calls.** They pass with the index off, which is the default of the IDE, and fail with it on. *Recommended: admit them only while the index is off.*
+3. **Graph ticks over 8 ms.** 8 of 3.7 million. Accept, or ask for a kernel trace of such ticks. The trace needs administrator rights.
+4. **Rename dialog.** Rule on whether waits that occur as often without a graph count against it.
+5. **The shared transport** (`LspFrames`, `LspClient`, `LspOutbox`, `LspDocuments`, `LspSession`) needs its own independent review in any case. It is in use even without a graph.
+
+If the review accepts 1 to 4 as recommended, the eligible methods are **outline, workspace symbols and references on clangd, incoming calls on clangd without the background index, and outline and workspace symbols on Pyright**. Until then none is.
+
+## To repeat
+
+`tests/lazarus/measure-isolation.ps1` builds, runs and reports, its header explains the switches. The logs are local and ignored, in `third_party/out/m83/`: `gate/` holds the counted run, `wake-under-lock/` the set-aside one, `reg/` the regressions and `log/hashes.txt` the hashes of the builds.
