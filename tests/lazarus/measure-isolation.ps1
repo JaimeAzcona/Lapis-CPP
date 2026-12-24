@@ -44,7 +44,7 @@ try {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         & $Hidden $Seconds "`"$exe`" $Arguments" *> $Log
         $text = Get-Content $Log
-        "$Name exit=$LASTEXITCODE s=$([int]$clock.Elapsed.TotalSeconds) $(($text | Where-Object { $_ -match '^(FAIL|rows|graph|load|DONE)' }) -join ' | ')"
+        "$Name exit=$LASTEXITCODE s=$([int]$clock.Elapsed.TotalSeconds) $(($text | Where-Object { $_ -match '^(FAIL|rows|graph|slices|load|DONE)' }) -join ' | ')"
         if ($text -notcontains 'DONE') { throw "The $Name harness failed, see $Log" }
     }
     if ($Trace) {
@@ -79,7 +79,7 @@ try {
         $culture = [Globalization.CultureInfo]::InvariantCulture
         $failed = 0
         foreach ($set in 'peer','live-cpp-0','live-cpp-1','live-c-0','live-c-1','live-py-0') {
-            $groups = @{}; $stalls = @{}
+            $groups = @{}; $stalls = @{}; $long = @{}
             foreach ($file in Get-ChildItem $OutputDir -Filter "$set-*.csv") {
                 foreach ($line in [IO.File]::ReadLines($file.FullName)) {
                     $f = $line.Split(',')
@@ -88,13 +88,20 @@ try {
                     $key = "$($f[0])|$($f[2])|$($f[3])"
                     if (!$groups[$key]) { $groups[$key] = [Collections.Generic.List[double]]::new() }
                     $groups[$key].Add([double]::Parse($f[5], $culture))
-                    $stalls[$key] = [Math]::Max([double]$stalls[$key], [double]::Parse($f[6], $culture))
+                    $stall = [double]::Parse($f[6], $culture)
+                    $stalls[$key] = [Math]::Max([double]$stalls[$key], $stall)
+                    if ($stall -gt 50) {
+                        if (!$long[$key]) { $long[$key] = 0, 0 }
+                        $long[$key][0]++
+                        # Begun before the command, while its name dialog was opening.
+                        if ($f[3] -notlike 'type*' -and [double]::Parse($f[-2], $culture) -lt 0) { $long[$key][1]++ }
+                    }
                 }
             }
             if (!$groups.Count) { ''; "### $set"; ''; 'No data'; $failed++; continue }
             ''; "### $set"; ''
-            '| Scenario | Command | n | M7 p95 | Graph off p95 | Graph on p50 / p95 / max | Increase | Limit | Result | Longest stall M7 / off / on | M7 unprotected p95 (n) |'
-            '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |'
+            '| Scenario | Command | n | M7 p95 | Graph off p95 | Graph on p50 / p95 / max | Increase | Limit | Result | Longest stall M7 / off / on | Over 50 ms, in brackets begun before the command | M7 unprotected p95 (n) |'
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |'
             foreach ($key in ($groups.Keys | Where-Object { $_ -like 'candidate|*' } | Sort-Object)) {
                 $null, $scenario, $op = $key.Split('|')
                 $base = if ($scenario -like 'edit-*') { 'edit-off' } elseif ($scenario -like 'burst-*') { 'burst-off' } else { 'off' }
@@ -108,10 +115,29 @@ try {
                 if ($scenario -eq 'delay40') { $verdict = "($verdict)" } elseif ($verdict -ne 'pass') { $failed++ }
                 $naive = $groups["m7|$scenario|$op"]
                 $before = if ($naive -and $scenario -notmatch 'off$') { '{0:n1} ({1})' -f (P95 $naive), $naive.Count } else { '' }
-                '| {0} | {1} | {2} | {3:n1} | {4:n1} | {5:n1} / {6:n1} / {7:n1} | {8:n1} | {9:n1} | {10} | {12:n0} / {13:n0} / {14:n0} | {11} |' -f $scenario, $op, $n, $a, $b,
+                '| {0} | {1} | {2} | {3:n1} | {4:n1} | {5:n1} / {6:n1} / {7:n1} | {8:n1} | {9:n1} | {10} | {12:n0} / {13:n0} / {14:n0} | {15} | {11} |' -f $scenario, $op, $n, $a, $b,
                     $sorted[[Math]::Ceiling(0.5 * $sorted.Count) - 1], $c, $sorted[-1], ($c - $low), $limit, $verdict, $before,
-                    $stalls["m7|$base|$op"], $stalls["candidate|$base|$op"], $stalls[$key]
+                    $stalls["m7|$base|$op"], $stalls["candidate|$base|$op"], $stalls[$key],
+                    (("m7|$base|$op", "candidate|$base|$op", $key | ForEach-Object { if ($long[$_]) { '{0} ({1})' -f $long[$_] } else { '0' } }) -join ' / ')
             }
+            # The graph's own work on the UI thread, beside a fixed slice of 0.1 ms that also runs in M7.
+            $sum = @{}
+            foreach ($file in Get-ChildItem $OutputDir -Filter "$set-*.log") {
+                $side = if ($file.Name -like "$set-m7-*") { 'M7' } else { 'candidate' }
+                foreach ($hit in Select-String $file.FullName -Pattern 'slices \S+ witness (\d+) over2=(\d+) over8=(\d+) longest=(\S+) ticks (\d+) over2=(\d+) over8=(\d+) longest=(\S+)') {
+                    $v = @($hit.Matches[0].Groups | Select-Object -Skip 1 | ForEach-Object { [double]::Parse($_.Value, $culture) })
+                    foreach ($part in @("fixed slice, $side", 0), @("graph ticks, $side", 4)) {
+                        if (!$v[$part[1]]) { continue }
+                        if (!$sum[$part[0]]) { $sum[$part[0]] = 0.0, 0.0, 0.0, 0.0 }
+                        $t = $sum[$part[0]]; $k = $part[1]
+                        $t[0] += $v[$k]; $t[1] += $v[$k + 1]; $t[2] += $v[$k + 2]; $t[3] = [Math]::Max($t[3], $v[$k + 3])
+                    }
+                }
+            }
+            ''
+            foreach ($name in $sum.Keys | Sort-Object) { '- {0}: {1:n0}, over 2 ms {2}, over 8 ms {3}, longest {4:n1} ms' -f (@($name) + $sum[$name]) }
+            if (!$sum['graph ticks, candidate']) { '- No graph ticks were timed'; $failed++ }
+            elseif ($sum['graph ticks, candidate'][2]) { '- The limit of 8 ms for a graph tick is exceeded'; $failed++ }
         }
         ''; "Rows not passing: $failed"
     }

@@ -20,8 +20,18 @@ type
   // Asks the UI thread for an answer every 5 ms and keeps the longest wait.
   TStall = class(TThread)
     Window: HWND;
-    Worst: Int64;
+    Worst, Since: Int64; // Since: when the longest wait began
+    Busy: QWord; // processor cycles the UI thread used during it
+    UI: THandle;
     procedure Execute; override;
+  end;
+
+  // How long pieces of work on the UI thread took by the clock.
+  TSlices = record
+    Count, Over2, Over8: Integer;
+    Longest: Double;
+    procedure Add(Took: Double);
+    function Text: String;
   end;
 
   TBench = class
@@ -30,6 +40,8 @@ type
     Round: Integer;
     Stall: TStall;
     Naive: Integer; // M7: unanswered graph requests
+    Ticks, Witness: TSlices;
+    Timer: TTimer;
     Items: TArray<String>;
     Got, Failures, Pressed, Popups: Integer;
     Preview: String;
@@ -37,8 +49,11 @@ type
     NewName: String;
     {$IFNDEF CONTROL}
     Broker: TGraphBroker;
+    procedure Tick;
     procedure Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     {$ENDIF}
+    procedure Beat(Sender: TObject);
+    procedure Slices(const Scenario: String);
     procedure NaiveReply(Value: TJSONValue; const Error: String);
     procedure EnterName(Data: PtrInt);
     procedure ClosePreview(Data: PtrInt);
@@ -65,6 +80,7 @@ const Variant = {$IFDEF CONTROL}'m7'{$ELSE}'candidate'{$ENDIF};
 
 var
   Frequency: Int64;
+  PerMs: Double = 1; // processor cycles
   Bench: TBench;
   {$IFNDEF CONTROL}
   Watched: Integer;
@@ -130,15 +146,61 @@ end;
 {$ENDIF}
 
 procedure TStall.Execute;
-var T: Int64;
+var T, Began: Int64; A, B: QWord;
 begin
   while not Terminated do begin
-    T := Counter;
+    QueryThreadCycleTime(UI, A);
+    Began := Counter;
     SendMessage(Window, WM_NULL, 0, 0);
-    T := Counter - T;
-    if T > Worst then Worst := T;
+    T := Counter - Began;
+    QueryThreadCycleTime(UI, B);
+    if T > Worst then begin
+      Busy := B - A;
+      Since := Began;
+      Worst := T;
+    end;
     Sleep(5);
   end;
+end;
+
+procedure TSlices.Add(Took: Double);
+begin
+  Inc(Count);
+  if Took > 2 then Inc(Over2);
+  if Took > 8 then Inc(Over8);
+  if Took > Longest then Longest := Took;
+end;
+
+function TSlices.Text: String;
+begin Result := Format('%d over2=%d over8=%d longest=%.2f', [Count, Over2, Over8, Longest]) end;
+
+// The witness is a tenth of a millisecond of arithmetic that has nothing to do with
+// the graph and also runs in M7. What delays it would delay any work of the UI thread.
+procedure TBench.Beat(Sender: TObject);
+var T: Int64; A, B: QWord;
+begin
+  T := Counter;
+  QueryThreadCycleTime(GetCurrentThread, A);
+  repeat QueryThreadCycleTime(GetCurrentThread, B) until (B - A) / PerMs >= 0.1;
+  Witness.Add(Ms(Counter - T));
+  {$IFNDEF CONTROL}if Broker <> nil then Tick;{$ENDIF}
+end;
+
+{$IFNDEF CONTROL}
+procedure TBench.Tick;
+var T: Int64;
+begin
+  T := Counter;
+  Broker.Tick;
+  Ticks.Add(Ms(Counter - T));
+end;
+{$ENDIF}
+
+procedure TBench.Slices(const Scenario: String);
+begin
+  WriteLn('slices ', Scenario, ' witness ', Witness.Text, ' ticks ', Ticks.Text);
+  FillChar(Ticks, SizeOf(Ticks), 0);
+  FillChar(Witness, SizeOf(Witness), 0);
 end;
 
 function MenuPath(const Path: String): TMenuItem;
@@ -236,7 +298,8 @@ begin
   repeat
     if Ms(Counter - Began) > 2 then Spin else ThreadSwitch;
     Written := (Broker.InFlight = Want) and Session(MainFile).Quiet;
-    if not Written then Broker.Tick;
+    if Written then Break;
+    Tick;
   until Written or (Broker.InFlight + Broker.Waiting < Want) or (Ms(Counter - Began) > 5000);
   {$ENDIF}
 end;
@@ -360,6 +423,9 @@ begin
     for Stage := Low(Stage) to High(Stage) do
       if Stages[Stage] = 0 then S := S + ',' else S := S + Format(',%.3f', [(Stages[Stage] - T0) * 1000.0 / Frequency]);
   {$ENDIF}
+  // Last: when the longest wait began, in ms from the start of the command, and
+  // the processor time that the UI thread used during it.
+  if Pos('type', Op) = 0 then S := S + Format(',%.3f,%.3f', [(Stall.Since - T0) * 1000.0 / Frequency, Stall.Busy / PerMs]);
   Csv.Add(S);
 end;
 
@@ -372,8 +438,11 @@ begin
       while ((Session(Path) = nil) or (Session(Path).State <> csReady)) and (GetTickCount64 < T) do Spin;
   Need((Session(MainFile) <> nil) and (Session(MainFile).State = csReady), 'the server is ready: ' + MainForm.LanguageStatus.Caption);
   Pressed := 0;
+  Timer := TTimer.Create(nil);
+  Timer.Interval := 15; // that of the broker, which gets its ticks from here
+  Timer.OnTimer := Beat;
   {$IFNDEF CONTROL}
-  Broker := TGraphBroker.Create(MainForm.Language.Servers, Allow);
+  Broker := TGraphBroker.Create(MainForm.Language.Servers, Allow, False);
   // Harsher than the product: no quiet time and no rate limit.
   Broker.Limits.QuietMs := 0;
   Broker.Limits.StartsPerSecond := 1000000;
@@ -421,6 +490,8 @@ begin
   NewName := 'surface';
   Want := MainFile + Edits + OtherFile + '  (1 edit(s))|1:5   area  ->  surface      int area(int w, int h) { return w * h; }|';
   Ready;
+  FillChar(Ticks, SizeOf(Ticks), 0);
+  FillChar(Witness, SizeOf(Witness), 0);
   for S in Scenarios do begin
     if (Names <> '') and (Pos(',' + S.Name + ',', ',' + Names + ',') = 0) then Continue;
     for N := -2 to Attempts do // three to warm up
@@ -444,6 +515,7 @@ begin
         if N > 0 then Row(S.Name, String(Copy('completiondefinitionrename    ', 1 + 10 * Op, 10)).Trim, N, T, Under);
       end;
     Idle;
+    Slices(S.Name);
     WriteLn(S.Name, ' ', GetTickCount64 - Began, ' ms');
     Began := GetTickCount64;
   end;
@@ -451,6 +523,7 @@ begin
     Typing('off', '', False, Attempts);
     Typing('2m-drip', '"bytes":2097152,"fragment":65536,"drip":1', False, Attempts);
     Typing('8m-two-roots', '"bytes":8388608', True, Attempts);
+    Slices('type');
   end;
 end;
 
@@ -590,6 +663,8 @@ begin
   Deadline := GetTickCount64 + 20000;
   while (Got = 0) and (GetTickCount64 < Deadline) do Spin;
   Need(Length(Items) = 1, 'call hierarchy item');
+  FillChar(Ticks, SizeOf(Ticks), 0);
+  FillChar(Witness, SizeOf(Witness), 0);
   Item := Items[0];
   Other := MainForm.FindEditor(OtherFile);
   for M := 0 to High(Methods) do begin
@@ -636,6 +711,7 @@ begin
       end;
       WriteLn(Methods[M], ' op ', Op, ' counted ', N, ' of ', Tries);
     end;
+    Slices(Methods[M]);
   end;
 end;
 
@@ -925,6 +1001,8 @@ begin
     Bench.Root := IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'work\';
     Bench.Stall := TStall.Create(True);
     Bench.Stall.Window := MainForm.Handle;
+    PerMs := CyclesPerMs;
+    DuplicateHandle(GetCurrentProcess, GetCurrentThread, GetCurrentProcess, @Bench.Stall.UI, 0, False, DUPLICATE_SAME_ACCESS);
     Bench.Stall.Priority := tpHighest;
     Bench.Stall.Start;
     Screen.AddHandlerFormVisibleChanged(Bench.FormShown);
@@ -935,7 +1013,7 @@ begin
     Bench.Stall.Terminate;
     {$IFNDEF CONTROL}
     with Bench.Broker.Stats do WriteLn(Format('graph started=%d longest_tick_ms=%.3f busiest_tick_ms=%.3f stored_peak=%d decoders=%d',
-      [Started, LongestTickUs / 1000, BusiestTick / CyclesPerMs, StoredPeak, TGraphBroker.Decoders]));
+      [Started, LongestTickUs / 1000, BusiestTick / PerMs, StoredPeak, TGraphBroker.Decoders]));
     with Bench.Session(Bench.MainFile).Load do WriteLn(Format('load inbox_peak=%d inbox_most=%d frame_peak=%d out_peak=%d side_out_peak=%d waits=%d skipped=%d',
       [InboxPeak, InboxMost, FramePeak, OutPeak, SideOutPeak, Waits, Skipped]));
     Bench.Broker.Free;

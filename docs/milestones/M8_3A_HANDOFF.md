@@ -20,7 +20,7 @@ Every point was confirmed in the code of M7, which M8.2 had not changed.
 | --- | --- |
 | `Source/Lazarus/LspFrames.pas` (new) | Reads frames in any fragmentation, holds at most one body, and finds out who owns a reply from its first bytes, before anything is parsed. A JSON scanner that allocates nothing |
 | `Source/LspClient.pas` | Graph replies go to a separate receiver as text and never enter the editor's inbox. Unwanted ones are read and dropped without being stored. The inbox has limits, and the reader waits when it is full. Graph requests have their own ID range, so the editor's IDs do not change |
-| `Source/Lazarus/LspOutbox.pas` | A second, small queue for graph frames, used only when no editor frame waits. A graph frame that has not been written can be taken back |
+| `Source/Lazarus/LspOutbox.pas` | A second, small queue for graph frames, used only when no editor frame waits. A graph frame that has not been written can be taken back. The UI thread wakes nobody for it: a timer wakes the writer, see [long graph ticks](#long-graph-ticks) |
 | `Source/LspDocuments.pas` | Counts every change to any open document. Holds edits back while the server is far behind, then sends the latest text once |
 | `Source/LspSession.pas` | A lease that names one connection and is never reused, and the narrow set of calls the broker uses |
 | `Source/Lazarus/SpiderBroker.pas` (new) | Admission, scheduling, fences, cancellation, time limits and one outcome for each ticket. Replies are cut into items on a low-priority thread |
@@ -71,6 +71,22 @@ An external cause was tested and ruled out. 100 first characters for each condit
 Load from the servers alone changes little. The delay follows the volume that the IDE itself reads at full speed. Changing thread priorities recovered at most about 2 ms. Reading in portions recovered nearly all of it: 9.2 ms with 256 KB, 7.6 ms with 128 KB, against 7.4 and 6.8 ms with the graph off in the same runs. 64 KB drained too slowly. These are trial runs that chose the value. The counted runs are below.
 
 **The cost.** An 8 MiB reply that nobody waits for now takes about 0.5 s to arrive, a 2 MiB reply about a quarter of that. Until then the server cannot send anything else, so diagnostics behind such a reply can be that much later. An editor request ends the pauses at once.
+
+### Long graph ticks
+
+This took a correction too. A graph tick uses at most about 0.6 ms of processor time, but beside a busy clangd some took 10 to 35 ms by the clock. They were first put down to live lanes disturbing each other. That was wrong: they also came in lanes run alone.
+
+To tell our own work from outside delay, the harness now runs a **fixed slice** on the UI thread every 15 ms: 0.1 ms of arithmetic that has nothing to do with the graph, in M7 as well. Whatever delays the UI thread from outside delays that slice too. With `edit-references`, 45 of 43,848 graph ticks took more than 8 ms, and none of 35,854 fixed slices in the same runs. So the cause was ours.
+
+Timing each step of a tick put the time into one place: handing the request to the thread that writes to the pipe. The UI thread signalled that thread while it held the queue's lock. Most of the time went into the signal and into leaving the lock, for which the woken thread was by then waiting. Three versions, three runs each of `edit-references` in C, one at a time:
+
+| Version | Ticks | Over 2 ms | Over 8 ms | Longest |
+| --- | ---: | ---: | ---: | ---: |
+| Signal while holding the lock | 15,017 | 10 | 4 | 12.3 ms |
+| Signal after releasing it | 15,361 | 10 | 4 | 9.7 ms |
+| No signal, a timer wakes the writer | 107,018 | 1 | 0 | 3.3 ms |
+
+The third version is in the product. A graph request now leaves one clock tick later, up to about 16 ms and more on a busy machine. The editor's own messages are signalled as before, but after the lock is released.
 
 ## Frozen measurement matrix · 2026-12-23
 
@@ -126,6 +142,12 @@ A counted run was started on 2026-12-23 and stopped after one of three rounds. I
 The peer matrix was then run in full. The first live run was discarded for two reasons:
 
 - **Harness, file names.** Each part of a live run overwrote the result file of the part before it. The report also skipped rows without a control and still said that nothing failed. No timing from this run was reported or used to choose anything. A missing control now counts as a failure.
-- **Live lanes ran three at a time**, as the matrix allowed. Graph ticks then took up to 29 ms by the clock, with at most 0.35 ms of processor time, always just after the request was handed to the writer thread. Unmodified M7 without any graph showed UI pauses of up to 17 ms in the same run, and 0.2 ms at most when alone. The candidate's longest tick was 1.7 ms in five lanes run alone. The lanes disturbed each other, so live runs now go one at a time.
+- **Live lanes ran three at a time**, as the matrix allowed, and disturbed each other. Live runs now go one at a time.
+
+A complete counted run of the peer matrix and all five live lanes followed. It is set aside because the product changed after it:
+
+- **Candidate, graph ticks.** Ticks over 8 ms in 26 of 75 live runs, see [long graph ticks](#long-graph-ticks).
+- **Report.** It did not judge the limit for graph ticks at all, only printed the longest. It now counts every tick beside the fixed slice, and one tick over 8 ms fails the set.
+- **Report, stalls.** A wait counts in full if the UI thread was already busy when the command began. For rename this includes the opening of its name dialog, about 30 ms of processor time in every build. M7 without a graph reaches 57 ms this way. The rule stays strict. The report now also shows how many waits exceed 50 ms in each build and how many began before the command.
 
 Limits, scenarios, reply sizes and counts did not change.

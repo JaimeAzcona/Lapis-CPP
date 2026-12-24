@@ -212,9 +212,34 @@ begin
   finally R.Free end;
 end;
 
+type
+  // Writes nothing, only keeps the order in which frames arrive.
+  TTaker = class(TThread)
+    Box: TLspOutbox;
+    Ids: array[0..4999] of Integer;
+    Count: Integer;
+    procedure Execute; override;
+  end;
+
+procedure TTaker.Execute;
+var D: TBytes; Id: Integer;
+begin
+  while (Box.PopItem(D, Id) = wrSignaled) and (Length(D) > 0) do begin
+    Ids[Count] := Id;
+    InterlockedIncrement(Count);
+  end;
+end;
+
 procedure TestOutbox;
-var O: TLspOutbox; D: TBytes; Id: Integer; I: Integer;
+var O: TLspOutbox; D: TBytes; Id: Integer; I, Last, LastSide, Sent: Integer; T: TTaker; Ordered: Boolean;
   function Bytes(N: Integer): TBytes; begin Result := nil; SetLength(Result, N) end;
+  function Arrived(N: Integer): Boolean;
+  var Until_: QWord;
+  begin
+    Until_ := GetTickCount64 + 2000;
+    while (T.Count < N) and (GetTickCount64 < Until_) do Sleep(1);
+    Result := T.Count = N;
+  end;
 begin
   O := TLspOutbox.Create;
   try
@@ -238,6 +263,44 @@ begin
     O.PopItem(D, Id);
     Check(Length(D) = 0, 'the stop marker passes graph frames');
   finally O.Free end;
+  // With a writer that is waiting: nothing else wakes it.
+  O := TLspOutbox.Create;
+  T := TTaker.Create(True);
+  try
+    T.Box := O;
+    T.Start;
+    Sleep(20);
+    Check(O.PushSide(1, Bytes(10)) and Arrived(1) and (T.Ids[0] = 1), 'a graph frame alone reaches a waiting writer');
+    O.PushItem(Bytes(10), 2);
+    Check(Arrived(2) and (T.Ids[1] = 2), 'an editor frame reaches a waiting writer');
+    Check(O.PushSide(3, Bytes(10)), 'queued');
+    // The writer may have taken it in the meantime; then there is nothing to withdraw.
+    Sent := 2;
+    if not O.Withdraw(3) then Inc(Sent);
+    Sleep(40);
+    Check(Arrived(Sent), 'a withdrawn graph frame is never written');
+    Check(O.PushSide(4, Bytes(10)) and Arrived(Sent + 1) and (T.Ids[Sent] = 4), 'nor does it keep back the next one');
+    Inc(Sent);
+    // Lost wake-ups would leave frames behind.
+    for I := 1 to 3000 do begin
+      if I mod 3 = 0 then begin
+        while not O.PushSide(100000 + I, Bytes(10)) do Sleep(1);
+      end else O.PushItem(Bytes(10), 1000 + I);
+      if I mod 50 = 0 then Sleep(Random(3));
+      if I mod 500 = 0 then Check(Arrived(Sent + I), 'every frame arrives, also after a pause');
+    end;
+    Last := 0; LastSide := 0; Ordered := True;
+    for I := Sent to T.Count - 1 do
+      if T.Ids[I] >= 100000 then begin Ordered := Ordered and (T.Ids[I] > LastSide); LastSide := T.Ids[I] end
+      else begin Ordered := Ordered and (T.Ids[I] > Last); Last := T.Ids[I] end;
+    Check(Ordered, 'each queue keeps its order');
+    O.PushItem(nil);
+    T.WaitFor;
+    Check(O.Backlog = 0, 'nothing is left');
+  finally
+    T.Free;
+    O.Free;
+  end;
 end;
 
 { The client alone }
@@ -435,6 +498,8 @@ type
     function Ask(const Pressure: String; const Path: String = ''; Focus: Boolean = False; const Method: String = 'textDocument/references'): Int64;
     procedure WaitFor(Count: Integer; const What: String; Ms: Integer = 15000);
     procedure Settle(const What: String);
+    // Graph requests leave the queue a few milliseconds later.
+    procedure Written(S: TLspSession);
     function Run(const Pressure: String): TGraphOutcome;
     procedure KillBroker;
     procedure SubmitMore;
@@ -560,6 +625,14 @@ begin
   T := GetTickCount64 + QWord(Ms);
   while (Seen < Count) and (GetTickCount64 < T) do Tick;
   Check(Seen = Count, What + ', trace ' + Trace);
+end;
+
+procedure TBench.Written(S: TLspSession);
+var T: QWord;
+begin
+  T := GetTickCount64 + 5000;
+  while not S.Quiet and (GetTickCount64 < T) do Pump;
+  Check(S.Quiet, 'the request is written');
 end;
 
 // The quiet time and the start rate pass at once, and the server owes nothing.
@@ -719,6 +792,7 @@ begin
     B.Ask('{"bytes":4000,"delay":60}');
     B.Tick;
     Check(B.Broker.InFlight = 1, 'graph request in flight');
+    B.Written(S);
     Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request during a graph request');
     B.Ask('{"bytes":4001}');
     B.Tick(1500);
@@ -885,6 +959,8 @@ begin
     B.Tick;
     Check((B.Broker.InFlight = 2) and (S1.SideOwed = 1) and (S2.SideOwed = 1), 'one request for each server');
     Check(B.Broker.Hold = ghInFlight, 'two requests in all');
+    B.Written(S1);
+    B.Written(S2);
     B.Broker.CancelAll;
     Check((B.Seen = 3) and (S1.SideOwed = 1), 'an unanswered cancelled request is still owed');
     // Four starts in a second, and no more than four unanswered at one server.
@@ -892,6 +968,7 @@ begin
     for I := 1 to 3 do begin
       T1 := B.Ask('{"mute":true,"bytes":' + IntToStr(100 + I) + '}', One);
       B.Tick;
+      B.Written(S1);
       B.Tick(1000);
       B.Broker.Cancel(T1);
     end;

@@ -5,7 +5,7 @@ unit LspOutbox;
 
 interface
 
-uses SysUtils, Classes, SyncObjs, Generics.Collections;
+uses Windows, SysUtils, Classes, SyncObjs, Generics.Collections;
 
 const
   // Above the first limit the client holds back edits and refuses requests.
@@ -19,17 +19,17 @@ const
 type
   // One UI producer, one pipe writer. A zero-length frame stops the writer.
   // Graph frames wait in a queue of their own, and the writer takes one only
-  // when no editor frame is waiting.
+  // when no editor frame is waiting. Waking a thread can cost the UI thread its
+  // processor, so a graph frame does not wake the writer: a timer does, moments later.
   TLspOutbox = class
   private type
     TFrame = record Id: Integer; Data: TBytes end;
   private
     FLock: TCriticalSection;
-    FReady: TEvent;
+    FReady, FLater: THandle; // an editor frame, a graph frame
     FFrames: TQueue<TFrame>;
     FSide: TList<TFrame>;
     FBytes, FSideBytes, FWriting, FPeak, FSidePeak: Int64;
-    procedure Wake;
   public
     constructor Create;
     destructor Destroy; override;
@@ -53,7 +53,9 @@ constructor TLspOutbox.Create;
 begin
   inherited;
   FLock := TCriticalSection.Create;
-  FReady := TEvent.Create(nil, True, False, '');
+  FReady := CreateEvent(nil, False, False, nil);
+  FLater := CreateWaitableTimer(nil, False, nil);
+  if (FReady = 0) or (FLater = 0) then RaiseLastOSError;
   FFrames := TQueue<TFrame>.Create;
   FSide := TList<TFrame>.Create;
 end;
@@ -62,15 +64,10 @@ destructor TLspOutbox.Destroy;
 begin
   FSide.Free;
   FFrames.Free;
-  FReady.Free;
+  if FLater <> 0 then CloseHandle(FLater);
+  if FReady <> 0 then CloseHandle(FReady);
   FLock.Free;
   inherited;
-end;
-
-procedure TLspOutbox.Wake;
-begin
-  if (FFrames.Count = 0) and (FSide.Count = 0) then FReady.ResetEvent
-  else FReady.SetEvent;
 end;
 
 procedure TLspOutbox.PushItem(const Data: TBytes; Id: Integer);
@@ -83,12 +80,14 @@ begin
     FFrames.Enqueue(Item);
     Inc(FBytes, Length(Data));
     if FBytes + FWriting > FPeak then FPeak := FBytes + FWriting;
-    Wake;
   finally FLock.Leave end;
+  // After the lock, which the writer needs next.
+  SetEvent(FReady);
 end;
 
 function TLspOutbox.PushSide(Id: Integer; const Data: TBytes): Boolean;
-var Item: TFrame;
+const Soon: Int64 = -10000; // 1 ms, rounded up to the next clock tick
+var Item: TFrame; Due: Int64;
 begin
   FLock.Enter;
   try
@@ -100,8 +99,10 @@ begin
     FSide.Add(Item);
     Inc(FSideBytes, Length(Data));
     if FSideBytes > FSidePeak then FSidePeak := FSideBytes;
-    Wake;
   finally FLock.Leave end;
+  Due := Soon;
+  // Without the timer the frame must still leave.
+  if not SetWaitableTimer(FLater, Due, 0, nil, nil, False) then SetEvent(FReady);
 end;
 
 function TLspOutbox.Withdraw(Id: Integer): Boolean;
@@ -114,23 +115,22 @@ begin
       if FSide[I].Id = Id then begin
         Dec(FSideBytes, Length(FSide[I].Data));
         FSide.Delete(I);
-        Wake;
         Exit(True);
       end;
   finally FLock.Leave end;
 end;
 
 function TLspOutbox.PopItem(out Data: TBytes; out Id: Integer): TWaitResult;
-var Item: TFrame;
+var Item: TFrame; Either: array[0..1] of THandle; Have: Boolean;
 begin
-  // The writer is done with the previous frame.
-  FLock.Enter;
-  try FWriting := 0 finally FLock.Leave end;
+  Either[0] := FReady;
+  Either[1] := FLater;
+  Result := wrSignaled;
   repeat
-    Result := FReady.WaitFor(INFINITE);
-    if Result <> wrSignaled then Exit;
     FLock.Enter;
     try
+      FWriting := 0; // the previous frame is done
+      Have := (FFrames.Count > 0) or (FSide.Count > 0);
       if FFrames.Count > 0 then begin
         Item := FFrames.Dequeue;
         Dec(FBytes, Length(Item.Data));
@@ -138,13 +138,16 @@ begin
         Item := FSide[0];
         FSide.Delete(0);
         Dec(FSideBytes, Length(Item.Data));
-      end else Continue; // withdrawn after the event was seen
-      Data := Item.Data;
-      Id := Item.Id;
-      FWriting := Length(Data);
-      Wake;
-      Exit;
+      end;
+      if Have then begin
+        Data := Item.Data;
+        Id := Item.Id;
+        FWriting := Length(Data);
+        Exit;
+      end;
     finally FLock.Leave end;
+    // A frame queued since then sets one of these.
+    if WaitForMultipleObjects(2, @Either, False, INFINITE) = WAIT_FAILED then Exit(wrError);
   until False;
 end;
 
@@ -168,7 +171,8 @@ begin
   FBytes := 0;
   FSideBytes := 0;
   FWriting := 0;
-  FReady.ResetEvent;
+  ResetEvent(FReady);
+  CancelWaitableTimer(FLater);
 end;
 
 end.
