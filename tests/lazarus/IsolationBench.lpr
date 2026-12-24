@@ -45,10 +45,13 @@ type
     NaiveAt: Int64;
     // When the editor's request should reach the server, see Plan.
     Lags: array[0..3] of Double; // ms from the command to its request
-    DialogLag, BeforeWait, DialogWait, ThinkMs: Double;
-    AskInDialog: Boolean;
-    DialogMethod, DialogParams: String;
-    procedure Pause(Wait: Double);
+    DialogLag, BeforeWait, DialogWait, LastWait, ThinkMs: Double;
+    Accepted: Int64; // the dialog was told to close
+    AskLate: Boolean; // the graph asks after the command has begun
+    LateMethod, LateParams: String;
+    procedure Think(Wait: Double; Messages: Boolean);
+    procedure BeforeRequest(const Method: String);
+    procedure Pause(Wait: Double; Messages: Boolean = True);
     procedure Plan(Op, Quarter: Integer; Answer: Double);
     procedure Learn(Op: Integer);
     procedure Dialogs(const Want, Kind: String; Attempts: Integer);
@@ -296,7 +299,7 @@ begin
   repeat
     if WireSent(1) and (not Both or WireSent(2)) then Break;
     Tick;
-    if Ms(Counter - Began) > 2 then Application.ProcessMessages;
+    if (Ms(Counter - Began) > 2) and (LastWait < 0) then Application.ProcessMessages;
     ThreadSwitch;
   until (Broker.InFlight + Broker.Waiting = 0) or (Ms(Counter - Began) > 5000);
   {$ENDIF}
@@ -659,6 +662,7 @@ begin
     DuplicateHandle(GetCurrentProcess, GetCurrentThread, GetCurrentProcess, @Bench.Stall.UI, 0, False, DUPLICATE_SAME_ACCESS);
     Bench.Stall.Priority := tpHighest;
     Bench.Stall.Start;
+    OnBefore := Bench.BeforeRequest;
     Screen.AddHandlerFormVisibleChanged(Bench.FormShown);
     {$IFNDEF CONTROL}LspProbe := Probe;{$ENDIF}
     if ParamStr(1) = '--peer' then Bench.Peer(ParamStr(7), StrToInt(ParamStr(5)))

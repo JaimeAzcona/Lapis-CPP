@@ -18,31 +18,35 @@ function Replace-Anchor([string]$anchor, [string]$replacement) {
 # Free Pascal reads a file with a BOM as another code page, so write none.
 function Save-Unit([string]$name) { [IO.File]::WriteAllText("$out/$name", $script:unit, (New-Object Text.UTF8Encoding $false)) }
 
-$unit = [IO.File]::ReadAllText("$source/LspClient.pas")
+# Lines end alike in every checkout, so an anchor may span two of them.
+function Read-Unit([string]$name) { [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n") }
+
+$unit = Read-Unit 'LspClient.pas'
+Replace-Anchor 'implementation' 'implementation uses IsolationPressure;'
 if ($Control) {
     # M7 has no Quiet accessor. Count outstanding writes including one inside WriteFile.
     Replace-Anchor 'fQueue: TLspOutbox;' 'fQueue: TLspOutbox; ProbeClient: TLspClient;'
     Replace-Anchor 'TWriterThread(fWriter).fQueue := fOutQueue;' 'TWriterThread(fWriter).fQueue := fOutQueue; TWriterThread(fWriter).ProbeClient := Self;'
     Replace-Anchor 'constructor Create;' 'ProbePendingWrites: LongInt; function ProbeQuiet: Boolean; constructor Create;'
-    Replace-Anchor 'constructor TLspClient.Create;' @"
-function TLspClient.ProbeQuiet: Boolean;
-begin Result := (fPending.Count = 0) and (InterlockedCompareExchange(ProbePendingWrites, 0, 0) = 0) end;
-constructor TLspClient.Create;
-"@
+    Replace-Anchor 'constructor TLspClient.Create;' ('function TLspClient.ProbeQuiet: Boolean; ' +
+        'begin Result := (fPending.Count = 0) and (InterlockedCompareExchange(ProbePendingWrites, 0, 0) = 0) end; ' +
+        'constructor TLspClient.Create;')
+    Replace-Anchor 'Result := fNextId;' 'WireBefore(Method); Result := fNextId;'
     Replace-Anchor 'fOutQueue.PushItem(Data);' 'InterlockedIncrement(ProbePendingWrites); fOutQueue.PushItem(Data);'
     Replace-Anchor 'Inc(Offset, Written);' 'Inc(Offset, Written); if Offset = DWORD(Length(Data)) then InterlockedDecrement(ProbeClient.ProbePendingWrites);'
 } else {
-    Replace-Anchor 'implementation' 'implementation uses IsolationPressure;'
     Replace-Anchor 'Framer.Feed(@Chunk[0], Got);' 'WireRead(fClient, @Chunk[0], Got, WireClock); Framer.Feed(@Chunk[0], Got);'
     # The writer sends a message in portions. This line follows the last one.
     Replace-Anchor 'if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));' 'WireWritten(fClient, Id, WireClock); if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));'
+    # Before the graph's requests are preempted.
+    Replace-Anchor "NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;" "WireBefore(Method); NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;"
     Replace-Anchor 'Result := fNextSideId;' 'Result := fNextSideId; WireQueued(Self, Result, Method, True);'
     Replace-Anchor 'Result := fNextId;' 'Result := fNextId; WireQueued(Self, Result, Method, False);'
 }
 Save-Unit 'LspClient.pas'
 
 # The run chooses the reference limit: 0 for complete lists, or the number of the product.
-$unit = [IO.File]::ReadAllText("$source/ClangdSupport.pas")
+$unit = Read-Unit 'ClangdSupport.pas'
 $limit = "SysUtils.GetEnvironmentVariable('LAPIS_ISO_REFLIMIT')"
 if ($Control) {
     if ($unit.Contains('--limit-references')) { throw 'M7 is expected to have no reference limit' }
@@ -54,7 +58,7 @@ Save-Unit 'ClangdSupport.pas'
 
 if (!$Control) {
     # Memory runs keep the reply text of the graph until they let the decoder go on.
-    $unit = [IO.File]::ReadAllText("$source/Lazarus/SpiderBroker.pas")
+    $unit = Read-Unit 'Lazarus/SpiderBroker.pas'
     Replace-Anchor 'uses fpjson, FpcJsonAccess,' 'uses IsolationPressure, fpjson, FpcJsonAccess,'
     Replace-Anchor 'Reply := TGraphReply.Create;' 'WireDecode; Reply := TGraphReply.Create;'
     if ($TickSteps) {

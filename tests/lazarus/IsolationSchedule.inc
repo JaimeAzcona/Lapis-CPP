@@ -26,32 +26,32 @@ begin Result := (Names = '') or (Pos(',' + Name + ',', ',' + Names + ',') > 0) e
 function PressureSide(Side, First: Integer): Boolean;
 begin Result := (Sides = 2) and (Side = First) end;
 
-procedure TBench.Pause(Wait: Double);
+procedure TBench.Pause(Wait: Double; Messages: Boolean);
 var Began: Int64;
 begin
   Began := Counter;
   while Ms(Counter - Began) < Wait do begin
-    Application.ProcessMessages;
+    if Messages then Application.ProcessMessages;
     ThreadSwitch;
   end;
 end;
 
 // Sends the editor's request in one quarter of the time that the graph's answer
 // takes. What the command itself needs until its request is written is subtracted.
-// A rename opens its dialog first. If the graph's answer were over by then, the
-// graph asks while the dialog is open. All sides of a pair wait alike.
+// A rename opens and closes its dialog first, which can take longer than the answer.
+// Then the graph asks while the dialog is open or just before the rename request. All sides of a pair wait alike.
 procedure TBench.Plan(Op, Quarter: Integer; Answer: Double);
 var Wait: Double;
 begin
-  Wait := (Quarter + Random) / 4 * Answer - Lags[Op];
+  Wait := (Quarter + Random) / 4 * Answer;
   BeforeWait := -1;
   DialogWait := -1;
-  if Op <> 2 then BeforeWait := Wait
-  else if Wait >= DialogLag then BeforeWait := Wait - DialogLag
-  else DialogWait := Wait;
-  if (BeforeWait < 0) and (DialogWait < 0) then
-    if Op = 2 then DialogWait := 0 else BeforeWait := 0;
-  Phase := System.Round(1000 * (BeforeWait + DialogWait + 1)); // the unused one is -1
+  LastWait := -1;
+  if Op <> 2 then BeforeWait := Max(0, Wait - Lags[Op])
+  else if Wait >= DialogLag + Lags[2] then BeforeWait := Wait - DialogLag - Lags[2]
+  else if Wait >= Lags[2] then DialogWait := Wait - Lags[2]
+  else LastWait := Wait;
+  Phase := System.Round(1000 * (BeforeWait + DialogWait + LastWait + 2)); // the unused ones are -1
 end;
 
 procedure TBench.Learn(Op: Integer);
@@ -60,13 +60,15 @@ procedure TBench.Learn(Op: Integer);
     if Latest < 0 then Latest := 0;
     if Value = 0 then Value := Latest else Value := 0.75 * Value + 0.25 * Latest;
   end;
-var Lag: Double;
+var Late: Double;
 begin
   if Op = 2 then Blend(DialogLag, Stall.DialogMs);
   if Samples[1].Foreground = 0 then Exit;
-  Lag := Ms(Samples[1].Foreground - T0);
-  if Op = 2 then Lag := Lag - Stall.DialogMs - ThinkMs;
-  Blend(Lags[Op], Lag);
+  if Op <> 2 then Blend(Lags[Op], Ms(Samples[1].Foreground - T0))
+  else begin
+    if LastWait >= 0 then Late := ThinkMs else Late := 0;
+    Blend(Lags[2], Ms(Samples[1].Foreground - Accepted) - Late);
+  end;
 end;
 
 // M8: does the dialog open more slowly than in M7? No graph takes part.
@@ -121,6 +123,7 @@ begin
   FillChar(Witness, SizeOf(Witness), 0);
   BeforeWait := -1;
   DialogWait := -1;
+  LastWait := -1;
   if Names = 'rename-dialog' then begin
     Dialogs(Want, 'peer', Attempts);
     Exit;
@@ -385,6 +388,7 @@ begin
   Ready;
   BeforeWait := -1;
   DialogWait := -1;
+  LastWait := -1;
   // Wait until the project is loaded: the exact rename preview must be possible.
   if Kind = 'py' then Want := '(2 edit(s))' else Want := '';
   Deadline := GetTickCount64 + 60000;
@@ -423,7 +427,7 @@ begin
     F.Item := AreaItem;
     if Assigned(S^.ItemAt) then F.Item := Prepared(S^.ItemAt(F));
     Edited := StartsStr('edit-', Target);
-    DialogMethod := S^.Method;
+    LateMethod := S^.Method;
     Answer := Calibrate;
     FillChar(Counts, SizeOf(Counts), 0);
     N := 0;
@@ -446,9 +450,9 @@ begin
           else if Edited then Scenario := 'edit-off' else Scenario := 'off';
           StartPressure(Scenario, CommandsByOp[Op], Kind, Index, False);
           if Under then Params := NextParams;
-          AskInDialog := Under and (DialogWait >= 0);
-          DialogParams := Params;
-          if Under and not AskInDialog then Press(S^.Method, Params, False);
+          AskLate := Under and (BeforeWait < 0);
+          LateParams := Params;
+          if Under and not AskLate then Press(S^.Method, Params, False);
           Pause(BeforeWait);
           case Op of
             0: T := Completion(0, First);

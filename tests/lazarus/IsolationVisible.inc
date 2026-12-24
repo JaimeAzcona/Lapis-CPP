@@ -72,7 +72,7 @@ begin
 end;
 
 procedure TBench.EnterName(Data: PtrInt);
-var Form: TCustomForm; I: Integer; Began: Int64;
+var Form: TCustomForm; I: Integer;
 begin
   Form := Screen.ActiveCustomForm;
   if (Form = nil) or (Form.Caption <> 'Rename Symbol') or not Form.Visible then begin
@@ -84,15 +84,27 @@ begin
   Stall.DialogMs := Ms(Counter - T0);
   for I := 0 to Form.ComponentCount - 1 do
     if Form.Components[I] is TEdit then TEdit(Form.Components[I]).Text := NewName;
-  // A short graph request has to begin here to meet the rename request. The wait
-  // stands for the user, so it is the same without a graph and not part of the time.
-  if DialogWait >= 0 then begin
-    Began := Counter;
-    if AskInDialog then Press(DialogMethod, DialogParams, False);
-    Pause(DialogWait);
-    ThinkMs := Ms(Counter - Began);
-  end;
+  // A short graph request has to begin here or even later, just before the rename
+  // request. Else its answer is over by then. The wait is the same without a graph
+  // and not part of the time.
+  if DialogWait >= 0 then Think(DialogWait, True);
+  Accepted := Counter;
   Form.ModalResult := mrOK;
+end;
+
+procedure TBench.Think(Wait: Double; Messages: Boolean);
+var Began: Int64;
+begin
+  Began := Counter;
+  if AskLate then Press(LateMethod, LateParams, False);
+  Pause(Wait, Messages);
+  ThinkMs := Ms(Counter - Began);
+end;
+
+// No messages here: the command is on the stack.
+procedure TBench.BeforeRequest(const Method: String);
+begin
+  if (Method = 'textDocument/rename') and (LastWait >= 0) then Think(LastWait, False);
 end;
 
 procedure TBench.FormShown(Sender: TObject; Form: TCustomForm);
@@ -127,6 +139,7 @@ begin
   Popups := 0;
   Preview := '';
   ThinkMs := 0;
+  Accepted := 0;
   Before := Main.BufferText;
   Application.QueueAsyncCall(EnterName, 0);
   Stall.Arm;

@@ -53,7 +53,8 @@ try {
     if (Test-Path $Hidden) { $Hidden = (Resolve-Path $Hidden).Path }
     $OutputDir = (New-Item -ItemType Directory -Force $OutputDir).FullName
     if ($Scenarios -and $Scenarios -cnotmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') { throw 'Invalid scenario list' }
-    $buildRoot = if ($TickSteps) { "$OutputDir/diagnostic" } else { "$OutputDir/build" }
+    # The IDE looks for its compilers in toolchains, two folders above its own.
+    $buildRoot = "$root/third_party/out/IsolationGate" + $(if ($TickSteps) { 'Steps' })
     # Runs that are no evidence for the gate stay out of its folder.
     $runs = $OutputDir
     if ($TickSteps) { $runs = "$OutputDir/steps" } elseif ($Dialog) { $runs = "$OutputDir/dialog" } elseif ($Memory) { $runs = "$OutputDir/memory" }
@@ -81,7 +82,7 @@ try {
         if (!$trees.m7) { throw "No M7 sources at $M7Source" }
         $env:Path = "$bin;$sdk;$path"
         foreach ($name in 'm7','candidate') {
-            $out = "$buildRoot/$name"; $tree = $trees[$name]
+            $out = "$buildRoot-$name"; $tree = $trees[$name]
             New-Item -ItemType Directory -Force "$out/units" | Out-Null
             & "$PSScriptRoot/New-IsolationProbe.ps1" -Tree $tree -OutDir "$out/probe" -Control:($name -eq 'm7') -TickSteps:$TickSteps
             # Resolve the shared palette inside the disposable build only.
@@ -93,14 +94,14 @@ try {
             $define = @(if ($name -eq 'm7') { '-dCONTROL' } else { '-dCANDIDATE'; if ($TickSteps) { '-dTICKSTEPS' } })
             $list = @('-Mdelphi','-FcUTF8','-B','-gl','-vw-n-h-') + $define + @("-Fu$out/probe","-Fu$tree","-Fu$tree/Lazarus","-Fi$tree","-Fu$tests") +
                 $packages + @("-FU$out/units","-FE$out","$tests/IsolationBench.lpr")
-            $code = Invoke-Native "$bin/fpc.exe" $list "$buildRoot/build-$name.log"
-            Select-String "$buildRoot/build-$name.log" -Pattern 'Error|Fatal|lines compiled' | ForEach-Object Line
+            $code = Invoke-Native "$bin/fpc.exe" $list "$out/build.log"
+            Select-String "$out/build.log" -Pattern 'Error|Fatal|lines compiled' | ForEach-Object Line
             if ($code) { throw "Cannot build the $name harness" }
         }
         $env:Path = $path
     }
     function Invoke-Harness([string]$Name, [string]$Log, [string[]]$List) {
-        $exe = (Resolve-Path "$buildRoot/$Name/IsolationBench.exe").Path
+        $exe = (Resolve-Path "$buildRoot-$Name/IsolationBench.exe").Path
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $code = Invoke-Native $Hidden @("$Seconds", (Join-Arguments (@($exe) + $List))) $Log
         $text = @(Get-Content $Log)

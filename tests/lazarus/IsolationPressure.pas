@@ -31,6 +31,9 @@ procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
 // there, so that the text of finished replies stays stored.
 procedure WireDecode;
 procedure WireHoldDecoder(Hold: Boolean);
+// The client calls this on the UI thread when it is about to send an editor request.
+procedure WireBefore(const Method: String);
+var OnBefore: procedure(const Method: String) of object = nil;
 
 implementation
 uses fpjson, jsonparser, StrUtils, IsolationScenarios;
@@ -54,6 +57,9 @@ var
   Capture: array[1..2] of TCapture;
   Guard: TRTLCriticalSection;
   DecoderMayGo: THandle;
+  // The last good reply. Servers repeat them to the byte, and parsing 16 MiB
+  // again for each attempt would take most of the run.
+  Known: record Body, Scenario, Kind: String; Lead, Items, Files: Integer end;
 
 function WireClock: Int64;
 begin QueryPerformanceCounter(Result) end;
@@ -144,6 +150,9 @@ begin
   Result := 0;
 end;
 
+procedure WireBefore(const Method: String);
+begin if Assigned(OnBefore) then OnBefore(Method) end;
+
 procedure WireDecode;
 begin WaitForSingleObject(DecoderMayGo, INFINITE) end;
 
@@ -206,12 +215,14 @@ begin
 end;
 
 procedure TCapture.Inspect(var Sample: TPressureSample);
-var P, H, N: Integer; Header, Line: String; Msg: TJSONData;
+var P, H, N, Lead: Integer; Header, Line, Start: String; Msg: TJSONData;
 begin
   Sample.Written := GraphAt;
   Sample.Foreground := EditorAt;
   Sample.Wire := 'missing';
   if Failed then begin Sample.Wire := 'invalid'; Exit end;
+  Start := '{"jsonrpc":"2.0","id":' + IntToStr(GraphId) + ',';
+  Lead := Length(Start);
   P := 1;
   while P <= Used do begin
     H := PosEx(#13#10#13#10, Data, P);
@@ -223,6 +234,19 @@ begin
     P := H + 4;
     if N <= 0 then begin Sample.Wire := 'invalid'; Exit end;
     if N > Used - P + 1 then Break;
+    if (N = Length(Known.Body)) and (Lead = Known.Lead) and (Known.Scenario = Sample.Scenario) and
+       (Known.Kind = Sample.Kind) and CompareMem(@Data[P], @Start[1], Lead) and
+       CompareMem(@Data[P + Lead], @Known.Body[Lead + 1], N - Lead) then begin
+      if Sample.Bytes <> 0 then begin Sample.Wire := 'invalid'; Exit end;
+      Sample.Bytes := N;
+      Sample.First := AtByte(P);
+      Sample.Last := AtByte(P + N - 1);
+      Sample.Items := Known.Items;
+      Sample.Files := Known.Files;
+      Sample.Wire := 'ok';
+      Inc(P, N);
+      Continue;
+    end;
     Msg := GetJSON(Copy(Data, P, N), True);
     try
       if (Msg is TJSONObject) and (TJSONObject(Msg).Find('method') = nil) and
@@ -232,6 +256,14 @@ begin
         Sample.First := AtByte(P);
         Sample.Last := AtByte(P + N - 1);
         DecodeReply(TJSONObject(Msg), Sample);
+        if (Sample.Wire = 'ok') and (N > Lead) and CompareMem(@Data[P], @Start[1], Lead) then begin
+          Known.Body := Copy(Data, P, N);
+          Known.Scenario := Sample.Scenario;
+          Known.Kind := Sample.Kind;
+          Known.Lead := Lead;
+          Known.Items := Sample.Items;
+          Known.Files := Sample.Files;
+        end;
       end;
     finally Msg.Free end;
     Inc(P, N);

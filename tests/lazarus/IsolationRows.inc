@@ -3,6 +3,7 @@
 procedure TBench.Row(const Scenario, Op: String; Took: Double; KeyStart: Int64);
 var S: String; {$IFNDEF CONTROL}Stage: TLspStage;{$ENDIF}
 begin
+  if Op <> 'rename' then ThinkMs := 0;
   Inc(RowCount);
   S := Format('%s,%s,%d,%d,%s,%s,%s,%d,%d,%d,%.6f,%.6f,%d,%.6f,%d',
     [RunId, Variant, Round, RowCount, Target, Scenario, Op, PairNo, KeyNo, Phase,
