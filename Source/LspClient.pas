@@ -74,6 +74,9 @@ type
     procedure Lost(Id: Integer);
   end;
 
+  // System.PInteger points to 16 bits in FPC, too few for a request ID.
+  PLspId = ^Integer;
+
   // Highest and current sizes of everything the connection stores.
   TLspLoad = record
     InboxBytes, InboxPeak: Int64; // text of messages parsed but not dispatched
@@ -130,6 +133,7 @@ type
     {$IFDEF FPC}
     // Set when a callback of FailPending frees the client.
     fGone: PBoolean;
+    fHandshake: Integer;
     {$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
@@ -233,6 +237,9 @@ type
     function Load: TLspLoad;
     procedure BeforeDestruction; override;
     property SideLane: ILspSideLane read GetLane write SetLane;
+    // The request that a lost reply does not end, since servers may write anything
+    // before they answer it. Its sender has a time limit.
+    property Handshake: Integer read fHandshake write fHandshake;
     // Why the connection ended, if the client knows. Valid in OnExit.
     property ExitReason: String read fExitReason;
     // The connection failed and OnExit is about to come.
@@ -1247,6 +1254,8 @@ end;
 procedure TLspClient.BeginIO;
 begin
   fClosing := False;
+  fGaveUp := False;
+  fHandshake := 0;
   fMarked := False;
   fOverflow := False;
   fExitReason := '';
@@ -1972,7 +1981,7 @@ begin
     // Not what still waits here: it was never sent. It is sent when the request
     // before it ends below, and can then be answered.
     if not Gone then
-      for Id in fPending.Keys do if (Id <= UpTo) and not Waiting(Id) then Ids := Ids + [Id];
+      for Id in fPending.Keys do if (Id <= UpTo) and (Id <> fHandshake) and not Waiting(Id) then Ids := Ids + [Id];
     TArrayHelper<Integer>.Sort(Ids);
     for Id in Ids do begin
       if not fPending.TryGetValue(Id, Handler) then Continue;

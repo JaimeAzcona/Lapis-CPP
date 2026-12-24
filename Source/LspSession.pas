@@ -163,7 +163,7 @@ type
     property Features: TLspFeatures read fFeatures;
     property Encoding: TLspEncoding read GetEncoding;
     function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
-      RequestId: System.PInteger = nil): Boolean;
+      RequestId: PLspId = nil): Boolean;
     procedure Cancel(RequestId: Integer);
     // The request waits here for an abandoned one that the server still works on.
     function Waiting(RequestId: Integer): Boolean;
@@ -174,15 +174,15 @@ type
     // textDocument/codeAction at Line:Char (1-based, negotiated units) with the diagnostics on that
     // line as context; only edit-only actions come back.
     function CodeActions(const FileName: String; Line, Char: Integer; const OnResult: TLspCodeActionsProc;
-      RequestId: System.PInteger = nil): Boolean;
+      RequestId: PLspId = nil): Boolean;
     function DocumentSymbols(const FileName: String; const OnResult: TLspSymbolsProc;
-      RequestId: System.PInteger = nil): Boolean;
+      RequestId: PLspId = nil): Boolean;
     // workspace/symbol for Query; FileName is the open document whose revision the reply follows.
     function WorkspaceSymbols(const FileName, Query: String; const OnResult: TLspSymbolsProc;
-      RequestId: System.PInteger = nil): Boolean;
+      RequestId: PLspId = nil): Boolean;
     // Like FindDefinition, with every target the server returns (none: an empty list).
     function FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
-      const OnResult: TLspLocationsProc; RequestId: System.PInteger = nil): Boolean;
+      const OnResult: TLspLocationsProc; RequestId: PLspId = nil): Boolean;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
 
     // The narrow surface a graph request broker uses. None of it sends or
@@ -229,23 +229,23 @@ type
     // otherwise OnResult is called later, on the UI thread.
     function FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
       const OnResult: TLspLocationProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
     // Asks the server for completions at Line/Char (1-based buffer coordinates, the caret) of an open
     // file. False if the server cannot answer for this file now; otherwise OnResult is called later, on
     // the UI thread, with the items in the server's order of relevance (possibly none).
     function Complete(const FileName: String; Line, Char: integer; const OnResult: TLspCompletionProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
     // Signature help at Line/Char (just after the opening parenthesis of a call). False if the server
     // cannot answer for this file now; otherwise OnResult is called later (no labels: none known).
     function SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TLspSignaturesProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
     // References include the declaration. Coverage depends on the server and its index.
     function References(const FileName: String; Line, Char: integer; const OnResult: TLspLocationsProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
     // The edits that rename the symbol at Line/Char to NewName; nothing is changed here
     function Rename(const FileName: String; Line, Char: integer; const NewName: String;
       const OnResult: TLspRenameProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
     {$IFDEF FPC}
     // The version last sent for FileName, -1 if this session does not track it.
     function DocumentVersion(const FileName: String): Integer;
@@ -564,7 +564,7 @@ begin
   fClient.OnExit := HandleExit;
   fClient.OnBusy := Busy;
   fClient.OnRequest := fWorkspace.Request;
-  fClient.Request('initialize', fWorkspace.InitializeParams, InitializeReply);
+  fClient.Handshake := fClient.Request('initialize', fWorkspace.InitializeParams, InitializeReply);
 end;
 
 procedure TLspSession.InitializeReply(Value: TJSONValue; const Error: String);
@@ -934,7 +934,7 @@ begin
 end;
 
 function TLspSession.Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
-  RequestId: System.PInteger): Boolean;
+  RequestId: PLspId): Boolean;
 var Reply: TLspReply; Params: TJSONObject; Id: Integer;
 begin
   if Assigned(RequestId) then RequestId^ := 0;
@@ -1017,7 +1017,7 @@ begin
 end;
 
 function TLspSession.CodeActions(const FileName: String; Line, Char: Integer; const OnResult: TLspCodeActionsProc;
-  RequestId: System.PInteger): Boolean;
+  RequestId: PLspId): Boolean;
 var Reply: TLspReply; Id: Integer; Params, Pos, Range, Context, Diag: TJSONObject; Diags: TJSONArray;
   D: TLspDiagnostic;
   function Point(L, C: Integer): TJSONObject;
@@ -1108,7 +1108,7 @@ begin
 end;
 
 function TLspSession.DocumentSymbols(const FileName: String; const OnResult: TLspSymbolsProc;
-  RequestId: System.PInteger): Boolean;
+  RequestId: PLspId): Boolean;
 var Reply: TLspReply; Id: Integer; Params: TJSONObject;
 begin
   if Assigned(RequestId) then RequestId^ := 0;
@@ -1125,7 +1125,7 @@ begin
 end;
 
 function TLspSession.WorkspaceSymbols(const FileName, Query: String; const OnResult: TLspSymbolsProc;
-  RequestId: System.PInteger): Boolean;
+  RequestId: PLspId): Boolean;
 var Reply: TLspReply; Id: Integer; Params: TJSONObject;
 begin
   if Assigned(RequestId) then RequestId^ := 0;
@@ -1143,7 +1143,7 @@ begin
 end;
 
 function TLspSession.FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
-  const OnResult: TLspLocationsProc; RequestId: System.PInteger): Boolean;
+  const OnResult: TLspLocationsProc; RequestId: PLspId): Boolean;
 var Reply: TLspReply; Id: Integer; Params: TJSONObject; Method: String;
 begin
   if Assigned(RequestId) then RequestId^ := 0;
@@ -1164,7 +1164,7 @@ end;
 
 function TLspSession.FindDefinition(const FileName: String; Line, Char: integer; Declaration: boolean;
   const OnResult: TLspLocationProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
   Method: String;
@@ -1278,7 +1278,7 @@ end;
 {$ENDIF}
 
 function TLspSession.Complete(const FileName: String; Line, Char: integer; const OnResult: TLspCompletionProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
@@ -1366,7 +1366,7 @@ end;
 {$ENDIF}
 
 function TLspSession.SignatureHelp(const FileName: String; Line, Char: integer; const OnResult: TLspSignaturesProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
@@ -1462,7 +1462,7 @@ end;
 {$ENDIF}
 
 function TLspSession.References(const FileName: String; Line, Char: integer; const OnResult: TLspLocationsProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
@@ -1582,7 +1582,7 @@ end;
 
 function TLspSession.Rename(const FileName: String; Line, Char: integer; const NewName: String;
   const OnResult: TLspRenameProc
-      {$IFDEF FPC}; RequestId: System.PInteger = nil{$ENDIF}): boolean;
+      {$IFDEF FPC}; RequestId: PLspId = nil{$ENDIF}): boolean;
 var
   {$IFDEF FPC}Reply: TLspReply; Id: Integer;{$ENDIF}
   Params: TJSONObject;
