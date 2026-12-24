@@ -108,12 +108,6 @@ type
 implementation
 uses Windows, LclMain, PythonPackages, Dialogs, StrUtils;
 
-type
-  TPendingBreakpoints = class(TList)
-    Path: String;
-    Superseded: Boolean;
-  end;
-
 destructor TPythonVariableNode.Destroy;
 begin
   Cached.Free;
@@ -392,7 +386,6 @@ begin
   Inc(FNextPointRequest);
   Tag := IntToStr(FNextPointRequest);
   Pending := TPendingBreakpoints.Create;
-  Pending.Path := Path;
   I := FRequests.AddObject(Tag,Pending);
   try
     FRunner.Send('setBreakpoints',FPoints.Request(Path,Pending),Tag);
@@ -403,29 +396,15 @@ begin
 end;
 
 procedure TPythonDebugger.PointsReply(const Tag: String; Response: TJSONObject);
-var I, J, Unverified: Integer; Pending, Older: TPendingBreakpoints; Path, ErrorText: String;
+var Unverified: Integer; Path, ErrorText: String;
 begin
-  I := FRequests.IndexOf(Tag);
-  if I<0 then Exit;
-  Pending := TPendingBreakpoints(FRequests.Objects[I]);
-  Path := Pending.Path;
-  try
-    if Pending.Superseded then Exit;
-    if not Response.Get('success',False) then begin
-      ErrorText := 'Breakpoint update failed for '+Path+'. Saved changes may differ from active breakpoints.';
-      Log(ErrorText+' '+Response.Get('message','Adapter rejected the request.'));
-      MainForm.Statusbar.SimpleText := ErrorText;
-      Exit;
-    end;
-    // Only acceptance supersedes earlier replies and replaces confirmed adapter IDs.
-    for J := 0 to I-1 do begin
-      Older := TPendingBreakpoints(FRequests.Objects[J]);
-      if SameFileName(Older.Path,Path) then Older.Superseded := True;
-    end;
-    Unverified := FPoints.Verify(Path,DapArray(DapObject(Response.Find('body')).Find('breakpoints')),Pending);
-    if Unverified>0 then Log(IntToStr(Unverified)+' unverified breakpoint(s) in '+Path);
-    UpdateEditors;
-  finally FRequests.Delete(I) end;
+  if not FPoints.ResolveRequest(FRequests,Tag,Response,Path,Unverified) then Exit;
+  if not Response.Get('success',False) then begin
+    ErrorText := 'Breakpoint update failed for '+Path+'. Saved changes may differ from active breakpoints.';
+    Log(ErrorText+' '+Response.Get('message','Adapter rejected the request.'));
+    MainForm.Statusbar.SimpleText := ErrorText;
+  end else if Unverified>0 then Log(IntToStr(Unverified)+' unverified breakpoint(s) in '+Path);
+  UpdateEditors;
 end;
 
 procedure TPythonDebugger.Configure;

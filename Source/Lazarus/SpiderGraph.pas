@@ -881,6 +881,27 @@ begin
     J := I+1;
     while (J<FCount) and (CompareSites(FOrder[I],FOrder[J])=0) do begin CheckBuild(J); Inc(J) end;
     if not (FFacts[FOrder[I]].Kind in [wrAlias,wrContains]) then begin
+      // Quarantine exact canonical pairs before choosing a target or owner.
+      // A denied proof must not suppress a different binding or file fallback.
+      K := I;
+      while K<J do begin
+        L := K;
+        Denied := False;
+        repeat
+          CheckBuild(L);
+          P := FOrder[L];
+          if FFacts[P].VerifiedDenial then Denied := True;
+          Inc(L);
+        until (L=J) or (CompareBindings(FOrder[K],FOrder[L])<>0);
+        if Denied then
+          while K<L do begin
+            CheckBuild(K);
+            FGrades[FOrder[K]] := wgExcluded;
+            Inc(K);
+          end
+        else K := L;
+      end;
+
       Target := -1; Owner := -1; Ambiguous := False;
       Possible := -1; Several := False;
       ReportedOwner := -1; OwnerConflict := False;
@@ -914,26 +935,6 @@ begin
              ((Target>=0) and (FCanonical[Dst]<>Target)) or
              ((Owner<0) and OwnerConflict and FNodes[Src].IsSymbol) or
              ((Owner>=0) and (FCanonical[Src]<>Owner)) then FGrades[P] := wgExcluded;
-      end;
-      // A current independent denial has authority over its own binding.
-      // Keep all denials, including unverified ones, as inspectable evidence.
-      K := I;
-      while K<J do begin
-        L := K;
-        Denied := False;
-        repeat
-          CheckBuild(L);
-          P := FOrder[L];
-          if FFacts[P].VerifiedDenial then Denied := True;
-          Inc(L);
-        until (L=J) or (CompareBindings(FOrder[K],FOrder[L])<>0);
-        if Denied then
-          while K<L do begin
-            CheckBuild(K);
-            FGrades[FOrder[K]] := wgExcluded;
-            Inc(K);
-          end
-        else K := L;
       end;
     end;
     I := J;

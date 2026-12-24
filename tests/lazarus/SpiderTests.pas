@@ -40,6 +40,7 @@ type
     procedure OrderedResults;
     procedure Recovery;
     procedure Binding;
+    procedure BindingCompetition;
     procedure Boundaries;
     procedure Mixed;
     procedure Diamond(Shuffle: Integer);
@@ -926,6 +927,73 @@ begin
   R := Search(wmTrace,A,B); Expect(R.Validated,'');
 end;
 
+procedure TFixture.BindingCompetition;
+var I,J: Integer; W: array[0..3] of TWebFact; R: TWebResult; Opt: TWebOptions;
+    Seen: TWebFact; Grade: TGrade;
+
+  function Denial(Src,Dst: Integer; K: TRelation): TWebFact;
+  begin
+    Result := Fact(Src,Dst,K,7);
+    Result.Origin := 'denial'; Result.Support := wsContradiction;
+    SetLength(Result.Inputs,1);
+    Result.Inputs[0].Key := 'deny.h'; Result.Inputs[0].Fingerprint := 'v1';
+  end;
+
+begin
+  for I := 0 to 3 do begin
+    Reset; A := Node('A');
+    if Odd(I) then begin C := Node('C'); B := Node('B') end
+    else begin B := Node('B'); C := Node('C') end;
+    W[0] := Fact(A,B,wrCalls,7); W[0].Origin := 'first';
+    W[1] := Fact(A,B,wrCalls,7); W[1].Origin := 'second';
+    W[2] := Fact(A,C,wrCalls,7); W[2].Origin := 'rival';
+    SetLength(W[2].Inputs,1);
+    W[2].Inputs[0].Key := 'rival.h'; W[2].Inputs[0].Fingerprint := 'v1';
+    W[3] := Denial(A,C,wrCalls);
+    for J := 0 to 3 do Check(G.Add(W[(I+3*J) mod 4],G.Fence),'competition input');
+    R := Search(wmTrace,A,B);
+    Check(Routes(R.Validated,B)='A>7B','denied rival cannot suppress independent target');
+    Check((G.EdgeCount=2) and (G.Edges[0].Sites[wgValidated]=1) and
+      (G.Edges[1].Count=2) and (G.Edges[1].Witness=-1),'denied evidence retained');
+    Seen := G.Evidence(0,G.Edges[0].Witness,Grade);
+    Check((Seen.Origin='first') and (Grade=wgValidated),'stable competing witness');
+    G.Thaw; G.RemoveOrigin('first');
+    R := Search(wmImpact,B,A); Expect(R.Validated,'A:1');
+    G.Thaw;
+    if Odd(I) then G.RemoveOrigin('denial') else G.Invalidate('deny.h');
+    R := Search(wmLocal,A,B); Expect(R.Validated,'');
+    G.Thaw; G.Invalidate('rival.h');
+    R := Search(wmImpact,B,A); Expect(R.Validated,'A:1');
+    G.Thaw; G.RemoveOrigin('second');
+    R := Search(wmLocal,A,B); Expect(R.Validated,'');
+  end;
+
+  // Quarantining a specific owner must leave independent file evidence intact.
+  Reset; F := Node('F',nkFile); A := Node('A'); S := Node('S');
+  Link(F,S,wrReferences,7); Link(A,S,wrReferences,7);
+  Check(G.Add(Denial(A,S,wrReferences),G.Fence),'owner denial');
+  R := Search(wmImpact,S,F); Expect(R.Validated,'F:1');
+  G.Thaw; B := Node('B');
+  W[0] := Fact(B,S,wrReferences,7); W[0].Origin := 'other owner';
+  Check(G.Add(W[0],G.Fence),'independent specific owner');
+  R := Search(wmImpact,S,B); Expect(R.Validated,'B:1');
+  G.Thaw; G.RemoveOrigin('denial');
+  R := Search(wmImpact,S,B); Expect(R.Validated,'');
+  G.Thaw; G.RemoveOrigin('other owner');
+  R := Search(wmImpact,S,A); Expect(R.Validated,'A:1');
+
+  // Removing a denied alternative cannot promote a report into a proof.
+  Reset; A := Node('A'); B := Node('B'); C := Node('C');
+  W[0] := Fact(A,B,wrCalls,7); W[0].Support := wsReport;
+  Check(G.Add(W[0],G.Fence),'candidate competition');
+  Link(A,C,wrCalls,7);
+  Check(G.Add(Denial(A,C,wrCalls),G.Fence),'candidate rival denial');
+  G.Freeze;
+  Opt := WebOptions(wmLocal); Opt.Candidates := True;
+  R := Walk(G,[A],[],Opt);
+  Expect(R.Validated,''); Expect(R.Mixed,'B:1');
+end;
+
 procedure TFixture.Boundaries;
 var R: TWebResult; Opt: TWebOptions; W: TWebFact;
 begin
@@ -1202,6 +1270,7 @@ begin
     Fixture.OrderedResults;
     Fixture.Recovery;
     Fixture.Binding;
+    Fixture.BindingCompetition;
     Fixture.Boundaries;
     Fixture.Mixed;
     for I := 0 to 11 do Fixture.Diamond(I);

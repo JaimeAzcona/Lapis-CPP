@@ -535,7 +535,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
       end;
     finally KillTimer(0,Timer) end;
   end;
-  procedure GutterClick(Line: Integer);
+  procedure GutterClick(Line: Integer; MessagesOnly: Boolean = False);
   var Edit: TEditor; Mark: TSynGutterMarks; Pt, ScreenPt, Original: TPoint; XY: LPARAM;
   begin
     Edit := MainForm.Editor;
@@ -545,7 +545,7 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
     Pt.X := Mark.Left+Mark.Width div 2;
     Pt.Y := Pt.Y+Edit.Text.LineHeight div 2;
     ScreenPt := Edit.Text.ClientToScreen(Pt);
-    if FocusEditor and (WindowFromPoint(ScreenPt)=Edit.Text.Handle) then begin
+    if not MessagesOnly and FocusEditor and (WindowFromPoint(ScreenPt)=Edit.Text.Handle) then begin
       GetCursorPos(Original);
       try
         SetCursorPos(ScreenPt.X,ScreenPt.Y);
@@ -555,12 +555,36 @@ var A,B,C,Solo,PyA,PyB,Cpp: String; S: TPythonSettings; E: TEditor;
         WriteLn('INPUT physical gutter click sent for ',Edit.FileName);
       finally SetCursorPos(Original.X,Original.Y) end;
     end else begin
-      WriteLn('SKIP physical gutter click because the IDE gutter was not foreground and unobscured: ',Edit.FileName);
-      WriteLn('FALLBACK Win32 gutter messages for ',Edit.FileName);
+      if MessagesOnly then WriteLn('INPUT Win32 gutter messages for ',Edit.FileName)
+      else begin
+        WriteLn('SKIP physical gutter click because the IDE gutter was not foreground and unobscured: ',Edit.FileName);
+        WriteLn('FALLBACK Win32 gutter messages for ',Edit.FileName);
+      end;
       XY := MakeLParam(Pt.X,Pt.Y);
       SendMessageW(Edit.Text.Handle,WM_LBUTTONDOWN,MK_LBUTTON,XY);
       SendMessageW(Edit.Text.Handle,WM_LBUTTONUP,0,XY);
     end;
+  end;
+  procedure OfflineBreakpointRouting;
+  var Msg: TLMKey;
+  begin
+    // Exercise the real marks gutter and form dispatch without foreground input.
+    MainForm.Editor.Text.CaretY := 1;
+    GutterClick(1,True);
+    Check(Assigned(MainForm.PythonDebugger.Point(PyB,1)) and
+      not Assigned(MainForm.PythonDebugger.Point(PyA,1)),
+      'Win32 gutter messages set only the active root breakpoint');
+    Msg := Default(TLMKey);
+    Msg.Msg := LM_KEYDOWN;
+    Msg.CharCode := VK_F4;
+    Check(MainForm.IsShortcut(Msg) and not Assigned(MainForm.PythonDebugger.Point(PyB,1)) and
+      Assigned(MainForm.PythonDebugger.Point(PyA,2)),
+      'LCL F4 clears only the second root breakpoint');
+    MenuItem('File|Close').Click;
+    MainForm.OpenFile(PyB);
+    Check(not Assigned(MainForm.PythonDebugger.Point(PyB,1)) and
+      Assigned(MainForm.PythonDebugger.Point(PyA,2)),
+      'reopening same-named source preserves per-root breakpoint state');
   end;
   procedure MixedNative;
   var Native, Gcc: String; Profile: TdevCompilerSet; Points: TArray<Integer>;
@@ -794,6 +818,7 @@ begin
     Check(not MenuItem('Debug|Debug Current Python File').Enabled,'C++ has no Python debug target');
     MainForm.OpenFile(PyB);
     Check(not Assigned(MainForm.PythonDebugger.Point(PyB,2)),'second root has independent breakpoints');
+    if not Live then OfflineBreakpointRouting;
     S.Load(Base,A);
     Check(S.Executable=InterpreterA,'first interpreter retained');
     S.Load(Base,B);

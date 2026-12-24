@@ -8,6 +8,7 @@ type
   TPythonPoint = class
   private
     FId: PtrInt;
+    FAccepted, FRejectedRemoval: Boolean;
   public
     Path: String;
     Line, DiskLine, SavedLine, VerifiedLine, AdapterId, AdapterLine: Integer;
@@ -20,7 +21,7 @@ type
   TPythonPoints = class
   private
     FRoot, FStore: String;
-    FList: TObjectList;
+    FList, FRemoved: TObjectList;
     FEdits, FSavedEdits, FDirtyEdits: array of TSourceEdit;
     FNextId: PtrInt;
     function Point(I: Integer): TPythonPoint;
@@ -41,7 +42,16 @@ type
     procedure Paths(List: TStrings);
     function Request(const Path: String; Submitted: TList = nil): TJSONObject;
     function Verify(const Path: String; Values: TJSONArray; Submitted: TList = nil): Integer;
+    function ResolveRequest(Requests: TStringList; const Tag: String; Response: TJSONObject;
+      out Path: String; out Unverified: Integer): Boolean;
     property Root: String read FRoot;
+  end;
+  TPendingBreakpoints = class(TList)
+  private
+    DiskLines: array of Integer;
+    Superseded, LaterRejected: Boolean;
+  public
+    Path: String;
   end;
   TPythonDebugFrame = record
     Id, Line: Integer;
@@ -73,6 +83,7 @@ begin
   FRoot := Root;
   FStore := IncludeTrailingPathDelimiter(Config)+'python-debug\'+MD5Print(MD5String(LowerCase(Root)))+'.ini';
   FList := TObjectList.Create(True);
+  FRemoved := TObjectList.Create(True);
   L := TStringList.Create;
   try
     ReadStateSection(FStore,'PythonDebug',L);
@@ -95,6 +106,7 @@ end;
 destructor TPythonPoints.Destroy;
 begin
   FList.Free;
+  FRemoved.Free;
   inherited;
 end;
 
@@ -102,8 +114,14 @@ function TPythonPoints.Point(I: Integer): TPythonPoint;
 begin Result := TPythonPoint(FList[I]) end;
 
 function TPythonPoints.Find(const Path: String; Line: Integer): TPythonPoint;
-var I: Integer;
+var I: Integer; B: TPythonPoint;
 begin
+  // A failed removal must stay visible, but never enter the saved set.
+  for I := 0 to FRemoved.Count-1 do begin
+    B := TPythonPoint(FRemoved[I]);
+    if B.FRejectedRemoval and SameFileName(B.Path,Path) and
+      ((B.Verified and (B.VerifiedLine=Line)) or (not B.Verified and (B.Line=Line))) then Exit(B);
+  end;
   for I := 0 to FList.Count-1 do
     if SameFileName(Point(I).Path,Path) and (((not Point(I).Verified) and (Point(I).Line=Line)) or (Point(I).Verified and (Point(I).VerifiedLine=Line))) then Exit(Point(I));
   Result := nil;
@@ -135,11 +153,14 @@ begin
   for I := FList.Count-1 downto 0 do begin
     B := Point(I);
     if SameFileName(B.Path,Path) and ((B.Line=Line) or (B.Verified and (B.VerifiedLine=Line))) then begin
-      FList.Delete(I);
+      if B.FAccepted then FRemoved.Add(FList.Extract(B))
+      else FList.Delete(I);
       Removed := True;
     end;
   end;
   if not Removed then begin
+    B := Find(Path,Line);
+    if Assigned(B) and B.FRejectedRemoval then Exit; // caller resends the desired set
     if FList.Count>=4096 then raise EDapError.Create('Python breakpoint limit reached.');
     B := TPythonPoint.Create;
     Inc(FNextId); B.FId := FNextId;
@@ -175,13 +196,20 @@ begin
 end;
 
 procedure TPythonPoints.Edit(const Path: String; Line, Column, Delta: Integer);
-var E: TSourceEdit; I: Integer;
+var E: TSourceEdit; I: Integer; B: TPythonPoint;
 begin
   E.Path := Path; E.Line := Line; E.Column := Column; E.Delta := Delta;
   SetLength(FDirtyEdits,Length(FDirtyEdits)+1);
   FDirtyEdits[High(FDirtyEdits)] := E;
   SetLength(FEdits,Length(FEdits)+1);
   FEdits[High(FEdits)] := E;
+  for I := 0 to FRemoved.Count-1 do begin
+    B := TPythonPoint(FRemoved[I]);
+    if SameFileName(B.Path,Path) then begin
+      B.Line := MoveLine(B.Line,E);
+      if B.Verified then B.VerifiedLine := MoveLine(B.VerifiedLine,E);
+    end;
+  end;
   for I := 0 to FList.Count-1 do
     if SameFileName(Point(I).Path,Path) then begin
       Point(I).Line := MoveLine(Point(I).Line,E);
@@ -216,9 +244,12 @@ end;
 procedure TPythonPoints.ClearVerification(const Path: String);
 var I: Integer;
 begin
+  for I := FRemoved.Count-1 downto 0 do
+    if (Path='') or SameFileName(TPythonPoint(FRemoved[I]).Path,Path) then FRemoved.Delete(I);
   for I := 0 to FList.Count-1 do
     if (Path='') or SameFileName(Point(I).Path,Path) then begin
       Point(I).Verified := False;
+      Point(I).FAccepted := False;
       Point(I).AdapterId := -1;
     end;
 end;
@@ -249,7 +280,7 @@ begin
 end;
 
 procedure TPythonPoints.ReloadFile(const Path: String);
-var I: Integer;
+var I: Integer; B: TPythonPoint;
 begin
   FilterEdits(FEdits,Path);
   for I := 0 to High(FSavedEdits) do if SameFileName(FSavedEdits[I].Path,Path) then begin
@@ -257,6 +288,13 @@ begin
     FEdits[High(FEdits)] := FSavedEdits[I];
   end;
   FilterEdits(FDirtyEdits,Path);
+  for I := 0 to FRemoved.Count-1 do begin
+    B := TPythonPoint(FRemoved[I]);
+    if SameFileName(B.Path,Path) then begin
+      B.Line := CurrentLine(Path,B.DiskLine);
+      if B.Verified then B.VerifiedLine := CurrentLine(Path,B.AdapterLine);
+    end;
+  end;
   for I := 0 to FList.Count-1 do if SameFileName(Point(I).Path,Path) then begin
     Point(I).Line := Point(I).SavedLine;
     if Point(I).Verified then Point(I).VerifiedLine := CurrentLine(Path,Point(I).AdapterLine);
@@ -279,6 +317,11 @@ begin
     A.Add(TJSONObject.Create(['line',Point(I).DiskLine]));
     if Assigned(Submitted) then Submitted.Add(Pointer(Point(I).FId));
   end;
+  if Submitted is TPendingBreakpoints then begin
+    TPendingBreakpoints(Submitted).Path := Path;
+    SetLength(TPendingBreakpoints(Submitted).DiskLines,A.Count);
+    for I := 0 to A.Count-1 do TPendingBreakpoints(Submitted).DiskLines[I] := A.Objects[I].Integers['line'];
+  end;
 end;
 
 procedure TPythonPoints.ApplyVerification(B: TPythonPoint; Value: TJSONObject);
@@ -293,8 +336,8 @@ var I, Id: Integer; B: TPythonPoint;
 begin
   Id := Value.Get('id',-1);
   if Id>=0 then
-    for I := 0 to FList.Count-1 do begin
-      B := Point(I);
+    for I := 0 to FList.Count+FRemoved.Count-1 do begin
+      if I<FList.Count then B := Point(I) else B := TPythonPoint(FRemoved[I-FList.Count]);
       if (B.AdapterId=Id) and SameFileName(B.Path,Path) then begin
         ApplyVerification(B,Value);
         Exit(True);
@@ -304,18 +347,27 @@ begin
 end;
 
 function TPythonPoints.Verify(const Path: String; Values: TJSONArray; Submitted: TList): Integer;
-var B: TPythonPoint; I,J,Index: Integer; V: TJSONObject;
+var B: TPythonPoint; I,J,Index: Integer; V: TJSONObject; Pending: TPendingBreakpoints;
+  Matched: array of Boolean;
 begin
+  Pending := nil;
+  if Submitted is TPendingBreakpoints then begin
+    Pending := TPendingBreakpoints(Submitted);
+    SetLength(Matched,Pending.Count);
+  end;
+  ClearVerification(Path);
   Result := 0; J := 0;
   for I := 0 to FList.Count-1 do begin
     B := Point(I);
     if not SameFileName(B.Path,Path) then Continue;
-    B.Verified := False;
-    B.AdapterId := -1;
     if Assigned(Submitted) then Index := Submitted.IndexOf(Pointer(B.FId))
     else Index := J;
     if Index<0 then Continue;
     if Index<Values.Count then begin
+      if Assigned(Pending) then begin
+        Matched[Index] := True;
+        B.FAccepted := True;
+      end;
       V := DapObject(Values[Index]);
       B.AdapterId := V.Get('id',-1);
       ApplyVerification(B,V);
@@ -323,5 +375,46 @@ begin
     if not B.Verified then Inc(Result);
     Inc(J);
   end;
+  // A later local removal may already have discarded a point by the time
+  // its original addition is acknowledged.
+  if Assigned(Pending) then
+    for I := 0 to Pending.Count-1 do if not Matched[I] and (I<Values.Count) then begin
+      V := DapObject(Values[I]);
+      B := TPythonPoint.Create;
+      FRemoved.Add(B);
+      B.Path := Path;
+      B.DiskLine := Pending.DiskLines[I];
+      B.Line := CurrentLine(Path,B.DiskLine);
+      B.AdapterId := V.Get('id',-1);
+      B.FRejectedRemoval := Pending.LaterRejected;
+      ApplyVerification(B,V);
+    end;
+end;
+
+function TPythonPoints.ResolveRequest(Requests: TStringList; const Tag: String;
+  Response: TJSONObject; out Path: String; out Unverified: Integer): Boolean;
+var I,J: Integer; Pending, Older: TPendingBreakpoints; Accepted: Boolean;
+begin
+  Result := False;
+  I := Requests.IndexOf(Tag);
+  if I<0 then Exit;
+  try
+    Pending := TPendingBreakpoints(Requests.Objects[I]);
+    if Pending.Superseded then Exit;
+    Path := Pending.Path;
+    Accepted := Response.Get('success',False);
+    for J := 0 to I-1 do begin
+      Older := TPendingBreakpoints(Requests.Objects[J]);
+      if not SameFileName(Older.Path,Path) then Continue;
+      if Accepted then Older.Superseded := True else Older.LaterRejected := True;
+    end;
+    if Accepted then
+      Unverified := Verify(Path,DapArray(DapObject(Response.Find('body')).Find('breakpoints')),Pending)
+    else
+      for J := 0 to FRemoved.Count-1 do
+        if SameFileName(TPythonPoint(FRemoved[J]).Path,Path) then
+          TPythonPoint(FRemoved[J]).FRejectedRemoval := True;
+    Result := True;
+  finally Requests.Delete(I) end;
 end;
 end.
