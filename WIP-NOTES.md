@@ -12,7 +12,7 @@ I9, I11, I12, I13, I14, I15, I19, I20 and SideAllowed are coded and tested as be
 | W3 s: I13, I19, SideAllowed | 7 failed | 0 failed |
 | W3 u: I14, I15 | 4 failed | 0 failed |
 | W3 p: I9, pauses counted | no result | 0 failed |
-| W3 x: random, 2 x 25 s, twice | not run | 0 failed. Only 27 to 63 tickets of about 1,000 per timer run got an answer, most were cancelled or stale |
+| W3 x: random, 2 x 25 s, twice | not run | 0 failed. Few tickets got an answer: 56 of 1,023 and 63 of 963 with the timer, 8 of 1,307 and 10 of 1,242 without. The rest ended otherwise, mostly cancelled or stale |
 heaptrc: no unfreed block in any run after the change.
 - `build-lazarus.ps1 -Target Isolation`: 1,098 passed, pacing 47 passed. Run again after the last code change.
 - `-Target Core`: 2,048 passed. `-Target IDE`: builds, LclMain and LclGit included.
