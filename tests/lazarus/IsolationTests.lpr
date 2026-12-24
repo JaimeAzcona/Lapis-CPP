@@ -686,8 +686,68 @@ begin
   SysUtils.FindClose(F);
 end;
 
+// Two auto-reset events. The peer acknowledges the request from inside
+// Answer and cannot continue before the test releases that particular reply.
+type TPeerGate = class
+  Name: String;
+  Ready, Resume: THandle;
+  constructor Create;
+  destructor Destroy; override;
+  procedure Arrived(S: TLspSession);
+  procedure Release;
+end;
+
+constructor TPeerGate.Create;
+begin
+  Name := Format('LapisIso-%d-%d', [GetCurrentProcessId, GetTickCount64]);
+  Ready := CreateEvent(nil, False, False, PChar(Name + '-ready'));
+  Resume := CreateEvent(nil, False, False, PChar(Name));
+  Check((Ready <> 0) and (Resume <> 0), 'reply events created');
+end;
+
+destructor TPeerGate.Destroy;
+begin
+  SetEvent(Resume);
+  CloseHandle(Resume);
+  CloseHandle(Ready);
+  inherited;
+end;
+
+procedure TPeerGate.Arrived(S: TLspSession);
+begin
+  Check(WaitForSingleObject(Ready, 5000) = WAIT_OBJECT_0, 'peer acknowledged graph request');
+  Check(S.SideOwed = 1, 'reply outstanding at peer barrier');
+end;
+
+procedure TPeerGate.Release;
+begin
+  Check(SetEvent(Resume), 'release graph reply');
+end;
+
+procedure CheckPeerCancel;
+const Prefix = 'G textDocument/references #';
+var Rows: TStringList; Last, Id: String; UntilTime: QWord;
+begin
+  // Only one request at a time. Settle can precede the peer reading
+  // the cancel because it sends the held reply before reading again.
+  Rows := TStringList.Create;
+  try
+    UntilTime := GetTickCount64 + 5000;
+    repeat
+      Rows.Text := PeerLog;
+      Last := Rows[Rows.Count - 1];
+      if Pos('G cancel #', Last) = 1 then Break;
+      Pump;
+    until GetTickCount64 >= UntilTime;
+    Id := Copy(Rows[Rows.Count - 2], Length(Prefix) + 1, MaxInt);
+    Check((Id <> '') and (Rows[Rows.Count - 2] = Prefix + Id) and
+      (Last = 'G cancel #' + Id), 'peer read cancellation for the same request ' + Last);
+  finally Rows.Free end;
+end;
+
 procedure TestOutcomes;
 var B: TBench; Main: String; S: TLspSession; I: Integer; T1: Int64; L: TLspLoad; Want: String;
+    Gate: TPeerGate; Before: Integer;
 begin
   Main := Files + 'one\main.cpp';
   B := TBench.Create;
@@ -749,15 +809,26 @@ begin
     B.Broker.Cancel(T1);
     B.Broker.Visible := True;
     // 20 cancelled requests whose replies come anyway.
-    for I := 1 to 20 do begin
-      B.Settle('late reply');
-      B.Broker.BeginBatch(1);
-      T1 := B.Ask('{"bytes":2097152,"delay":15,"tag":' + IntToStr(I) + '}');
-      B.Tick;
-      Check(B.Broker.InFlight = 1, 'started');
-      B.Broker.Cancel(T1);
-      Check(B.Last = goCancelled, 'cancel ends the ticket at once');
-    end;
+    Gate := TPeerGate.Create;
+    try
+      for I := 1 to 20 do begin
+        B.Settle('late reply');
+        B.Broker.BeginBatch(1);
+        Before := B.Seen;
+        L := S.Load;
+        T1 := B.Ask('{"bytes":2097152,"before":"' + Gate.Name + '"}');
+        B.Tick;
+        Check(B.Broker.InFlight = 1, 'started');
+        Gate.Arrived(S);
+        B.Broker.Cancel(T1);
+        Check((B.Seen = Before + 1) and (B.Last = goCancelled), 'cancel ends the ticket at once');
+        B.Written(S);
+        Gate.Release;
+        B.Settle('late reply ' + IntToStr(I));
+        Check(S.Load.Skipped - L.Skipped = 2 * MiB, 'entire late reply discarded');
+        CheckPeerCancel;
+      end;
+    finally Gate.Free end;
     B.Settle('20 late replies');
     Check((B.Broker.Stored.Stored = 0) and (S.Load.InboxCount = 0) and (S.State = csReady), 'late replies leave nothing behind');
 
@@ -1044,50 +1115,56 @@ end;
 
 // Closes and frees everything at bad moments.
 procedure TestTeardown;
-var B: TBench; Main: String; S: TLspSession; I: Integer; T: QWord; Gate: THandle; Took, Worst: QWord;
+var B: TBench; Main: String; S: TLspSession; I: Integer; T: QWord; Gate: TPeerGate; Took, Worst: QWord;
 begin
   Main := Files + 'one\main.cpp';
   Worst := 0;
   for I := 0 to 5 do begin
     B := TBench.Create;
+    Gate := TPeerGate.Create;
     try
       S := B.Open(Main);
       B.Settle('teardown');
       B.Broker.BeginBatch(4);
-      Gate := 0;
       case I of
-        0: B.Ask('{"bytes":100,"delay":300}'); // before any reply
-        1: begin // in the middle of a body
-          Gate := CreateEvent(nil, True, False, 'LapisIsoGate');
-          B.Ask('{"bytes":4000000,"gate":"LapisIsoGate"}');
-        end;
+        0, 3: B.Ask('{"bytes":100,"before":"' + Gate.Name + '"}');
+        1: B.Ask('{"bytes":4000000,"gate":"' + Gate.Name + '"}');
         2: B.Ask('{"bytes":8388608}'); // while decoding
-        3: begin // blocked writer
-          B.Text.AddOrSetValue(LowerCase(Main), StringOfChar('x', 9 * MiB));
-          S.DocumentChanged(Main);
-          S.DocumentSaved(Main);
-          B.Ask('{"bytes":100}');
-        end;
-        4: begin B.Ask('{"mute":true}'); end;
+        4: B.Ask('{"before":"' + Gate.Name + '","mute":true}');
         5: B.Broker.CancelAll;
       end;
       B.Tick;
-      if I in [1, 2] then Sleep(60 * (3 - I));
+      if I < 5 then Check(B.Broker.InFlight = 1, 'started before teardown');
+      if I in [0, 1, 3, 4] then Gate.Arrived(S);
+      if I = 2 then begin
+        // Settle on the reader follows handing the complete body to the decoder.
+        T := GetTickCount64 + 5000;
+        while (S.SideOwed > 0) and (GetTickCount64 < T) do Pump;
+        Check((S.SideOwed = 0) and (B.Broker.Stored.Stored >= 8 * MiB),
+          'decoder still holds the body at teardown');
+      end;
+      if I = 3 then begin
+        // The peer is stopped in Answer and cannot read this large edit.
+        B.Text.AddOrSetValue(LowerCase(Main), StringOfChar('x', 9 * MiB));
+        S.DocumentChanged(Main);
+        S.DocumentSaved(Main);
+        Check((S.Load.OutBytes >= 9 * MiB) and not S.Quiet, 'writer backed up at teardown');
+      end;
       T := GetTickCount64;
       if Odd(I) then B.KillBroker else B.Manager.Close(Main);
       Took := GetTickCount64 - T;
       if Took > Worst then Worst := Took;
       Check(Took < 250, 'local work stops at once, case ' + IntToStr(I));
       if B.Broker <> nil then B.Tick;
-      if Gate <> 0 then SetEvent(Gate);
+      if I in [0, 1, 3, 4] then Gate.Release;
+      if I < 5 then Check(B.Seen = 1, 'one outcome at teardown, case ' + IntToStr(I));
       if I = 1 then begin
         Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request behind the rest of a graph reply');
         T := GetTickCount64 + 5000;
         while (B.Locations = 0) and (GetTickCount64 < T) do Pump;
         Check(B.Locations = 1, 'the rest of the body is skipped');
-        CloseHandle(Gate); // the peer may have opened it late
       end;
-    finally B.Free end;
+    finally Gate.Free; B.Free end;
   end;
   T := GetTickCount64 + 9000;
   while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
@@ -1102,6 +1179,13 @@ end;
 procedure TestWire;
 var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0..1] of String; S: TLspSession; Rows: TStringList;
     Gone: Integer; N: Integer; T: QWord; Refused: String;
+    Gate: TPeerGate; Held: Boolean;
+
+  procedure Release;
+  begin
+    if Held then Gate.Release;
+    Held := False;
+  end;
 
   function Editor(const Text: String): String;
   var J: Integer; Row: String;
@@ -1117,12 +1201,18 @@ var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0.
   procedure Step;
   begin
     if Turn = 1 then begin
+      Release;
+      B.Settle('before wire step');
       B.Broker.Skew := B.Broker.Skew + 3000;
       B.Broker.BeginBatch(2);
       Inc(N);
-      B.Ask('{"bytes":' + IntToStr(200000 + N) + '}', Main);
+      B.Ask('{"bytes":' + IntToStr(200000 + N) + ',"before":"' + Gate.Name + '"}', Main);
       B.Tick;
-      if B.Broker.InFlight > 0 then Inc(Gone);
+      if B.Broker.InFlight > 0 then begin
+        Gate.Arrived(S);
+        Held := True;
+        Inc(Gone);
+      end else Check((Sync = 0) and (B.Broker.Hold = ghUnsynchronized), 'graph held only for unsent edits');
     end;
   end;
 
@@ -1131,9 +1221,11 @@ var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0.
   begin
     Was := B.Locations;
     if not S.FindDefinition(Main, 1, 1, False, B.Located) then begin
+      Release;
       Refused := Refused + IntToStr(K) + ' ';
       Exit;
     end;
+    Release;
     T := GetTickCount64 + 5000;
     while (B.Locations = Was) and (GetTickCount64 < T) do B.Tick;
     Check(B.Locations = Was + 1, 'definition answered');
@@ -1150,6 +1242,8 @@ begin
       for Turn := 0 to 1 do begin
         ClearLogs;
         Gone := 0;
+        Held := False;
+        Gate := TPeerGate.Create;
         N := 0;
         Refused := 'refused ';
         B := TBench.Create;
@@ -1181,8 +1275,11 @@ begin
           Ask;
           B.Settle('wire end');
           Logs[Turn] := Editor(PeerLog) + Refused;
-          if Turn = 1 then Check(Gone >= 8, 'the graph really was active, sync ' + IntToStr(Sync));
-        finally B.Free end;
+          if Turn = 1 then begin
+            Check((Gone >= 8) and (Gone = B.Broker.Stats.Started), 'every start reached the peer, sync ' + IntToStr(Sync));
+            WriteLn('sync ', Sync, ': ', Gone, ' acknowledged graph requests');
+          end;
+        finally Gate.Free; B.Free end;
       end;
       Check(Logs[0] = Logs[1], 'identical editor messages, sync ' + IntToStr(Sync) + #10 + Logs[0] + '---'#10 + Logs[1]);
       Check((Pos('textDocument/didOpen', Logs[0]) > 0) and ((Pos('refused '#10, Logs[0] + #10) > 0) = (Sync > 0)), 'the trace has the documents ' + Logs[0]);
