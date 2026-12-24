@@ -793,6 +793,10 @@ begin
       for N := 0 to 1 do
         Ok := Ok and (W.Sessions[N].State = csReady) and (W.Sessions[N].Pending = 0) and (W.Sessions[N].SideOwed = 0);
       Lost := not Await(Empty, 3000);
+      if not Ok or Lost then
+        for N := 0 to 1 do with W.Sessions[N] do
+          WriteLn(Format('       server %d: state %d, pending %d, owed %d, stored %d, "%s"',
+            [N, Ord(State), Pending, SideOwed, W.H.Broker.Stored.Stored, NotReadyReason(Files + W.Names[N])]));
       Keep(Ok and not Lost and (W.H.Broker.Stored.Peak <= GraphReservation),
         Format('seed %d: both servers are ready, nothing is owed or reserved, peak %.1f MiB', [I, W.H.Broker.Stored.Peak / MiB]));
     finally W.Free end;
