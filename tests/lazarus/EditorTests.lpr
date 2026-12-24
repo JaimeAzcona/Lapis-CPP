@@ -5081,6 +5081,7 @@ begin
   Check(not MainForm.Git.Running, Format('source jump Git work drained (%d deferred refreshes)',
     [MainForm.Git.Refreshes - Before - Opened]));
   Before := MainForm.Git.Refreshes;
+  Util.Text.LogicalCaretXY := Point(3,2);
   Selector('SpiderwebGraph');
   Search.Text := '';
   Steps := '';
@@ -5104,6 +5105,8 @@ begin
       [Steps, MainForm.Git.Refreshes - Before, BoolToStr(MainForm.Editor = Util, True), Tabs.PageCount]));
 
   // Source history holds exactly the graph jump.
+  Check((Util.Text.CaretX = 3) and (Util.Text.CaretY = 2) and not Util.Text.Modified,
+    'graph history preserves the source caret and clean buffer');
   MenuPath('Search|Navigate Back').Click;
   OK := (MainForm.Editor = Home) and (Home.Text.CaretY = 1);
   MenuPath('Search|Navigate Back').Click;
@@ -5302,6 +5305,15 @@ begin
       Terminal.Focused and not Search.Focused,
       'terminal keys, including Ctrl+F, reach the focused terminal while Spiderweb is shown ' +
       StringReplace(StringReplace(String(Recorder.Data), #13, '<CR>', [rfReplaceAll]), #6, '<^F>', [rfReplaceAll]));
+    Recorder.Data := '';
+    PostMessage(Terminal.Handle, WM_KEYDOWN, VK_LEFT, 0);
+    PostMessage(Terminal.Handle, WM_KEYUP, VK_LEFT, LPARAM($C0000000));
+    PostMessage(Terminal.Handle, WM_KEYDOWN, VK_DELETE, 0);
+    PostMessage(Terminal.Handle, WM_KEYUP, VK_DELETE, LPARAM($C0000000));
+    Application.ProcessMessages;
+    Application.ProcessMessages;
+    Check((Recorder.Data = #27'[D'#27'[3~') and Terminal.Focused,
+      'posted Left and Delete reach the terminal exactly once in order');
   finally
     TTerminalControl(Terminal).OnInput := nil;
     Recorder.Free;
@@ -7712,6 +7724,12 @@ begin
     Live := GetEnvironmentVariable('LAPIS_M73_LIVE')='1';
     InterpreterA := GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_A');
     InterpreterB := GetEnvironmentVariableUTF8('LAPIS_M73_PYTHON_B');
+    // Offline widgets only persist these paths. Keep machine auto-discovery
+    // out of the per-root settings checks, even on hosts with Python installed.
+    if not Live then begin
+      if InterpreterA='' then InterpreterA := ExpandFileName(ParamStr(3))+'\A\python.exe';
+      if InterpreterB='' then InterpreterB := ExpandFileName(ParamStr(3))+'\B\python.exe';
+    end;
     if ParamStr(4)='--require-live' then begin
       if not Live then raise Exception.Create('Live Python debugger tests are required (set LAPIS_M73_LIVE=1)');
       if not UsableInterpreter(InterpreterA) or not UsableInterpreter(InterpreterB) or
