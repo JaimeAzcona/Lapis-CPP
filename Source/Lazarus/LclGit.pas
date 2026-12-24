@@ -64,7 +64,7 @@ procedure AddPersonalIgnores(const Root: String);
 
 implementation
 
-uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs, LclPrompt;
+uses Dialogs, Forms, Graphics, FpcFiles, LclMain, LclEditor, StrUtils, GitDialogs, LclPrompt, LspDocuments;
 
 const
   MergeQuery = 'for-each-ref "--format=%(refname)%09%(symref)" refs/heads refs/remotes';
@@ -150,6 +150,8 @@ procedure TGitWorker.Done;
 begin
   FTab.FWorker := nil;
   if FSuccess and (FMessage <> '') and (FTab.FMessage.Text = FMessage) then FTab.FMessage.Clear;
+  // Also files that are not open, and after a command that failed halfway.
+  if FWorktree or StartsStr('restore --worktree ', FArgs) then LspFilesChanged;
   if FWorktree then FTab.ReloadChanged(FDir);
   if (FArgs <> '') and not (((FArgs = BranchQuery) or (FArgs = MergeQuery)) and FSuccess) then begin
     FTab.FOutput.Text := FText;

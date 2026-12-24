@@ -51,7 +51,8 @@ type
     ['{6E0C9B0B-5C1C-4F0E-9B5E-0E3C2B4D7A11}']
     // Reader thread. Accept decides from the ID and the size whether to store
     // a reply, Wanted whether to go on storing it. Every reply then ends in
-    // exactly one Receive or Dropped.
+    // exactly one Receive or Dropped. An empty text: the reply cannot be used.
+    // Accept can come twice for one reply, if there was no memory for it.
     function Accept(Id, Size: Integer): Boolean;
     function Wanted(Id: Integer): Boolean;
     procedure Receive(Id: Integer; const Text: ILspText);
@@ -64,6 +65,13 @@ type
     function Preempt: TArray<Integer>;
     // The connection is over. No reply comes after this.
     procedure Down;
+  end;
+
+  // Optional for a lane. UI thread: the reply to this request cannot be found,
+  // so the request must end now. If the reply still comes, it is dropped.
+  ILspSideLoss = interface
+    ['{0B5F2C9E-7D0A-4C53-9C0B-6B1D9B6E2F47}']
+    procedure Lost(Id: Integer);
   end;
 
   // Highest and current sizes of everything the connection stores.
@@ -105,6 +113,7 @@ type
     fNextSideId: Integer;
     // Graph requests the server has not answered yet. True: it was told to stop.
     fOwed: TDictionary<Integer, Boolean>;
+    fHurryTo: Integer; // see HurrySide. Written by the UI thread, read by the reader
     fSideLock: TCriticalSection; // guards fSideLane and fOwed
     fHurry: TEvent; // set while an editor request waits for its answer
     {$ENDIF}
@@ -128,8 +137,13 @@ type
     // The highest ID still owed, 0 if there is none. Any thread.
     function LastOwed: Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
-    // ID stop being owed; their late replies are dropped.
+    // ID stop being owed; their late replies are dropped. The lane may raise, pump
+    // messages or free this client: every request ends, and the first exception is
+    // raised again after the last.
     procedure DropOwed(UpTo: Integer);
+    // True: the request was still queued and is never written. Otherwise the server
+    // is told to stop, but only once.
+    function TakeBack(RequestId: Integer): Boolean;
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
@@ -170,6 +184,9 @@ type
     procedure SideCancel(RequestId: Integer);
     // Cancels all graph requests before the editor's next message.
     procedure PreemptSide;
+    // The editor has sent a document, and the server's diagnostics may come behind
+    // graph replies. Those asked for until now are read without pauses.
+    procedure HurrySide;
     // Too much waits for the server: hold back edits and refuse requests.
     function Congested: Boolean;
     function OutboxIdle: Boolean;
@@ -209,8 +226,13 @@ const
   // While the server owes a graph reply, a longer body must name its owner within
   // the first LspLastPeek bytes. The graph takes no longer reply either.
   LspUnknownLimit = 8 * 1024 * 1024;
-  // Read from a graph reply before the reader pauses.
+  // The reader pauses while it takes in a graph reply, 1 to 16 ms each time. At least
+  // this much is read before a pause, and a reply of any size gets at most this many.
   SidePortion = 128 * 1024;
+  SidePauses = 32;
+  // The same for text that is only read and dropped, such as a cancelled reply.
+  SideDropPortion = 1024 * 1024;
+  SideDropPauses = 8;
 
 var
   LspProbe: TLspProbe = nil;
@@ -766,6 +788,21 @@ begin
   end else TReaderThread(fReader).Post(Item);
 end;
 
+// What to read of the current body before the next pause. It grows with the body,
+// so the delay for the messages behind it does not.
+function PauseAfter(Framer: TClientFramer): Integer;
+var Most: Integer;
+begin
+  if Framer.BodyRoute = frSide then begin
+    Result := SidePortion;
+    Most := SidePauses;
+  end else begin
+    Result := SideDropPortion;
+    Most := SideDropPauses;
+  end;
+  if Framer.BodySize div Most >= Result then Result := Framer.BodySize div Most + 1;
+end;
+
 procedure TReaderThread.Execute;
 var
   Chunk: array of Byte;
@@ -784,12 +821,12 @@ begin
       Framer.Feed(@Chunk[0], Got);
       // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
       // for a graph reply, so it comes in portions until an editor request needs
-      // the pipe. A pause lasts 1 to 16 ms.
-      if not Framer.InSideBody then Portion := 0
+      // the pipe or the editor has sent a document since.
+      if not Framer.InSideBody or ((Framer.fId >= LspSideIds) and (Framer.fId <= fClient.fHurryTo)) then Portion := 0
       else begin
         Inc(Portion, Got);
-        if Portion >= SidePortion then begin
-          Portion := 0;
+        if Portion >= PauseAfter(Framer) then begin
+          Portion := Portion mod PauseAfter(Framer); // it may stem from a larger body
           fClient.fHurry.WaitFor(1);
         end;
       end;
@@ -1226,7 +1263,28 @@ begin
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
+var Id: Integer; Ids: TArray<Integer>; Lane: ILspSideLane; Loss: ILspSideLoss; Failure: TObject;
 begin
+  Ids := OwedIds;
+  Lane := GetLane;
+  if not Supports(Lane, ILspSideLoss, Loss) then Loss := nil;
+  // A reply may still come in meanwhile. It then counts, and nothing below harms it.
+  for Id in Ids do
+    if Id <= UpTo then begin
+      TakeBack(Id);
+      Settle(Id);
+    end;
+  if Lane = nil then Exit;
+  // Only local variables from here on: the client may be gone.
+  Failure := nil;
+  for Id in Ids do
+    if Id <= UpTo then
+      try
+        if Assigned(Loss) then Loss.Lost(Id) else Lane.Unsent(Id);
+      except
+        if Failure = nil then Failure := TObject(AcquireExceptionObject);
+      end;
+  if Failure <> nil then raise Failure;
 end;
 
 procedure TLspClient.Settle(RequestId: Integer);
@@ -1248,6 +1306,8 @@ begin
   if not fRunning or fOverflow or (Lane = nil) or (fNextSideId = High(Integer)) or
      (Length(Params) > LspSideFrame) then Exit(0);
   Result := fNextSideId;
+  // Also if the queue refuses it: LastOwed may have named this ID already.
+  Inc(fNextSideId);
   Body := '{"jsonrpc":"2.0","id":' + IntToStr(Result) + ',"method":"' + Method + '","params":' + Params + '}';
   fSideLock.Enter;
   try fOwed.Add(Result, False) finally fSideLock.Leave end;
@@ -1259,21 +1319,31 @@ begin
     Exit(0);
   end;
   LogMessage('->', Body);
-  Inc(fNextSideId);
 end;
 
 procedure TLspClient.SideCancel(RequestId: Integer);
-var Lane: ILspSideLane; Owed: Boolean;
+var Lane: ILspSideLane;
 begin
-  if fOutQueue.Withdraw(RequestId) then begin
+  if not TakeBack(RequestId) then Exit;
+  Lane := GetLane;
+  if Assigned(Lane) then Lane.Unsent(RequestId);
+end;
+
+function TLspClient.TakeBack(RequestId: Integer): Boolean;
+var Told, Tell: Boolean;
+begin
+  Result := fOutQueue.Withdraw(RequestId);
+  if Result then begin
     Settle(RequestId);
-    Lane := GetLane;
-    if Assigned(Lane) then Lane.Unsent(RequestId);
     Exit;
   end;
+  // Both the editor's preemption and the owner of the request come here.
   fSideLock.Enter;
-  try Owed := fOwed.ContainsKey(RequestId) finally fSideLock.Leave end;
-  if Owed and fRunning then
+  try
+    Tell := fOwed.TryGetValue(RequestId, Told) and not Told;
+    if Tell then fOwed[RequestId] := True;
+  finally fSideLock.Leave end;
+  if Tell and fRunning then
     Notify('$/cancelRequest', TJSONObject.Create(['id', RequestId]));
 end;
 
@@ -1289,6 +1359,11 @@ begin
   Lane := GetLane;
   if Assigned(Lane) then
     for Id in Lane.Preempt do SideCancel(Id);
+end;
+
+procedure TLspClient.HurrySide;
+begin
+  fHurryTo := fNextSideId - 1;
 end;
 
 function TLspClient.Congested: Boolean;

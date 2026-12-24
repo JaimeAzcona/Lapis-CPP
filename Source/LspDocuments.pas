@@ -55,7 +55,13 @@ type
     procedure Close(const Path: String);
     function BeforeRequest(const Path: String): Boolean;
     // Sends every pending edit: workspace-wide requests must see all open buffers.
+    {$IFDEF FPC}
+    // False: the server still has old text of a buffer, so do not ask it now. Without
+    // document sync it only knows the disk, which is no reason to refuse.
+    function FlushAll: Boolean;
+    {$ELSE}
     procedure FlushAll;
+    {$ENDIF}
     {$IFDEF FPC}
     // The server has the current text of every document.
     function Synchronized: Boolean;
@@ -64,10 +70,12 @@ type
   end;
 
 {$IFDEF FPC}
-// Counts every change to any open document of any server. A result computed
-// before the count moved may describe text that no longer exists.
+// Counts every change to any open document of any server, and every save and
+// change on disk that the IDE knows of. A result computed before the count moved
+// may describe text that no longer exists.
 function LspMutations: Int64;
-// The IDE learned that files changed on disk, by its own save or from outside.
+// The IDE learned that files changed on disk. DocumentSaved counts by itself.
+// Only graph results depend on it: the revisions that rename checks stay.
 procedure LspFilesChanged;
 {$ENDIF}
 
@@ -89,6 +97,7 @@ end;
 
 procedure LspFilesChanged;
 begin
+  Mutated;
 end;
 {$ENDIF}
 
@@ -180,6 +189,7 @@ begin
   Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(1));
   Doc.AddPair('text', Text);
   FClient.Notify('textDocument/didOpen', TJSONObject.Create.AddPair('textDocument', Doc));
+  {$IFDEF FPC}FClient.HurrySide;{$ENDIF}
 end;
 
 function DocumentId(const Path: String): TJSONObject;
@@ -260,7 +270,10 @@ begin
   if FSync.Change = lcNone then Exit(False);
   // The server is far behind. The document stays dirty, and a later flush sends
   // its latest text once instead of queueing every version of it.
-  if FClient.Congested and not Force then Exit(False);
+  if FClient.Congested and not Force then begin
+    FTimer.Enabled := True; // the only failure that time can end
+    Exit(False);
+  end;
   {$ENDIF}
   if not FRead(D.Path, Text) then Exit(False);
   Inc(D.Version);
@@ -278,6 +291,7 @@ begin
   Params := TJSONObject.Create.AddPair('textDocument', Doc);
   Params.AddPair('contentChanges', Changes);
   FClient.Notify('textDocument/didChange', Params);
+  {$IFDEF FPC}FClient.HurrySide;{$ENDIF}
   D.Dirty := False;
   Result := True;
 end;
@@ -288,7 +302,6 @@ begin
   FTimer.Enabled := False;
   for D in FItems.Values do
     if D.Dirty then Flush(D);
-  {$IFDEF FPC}if Assigned(FClient) and FClient.Congested then FTimer.Enabled := True;{$ENDIF}
 end;
 
 function TLspDocuments.BeforeRequest(const Path: String): Boolean;
@@ -298,18 +311,31 @@ begin
   Result := FItems.TryGetValue(Key(Path), D) and Flush(D);
 end;
 
+{$IFDEF FPC}
+function TLspDocuments.FlushAll: Boolean;
+var D: TDocument;
+begin
+  Result := True;
+  for D in FItems.Values do
+    if D.Dirty and not Flush(D) and (FSync.Change <> lcNone) then Result := False;
+end;
+{$ELSE}
 procedure TLspDocuments.FlushAll;
 var D: TDocument;
 begin
   for D in FItems.Values do
     if D.Dirty then Flush(D);
 end;
+{$ENDIF}
 
 // False for a new file saved for the first time. The adapter picks its language.
 function TLspDocuments.Save(const Path: String): Boolean;
 var D: TDocument; Params: TJSONObject;
   {$IFDEF FPC}Text: String;{$ENDIF}
 begin
+  {$IFDEF FPC}
+  Mutated; // also for a file unknown here, which a server may read from the disk
+  {$ENDIF}
   Result := FItems.TryGetValue(Key(Path), D);
   if not Result or (D.Version = 0) then Exit;
   {$IFDEF FPC}
@@ -324,6 +350,7 @@ begin
   Params := DocumentId(D.Path);
   {$IFDEF FPC}if FSync.IncludeText then Params.AddPair('text', Text);{$ENDIF}
   FClient.Notify('textDocument/didSave', Params);
+  {$IFDEF FPC}FClient.HurrySide;{$ENDIF}
 end;
 
 function TLspDocuments.AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
