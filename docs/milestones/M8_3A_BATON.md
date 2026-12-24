@@ -2,37 +2,54 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · gate closed, waiting for independent review
+## State · 2026-12-24 · independently reviewed: NO-GO, gate closed
 
-The implementation and its measurements are done. **The operator keeps the gate closed** until an independent review of the architecture and the implementation. M8.3b is not authorized.
+The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is complete. **The gate stays closed, no production graph requests, and M8.3b is not authorized.** Its recommendations are proposals. None is an approved decision until the operator records it.
 
-- The restricted method set is recorded as the **proposed conservative fallback**. It is not a decision.
-- None of the alternatives may be implemented yet.
-- All performance requirements and all failed measurements stay. No additional timing exception is approved.
+| Part | Verdict |
+|---|---|
+| Shared transport | Accept with changes |
+| Isolation evidence | Peer rows valid. Most passing live rows are not proof. All failed rows stand |
+| Architecture | Not accepted as it stands. No alternative is qualified |
+| Findings | P0: 0 · P1: 6 · P2: 29 · P3: 10 |
 
-### Review target commits
+### What the next session must know
+
+- **Pyright 1.1.414:** cancelling a references request before it starts breaks every later one until restart (I1).
+- **Pyright `--cancellationReceive=file:`** removes all diagnostics in the pinned package (A2). Do not use it.
+- **clangd** blocks editor replies while it writes a large reply (A1). Its references are cut at 1,000 without a sign (I8).
+- **Harness:** "under pressure" did not mean that a reply was in progress (M1). Fix this before measuring again.
+
+### Recommended direction, for experimental qualification only
+
+Discovery in small units starting from the symbol in focus, clangd incoming calls only below a checked size, one server per language, and visible gaps. The conservative fallback serves only as an interim stop position.
+
+### Waiting for the operator
+
+1. Changes to the shared transport and repair of the harness (phases 1 and 2 of the [sequence](M8_3A_INDEPENDENT_REVIEW.md#8-remediation-sequence)).
+2. Harness-only qualification of incremental discovery and size-checked clangd incoming calls.
+3. Whether text search may choose which files to ask about.
+4. Confirmation that server clones stay banned and Pyright's option is not used.
+5. What to do about two editor problems that exist today: I1 and I8.
+6. What Spiderweb must at least offer for hubs and for Python callers.
+
+### Rules until then
+
+- Record decisions in [the architecture](M8_ARCHITECTURE.md) and in the [contract](M8_CONTRACT_TESTS.md) only after the operator has made them.
+- All performance requirements and all failed measurements stay. No timing exception is approved.
+- After any transport change, run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb) and the matrix again.
+- **Do not begin M8.3b**, create a broker in the product or merge into `lazarus-migration`.
+
+### Commits
 
 | What | Commit |
 |---|---|
 | Base | `2a4075a` |
-| **Implementation to review** | `900b7bb`, range `2a4075a..900b7bb` |
+| Implementation reviewed | `900b7bb`, range `2a4075a..900b7bb` |
 | Results | `50d9697` |
-| Review material | `e5024da` |
+| Review preparation, [M8_3A_REVIEW.md](M8_3A_REVIEW.md) | `e5024da` |
+| Branch tip reviewed | `405421b` |
 | M7 control | `789d3fd` |
-
-### For the reviewer
-
-1. Read [the review material](M8_3A_REVIEW.md). It leads to everything else.
-2. **Implementation:** review the shared transport, `git diff 2a4075a 900b7bb -- Source`, starting with the [points to challenge](M8_3A_REVIEW.md#points-to-challenge).
-3. **Architecture:** judge the [alternatives](M8_3A_REVIEW.md#10-options-side-by-side) against the unchanged requirements.
-4. Answer the [unresolved decisions](M8_3A_REVIEW.md#11-unresolved-decisions), or name the evidence that is missing.
-
-### For the session after the review
-
-1. Record the operator's decisions in [the architecture](M8_ARCHITECTURE.md) and in the [contract](M8_CONTRACT_TESTS.md). Do not write them there before.
-2. Fix what the transport review finds and run the [regressions](M8_3A_HANDOFF.md#regressions-on-900b7bb) again.
-3. Try only the alternatives that were approved, in the test harness, with limits agreed beforehand. Any change to the transport or to a server's configuration needs the matrix again.
-4. **Do not begin M8.3b**, create a broker in the product or merge into `lazarus-migration` until the review has opened the gate and the operator has said so.
 
 The rest of this page is the original brief. It describes the state before M8.3a.
 
