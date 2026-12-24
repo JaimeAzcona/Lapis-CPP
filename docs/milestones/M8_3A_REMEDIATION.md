@@ -23,7 +23,11 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
 - **Worker 3 is ready to merge** at `0901bc9`. The lead has read the whole diff and found no defect. The worker reports 1,098 isolation, 2,048 core and 457 editor checks passed, not yet repeated by the lead. Before the merge: the independent tests, and the operator's decision on the pacing.
   - I20 was only read, not tested. The calls that report disk changes from `LclMain` and `LclGit` are compiled and read, not tested.
   - Item 6 below is done on the branch, also for *Discard*. Item 7 stays open: no bound is provably safe, because a lost reply looks like a slow one.
-- Workers 1, 2, 4 and 5 are at work.
+- **Worker 4 has fixed I1 and I8** at `8c79619`. The lead has read the whole diff and found no defect in it. The worker reports 0 of 24 rounds broken with real Pyright, 24 before, and 1,098 isolation, 2,152 core, 535 editor and 190 Python checks passed. Before the merge: the independent tests, and the operator's decision on the limit of 2,000 references and the 60 s.
+  - **Merge with worker 1:** `FailPending` must skip requests that were `Waiting` when it began, collected before its loop. They were never sent, and the loop sends the next one while it runs.
+  - **Merge with worker 2:** `if Relaunched then Exit;` stays the first statement of `HandleExit`.
+  - Open: a list that is cut because of many unsaved deletions can still come without a note (1,829 of 1,892). Without the index clangd searches only open files, and nothing says so. No clangd before 13.0.1 was tried.
+- Workers 1, 2 and 5 are at work.
 
 ## Findings from this stage
 
