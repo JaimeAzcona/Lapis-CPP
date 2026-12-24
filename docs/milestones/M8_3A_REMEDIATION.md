@@ -126,9 +126,19 @@ The parallel team stopped at its usage limit. Its eight commits (`f607930`) were
 |---|---|---|
 | `m83a-harness` | `w3-broker` | Finish the harness: findings M1 to M8 and M11, memory, tick steps |
 | `m83a-safeguards` | `w2-lifecycle` | The operator's conditions on the values |
-| `m83a-methods` | `w1-framing` | Harness only: candidate search, short requests, size check for clangd callers |
+| `m83a-methods` | `w1-framing` | Harness only: candidate search, short requests, size check for clangd callers. **Merged** with `0ba02f0` |
 
 `WIP-NOTES.md` in each worktree has the current state. The lead reviews and merges one branch at a time, then measures alone on an idle machine, then has the result reviewed independently.
+
+**Results of the methods work.** Functional only, nothing was measured. `tests/lazarus/test-methods.ps1` passes 507 checks in the lead's run.
+
+- **Size check:** complete references are no usable check, because their reply is large for exactly the hubs it should catch. Counting the name in the text first is cheaper: at 200 hits or a predicted 100 KB nothing is sent. Calls that a macro hides from the text still cause a references reply of up to about 400 KB. **Whether a text count may also refuse a request needs the operator's ruling.** The present one covers choosing files.
+- **Pyright postpones all diagnostics while requests keep arriving.** None came during 4 s of steady definitions. In one probe gaps of 200 ms starved them and 250 ms did not, and 250 ms is the broker's present pace. The harness must measure diagnostic latency under sustained requests.
+- **Candidate search** finds aliases, and misses re-exports under another name and names built at run time. clangd refuses files that are not open, so candidate files help Python only.
+- **Discovery on 1,000 Python files:** 108 requests, 15 of 25 callers agreed. Module-level and class-level calls are missed. All gaps are recorded.
+- For M8.3b, not now: do not cancel short Pyright requests, keep a pause of about 400 ms for Pyright, and declare hierarchical symbols and work progress to the servers.
+
+**Still to do for the harness:** add `IsolationMethods` to the uses clause of `IsolationBench.lpr` and its five records to `report_isolation.py`.
 
 **Checks on the merged branch.** One random transport test (seed 5) failed once, and again in 1 of 9 repeats. It was a race in the test: it read the number of owed replies at once, although a cancelled request stays owed until its late reply arrives. It now waits up to 3 s for the same conditions, and 12 of 12 repeats pass under load.
 
