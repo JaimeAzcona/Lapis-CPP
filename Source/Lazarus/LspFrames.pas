@@ -134,14 +134,15 @@ implementation
 
 const
   // Heap taken by fpjson of FPC 3.2.2 on Win64, measured. The estimate is 1.0 to
-  // 1.7 times the real figure. {"":0} is the worst text, 100 times its length.
+  // 2.0 times the real figure. {"":0} is the worst text, 102 times its length.
   CostScalar = 48;       // 41: the object and its place in a list
-  CostText = 104;        // and the text itself, with 1/8 for rounding
+  CostText = 108;        // and the text itself, with 1/8 for rounding
   CostArray = 108;
   CostFirstItem = 96;
-  CostObject = 168;
-  CostFirstMember = 512; // the hash list starts with 16 places
-  CostName = 24;         // and the name itself
+  CostObject = 176;
+  CostFirstMember = 480; // the hash list starts with 16 places
+  CostName = 40;         // and the name twice, since its store grows in steps
+  MostName = 255;        // that the hash list stores of a name
 
 type
   TLspText = class(TInterfacedObject, ILspText)
@@ -435,7 +436,8 @@ begin
       ':': begin
         if FLast > 0 then begin
           // The string before it was a name, which takes less.
-          Inc(Cost, CostName + FRun - FLast);
+          if FRun > MostName then FRun := MostName;
+          Inc(Cost, CostName + 2 * FRun - FLast);
           FLast := 0;
           if FFirst = '{' then Inc(Cost, CostFirstMember);
           FFirst := #0;
