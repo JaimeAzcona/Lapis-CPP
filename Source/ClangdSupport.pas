@@ -44,7 +44,7 @@ type
   TClangd = class(TLspSession)
   private
     {$IFDEF FPC}FLaunched: Boolean; FLaunchedIndex: String;
-    FNoReferenceLimit: Boolean; // this clangd is too old for the option
+    FNoReferenceLimit, FTriedWithout: Boolean; // the option is unknown to an old clangd
     function OwnDatabase: Boolean;{$ENDIF}
     function QueryDriverArg: String;
   protected
@@ -83,7 +83,7 @@ const
 {$IFDEF FPC}
   // Uses clangd looks for in its index per search; its own default is 1000.
   ClangdReferenceLimit = 2000;
-  // Results for any other list. Before 13.0.1 this is also the limit for references.
+  // As --limit-results in Arguments. Before 13.0.1 it applies to references too.
   ClangdResultLimit = 300;
 {$ENDIF}
 
@@ -160,12 +160,13 @@ begin
 end;
 
 {$IFDEF FPC}
-// An unknown option ends clangd at once. Try once without it. If something else
-// ended it, the usual restarts follow and the lower limit only warns too early.
+// An unknown option ends clangd at once, so try without it. If that fails too, the
+// usual restarts follow and take turns, because either start can fail by accident.
 function TClangd.OtherArguments: Boolean;
 begin
-  Result := not FNoReferenceLimit;
-  FNoReferenceLimit := True;
+  Result := not FTriedWithout;
+  FTriedWithout := True;
+  FNoReferenceLimit := not FNoReferenceLimit;
 end;
 
 // clangd does not say when it stops at the limit. It also counts the uses that its

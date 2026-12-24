@@ -140,8 +140,8 @@ type
   protected
     {$IFDEF FPC}
     function RecoveryClock: QWord; virtual;
-    // The server ended before it answered initialize. True if it should start again
-    // with other arguments. That costs no restart, so it must not be True forever.
+    // The server ended before it answered initialize. True if it should start again at
+    // once with other arguments. That costs no restart, so it must not be True forever.
     function OtherArguments: Boolean; virtual;
     // Uses in the asked file itself, of the references result being delivered.
     property ReferencesHere: Integer read fReferencesHere;
@@ -1397,10 +1397,8 @@ end;
 
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
-var Session: TLspSession; I, Here: Integer; Uri, Last: String; Same: Boolean;
+var I, Here: Integer; Uri, Last: String; Same: Boolean;
 begin
-  Session := FSession;
-  if not Current(Error) then Exit;
   Here := 0;
   Last := '';
   Same := False;
@@ -1411,8 +1409,8 @@ begin
       Last := Uri;
       if Same then Inc(Here);
     end;
-  Session.fReferencesHere := Here;
-  ReadReferencesReply(Res, Error, Locations);
+  FSession.fReferencesHere := Here; // Current lets go of the session
+  if Current(Error) then ReadReferencesReply(Res, Error, Locations);
 end;
 {$ENDIF}
 
