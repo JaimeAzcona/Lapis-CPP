@@ -14,7 +14,7 @@ program IsolationBench;
 
 uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
   JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
-  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios{$IFNDEF CONTROL}, SpiderBroker{$ENDIF};
+  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort{$IFNDEF CONTROL}, SpiderBroker, IsolationMethods{$ENDIF};
 
 type
   TSessionAccess = class(TLspSession);
