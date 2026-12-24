@@ -41,7 +41,8 @@ type
   private
     FObjects: array[0..LspDepthLimit - 1] of Boolean;
     FStep: TStep; // among the top-level members
-    FDepth, FRun, FLast: Integer;
+    FDepth, FRun: Integer;
+    FLast: Int64; // what the string just read was charged, 0 after anything else
     FQuoted, FEscaped, FScalar, FTaking, FIsId: Boolean;
     FFirst: AnsiChar; // the bracket just opened, if nothing followed yet
     FText: ShortString;
@@ -53,7 +54,8 @@ type
     Deepest: Integer;
     Cost: Int64; // bytes of heap for the parsed tree, a little more than it takes
     HasMethod, HasAnswer: Boolean;
-    // The parser takes 'text' for a string, so what stands in it was misread here.
+    // The parser also takes 'text' for a string and names without quotes, which
+    // are no JSON and were misread here.
     Foreign: Boolean;
     IdText: ShortString; // as written, quotes included
     procedure Reset;
@@ -125,7 +127,7 @@ function ReadEnvelope(P, Stop: PAnsiChar; out E: TLspEnvelope): TJsonScan;
 function ReadName(var P: PAnsiChar; Stop: PAnsiChar; out Name: ShortString): TJsonScan;
 // Greatest nesting, whether or not the text is valid JSON.
 function JsonDepth(P, Stop: PAnsiChar): Integer;
-// Nil if there is no memory.
+// Nil if there is no memory. Zero bytes take none.
 function NewLspText(Size: Integer): ILspText;
 
 implementation
@@ -174,6 +176,7 @@ begin
   Text := TLspText.Create;
   Result := Text;
   Text.FSize := Size;
+  if Size = 0 then Exit;
   Text.FData := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
   if Text.FData = nil then Result := nil;
 end;
@@ -362,6 +365,7 @@ end;
 // A value begins here.
 procedure TJsonWatch.Item;
 begin
+  FLast := 0;
   if FFirst = '[' then begin
     Inc(Cost, CostFirstItem);
     FFirst := #0;
@@ -371,7 +375,7 @@ end;
 procedure TJsonWatch.EndString;
 begin
   FQuoted := False;
-  if FRun = 0 then FLast := CostScalar else FLast := CostText + FRun + FRun shr 3;
+  if FRun = 0 then FLast := CostScalar else FLast := CostText + Int64(FRun) + FRun shr 3;
   Inc(Cost, FLast);
   if FDepth <> 1 then Exit;
   if FStep in [wsFirst, wsName] then begin
@@ -435,7 +439,7 @@ begin
           FLast := 0;
           if FFirst = '{' then Inc(Cost, CostFirstMember);
           FFirst := #0;
-        end;
+        end else if FStep <> wsEnd then Foreign := True;
         if FDepth <= 1 then
           if FStep = wsColon then begin
             FStep := wsValue;

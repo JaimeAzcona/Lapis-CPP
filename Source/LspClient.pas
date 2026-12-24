@@ -358,7 +358,6 @@ type
     // (it has a method) say what its first bytes proved, fBad that they are no JSON.
     fId: Integer;
     fKnown, fCall, fBad: Boolean;
-    fTooDear: Boolean; // dropped because it would take too much memory
     fLastId, fLastSide: Integer; // issued before the body began
   protected
     procedure Started; override;
@@ -372,6 +371,7 @@ type
     procedure TooLong; override;
     procedure Refuse(const Why: String; Size: Integer; Trust: Boolean = True);
     procedure Lose(Id, SideId: Integer; const Why: String);
+    procedure SpoilSide(Id, Size: Integer);
   public
     destructor Destroy; override;
   end;
@@ -540,8 +540,9 @@ begin
   Result := Value is TJSONNumber;
   if not Result then Exit;
   N := Value.AsFloat;
-  if Frac(N) <> 0 then Exit(False);
-  if (N > 0) and (N <= High(Integer)) then Id := Trunc(N);
+  if (N <= 0) or (N > High(Integer)) then Exit;
+  Id := Trunc(N);
+  if Id <> N then Exit(False);
 end;
 
 // Who is meant by a message, as its handler will see it.
@@ -574,7 +575,6 @@ begin
   fKnown := False;
   fCall := False;
   fBad := False;
-  fTooDear := False;
   // The server had seen the request before it began to answer.
   TReaderThread(fReader).fClient.Issued(fLastId, fLastSide);
 end;
@@ -614,7 +614,6 @@ end;
 function TClientFramer.Keep: Boolean;
 begin
   Result := Watch.Cost <= LspMessageCost;
-  if not Result then fTooDear := True;
 end;
 
 procedure TClientFramer.Lose(Id, SideId: Integer; const Why: String);
@@ -629,14 +628,26 @@ begin
   TReaderThread(fReader).Post(Item);
 end;
 
+// The reply to one graph request arrived, but its text is of no use. The lane
+// takes note of a reply that is too large. Otherwise it gets an empty text.
+procedure TClientFramer.SpoilSide(Id, Size: Integer);
+var Client: TLspClient; Lane: ILspSideLane;
+begin
+  Client := TReaderThread(fReader).fClient;
+  Lane := Client.GetLane;
+  if Size <= LspUnknownLimit then Size := 0;
+  if Assigned(Lane) then
+    if Lane.Accept(Id, Size) then Lane.Receive(Id, NewLspText(0)) else Lane.Dropped(Id);
+  Client.Settle(Id);
+end;
+
 // A body of Size bytes cannot be used. The caller gets an error instead of
 // silence, and so does the server if it asked for something. If the caller cannot
 // be told, every request that was open when the body began ends. Trust: the
 // parser has not found the text invalid, so an ID far inside it counts.
 procedure TClientFramer.Refuse(const Why: String; Size: Integer; Trust: Boolean);
-var Client: TLspClient; Item: TInboxItem; Lane: ILspSideLane; Id: Int64; Asked: TJSONValue; Kept: Boolean;
+var Item: TInboxItem; Id: Int64; Asked: TJSONValue;
 begin
-  Client := TReaderThread(fReader).fClient;
   Malformed;
   LogMessage('invalid', Why);
   if not fKnown and not fCall and Watch.Whole then
@@ -656,14 +667,8 @@ begin
       'error', TJSONObject.Create(['code', -32603, 'message', 'The message could not be read'])]);
     TReaderThread(fReader).Post(Item);
   end else if not fKnown then Lose(fLastId, fLastSide, SLost)
-  else if fId >= LspSideIds then begin
-    // A graph reply whose ID came too late.
-    Lane := Client.GetLane;
-    Kept := Assigned(Lane) and Lane.Accept(fId, Size);
-    if Assigned(Lane) then Lane.Dropped(fId);
-    // The lane has noted a reply that it refused. Otherwise it still waits.
-    if Kept then Lose(0, fId, Why) else Client.Settle(fId);
-  end else if fId > 0 then begin
+  else if fId >= LspSideIds then SpoilSide(fId, Size) // its ID came too late
+  else if fId > 0 then begin
     Item.Id := fId;
     Item.Value := TJSONObject.Create(['id', fId, 'error', TJSONObject.Create(['code', -32603, 'message', Why])]);
     TReaderThread(fReader).Post(Item);
@@ -696,7 +701,7 @@ begin
     if Assigned(fLane) then fLane.Dropped(fId);
     fLane := nil;
     // Without memory the lane had taken it and still waits.
-    if Starved then Lose(0, fId, SNoMemory) else Reader.fClient.Settle(fId);
+    if Starved then SpoilSide(fId, 0) else Reader.fClient.Settle(fId);
   end else if Starved then Refuse(SNoMemory, Size)
   else Refuse(STooLarge, Size);
 end;
@@ -751,10 +756,10 @@ begin
   if Assigned(LspProbe) then LspProbe(lsParsed, fId, Size);
   Kind := Addressee(Item.Value, Id);
   if (Kind = paReply) and (Id >= LspSideIds) then begin
-    // A graph reply with an unusual ID, such as 1073741824.0. It is not stored.
+    // A graph reply with an unusual ID, such as 1073741824.0.
     Item.Value.Free;
     Malformed;
-    Lose(0, Id, SInvalid);
+    SpoilSide(Id, Size);
   end else if Kind = paNobody then begin
     Item.Value.Free;
     Refuse(SLost, Size, False);
