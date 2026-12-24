@@ -125,10 +125,22 @@ The parallel team stopped at its usage limit. Its eight commits (`f607930`) were
 | Branch | Worktree | Work |
 |---|---|---|
 | `m83a-harness` | `w3-broker` | Finish the harness: findings M1 to M8 and M11, memory, tick steps |
-| `m83a-safeguards` | `w2-lifecycle` | The operator's conditions on the values |
+| `m83a-safeguards` | `w2-lifecycle` | The operator's conditions on the values. **Merged** with `3bd0d86` |
 | `m83a-methods` | `w1-framing` | Harness only: candidate search, short requests, size check for clangd callers. **Merged** with `0ba02f0` |
 
 `WIP-NOTES.md` in each worktree has the current state. The lead reviews and merges one branch at a time, then measures alone on an idle machine, then has the result reviewed independently.
+
+**Safeguards.** All regressions pass on `3bd0d86`: isolation 1,431, core 2,221, Spiderweb core 1,793, editor 569, documents 94, Spiderweb host 179 and Python 13, Python 190, IDE views 39, transport 154 must and 349 keep. Recovery, diagnostics and Spiderweb debugger exit with 0.
+
+| Condition | State | Tests |
+|---|---|---|
+| Restart | The clock resets on input taken or output received. It stands still while the server or a child works: 5% of a processor, or over 4 KB of file traffic per poll. Such a server is shown as busy, with the way to restart it | `busy`, language guards |
+| Reply without a known owner | Every editor command ends with a visible error, once, and works again. Completion and signature help used to hide the error | `large` (signature help not tested) |
+| Shutdown | With stuck servers, cancel took 0 ms (limit 100) and closing the graph at most 32 ms (limit 250) | `leave`, editor tests |
+| 2,000 references | The warning is the first row of the results. A last row says when only open files were searched | Language guards |
+| Python references held back | Esc closes at once, the message names the 60 s, the next search starts by itself, a new command replaces a waiting search | `held`, language guards |
+
+Accepted consequences and gaps: a server that works or sends forever without reading is never restarted automatically. A server that exits with 0 while a child holds its pipes leaves a request in flight hanging until the next message or Esc. With the index on, the list does not say whether indexing is still running.
 
 **Results of the methods work.** Functional only, nothing was measured. `tests/lazarus/test-methods.ps1` passes 507 checks in the lead's run.
 

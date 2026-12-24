@@ -13,8 +13,8 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ### For the next session
 
-1. Read `WIP-NOTES.md` in the worktrees `w2-lifecycle` and `w3-broker`, and finish what is open there. `m83a-methods` is merged.
-2. Review and merge `m83a-safeguards` and `m83a-harness`, one at a time, with the isolation and transport tests after each. Delete the notes before merging.
+1. Read `WIP-NOTES.md` in the worktree `w3-broker`, and finish what is open there. `m83a-methods` and `m83a-safeguards` are merged.
+2. Review and merge `m83a-harness`, with the isolation and transport tests after it. Delete the notes before merging. Then connect `IsolationMethods` to the harness and the report.
 3. Measure on an idle machine, one run at a time, with nothing else running.
 4. Have the result reviewed independently, then ask the operator about the gate.
 
