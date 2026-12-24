@@ -158,11 +158,10 @@ begin
   if Phase = 9 then begin
     S.Tell('t/launch');
     PumpFor(1000);
-    H.Free;
-    Exit;
+  end else begin
+    S.Tell('t/spawn', '{"ms":20000,"chatty":' + LowerCase(BoolToStr(Phase > 6, True)) + '}');
+    PumpFor(300);
   end;
-  S.Tell('t/spawn', '{"ms":20000,"chatty":' + LowerCase(BoolToStr(Phase > 6, True)) + '}');
-  PumpFor(300);
   S.Tell('t/big', '{"id":1,"total":' + IntToStr(24 * MiB) + '}');
   Sleep(Phase * 5);
   H.Free;
@@ -469,8 +468,9 @@ end;
 { I18: the server crashes while another process holds its output }
 
 procedure TestI18;
-var W: TWire; H: THost; S: TPeerSession; Call: TCall; Lease: Int64; Pid: DWORD;
+var W: TWire; H: THost; S: TPeerSession; Call: TCall; Lease: Int64; Pid: DWORD; Id: Integer;
   function Gone: Boolean; begin Result := W.Exits > 0 end;
+  function Answered: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
   function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
   procedure Kill(Id: DWORD);
   var P: THandle;
@@ -521,7 +521,9 @@ begin
     H.Settle;
     Lease := S.Lease;
     S.Tell('t/spawn', '{"ms":60000}');
-    H.Settle;
+    Id := 0;
+    S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
+    Keep(Await(Answered, 5000), 'the session works, with another process on the pipes');
     Kill(S.Pid);
     Must(Await(Recovered, 8000), 'the session starts a new server');
     H.Settle(3000);
