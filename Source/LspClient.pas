@@ -99,8 +99,15 @@ type
     {$IFDEF FPC}fReplyOwners: TObjectDictionary<Integer, TObject>;{$ENDIF}
     fRunning: boolean;
     {$IFDEF FPC}
-    fClosing, fOverflow: Boolean;
+    fClosing, fMarked: Boolean; // closing has begun; the writer's stop marker is queued
+    fGaveUp: Boolean; // a thread outlasted LspStopLimit
+    fOverflow: Boolean; // the connection failed: nothing more is sent, OnExit follows
     fExitReason: String;
+    fWatching: Boolean; // Poll is due until it returns False
+    fPolled: QWord;
+    fSeen: Int64; // bytes written at the last poll
+    fQuiet, fEnding: QWord; // ms without progress, ms since the connection failed
+    fOnBusy: TNotifyEvent;
     fSideLane: ILspSideLane;
     fNextSideId: Integer;
     // Graph requests the server has not answered yet, cancelled ones included.
@@ -127,10 +134,18 @@ type
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
     procedure ReaderDone; // UI thread
+    {$IFDEF FPC}
+    procedure WriterDone; // UI thread
+    // Ends the process. OnExit follows when the replies it still sent are read.
+    procedure Fail(const Reason: String);
+    procedure Watch(Sender: TObject);
+    function EndThreads: Boolean;
+    {$ENDIF}
     procedure CloseHandles;
   public
     constructor Create;
     destructor Destroy; override;
+    {$IFDEF FPC}procedure FreeInstance; override;{$ENDIF}
     // Starts Exe with CommandLineArgs (already quoted as needed). Returns false with Error on failure.
     function Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
     {$IFDEF FPC}
@@ -139,9 +154,16 @@ type
     procedure BeginIO;
     procedure BeginClose;
     function ReadyToFree(Force: Boolean): Boolean;
+    // UI thread. Call it every LspPollMs from OnBusy on until it returns False.
+    // It notices a server that takes no input, or that ended while another
+    // process holds its pipes. Nothing is due while nothing waits.
+    function Poll: Boolean;
     {$ENDIF}
     // Polite shutdown (shutdown request + exit notification), then terminates the process if it is
     // still running after TimeoutMs. Safe to call more than once.
+    {$IFDEF FPC}
+    // Never waits longer than TimeoutMs and LspStopLimit.
+    {$ENDIF}
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
     // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
@@ -160,6 +182,8 @@ type
     // Too much waits for the server: hold back edits and refuse requests.
     function Congested: Boolean;
     function OutboxIdle: Boolean;
+    // Input waits, and the server has taken none of it for LspStallNotice.
+    function Stalled: Boolean;
     // Editor requests without an answer.
     function PendingCount: Integer;
     // Graph requests the server still owes a reply, cancelled ones included.
@@ -168,6 +192,11 @@ type
     property SideLane: ILspSideLane read GetLane write SetLane;
     // Why the connection ended, if the client knows. Valid in OnExit.
     property ExitReason: String read fExitReason;
+    // The connection failed and OnExit is about to come.
+    property Failing: Boolean read fOverflow;
+    // How long the server had taken no input at the last poll, in ms.
+    property QuietTime: QWord read fQuiet;
+    property OnBusy: TNotifyEvent read fOnBusy write fOnBusy;
     {$ENDIF}
     property Running: boolean read fRunning;
     // Zero before launch and after teardown. Diagnostics and tests only.
@@ -196,6 +225,14 @@ var
   LspStallNotice: Cardinal = 10000;
   LspStallLimit: Cardinal = 120000;
 
+const
+  // Longest wait for a killed process and the two threads, in ms. Stop takes at
+  // most this and its own timeout.
+  LspStopLimit = 5000;
+
+// Time between two calls of TLspClient.Poll.
+function LspPollMs: Cardinal;
+
 // When the editor last asked a server for something or changed a document.
 function LspActivity: QWord;
 procedure NoteLspActivity;
@@ -214,6 +251,13 @@ end;
 procedure NoteLspActivity;
 begin
   LastActivity := GetTickCount64;
+end;
+
+function LspPollMs: Cardinal;
+begin
+  Result := LspStallNotice div 4; // for tests with short limits
+  if Result > 1000 then Result := 1000;
+  if Result < 10 then Result := 10;
 end;
 {$ENDIF}
 
@@ -363,6 +407,12 @@ type
   private
     fQueue: TLspOutbox;
     fHandle: THandle;
+    {$IFDEF FPC}
+    fClient: TLspClient;
+    fReader: TThread; // outlives this thread
+    fProcess: THandle;
+    procedure Lost;
+    {$ENDIF}
   protected
     procedure Execute; override;
   end;
@@ -675,13 +725,65 @@ end;
 
 { TWriterThread }
 
+{$IFDEF FPC}
+function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
+
+procedure TWriterThread.Execute;
+const
+  Portion = 64 * 1024; // a large document shows progress while it is written
+var
+  Data: TBytes;
+  Written, Offset, Size: DWORD;
+  Id: Integer;
+  Stopped: Boolean;
+begin
+  Stopped := False;
+  try
+    while not Terminated and (fQueue.PopItem(Data, Id) = wrSignaled) do begin
+      if Length(Data) = 0 then begin
+        Stopped := True; // only the stop marker ends the loop on purpose
+        Break;
+      end;
+      Offset := 0;
+      while Offset < DWORD(Length(Data)) do begin
+        Size := DWORD(Length(Data)) - Offset;
+        if Size > Portion then Size := Portion;
+        if Terminated or not WriteFile(fHandle, Data[Offset], Size, Written, nil) then
+          Exit; // pipe closed
+        Inc(Offset, Written);
+        fQueue.Wrote(Written);
+      end;
+      if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));
+    end;
+  finally
+    // Also after an exception.
+    if not Stopped and not Terminated then Lost;
+  end;
+end;
+
+// The server has ended or closed its input, or this thread failed.
+procedure TWriterThread.Lost;
+begin
+  // A crash closes the pipe a moment before the process counts as ended.
+  WaitForSingleObject(fProcess, 200);
+  Queue(fClient.WriterDone);
+  // That ends the process, unless the connection is closing anyway.
+  while not Terminated and (WaitForSingleObject(fProcess, 0) <> WAIT_OBJECT_0) do Sleep(10);
+  // A process started by the server may still hold the pipe, so its end never
+  // shows. A read waits only while the pipe is empty: nothing the server wrote
+  // is lost by cancelling it.
+  while not Terminated and not fReader.Finished do begin
+    CancelPipeIO(fReader.Handle);
+    Sleep(10);
+  end;
+end;
+{$ELSE}
 procedure TWriterThread.Execute;
 var
   Data: TBytes;
   Written, Offset: DWORD;
-  {$IFDEF FPC}Id: Integer;{$ENDIF}
 begin
-  while fQueue.PopItem(Data{$IFDEF FPC}, Id{$ENDIF}) = wrSignaled do begin
+  while fQueue.PopItem(Data) = wrSignaled do begin
     if Length(Data) = 0 then
       Break; // stop marker
     Offset := 0;
@@ -690,9 +792,9 @@ begin
         Exit; // pipe closed
       Inc(Offset, Written);
     end;
-    {$IFDEF FPC}if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));{$ENDIF}
   end;
 end;
+{$ENDIF}
 
 { TLspClient }
 
@@ -701,6 +803,7 @@ begin
   inherited Create;
   fPending := TDictionary<integer, TLspResponseProc>.Create;
   {$IFDEF FPC}fOutQueue := TLspOutbox.Create;
+  fOutQueue.OnQueued := Watch;
   {$ELSE}fOutQueue := TLspOutbox.Create(1024, INFINITE, INFINITE);{$ENDIF}
   {$IFDEF FPC}
   fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);
@@ -717,6 +820,9 @@ end;
 destructor TLspClient.Destroy;
 begin
   Stop(0);
+  {$IFDEF FPC}
+  if Assigned(fReader) then Exit; // see FreeInstance
+  {$ENDIF}
   FreeAndNil(fOutQueue);
   FreeAndNil(fPending);
   {$IFDEF FPC}
@@ -727,6 +833,15 @@ begin
   {$ENDIF}
   inherited;
 end;
+
+{$IFDEF FPC}
+// A thread that did not end in time still uses this object. Both then stay in
+// memory until the program ends, which is better than waiting without limit.
+procedure TLspClient.FreeInstance;
+begin
+  if fReader = nil then inherited;
+end;
+{$ENDIF}
 
 function TLspClient.Start(const Exe, CommandLineArgs, WorkDir: String; out Error: String): boolean;
 {$IFDEF FPC}
@@ -749,6 +864,12 @@ begin
   Error := '';
   if fRunning then
     Exit(True);
+  {$IFDEF FPC}
+  if Assigned(fReader) then begin
+    Error := 'the previous connection has not ended';
+    Exit;
+  end;
+  {$ENDIF}
 
   {$IFNDEF FPC}if Assigned(fReader) then Stop(0);{$ENDIF}
   SA.nLength := SizeOf(SA);
@@ -809,8 +930,14 @@ end;
 procedure TLspClient.BeginIO;
 begin
   fClosing := False;
+  fMarked := False;
   fOverflow := False;
+  fExitReason := '';
+  fWatching := False;
+  fQuiet := 0;
   fOwed.Clear;
+  fHurry.ResetEvent;
+  fOutQueue.Server := fProcess.hProcess;
   fReader := TReaderThread.Create(Self, fStdoutRead);
   {$ELSE}
   fReader := TReaderThread.Create(True);
@@ -820,6 +947,11 @@ begin
   fWriter := TWriterThread.Create(True);
   TWriterThread(fWriter).fQueue := fOutQueue;
   TWriterThread(fWriter).fHandle := fStdinWrite;
+  {$IFDEF FPC}
+  TWriterThread(fWriter).fClient := Self;
+  TWriterThread(fWriter).fReader := fReader;
+  TWriterThread(fWriter).fProcess := fProcess.hProcess;
+  {$ENDIF}
   fReader.Start;
   fWriter.Start;
   fRunning := True;
@@ -829,9 +961,12 @@ end;
 {$IFDEF FPC}
 procedure TLspClient.BeginClose;
 begin
+  // From here on a server may close its input or end without being told off.
+  fClosing := True;
   fOnRequest := nil;
   fOnNotification := nil;
   fOnExit := nil;
+  fOnBusy := nil;
   DropLane;
   fPending.Clear;
   fReplyOwners.Clear;
@@ -844,8 +979,6 @@ begin
   fRunning := False;
 end;
 
-function CancelPipeIO(Thread: THandle): BOOL; stdcall; external 'kernel32.dll' name 'CancelSynchronousIo';
-
 function TLspClient.ReadyToFree(Force: Boolean): Boolean;
 begin
   if fProcess.hProcess = 0 then Exit(True);
@@ -854,18 +987,117 @@ begin
     if Force or not Assigned(fReader) then TerminateProcess(fProcess.hProcess, 1);
     Exit(False);
   end;
-  if Assigned(fWriter) and not fClosing then begin
-    fClosing := True;
+  if Assigned(fWriter) and not fMarked then begin
+    fMarked := True;
     fOutQueue.PushItem(nil);
   end;
   // Another process may still hold an inherited pipe handle.
   if Force then begin
     if Assigned(fReader) then TReaderThread(fReader).Close;
+    if Assigned(fReader) then fReader.Terminate;
+    if Assigned(fWriter) then fWriter.Terminate;
     if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
     if Assigned(fWriter) and not fWriter.Finished then CancelPipeIO(fWriter.Handle);
   end;
   Result := (not Assigned(fReader) or fReader.Finished) and
             (not Assigned(fWriter) or fWriter.Finished);
+end;
+
+procedure TLspClient.Fail(const Reason: String);
+begin
+  if not fRunning or fClosing or fOverflow then Exit;
+  fOverflow := True;
+  fExitReason := Reason;
+  fEnding := 0;
+  if Reason <> '' then LogMessage('failed', Reason);
+  TerminateProcess(fProcess.hProcess, 1);
+  // Another process may hold the other end of the pipe this thread writes to.
+  if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+  Watch(nil);
+end;
+
+procedure TLspClient.WriterDone;
+begin
+  if fClosing or not fRunning then Exit;
+  if WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0 then Fail('')
+  else Fail('the server closed the connection');
+end;
+
+procedure TLspClient.Watch(Sender: TObject);
+begin
+  if fWatching or fClosing or not fRunning then Exit;
+  fWatching := True;
+  fPolled := GetTickCount64;
+  fSeen := fOutQueue.Written;
+  fQuiet := 0;
+  if Assigned(fOnBusy) then fOnBusy(Self);
+end;
+
+function TLspClient.Poll: Boolean;
+var Step: QWord; Done: Int64;
+begin
+  if fClosing or not fRunning then fWatching := False;
+  if not fWatching then Exit(False);
+  // Time in which this thread did not run, or the computer slept, says nothing
+  // about the server.
+  Step := GetTickCount64 - fPolled;
+  Inc(fPolled, Step);
+  if Step > 2 * LspPollMs then Step := 2 * LspPollMs;
+  if WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0 then Fail('');
+  if fOverflow then begin
+    if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
+    // Something else keeps the pipe busy, or the process cannot be ended.
+    Inc(fEnding, Step);
+    if fEnding >= LspStopLimit then ReaderDone;
+    Exit(fRunning);
+  end;
+  if fOutQueue.Idle then begin
+    fWatching := False;
+    fQuiet := 0;
+    Exit(False);
+  end;
+  Done := fOutQueue.Written;
+  if Done <> fSeen then fQuiet := 0 else Inc(fQuiet, Step);
+  fSeen := Done;
+  if fQuiet >= LspStallLimit then
+    Fail(Format('the server read none of its input for %d s', [LspStallLimit div 1000]));
+  Result := True;
+end;
+
+function TLspClient.Stalled: Boolean;
+begin
+  Result := fRunning and fWatching and (fQuiet >= LspStallNotice);
+end;
+
+// Ends both threads and waits for the killed process, together at most
+// LspStopLimit. A cancel only reaches a thread that is inside a pipe call at
+// that moment, so it is repeated. Dispatches nothing, unlike TThread.WaitFor.
+function TLspClient.EndThreads: Boolean;
+var Limit: QWord;
+
+  function Ended(Thread: TThread): Boolean;
+  begin
+    Result := WaitForSingleObject(Thread.Handle, 0) = WAIT_OBJECT_0;
+    if not Result then CancelPipeIO(Thread.Handle);
+  end;
+
+begin
+  Limit := GetTickCount64;
+  if not fGaveUp then Inc(Limit, LspStopLimit);
+  fReader.Terminate;
+  fWriter.Terminate;
+  repeat
+    Result := Ended(fReader);
+    Result := Ended(fWriter) and Result;
+    if Result and (WaitForSingleObject(fProcess.hProcess, 0) = WAIT_OBJECT_0) then Exit;
+    if GetTickCount64 >= Limit then begin
+      fGaveUp := not Result; // the next call only looks
+      Exit;
+    end;
+    if Result then WaitForSingleObject(fProcess.hProcess, 5)
+    else if WaitForSingleObject(fWriter.Handle, 0) = WAIT_OBJECT_0 then WaitForSingleObject(fReader.Handle, 5)
+    else WaitForSingleObject(fWriter.Handle, 5);
+  until False;
 end;
 {$ENDIF}
 
@@ -884,6 +1116,7 @@ var
   Shutdown: TJSONObject;
 begin
   {$IFDEF FPC}
+  fClosing := True;
   DropLane;
   // This thread dispatches nothing from here on, so the reader must not wait for it.
   if Assigned(fReader) then TReaderThread(fReader).Close;
@@ -903,18 +1136,22 @@ begin
     fOutQueue.PushItem(nil); // stop marker for the writer
     if WaitForSingleObject(fProcess.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then
       TerminateProcess(fProcess.hProcess, 1);
-    WaitForSingleObject(fProcess.hProcess, 5000);
     {$IFDEF FPC}
-    if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
-    if Assigned(fReader) and not fReader.Finished then CancelPipeIO(fReader.Handle);
-    {$ENDIF}
+    fPending.Clear;
+    fReplyOwners.Clear;
+    // The threads still use the pipes and this object: nothing is closed or freed.
+    if not EndThreads then Exit;
+    TThread.RemoveQueuedEvents(fWriter);
+    {$ELSE}
+    WaitForSingleObject(fProcess.hProcess, 5000);
     fWriter.WaitFor;
+    {$ENDIF}
     FreeAndNil(fWriter);
     {$IFDEF FPC}fOutQueue.Clear;{$ENDIF}
   end;
   // The pipe is closed once the process is gone, so the reader finishes
   if Assigned(fReader) then begin
-    fReader.WaitFor;
+    {$IFNDEF FPC}fReader.WaitFor;{$ENDIF}
     TThread.RemoveQueuedEvents(fReader); // nothing may run after the client is gone
     FreeAndNil(fReader);
   end;
@@ -959,9 +1196,7 @@ begin
     // The server has not read for a long time. Dropping one message would leave
     // it with wrong documents, so the connection ends and the session recovers
     // as after a crash: it starts a new server with the current buffers.
-    fOverflow := True;
-    LogMessage('overflow', 'the server does not read its input');
-    TerminateProcess(fProcess.hProcess, 1);
+    Fail(Format('the server fell behind by %d MB of input', [LspBacklogHard div (1024 * 1024)]));
     Exit;
   end;
   if Assigned(LspProbe) then LspProbe(lsQueued, Id, Length(Data));
@@ -1066,7 +1301,7 @@ end;
 
 function TLspClient.Congested: Boolean;
 begin
-  Result := fOverflow or (fOutQueue.Backlog > LspBacklogSoft);
+  Result := fOverflow or fOutQueue.Crowded;
 end;
 
 function TLspClient.OutboxIdle: Boolean;

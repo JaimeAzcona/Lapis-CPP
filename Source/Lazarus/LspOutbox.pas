@@ -29,8 +29,13 @@ type
     FReady, FLater: THandle; // an editor frame, a graph frame
     FFrames: TQueue<TFrame>;
     FSide: TList<TFrame>;
-    FBytes, FSideBytes, FWriting, FPeak, FSidePeak: Int64;
+    FBytes, FSideBytes, FWriting, FPeak, FSidePeak, FWritten: Int64;
   public
+    // The server process, if any. PopItem returns wrAbandoned once it has ended
+    // and no frame is waiting. Set before the writer starts.
+    Server: THandle;
+    // Producer thread, after a frame was queued.
+    OnQueued: TNotifyEvent;
     constructor Create;
     destructor Destroy; override;
     procedure PushItem(const Data: TBytes; Id: Integer = 0);
@@ -39,8 +44,16 @@ type
     function Withdraw(Id: Integer): Boolean;
     function PopItem(out Data: TBytes; out Id: Integer): TWaitResult;
     procedure Clear;
+    // Writer: the pipe took this many more bytes. Written is their sum, so that
+    // a frame of any size shows progress before it is complete.
+    procedure Wrote(Bytes: Integer);
+    function Written: Int64;
     // Editor bytes queued or being written.
     function Backlog: Int64;
+    // More than LspBacklogSoft waits, not counting the largest frame. One large
+    // document is no sign of a slow server and must not block every command. A
+    // second frame of its size counts, so at most one of them is let through.
+    function Crowded: Boolean;
     // Nothing queued, nothing being written.
     function Idle: Boolean;
     property Peak: Int64 read FPeak;
@@ -83,6 +96,7 @@ begin
   finally FLock.Leave end;
   // After the lock, which the writer needs next.
   SetEvent(FReady);
+  if Assigned(OnQueued) then OnQueued(Self);
 end;
 
 function TLspOutbox.PushSide(Id: Integer; const Data: TBytes): Boolean;
@@ -103,6 +117,7 @@ begin
   Due := Soon;
   // Without the timer the frame must still leave.
   if not SetWaitableTimer(FLater, Due, 0, nil, nil, False) then SetEvent(FReady);
+  if Assigned(OnQueued) then OnQueued(Self);
 end;
 
 function TLspOutbox.Withdraw(Id: Integer): Boolean;
@@ -121,10 +136,12 @@ begin
 end;
 
 function TLspOutbox.PopItem(out Data: TBytes; out Id: Integer): TWaitResult;
-var Item: TFrame; Either: array[0..1] of THandle; Have: Boolean;
+var Item: TFrame; Any: array[0..2] of THandle; Have: Boolean; Count: DWORD;
 begin
-  Either[0] := FReady;
-  Either[1] := FLater;
+  Any[0] := FReady;
+  Any[1] := FLater;
+  Any[2] := Server;
+  if Server <> 0 then Count := 3 else Count := 2;
   Result := wrSignaled;
   repeat
     FLock.Enter;
@@ -147,7 +164,10 @@ begin
       end;
     finally FLock.Leave end;
     // A frame queued since then sets one of these.
-    if WaitForMultipleObjects(2, @Either, False, INFINITE) = WAIT_FAILED then Exit(wrError);
+    case WaitForMultipleObjects(Count, @Any, False, INFINITE) of
+      WAIT_FAILED: Exit(wrError);
+      WAIT_OBJECT_0 + 2: Exit(wrAbandoned);
+    end;
   until False;
 end;
 
@@ -155,6 +175,32 @@ function TLspOutbox.Backlog: Int64;
 begin
   FLock.Enter;
   try Result := FBytes + FWriting finally FLock.Leave end;
+end;
+
+procedure TLspOutbox.Wrote(Bytes: Integer);
+begin
+  FLock.Enter;
+  try Inc(FWritten, Bytes) finally FLock.Leave end;
+end;
+
+function TLspOutbox.Written: Int64;
+begin
+  FLock.Enter;
+  try Result := FWritten finally FLock.Leave end;
+end;
+
+function TLspOutbox.Crowded: Boolean;
+var Item: TFrame; Largest: Int64;
+begin
+  FLock.Enter;
+  try
+    Result := FBytes + FWriting > LspBacklogSoft;
+    if not Result then Exit;
+    Largest := FWriting;
+    for Item in FFrames do
+      if Length(Item.Data) > Largest then Largest := Length(Item.Data);
+    Result := FBytes + FWriting - Largest > LspBacklogSoft;
+  finally FLock.Leave end;
 end;
 
 function TLspOutbox.Idle: Boolean;
