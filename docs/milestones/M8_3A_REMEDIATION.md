@@ -57,7 +57,7 @@ Three workers need `LspClient.pas` and `LspSession.pas`. Each routine has one ow
 
 ## To check when merging
 
-1. **Workers 1 and 3 contradict each other:** worker 1 relies on `fOwed` staying an ascending `TList<Integer>`, and worker 3 made it a `TDictionary<Integer, Boolean>`. Settle this first. `DropOwed` must also end requests whose lane entry still waits. Worker 3 added two properties to `LspFrames.pas`, worker 1's file.
+1. **Workers 1 and 3, `fOwed`: settled on 2026-12-24.** It is a `TDictionary<Integer, Boolean>`, True once the server was told to stop. I19 needs that flag to change together with the membership. Worker 1 needed only the highest owed ID, which `LastOwed` returns under the lock (0 if nothing is owed). `OwedIds` returns an ascending copy. Both are on `m8-wip` without a change of behaviour, and workers 1 and 3 merge them first. Still to check: `DropOwed` must also end requests whose lane entry still waits. Worker 3 added two properties to `LspFrames.pas`, worker 1's file.
 2. **Workers 1 and 4:** in the draft, an abandoned Pyright search stays in `fPending` until its late answer. This also holds back the graph. `FailPending` must end it like any other request.
 3. **Worker 2, restarts:** worker 5 pointed out that 60 s of readiness refills the restart budget while a stall takes 120 s to end. Worker 2 reports that stalled time does not count. **Test that a server which always stalls does not restart forever.**
 4. **Worker 2, launchers:** a launcher that exits while its child goes on serving over the same pipes now counts as a dead server. Decide whether that is acceptable.

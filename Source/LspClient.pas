@@ -103,8 +103,8 @@ type
     fExitReason: String;
     fSideLane: ILspSideLane;
     fNextSideId: Integer;
-    // Graph requests the server has not answered yet, cancelled ones included.
-    fOwed: TList<Integer>;
+    // Graph requests the server has not answered yet. True: it was told to stop.
+    fOwed: TDictionary<Integer, Boolean>;
     fSideLock: TCriticalSection; // guards fSideLane and fOwed
     fHurry: TEvent; // set while an editor request waits for its answer
     {$ENDIF}
@@ -120,6 +120,9 @@ type
     procedure Settle(RequestId: Integer);
     procedure Unpend(RequestId: Integer);
     procedure DropLane;
+    function OwedIds: TArray<Integer>;
+    // The highest ID still owed, 0 if there is none. Any thread.
+    function LastOwed: Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
     // ID stop being owed; their late replies are dropped.
     procedure DropOwed(UpTo: Integer);
@@ -704,7 +707,7 @@ begin
   {$ELSE}fOutQueue := TLspOutbox.Create(1024, INFINITE, INFINITE);{$ENDIF}
   {$IFDEF FPC}
   fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);
-  fOwed := TList<Integer>.Create;
+  fOwed := TDictionary<Integer, Boolean>.Create;
   fSideLock := TCriticalSection.Create;
   fHurry := TEvent.Create(nil, True, False, '');
   fNextSideId := LspSideIds;
@@ -994,8 +997,26 @@ var Id: Integer; Lane: ILspSideLane;
 begin
   Lane := GetLane;
   if Lane = nil then Exit;
-  for Id in fOwed.ToArray do fOutQueue.Withdraw(Id);
+  for Id in OwedIds do fOutQueue.Withdraw(Id);
   SetLane(nil);
+end;
+
+// A copy in ascending order, because the reader removes entries at any time.
+function TLspClient.OwedIds: TArray<Integer>;
+begin
+  fSideLock.Enter;
+  try Result := fOwed.Keys.ToArray finally fSideLock.Leave end;
+  TArrayHelper<Integer>.Sort(Result);
+end;
+
+function TLspClient.LastOwed: Integer;
+var Id: Integer;
+begin
+  Result := 0;
+  fSideLock.Enter;
+  try
+    for Id in fOwed.Keys do if Id > Result then Result := Id;
+  finally fSideLock.Leave end;
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
@@ -1023,7 +1044,7 @@ begin
   Result := fNextSideId;
   Body := '{"jsonrpc":"2.0","id":' + IntToStr(Result) + ',"method":"' + Method + '","params":' + Params + '}';
   fSideLock.Enter;
-  try fOwed.Add(Result) finally fSideLock.Leave end;
+  try fOwed.Add(Result, False) finally fSideLock.Leave end;
   Lane.Expect(Result);
   if Assigned(LspProbe) then LspProbe(lsQueued, Result, Length(Body));
   if not fOutQueue.PushSide(Result, BytesOf('Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10 + Body)) then begin
@@ -1045,7 +1066,7 @@ begin
     Exit;
   end;
   fSideLock.Enter;
-  try Owed := fOwed.Contains(RequestId) finally fSideLock.Leave end;
+  try Owed := fOwed.ContainsKey(RequestId) finally fSideLock.Leave end;
   if Owed and fRunning then
     Notify('$/cancelRequest', TJSONObject.Create(['id', RequestId]));
 end;
