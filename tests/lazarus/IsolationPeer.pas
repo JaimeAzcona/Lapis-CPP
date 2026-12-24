@@ -8,6 +8,9 @@
 //   delay     ms before the reply. serial: nothing else is served meanwhile
 //   serial    True models a single-threaded server
 //   fragment  write the reply in pieces of this many bytes
+//   hold      keep the reply until the next editor request has been read, then
+//             write it in front of that request's reply: the worst order
+//   drip      ms between two pieces
 //   gate      name of an event. The reply stops half way until it is set
 //   twice     send the reply two times
 //   mute      never answer
@@ -43,7 +46,7 @@ var
   Log: TFileStream;
   Bodies: TDictionary<String, String>;
 
-procedure WriteAll(P: PAnsiChar; Count: Integer; Piece: Integer = 0);
+procedure WriteAll(P: PAnsiChar; Count: Integer; Piece: Integer = 0; Drip: Integer = 0);
 var N: Integer; Done: DWORD;
 begin
   while Count > 0 do begin
@@ -52,10 +55,11 @@ begin
     if not WriteFile(Output, P^, N, Done, nil) then Halt(0);
     Inc(P, Done);
     Dec(Count, Done);
+    if (Drip > 0) and (Count > 0) then Sleep(Drip);
   end;
 end;
 
-procedure SendText(const Body: String; Piece: Integer = 0);
+procedure SendText(const Body: String; Piece: Integer = 0; Drip: Integer = 0);
 var Head: String;
 begin
   Head := 'Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10;
@@ -66,7 +70,7 @@ begin
       WriteAll(PAnsiChar(Head), Length(Head), Piece);
     end else begin
       WriteAll(PAnsiChar(Head), Length(Head));
-      WriteAll(PAnsiChar(Body), Length(Body), Piece);
+      WriteAll(PAnsiChar(Body), Length(Body), Piece, Drip);
     end;
   finally OutLock.Leave end;
 end;
@@ -149,7 +153,7 @@ begin
     finally OutLock.Leave end;
     Exit;
   end;
-  for I := 0 to Ord(P.Get('twice', False)) do SendText(Body, Piece);
+  for I := 0 to Ord(P.Get('twice', False)) do SendText(Body, Piece, P.Get('drip', 0));
 end;
 
 destructor TLate.Destroy;
@@ -180,6 +184,7 @@ var
   Method, Uri, Other, Text, Body, Row: String;
   Id, I, Version, Sync: Integer;
   Late: TLate;
+  Held: TList<TJSONObject>;
 
   function NextByte: Byte;
   var Got: DWORD;
@@ -241,6 +246,12 @@ var
   procedure Serve;
   var Items: TJSONArray; J: Integer;
   begin
+    while Held.Count > 0 do begin
+      if Held[0].Get('delay', 0) > 0 then Sleep(Held[0].Get('delay', 0));
+      Answer(Held[0].Get('id', 0), Held[0]);
+      Held[0].Free;
+      Held.Delete(0);
+    end;
     if Method = 'initialize' then
       Reply(TJSONObject.Create(['capabilities', TJSONObject.Create(['completionProvider', TJSONObject.Create,
         'definitionProvider', True, 'renameProvider', True, 'hoverProvider', True, 'codeActionProvider', True,
@@ -303,7 +314,7 @@ begin
   if Row <> '' then
     Log := TFileStream.Create(IncludeTrailingPathDelimiter(Row) + Format('%.12d-%d.log', [GetTickCount64, GetCurrentProcessId]),
       fmCreate or fmShareDenyNone);
-  // Built before the first request, so that no attempt pays for it.
+  Held := TList<TJSONObject>.Create;
   repeat
     Msg := GetJSON(NextBody, True) as TJSONObject;
     try
@@ -323,8 +334,10 @@ begin
       if (P <> nil) and (P.Find('pressure') is TJSONObject) then begin
         Note('G ' + Method);
         Doc := TJSONObject(P.Find('pressure'));
-        if Doc.Get('prepare', False) then Tail(Doc.Get('shape', 'items'), Doc.Get('bytes', 0) - Length('{"jsonrpc":"2.0","id":1073741824'));
-        if Doc.Get('serial', True) then begin
+        if Doc.Get('hold', False) then begin
+          Held.Add(Doc.Clone as TJSONObject);
+          Held.Last.Integers['id'] := Id;
+        end else if Doc.Get('serial', True) then begin
           if Doc.Get('delay', 0) > 0 then Sleep(Doc.Get('delay', 0));
           Answer(Id, Doc);
         end else begin
