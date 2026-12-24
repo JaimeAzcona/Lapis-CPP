@@ -10,8 +10,7 @@ Run: `powershell -NoProfile -ExecutionPolicy Bypass -File tests/lazarus/test-tra
 - TransportBroker.pas: i1, i9, i11 to i15, i19, i20. ReferenceTests.pas: pyright (I1), clangd (I8).
 
 ## State
-All written, all compile, each ran at least once on the base with the expected result.
+Stage 1 is complete. Two identical complete runs on the base at 0b39e10: 124 of 124 must fail, 191 of 191 keep pass. Result: tests/lazarus/TransportTests.base.txt.
 
 ## Next
-1. Complete run twice on the base, result to tests/lazarus/TransportTests.base.txt.
-2. Report. 3. Stage 2 on the lead's message: review the merged result, try to break it.
+Stage 2 on the lead's message: review the merged result, run these tests there, try to break it. Ideas: several servers closed at IDE exit, freeing the broker while a receiver raises (loses tickets on the base), a server that works for over 60 s before each stall.
