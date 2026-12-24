@@ -9,16 +9,19 @@
 // hang or a crash is a failure and leaves nothing behind. "must" is a check that
 // an open finding requires: it fails on the base commit 9dd8b2f. "keep" holds
 // there already. "note" records behaviour that nobody has decided about.
+// The tests of TransportAttack were written after the fixes and use what they
+// added. There "must" fails on 4e5c3d3. -dBASE leaves them out.
 // Exit code 0 means that every must and keep passed.
 program TransportTests;
 
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}{$codepage utf8}
 
-uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker, ReferenceTests;
+uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker, ReferenceTests
+  {$IFNDEF BASE}, TransportAttack{$ENDIF};
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..21] of TTest = (
+const Tests: array[0..{$IFDEF BASE}21{$ELSE}30{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -40,7 +43,18 @@ const Tests: array[0..21] of TTest = (
   (Name: 'i20'; Run: TestI20; Seconds: 60; About: 'connections closed while replies arrive, guard only'),
   (Name: 'launcher'; Run: TestLauncher; Seconds: 60; About: 'a launcher that ends before the server it started'),
   (Name: 'pyright'; Run: TestPyright; Seconds: 400; About: 'i1 with the real server: a cancelled search breaks Find References'),
-  (Name: 'clangd'; Run: TestClangd; Seconds: 400; About: 'i8 with the real server: Find References omits files'));
+  (Name: 'clangd'; Run: TestClangd; Seconds: 400; About: 'i8 with the real server: Find References omits files')
+  {$IFNDEF BASE},
+  (Name: 'lost'; Run: TestLost; Seconds: 120; About: 'receivers that free, stop, restart, pump or raise while a lost reply ends them'),
+  (Name: 'search'; Run: TestSearch; Seconds: 120; About: 'abandoned searches with a lost reply, a crash and a restart'),
+  (Name: 'bodies'; Run: TestBodies; Seconds: 120; About: 'two servers, one crashes inside a graph reply'),
+  (Name: 'stuck'; Run: TestStuck; Seconds: 60; About: 'a lost reply from a server that then stops reading'),
+  (Name: 'start'; Run: TestStart; Seconds: 90; About: 'a message for nobody before the answer to initialize'),
+  (Name: 'zero'; Run: TestZero; Seconds: 60; About: 'a server that ends with code 0 while its child has the pipes'),
+  (Name: 'reuse'; Run: TestReuse; Seconds: 60; About: 'a client used again after its shutdown gave up once'),
+  (Name: 'number'; Run: TestNumber; Seconds: 90; About: 'more than 65536 requests on one connection'),
+  (Name: 'wild'; Run: TestWild; Seconds: 400; About: 'long random sequences with fixed seeds')
+  {$ENDIF});
 
 type
   TLimits = record // JOBOBJECT_EXTENDED_LIMIT_INFORMATION

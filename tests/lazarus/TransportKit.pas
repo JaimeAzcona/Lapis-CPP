@@ -161,6 +161,9 @@ const
   OutcomeName: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded',
     'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected');
 
+// Allows the broker everything.
+function Permit(Session: TLspSession; const Method: String): Boolean;
+
 // What the servers received since ClearLogs, one entry for each process.
 procedure KeepLogs;
 procedure ClearLogs;

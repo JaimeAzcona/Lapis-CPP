@@ -6,14 +6,21 @@ Rules: no product edits, no push, no full suite, no performance measurements.
 
 ## State
 
-1. The lead ran the 22 tests on 4e5c3d3: 120 of 124 must and 183 of 191 keep pass. 12 checks fail in i2, i6, i10, i12, i14, i17. All six were the tests: corrected, and proven on both sources (merged: i2 i6 i10 i12 i14 i17 pass, base: every must fails).
-   To do: run these six twice on 9dd8b2f and update `TransportTests.base.txt`. The base source lies in `third_party/out/remediation-scratch/base`, build with `third_party/out/remediation-scratch/build.sh <source root> <out>`.
-2. Read: whole diff of `Source`.
-3. Plan: `tests/lazarus/TransportAttack.pas` with tests that combine faults.
+1. The six tests that failed on 4e5c3d3 were wrong, not the product. Corrected and recorded in `TransportTests.base.txt`: on 9dd8b2f every must fails, on 4e5c3d3 all pass, twice each.
+2. The whole diff of `Source` is read.
+3. `tests/lazarus/TransportAttack.pas`: ten tests that combine faults (lost, search, bodies, stuck, start, zero, reuse, number, wild). There "must" fails on 4e5c3d3. Left out on the base with `-dBASE`.
 
-## Suspected from reading, not proven
+Helper: `third_party/out/remediation-scratch/build.sh <source root> <out> [-dBASE]`. The base source lies next to it in `base`.
 
-- `fGaveUp` is never cleared, so a client that is started again gives up at once at the next `Stop`.
-- Any message that belongs to nobody, before the answer to `initialize`, ends the session without a restart.
-- A reply with an ID that was never given out is ignored, so its request stays open (text of I2).
-- A list from a new clangd that failed once at the start is judged by the limit of an old one (300).
+## Proven on 4e5c3d3
+
+- `number`: `System.PInteger` points to 16 bits in FPC, so a caller gets request numbers modulo 65536. Older than M8.3a.
+- `start`: any reply for nobody before the answer to `initialize` ends the healthy server, without a restart. New: on the base such a message was ignored.
+- `reuse`: `fGaveUp` is never cleared. Not reachable in the product, which uses each client once.
+- `zero` (note): a server that ends with code 0 while its child has the pipes is not noticed as long as the requests fit into the pipe.
+- `lost` (note): a reply with an ID that was never given out ends nothing.
+
+## Only read
+
+- A new clangd that failed once at the start runs without the option, and `ReferencesNote` then warns from 285 uses on.
+- A lost reply also ends requests that are still in the queue and will be answered.
