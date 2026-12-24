@@ -70,6 +70,9 @@ type
     function Held: Integer;
     // In the middle of a body that the editor does not wait for.
     function InSideBody: Boolean;
+    // Of the body being read. frSide is kept, frSkip is only read.
+    property BodyRoute: TFrameRoute read FRoute;
+    property BodySize: Integer read FNeed;
   end;
 
 // Moves P past one JSON value. jsShort: the value continues beyond Stop.

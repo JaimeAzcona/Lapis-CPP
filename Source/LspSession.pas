@@ -921,7 +921,7 @@ var Reply: TLspReply; Id: Integer; Params, Pos, Range, Context, Diag: TJSONObjec
 begin
   if Assigned(RequestId) then RequestId^ := 0;
   if not (lfCodeAction in fFeatures) then Exit(False);
-  if fState = csReady then fDocuments.FlushAll; // edits may target any open buffer
+  if (fState = csReady) and not fDocuments.FlushAll then Exit(False); // edits may target any open buffer
   Pos := PositionParams(FileName, Line, Char);
   if not Assigned(Pos) then Exit(False);
   Params := TJSONObject.Create;
@@ -1022,7 +1022,7 @@ var Reply: TLspReply; Id: Integer; Params: TJSONObject;
 begin
   if Assigned(RequestId) then RequestId^ := 0;
   if not (lfWorkspaceSymbol in fFeatures) or (fState <> csReady) or not fDocuments.BeforeRequest(FileName) then Exit(False);
-  fDocuments.FlushAll;
+  if not fDocuments.FlushAll then Exit(False);
   Params := TJSONObject.Create;
   Params.AddPair('query', Query);
   Reply := TLspReply.Create(Self, FileName);
@@ -1458,7 +1458,7 @@ begin
   if Assigned(RequestId) then RequestId^ := 0;
   if not (lfRename in fFeatures) then Exit(False);
   // Edits may target any open buffer: the server must have seen all of them.
-  if fState = csReady then fDocuments.FlushAll;
+  if (fState = csReady) and not fDocuments.FlushAll then Exit(False);
   {$ENDIF}
   Params := PositionParams(FileName, Line, Char);
   Result := Assigned(Params);

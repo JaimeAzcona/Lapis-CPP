@@ -276,7 +276,7 @@ implementation
 
 uses Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
-  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker
+  ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker, LspDocuments
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 procedure TMainForm.CreateMenus;
@@ -2237,6 +2237,7 @@ begin
   if not SameFilePath(OldPath, Path) then StyleEditor(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
+  if FLanguage.SessionFor(E.FileName) = nil then LspFilesChanged; // the session counts its own files
   FLanguage.DocumentSaved(E.FileName, E);
   RefreshTree;
   EditorPageChanged(Self);
@@ -2287,6 +2288,7 @@ begin
     for I := 0 to FPythonFolders.Count - 1 do begin
       P := TPythonFolder(FPythonFolders[I]);
       if (P.Watch = nil) or not P.Watch.Take(Files, Problem) then Continue;
+      LspFilesChanged; // only after a Python file or folder came, went or was replaced
       if Problem <> P.WatchProblem then begin
         P.WatchProblem := Problem;
         if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
@@ -2322,10 +2324,12 @@ begin
             FDebugNotes := '';
             if E.IsPython then begin E.Reload; FPythonDebug.Reloaded(Path) end else FDebug.ReloadEditor(E);
             if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
+            LspFilesChanged; // after the reload, because a failed one is tried again every second
             FLanguage.DocumentSaved(Path);
             Statusbar.SimpleText := 'Reloaded ' + Path;
             if FDebugNotes <> '' then Statusbar.SimpleText := Statusbar.SimpleText + '. ' + FDebugNotes;
           end else if Status <> dsSame then begin
+            LspFilesChanged; // before the question, while graph replies still arrive
             Answer := DiskPrompt(Path, Status = dsMissing, E.Text.Modified);
             if Status = dsMissing then begin
               if Answer = mrYes then begin
