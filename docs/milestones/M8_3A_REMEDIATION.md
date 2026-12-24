@@ -27,7 +27,12 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
   - **Merge with worker 1:** `FailPending` must skip requests that were `Waiting` when it began, collected before its loop. They were never sent, and the loop sends the next one while it runs.
   - **Merge with worker 2:** `if Relaunched then Exit;` stays the first statement of `HandleExit`.
   - Open: a list that is cut because of many unsaved deletions can still come without a note (1,829 of 1,892). Without the index clangd searches only open files, and nothing says so. No clangd before 13.0.1 was tried.
-- Workers 1, 2 and 5 are at work.
+- **Worker 2 has fixed I5, I6, I7, I16, I17 and I18** on `m83a-w2-lifecycle`. The lead has read the whole diff and corrected one thing: `Poll` read the client after its exit callback, which may free it. 1,098 isolation checks pass with that. Core (2,048) and editor tests (457) passed for the worker just before the last changes. The IDE target was not built. Before the merge: the independent tests, and the operator's decision on the stall and shutdown times.
+  - Item 3 below was a real defect: a server that always stalls restarted 16 times in 40 s of scaled time. Now it stops after 4 starts.
+  - Item 4: no server that the product starts by itself is such a launcher. A path typed by the user can be one. It goes on working if the launcher ends with exit code 0, and counts as crashed otherwise.
+  - Item 5: checked by reading and with threads stuck for 9 s. The log lock was the one thing freed too early, now fixed.
+  - Remaining: a server that ends with code 0, or closes its input, while another process holds the pipes is noticed only as a stall. Crashes 60 s or more apart still restart without end, as before.
+- Workers 1 and 5 are at work.
 
 ## Findings from this stage
 
