@@ -1075,8 +1075,9 @@ begin
     if not fWriter.Finished then CancelPipeIO(fWriter.Handle);
     // Something else keeps the pipe busy, or the process cannot be ended.
     Inc(fEnding, Step);
-    if fEnding >= LspStopLimit then ReaderDone;
-    Exit(fRunning);
+    if fEnding < LspStopLimit then Exit(True);
+    ReaderDone; // its receiver may free this client
+    Exit(False);
   end;
   if fOutQueue.Idle then begin
     fWatching := False;
