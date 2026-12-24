@@ -427,6 +427,7 @@ var
   L, C: Integer;
   D: TLspDiagnostic;
   Server: TLspSession;
+  Why: String;
 begin
   // Search > Navigate Back (8) and Forward (9) need no server and work across languages.
   if Action in [8, 9] then begin
@@ -534,8 +535,16 @@ begin
       Exit;
     end;
   end;
-  if FBusy then FRequestSession := Server
-  else MainForm.Statusbar.SimpleText := Server.ServerName + ' is not ready for this document.';
+  if FBusy then begin
+    FRequestSession := Server;
+    if Server.Waiting(FRequestId) then
+      MainForm.Statusbar.SimpleText := Server.ServerName +
+        ' is still finishing the previous search. This one starts after it. Press Esc to cancel it.';
+    Exit;
+  end;
+  Why := Server.NotReadyReason(FRequested);
+  if Why = '' then Why := Server.ServerName + ' is not ready for this document.';
+  MainForm.Statusbar.SimpleText := Why;
 end;
 
 procedure TLanguageActions.SymbolsArrived(const Symbols: TLspSymbols; const Error: String);
@@ -721,9 +730,10 @@ begin
   CancelFolderSearch;
   FLocationsEncoding := FRequestEncoding;
   FLocations := Locations;
-  MainForm.FindOutput.Clear;
   Cache := TStringList.Create;
+  MainForm.FindOutput.Items.BeginUpdate;
   try
+    MainForm.FindOutput.Clear;
     for Loc in Locations do begin
       Name := Loc.FileName;
       if (ProjectDir <> '') and StartsText(IncludeTrailingPathDelimiter(ProjectDir), Name) then
@@ -732,6 +742,7 @@ begin
         Copy(LineText(Loc.FileName, Loc.Line, Cache), 1, 200)]));
     end;
   finally
+    MainForm.FindOutput.Items.EndUpdate;
     for I := 0 to Cache.Count - 1 do Cache.Objects[I].Free;
     Cache.Free;
   end;
@@ -1053,6 +1064,7 @@ begin
 end;
 
 procedure TLanguageActions.References(const Locations: TLspLocations; const Error: String);
+var Session: TLspSession; Note: String;
 begin
   if not Current then begin
     MainForm.Statusbar.SimpleText := 'The references result is out of date (the editor changed or the caret moved).';
@@ -1063,8 +1075,11 @@ begin
     MainForm.Statusbar.SimpleText := Format('No references found for %s.', [FOld]);
     Exit;
   end;
+  Session := FManager.Find(FRequested);
+  if Assigned(Session) then Note := Session.ReferencesNote(Length(Locations)) else Note := '';
+  if Note <> '' then Note := '. ' + Note;
   ShowLocations(Locations);
-  MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]);
+  MainForm.Statusbar.SimpleText := Format('%d use(s) of %s', [Length(Locations), FOld]) + Note;
 end;
 
 procedure TLanguageActions.Follow(Sender: TObject);

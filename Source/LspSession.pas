@@ -113,6 +113,7 @@ type
     fSync: TLspSync;
     fWorkspace: TLspWorkspace;
     fLease: Int64;
+    fReferencesHere: Integer;
     fGiveUp: TTimer; // runs while an abandoned request is still with the server
     {$ENDIF}
     fDocuments: TLspDocuments;
@@ -126,6 +127,7 @@ type
     procedure GiveUp(Sender: TObject);
     procedure Detach;
     procedure Failed(const Reason: String; Retry: Boolean = False);
+    function Relaunched: Boolean;
     {$ENDIF}
     procedure EnsureStarted(const FileName: String);
     procedure Initialized;
@@ -136,7 +138,14 @@ type
     procedure Changed(const FileName: String);
     function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
   protected
-    {$IFDEF FPC}function RecoveryClock: QWord; virtual;{$ENDIF}
+    {$IFDEF FPC}
+    function RecoveryClock: QWord; virtual;
+    // The server ended before it answered initialize. True if it should start again
+    // with other arguments. That costs no restart, so it must not be True forever.
+    function OtherArguments: Boolean; virtual;
+    // Uses in the asked file itself, of the references result being delivered.
+    property ReferencesHere: Integer read fReferencesHere;
+    {$ENDIF}
     function FindServer: String; virtual; abstract;
     function Arguments: String; virtual; abstract;
     procedure PrepareOpen(const FileName: String); virtual;
@@ -195,6 +204,7 @@ type
     // Why a command cannot be sent for this file now; '' if nothing special is known.
     function NotReadyReason(const FileName: String): String;
     // What a references result of this size may be missing; '' if nothing is known to be.
+    // Valid while the result is delivered.
     function ReferencesNote(Count: Integer): String; virtual;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
@@ -749,9 +759,26 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF FPC}
+function TLspSession.OtherArguments: Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.Relaunched: Boolean;
+begin
+  Result := (fState = csStarting) and fDocuments.HasDocuments and OtherArguments;
+  if not Result then Exit;
+  Detach;
+  fState := csIdle;
+  EnsureStarted(fStartPath);
+end;
+{$ENDIF}
+
 procedure TLspSession.HandleExit(Sender: TObject);
 begin
   {$IFDEF FPC}
+  if Relaunched then Exit;
   // Evaluate uptime at EOF. A handshake alone never refills the budget.
   if (fState = csReady) and (RecoveryClock - fReadySince >= 60000) then fRestarts := 0;
   Failed('server exited', True);
@@ -1328,17 +1355,29 @@ var
   Locs: TLspLocations;
   Loc: TLspLocation;
   Uri: String;
+  {$IFDEF FPC}N: Integer;{$ENDIF}
 begin
   Locs := nil;
+  {$IFDEF FPC}
+  // Growing one by one copies the whole list for every use.
+  N := 0;
+  if (Error = '') and (Res is TJSONArray) then SetLength(Locs, Res.Count);
+  {$ENDIF}
   if (Error = '') and (Res is TJSONArray) then
     for I := 0 to TJSONArray(Res).Count - 1 do begin
       V := TJSONArray(Res).Items[I];
       Loc := Default(TLspLocation);
       if (V.TryGetValue<String>('uri', Uri)) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
         Loc.FileName := UriToPath(Uri);
+        {$IFDEF FPC}
+        Locs[N] := Loc;
+        Inc(N);
+        {$ELSE}
         Locs := Locs + [Loc];
+        {$ENDIF}
       end;
     end;
+  {$IFDEF FPC}SetLength(Locs, N);{$ENDIF}
   // In file order, then by position
   {$IFDEF FPC}
   TArrayHelper<TLspLocation>.Sort(Locs, TComparer<TLspLocation>.Construct(CompareLocs));
@@ -1358,8 +1397,22 @@ end;
 
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
+var Session: TLspSession; I, Here: Integer; Uri, Last: String; Same: Boolean;
 begin
-  if Current(Error) then ReadReferencesReply(Res, Error, Locations);
+  Session := FSession;
+  if not Current(Error) then Exit;
+  Here := 0;
+  Last := '';
+  Same := False;
+  if (Error = '') and (Res is TJSONArray) then
+    for I := 0 to Res.Count - 1 do begin
+      if not (Res.Items[I].TryGetValue<String>('uri', Uri)) then Continue;
+      if Uri <> Last then Same := FDocuments.Key(UriToPath(Uri)) = FDocuments.Key(FPath);
+      Last := Uri;
+      if Same then Inc(Here);
+    end;
+  Session.fReferencesHere := Here;
+  ReadReferencesReply(Res, Error, Locations);
 end;
 {$ENDIF}
 

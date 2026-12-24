@@ -44,12 +44,14 @@ type
   TClangd = class(TLspSession)
   private
     {$IFDEF FPC}FLaunched: Boolean; FLaunchedIndex: String;
+    FNoReferenceLimit: Boolean; // this clangd is too old for the option
     function OwnDatabase: Boolean;{$ENDIF}
     function QueryDriverArg: String;
   protected
     function FindServer: String; override;
     function Arguments: String; override;
     procedure PrepareOpen(const FileName: String); override;
+    {$IFDEF FPC}function OtherArguments: Boolean; override;{$ENDIF}
   public
     {$IFDEF FPC}
     Profile: TdevCompilerSet;
@@ -65,6 +67,7 @@ type
     // True once launched with another index database than IndexDatabase gives now
     // (profile changed, build configured or removed): the session must restart.
     function IndexMoved: Boolean;
+    function ReferencesNote(Count: Integer): String; override;
     {$ENDIF}
     class function ServerName: String; override;
     class function LanguageId(const FileName: String): String; override;
@@ -76,6 +79,13 @@ const
   csNotFound = LspSession.csNotFound;
   csReady = LspSession.csReady;
   csStopped = LspSession.csStopped;
+
+{$IFDEF FPC}
+  // Uses clangd looks for in its index per search; its own default is 1000.
+  ClangdReferenceLimit = 2000;
+  // Results for any other list. Before 13.0.1 this is also the limit for references.
+  ClangdResultLimit = 300;
+{$ENDIF}
 
 // The IDE-wide instance (nil when clangd support is switched off)
 function Clangd: TClangd;
@@ -143,12 +153,34 @@ begin
   FLaunchedIndex := IndexDatabase;
   if FLaunchedIndex <> '' then
     Result := Result + ' "--compile-commands-dir=' + FLaunchedIndex + '"';
+  if not FNoReferenceLimit then Result := Result + ' --limit-references=' + IntToStr(ClangdReferenceLimit);
   {$ENDIF}
   Result := Result + ' --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
     QueryDriverArg;
 end;
 
 {$IFDEF FPC}
+// An unknown option ends clangd at once. Try once without it. If something else
+// ended it, the usual restarts follow and the lower limit only warns too early.
+function TClangd.OtherArguments: Boolean;
+begin
+  Result := not FNoReferenceLimit;
+  FNoReferenceLimit := True;
+end;
+
+// clangd does not say when it stops at the limit. It also counts the uses that its
+// index has for the asked file, and then replaces them by what it finds in the text
+// itself. So a list is cut if its length plus the uses in that file reach the limit.
+// Uses deleted but not saved still count for clangd. The margin covers some of them.
+function TClangd.ReferencesNote(Count: Integer): String;
+var Limit: Integer;
+begin
+  Result := '';
+  if FNoReferenceLimit then Limit := ClangdResultLimit else Limit := ClangdReferenceLimit;
+  if Count + ReferencesHere + Limit div 20 >= Limit then
+    Result := Format('Some may be missing: clangd stops searching at %d.', [Limit]);
+end;
+
 function TClangd.OwnDatabase: Boolean;
 var Root: String;
 begin
