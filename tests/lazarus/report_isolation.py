@@ -10,16 +10,57 @@ import math
 from pathlib import Path
 import re
 
-LANES = ("peer", "live-cpp-0", "live-cpp-1", "live-c-0", "live-c-1", "live-py-0")
+LANES = ("peer", "live-cpp-0", "live-cpp-1", "live-cpp-1-product", "live-c-0", "live-c-1", "live-py-0")
 PEER = ("256k", "2m-4k-pieces", "8m", "8m-two-roots", "8m-string",
         "2m-nested-two-roots", "2m-utf8", "2m-delay10", "16m-over-cap",
         "burst-2m", "delay40", "type")
-LIVE = ("outline", "symbols", "references", "incoming", "edit-references", "edit-incoming")
-OPS = ("completion", "definition", "rename")
 TYPE = ("2m-drip", "8m-two-roots")
 VARIANTS = ("m7", "candidate")
+OPS = ("completion", "definition", "rename", "hover")
 SLICE = r"(\d+) over2=(\d+) over8=(\d+) longest=(\S+)"
 SLICES = re.compile(rf"slices (\S+) witness {SLICE} ticks {SLICE}")
+
+
+def full(lane):
+    """The server knows the whole project, not only the open files."""
+    return "-1" in lane or lane == "live-py-0"
+
+
+# The same scenarios and exact answers as in IsolationScenarios.pas: name to a check
+# of (lane, size, items, files). Every scenario is required in every lane that has it.
+def check_outline(lane, size, items, files):
+    return items >= 300 and files == 1
+
+
+def check_symbols(lane, size, items, files):
+    if lane == "live-py-0":
+        return (items, files) == (1300, 41)
+    return items == 300 and 1 <= files <= 41
+
+
+def check_references(lane, size, items, files):
+    if lane.endswith("-product"):
+        return (items, files) == (1400, 18)
+    return (items, files) == ((2601, 42) if full(lane) else (600, 1) if lane == "live-c-0" else (601, 2))
+
+
+def check_callers(lane, size, items, files):
+    return (items, files) == ((1300, 41) if full(lane) else (300, 1))
+
+
+LIVE = {"outline": check_outline, "symbols": check_symbols,
+        "references": check_references, "incoming": check_callers,
+        "edit-references": check_references, "edit-incoming": check_callers}
+# Scenarios that not every language has. The product sends Pyright no references.
+KINDS = {"references": ("cpp", "c"), "edit-references": ("cpp", "c")}
+
+
+def scenarios_of(lane):
+    if lane == "peer":
+        return PEER
+    if lane.endswith("-product"):  # only its reference limit differs
+        return ("references", "edit-references")
+    return tuple(s for s in LIVE if lane.split("-")[1] in KINDS.get(s, ("cpp", "c", "py")))
 
 
 def require(test, message):
@@ -75,24 +116,15 @@ def check_response(lane, target, keys, active, fields, foreground):
             empty = target in ("2m-nested-two-roots", "2m-utf8")
             require(items > 1000 and files == (0 if empty else 97), "peer shape")
     else:
-        full = lane.endswith("-1") or lane == "live-py-0"
         require(32 * items <= size <= 8388608, "live body size")
-        if target.endswith("references"):
-            require((items, files) == ((2601, 42) if full else (601, 2)), "incomplete references")
-        elif target.endswith("incoming"):
-            require((items, files) == ((1300, 41) if full else (300, 1)), "incomplete callers")
-        elif target == "outline":
-            require(items >= 300 and files == 1, "incomplete outline")
-        elif lane == "live-py-0":
-            require((items, files) == (1300, 41), "incomplete Python symbols")
-        else:
-            require(items == 300 and 1 <= files <= 41, "unexpected clangd symbols")
+        require(LIVE[target](lane, size, items, files), f"incomplete answer {items} {files}")
     return sent < foreground < last
 
 
 @dataclass
 class Stats:
     latency: list = field(default_factory=list)
+    others: list = field(default_factory=list)  # measured, but no answer was under way
     worst: float = 0
     warmups: int = 0
     skipped: int = 0
@@ -109,6 +141,7 @@ class Stats:
                 number(stage, signed=True)
         number(row[40], signed=True)
         number(row[41])
+        require(key[1] == "rename" or number(row[42]) == 0, "waiting time")
         foreground = int(row[21])
         typing = key[1].startswith("type-")
         a = check_response(lane, key[0], typing, pressure, row[15:21] + row[22:24], foreground)
@@ -127,19 +160,25 @@ class Stats:
                     self.cancellations += 1
                 else:
                     self.skipped += 1
+                self.others.append(latency)
                 return
             sent, last = int(row[20]), int(row[23])
             self.phases[4 * (foreground - sent) // (last - sent)] += 1
         self.latency.append(latency)
 
-    def p95(self):
-        return sorted(self.latency)[math.ceil(.95 * len(self.latency)) - 1]
+    def p95(self, others=False):
+        values = sorted(self.latency + (self.others if others else []))
+        return values[math.ceil(.95 * len(values)) - 1]
+
+    def tries(self):
+        """Attempts with a graph request for each one that counts."""
+        return (len(self.latency) + len(self.others)) / max(1, len(self.latency))
 
 
 def rows(data, meta, digest):
     for i, line in enumerate(data.splitlines(), 1):
         row = line.split(",")
-        require(len(row) == 42 and row[:4] == [meta["run"], meta["variant"], str(meta["round"]), str(i)],
+        require(len(row) == 43 and row[:4] == [meta["run"], meta["variant"], str(meta["round"]), str(i)],
                 f"bad run, round, sequence or column count at row {i}")
         digest.update((",".join(row[4:]) + "\n").encode())
         yield row
@@ -237,7 +276,7 @@ def load_run(path, rounds, ids, fingerprints):
             and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
     require(type(meta["seed"]) is int and 0 < meta["seed"] < 2**31
             and type(meta["attempts"]) is int and 40 <= meta["attempts"] <= 2000, "invalid run parameters")
-    options = PEER if lane == "peer" else LIVE
+    options = scenarios_of(lane)
     selected = meta["scenarios"].split(",") if meta["scenarios"] else options
     require(len(selected) == len(set(selected)) and set(selected) <= set(options), "invalid scenario selection")
     data = {}
@@ -253,6 +292,7 @@ def combine(parts):
     total = Stats()
     for part in parts:
         total.latency.extend(part.latency)
+        total.others.extend(part.others)
         total.worst = max(total.worst, part.worst)
         total.warmups += part.warmups
         total.skipped += part.skipped
@@ -273,7 +313,7 @@ def judge(lane, case, rounds, groups):
     if n < 100:
         verdict.append("too few")
     if lane != "peer" and len(on.phases) != 4:
-        verdict.append("missing measured phases")
+        verdict.append("nothing in quarter " + "+".join(str(i + 1) for i in range(4) if not on.phases[i]))
     if case[0] != "delay40":
         if increase > limit or b - low > limit:
             verdict.append("over limit")
@@ -286,7 +326,7 @@ def judge(lane, case, rounds, groups):
     warm = sum(group.warmups for group in groups)
     bins = "/".join(str(on.phases[i]) for i in range(4))
     print(f"| {lane} | {case[0]} | {case[1]} | {counts} | {warm} | {on.skipped} | "
-          f"{on.cancellations} | {bins} | {a:.3f}/{b:.3f}/{c:.3f} | {increase:.3f}/{limit:.3f} | "
+          f"{on.cancellations} | {on.tries():.1f} | {bins} | {a:.3f}/{b:.3f}/{c:.3f} | {on.p95(True):.3f} | {increase:.3f}/{limit:.3f} | "
           f"{m7.worst:.3f}/{off.worst:.3f}/{on.worst:.3f} | {dict(on.deliveries)} | {label} |")
     return bool(verdict)
 
@@ -310,11 +350,11 @@ def report(directory, rounds):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
             problems.append(f"{path.name}: {error}")
     print("| Lane | Scenario | Command | Qualified M7/off/on | Warmups | No overlap | Cancelled | "
-          "Measured quarters | p95 M7/off/on | Increase/limit | Max stall M7/off/on | Delivery | Result |")
-    print("|" + " --- |" * 13)
+          "Tries per counted | Counted in each quarter | p95 M7/off/on | p95 of all tries | Increase/limit | Max stall M7/off/on | Delivery | Result |")
+    print("|" + " --- |" * 15)
     failed = 0
     for lane in LANES:
-        for case in cases(PEER if lane == "peer" else LIVE):
+        for case in cases(scenarios_of(lane)):
             arms = []
             for arm in ("m7", "off", "on"):
                 missing = [n for n in range(1, rounds + 1) if (lane, case, arm, n) not in groups]
@@ -330,9 +370,132 @@ def report(directory, rounds):
     return int(bool(problems or failed))
 
 
+def upper_extra_rate(a, n, b, m):
+    """Upper 95% bound (one-sided, Newcombe) of the rate b/m minus a/n."""
+    def wilson(k, total):
+        z = 1.6449
+        mid = (k + z * z / 2) / (total + z * z)
+        half = z / (total + z * z) * math.sqrt(k * (total - k) / total + z * z / 4)
+        return mid - half, mid + half
+    p, q = a / n, b / m
+    return q - p + math.hypot(wilson(b, m)[1] - q, p - wilson(a, n)[0])
+
+
+def chance(a, n, b, m):
+    """Fisher's exact test, one-sided: b or more of m if both builds were alike."""
+    k = a + b
+    return sum(math.comb(m, i) * math.comb(n, k - i) for i in range(b, min(m, k) + 1)) / math.comb(n + m, k)
+
+
+def dialogs(directory, rounds):
+    """Raw openings of the rename dialog without a graph. The limit of 50 ms was
+    fixed before the runs. Which extra rate is acceptable is for the operator."""
+    problems, openings, ids = [], defaultdict(dict), set()
+    for path in sorted(directory.glob("*.json")):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8-sig"))
+            run, lane, variant, n = meta["run"], meta["set"], meta["variant"], meta["round"]
+            require(meta["status"] == "complete", f"run {meta['status']}")
+            require(run not in ids and variant in VARIANTS and 1 <= n <= rounds
+                    and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
+            ids.add(run)
+            for ext in ("csv", "log"):
+                require(hashlib.sha256(path.with_suffix("." + ext).read_bytes()).hexdigest() == meta[ext].lower(),
+                        f"{ext} digest mismatch")
+            log = path.with_suffix(".log").read_text(encoding="utf-8-sig").splitlines()
+            require("DONE" in log and not any(s.startswith(("FAIL", "TIMEOUT")) for s in log), "failed log")
+            data = list(rows(path.with_suffix(".csv").read_text(encoding="utf-8-sig"), meta, hashlib.sha256()))
+            require(len(data) == meta["attempts"] + 3, "missing openings")
+            require(all(r[4:7] == ["rename-dialog", "off", "rename"] and r[7] == str(i)
+                        for i, r in enumerate(data, 1)), "unexpected case")
+            require(n not in openings[lane, variant], "duplicate round")
+            openings[lane, variant][n] = [number(r[13]) for r in data[3:]]
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            problems.append(f"{path.name}: {error}")
+    print("| Lane | Build | Processes | Openings | Median | p95 | Longest | Over 40 ms | Over 50 ms | By process |")
+    print("|" + " --- |" * 10)
+    lanes = sorted({lane for lane, _ in openings})
+    for lane in lanes:
+        over = {}
+        for variant in VARIANTS:
+            byround = openings[lane, variant]
+            for n in range(1, rounds + 1):
+                if n not in byround:
+                    problems.append(f"{lane} {variant} missing round {n}")
+            values = sorted(v for part in byround.values() for v in part)
+            if not values:
+                continue
+            over[variant] = [sum(v > limit for v in values) for limit in (40, 50)] + [len(values)]
+            each = " ".join(str(sum(v > 50 for v in byround[n])) for n in sorted(byround))
+            print(f"| {lane} | {variant} | {len(byround)} | {len(values)} | {values[len(values) // 2]:.1f} | "
+                  f"{values[math.ceil(.95 * len(values)) - 1]:.1f} | {values[-1]:.1f} | {over[variant][0]} | "
+                  f"{over[variant][1]} | {each} |")
+        if len(over) == 2:
+            a, b = over["m7"], over["candidate"]
+            print(f"\n{lane}, over 50 ms: candidate minus M7 {100 * (b[1] / b[2] - a[1] / a[2]):+.2f} points, "
+                  f"upper 95% bound {100 * upper_extra_rate(a[1], a[2], b[1], b[2]):+.2f}, "
+                  f"chance of this or more if alike {chance(a[1], a[2], b[1], b[2]):.3f}\n")
+    if not lanes:
+        problems.append("no dialog runs")
+    for problem in problems:
+        print(f"FAIL {problem}")
+    return int(bool(problems))
+
+
+MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in M8_ARCHITECTURE.md
+
+
+def memory(directory, rounds):
+    """What large replies really take. A table for the operator, without a verdict."""
+    problems, found = [], 0
+    print("| Case | Private before | Peak, sampled | Peak, system | Growth | Estimate of the reply | Growth / estimate | "
+          "Text | Graph text stored / at the peak | Large replies at once | Working set peak | After | Samples, longest gap | Outcome |")
+    print("|" + " --- |" * 14)
+    for path in sorted(directory.glob("*.log")):
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        if "DONE" not in lines or any(s.startswith(("FAIL", "TIMEOUT")) for s in lines):
+            problems.append(f"{path.name}: failed run")
+            continue
+        fields, outcome = {}, ""
+        for line in lines:
+            if line.startswith(("memory ", "load ", "process ")):
+                fields.update(p.split("=", 1) for p in line.split()[1:])
+            elif line.startswith("outcome "):
+                outcome = line[8:]
+        try:
+            case = fields["case"]
+            v = {k: float(x) / 1048576 for k, x in fields.items() if k not in ("case", "gap_ms")}
+            peak = max(v["peak"], v["private_peak"])
+            growth, estimate = peak - v["before"], v["inbox_cost"]
+            gap = float(fields["gap_ms"])
+            require(int(fields["samples"]) > 10, "too few samples")
+        except (KeyError, ValueError) as error:
+            problems.append(f"{path.name}: {error}")
+            continue
+        found += 1
+        ratio = f"{growth / estimate:.2f}" if estimate > 1 else "refused before parsing"
+        print(f"| {case} | {v['before']:.1f} | {v['peak']:.1f} | {v['private_peak']:.1f} | {growth:.1f} | {estimate:.1f} | "
+              f"{ratio} | {v['inbox_text']:.1f} | {v['stored']:.1f} / {v['stored_at_peak']:.1f} | {fields['large_most']} | "
+              f"{v['working_set_peak']:.1f} | {v['after']:.1f} | {fields['samples']}, {gap:.1f} ms | {outcome} |")
+        if gap > 20:
+            problems.append(f"{path.name}: {gap:.1f} ms without a sample, more than 20")
+        if v["stored_peak"] > GRAPH_BUDGET:
+            problems.append(f"{path.name}: stored graph text exceeds the {GRAPH_BUDGET} MiB of the smallest budget")
+    print(f"\nAll values in MiB. The limit for the estimate of one message is {MESSAGE_LIMIT}, an emergency bound only. "
+          f"The smallest Spiderweb budget for extra private bytes is {GRAPH_BUDGET}.")
+    if not found:
+        problems.append("no memory runs")
+    for problem in problems:
+        print(f"FAIL {problem}")
+    return int(bool(problems))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("rounds", type=int, choices=(3, 8, 9, 10))
+    parser.add_argument("--dialog", action="store_true", help="openings of the rename dialog")
+    parser.add_argument("--memory", action="store_true", help="memory of large replies")
     args = parser.parse_args()
-    raise SystemExit(report(args.directory, args.rounds))
+    run = dialogs if args.dialog else memory if args.memory else report
+    raise SystemExit(run(args.directory, args.rounds))

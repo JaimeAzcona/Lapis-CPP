@@ -118,7 +118,10 @@ end;
 
 function ReferencesOk(const R: TReplyFacts): Boolean;
 begin
-  if not Full(R) then Result := (R.Items = 601) and (R.Files = 2)
+  // To clangd a header is C++, so without the index it finds no declaration for C.
+  if not Full(R) then Result := (R.Items = 601 - Ord(R.Kind = 'c')) and (R.Files = 2 - Ord(R.Kind = 'c'))
+  // The product's limit of 2000 counts the 600 uses of the open file twice.
+  else if R.Limit <> 0 then Result := (R.Limit = 2000) and (R.Items = 1400) and (R.Files = 18)
   else Result := (R.Items = 2601) and (R.Files = 42);
   Result := Result and Bounded(R);
 end;
@@ -133,8 +136,21 @@ end;
 function Named(Item: TJSONObject): Boolean;
 begin Result := Item.Find('name') <> nil end;
 
+// Pyright lists each place twice, so different places count.
 function TwoSites(Item: TJSONObject): Boolean;
-begin Result := (Item.Find('fromRanges') is TJSONArray) and (Item.Find('fromRanges').Count = 2) end;
+var Places: TJSONData; Seen: String; I, Count: Integer; At: String;
+begin
+  Places := Item.Find('fromRanges');
+  if not (Places is TJSONArray) then Exit(False);
+  Seen := '';
+  Count := 0;
+  for I := 0 to Places.Count - 1 do begin
+    At := '|' + Places.Items[I].GetPath('start').AsJSON + '|';
+    if Pos(At, Seen) = 0 then Inc(Count);
+    Seen := Seen + At;
+  end;
+  Result := Count = 2;
+end;
 
 procedure AddFirst;
 var S: TLiveScenario; Edit: String;
@@ -148,9 +164,11 @@ begin
   S.Params := UseQuery; S.Place := 'location.uri'; S.ItemOk := nil; S.Check := SymbolsOk;
   AddScenario(S);
   for Edit in TStringArray.Create('', 'edit-') do begin
+    S.Kinds := 'cpp,c'; // the product never sends references to Pyright for the graph
     S.Name := Edit + 'references'; S.Method := 'textDocument/references';
     S.Params := UsesAt; S.Place := 'uri'; S.ItemOk := nil; S.Check := ReferencesOk;
     AddScenario(S);
+    S.Kinds := 'cpp,c,py';
     S.Name := Edit + 'incoming'; S.Method := 'callHierarchy/incomingCalls';
     S.Params := OfItem; S.Place := 'from.uri'; S.ItemOk := TwoSites; S.Check := CallersOk;
     AddScenario(S);

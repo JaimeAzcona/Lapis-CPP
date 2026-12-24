@@ -59,8 +59,9 @@ end;
 // A symbol in one translation unit is not proof the complete index is ready.
 // Wait for the actual result, including the declaration and all other units.
 procedure TBench.RequireIndex(const Params: String);
-var Deadline: QWord; Began: Int64;
+var Deadline: QWord; Began: Int64; Text, Before: String; {$IFDEF CONTROL}Facts: TReplyFacts;{$ENDIF}
 begin
+  Before := '';
   Deadline := GetTickCount64 + 90000;
   repeat
     Idle;
@@ -70,13 +71,23 @@ begin
     Submit(MainFile, 'textDocument/references', Params);
     Idle;
     Roots := 0;
-    WriteLn('index check M7 items=', Samples[1].Items, ' files=', Samples[1].Files);
-    if (Samples[1].Items = 2601) and (Samples[1].Files = 42) then Exit;
+    Facts.Kind := 'cpp';
+    Facts.Indexed := True;
+    Facts.Limit := Limit;
+    Facts.Items := Samples[1].Items;
+    Facts.Files := Samples[1].Files;
+    Facts.Bytes := 32 * Facts.Items; // not known here
+    Text := Format(' items=%d files=%d', [Facts.Items, Facts.Files]);
+    if Text <> Before then WriteLn('index check', Text);
+    Before := Text;
+    if FindScenario('references')^.Check(Facts) then Exit;
     {$ELSE}
     StartPressure('references', 'setup', 'clangd', True, False);
     Press('textDocument/references', Params, False);
     FinishPressure;
-    WriteLn('index check', Samples[1].Fields(True, 0));
+    Text := Format(' items=%d files=%d', [Samples[1].Items, Samples[1].Files]);
+    if Text <> Before then WriteLn('index check', Text);
+    Before := Text;
     Roots := 0;
     if Samples[1].Valid and (Samples[1].Delivery = 'capped') then Exit;
     Need((Samples[1].Wire = 'ok') and ((Samples[1].Delivery = 'answered') or (Samples[1].Delivery = 'capped')), 'index probe answered');
@@ -84,5 +95,5 @@ begin
     Began := Counter;
     repeat Spin until Ms(Counter - Began) >= 250;
   until GetTickCount64 > Deadline;
-  Need(False, 'indexed clangd references must include 2601 locations in 42 files');
+  Need(False, 'the index is complete');
 end;

@@ -110,6 +110,7 @@ try {
     }
     $env:LAPIS_ISO_REFLIMIT = '0'
     if ($ProductLimit) {
+        if ($Live -and !$Scenarios) { $Scenarios = 'references,edit-references' }
         $constant = [regex]::Matches([IO.File]::ReadAllText("$root/Source/ClangdSupport.pas"), 'ClangdReferenceLimit = (\d+);')
         if ($constant.Count -ne 1) { throw 'Cannot find the reference limit of the product' }
         $env:LAPIS_ISO_REFLIMIT = $constant[0].Groups[1].Value

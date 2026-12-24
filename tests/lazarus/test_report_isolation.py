@@ -23,9 +23,11 @@ def response(lane, target, active, clock):
         items = 1 if target == "8m-string" else 1200
         size = int(size * 1048576)
     else:
-        full = lane.endswith("1") or lane == "live-py-0"
-        if target.endswith("references"):
-            items, files = (2601, 42) if full else (601, 2)
+        full = gate.full(lane)
+        if lane.endswith("product"):
+            items, files = 1400, 18
+        elif target.endswith("references"):
+            items, files = (2601, 42) if full else (600, 1) if lane == "live-c-0" else (601, 2)
         elif target.endswith("incoming"):
             items, files = (1300, 41) if full else (300, 1)
         elif target == "symbols" and lane == "live-py-0":
@@ -41,7 +43,7 @@ def synthetic(root, lane="peer", variant="candidate", n=1, scenarios="256k", ser
     base = root / f"{lane}-{variant}-r{n}-{uid}"
     meta = dict(run=uid, set=lane, variant=variant, round=n, attempts=40,
                 seed=serial, scenarios=scenarios, status="complete")
-    selected = scenarios.split(",") if scenarios else gate.PEER if lane == "peer" else gate.LIVE
+    selected = scenarios.split(",") if scenarios else gate.scenarios_of(lane)
     lines, log = [], []
     for scenario in selected:
         tick = "400 over2=0 over8=0 longest=0.20" if variant == "candidate" else "0 over2=0 over8=0 longest=0.00"
@@ -63,7 +65,7 @@ def synthetic(root, lane="peer", variant="candidate", n=1, scenarios="256k", ser
                             row = [uid, variant, n, len(lines)+1, target, target if active else off,
                                    command, attempt, key, phase, 10 + serial * .00001, 1, 2,
                                    3 if op == "rename" else 0, int(active),
-                                   *a[:6], fg, *a[6:], *b, 1, *([""] * 7), -1, 1]
+                                   *a[:6], fg, *a[6:], *b, 1, *([""] * 7), -1, 1, 0]
                             lines.append(",".join(map(str, row)))
     log.extend([f"rows {len(lines)}", "DONE"])
     save(base, meta, lines, log)
@@ -133,41 +135,41 @@ class Evidence(unittest.TestCase):
         base, meta, lines, log = synthetic(self.root, "live-cpp-1", scenarios="references")
         for index, change, reason in [
             (10, "nan", "invalid sample"), (12, "0", "unmeasured"), (15, "error", "bad graph"),
-            (17, "1", "body size"), (18, "997", "incomplete references"), (19, "7", "incomplete references"),
-            (21, "0", "missing wire"), (32, "0", "inconsistent pressure"), (33, "inf", "invalid sample"),
+            (17, "1", "body size"), (18, "997", "incomplete answer"), (19, "7", "incomplete answer"),
+            (21, "0", "missing wire"), (32, "0", "inconsistent pressure"), (33, "inf", "invalid sample"), (42, "3", "waiting time"),
             (3, "1", "sequence"), (7, "5", "duplicate or missing")
         ]:
             with self.subTest(index=index):
                 changed = lines.copy()
-                sample = lines[18].split(",")  # pressure, pair four
+                sample = lines[24].split(",")  # pressure, pair four
                 sample[index] = change
-                changed[18] = ",".join(sample)
+                changed[24] = ",".join(sample)
                 save(base, meta, changed, log)
                 self.assertIn(reason, self.report()[1][:500])
         for cancelled in (False, True):
             changed = lines.copy()
-            row = lines[18].split(",")
+            row = lines[24].split(",")
             row[14] = "0"
             if cancelled:
                 row[15:20] = ["cancelled", "preempted", "50", "0", "0"]
             else:
                 row[21] = row[23]
-            changed[18] = ",".join(row)
+            changed[24] = ",".join(row)
             save(base, meta, changed, log)
             self.assertIn("insufficient overlap", self.report()[1][:500])
 
     def test_retry_until_first_qualifying_quota(self):
         base, meta, lines, log = synthetic(self.root)
-        pair = [line.split(",") for line in lines[18:20]]
+        pair = [line.split(",") for line in lines[24:26]]
         for i, row in enumerate(pair):
             row[3], row[7] = str(len(lines) + 1), "44"
             lines.append(",".join(row))
         log[-2] = f"rows {len(lines)}"
         save(base, meta, lines, log)
         self.assertIn("after qualifying quota", self.report()[1])
-        missed = lines[18].split(",")
+        missed = lines[24].split(",")
         missed[14], missed[21] = "0", missed[23]
-        lines[18] = ",".join(missed)
+        lines[24] = ",".join(missed)
         save(base, meta, lines, log)
         _, _, _, stats = gate.load_run(base.with_suffix(".json"), 3, set(), set())
         sample = stats[("256k", "completion"), "on"]
@@ -187,6 +189,82 @@ class Evidence(unittest.TestCase):
         self.assertIn("exceeded 8 ms", self.report()[1])
         save(base, meta, lines, log[1:])
         self.assertIn("wrong slice", self.report()[1])
+
+
+    def test_missing_quarter_and_tries(self):
+        for n in (1, 2, 3):
+            for serial, variant in enumerate(gate.VARIANTS):
+                base, meta, lines, log = synthetic(self.root, "live-cpp-0", variant, n, "outline", 2 * n + serial)
+                if variant == "candidate":
+                    for i, line in enumerate(lines):
+                        row = line.split(",")
+                        if row[14] == "1":  # nothing after three quarters of the answer
+                            row[21] = str(min(int(row[21]), int(row[20]) + 60))
+                            lines[i] = ",".join(row)
+                    save(base, meta, lines, log)
+        text = self.report()[1]
+        row = next(line for line in text.splitlines() if "| outline | hover |" in line)
+        self.assertIn("nothing in quarter 4", row)
+        self.assertIn("| 1.0 |", row)
+
+    def test_truncated_and_edited(self):
+        base, meta, lines, log = synthetic(self.root)
+        save(base, meta, lines[:-1], log)
+        self.assertIn("failed log", self.report()[1])
+        save(base, meta, lines[:-8], [*log[:-2], f"rows {len(lines) - 8}", "DONE"])
+        self.assertIn("missing or incomplete", self.report()[1])
+        save(base, meta, lines, log[:-1])
+        self.assertIn("incomplete", self.report()[1])
+        save(base, meta, lines, log)
+        path = base.with_suffix(".csv")
+        path.write_bytes(path.read_bytes().replace(b",10.00001,", b",09.00001,", 1))
+        self.assertIn("digest mismatch", self.report()[1])
+        base.with_suffix(".json").unlink()
+        self.assertIn("orphan evidence", self.report()[1])
+
+    def dialog_run(self, variant, n, slow, serial):
+        uid = f"{serial:032x}"
+        base = self.root / f"dialog-peer-{variant}-r{n}-{uid}"
+        meta = dict(run=uid, set="dialog-peer", variant=variant, round=n, attempts=100, status="complete")
+        lines = []
+        for i in range(1, 104):
+            took = 51 if 3 < i <= 3 + slow else 30 + i / 100
+            lines.append(",".join(map(str, [uid, variant, n, i, "rename-dialog", "off", "rename", i, 0, 0,
+                                            took + 9, 1, 2, took, 0, *([0] * 27), 0])))
+        save(base, meta, lines, ["EXPERIMENT rename-dialog", f"rows {len(lines)}", "DONE"])
+        return base
+
+    def test_dialogs(self):
+        for n in (1, 2, 3):
+            self.dialog_run("m7", n, 1, 2 * n)
+            last = self.dialog_run("candidate", n, 4, 2 * n + 1)
+        result = StringIO()
+        with redirect_stdout(result):
+            self.assertEqual(gate.dialogs(self.root, 3), 0)
+        text = result.getvalue()
+        self.assertIn("| candidate | 3 | 300 |", text)
+        self.assertIn("| 12 | 12 | 4 4 4 |", text)
+        self.assertIn("+3.00 points", text)
+        self.assertAlmostEqual(gate.chance(4, 1400, 10, 1400), 0.0896, places=3)
+        last.with_suffix(".json").unlink()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(gate.dialogs(self.root, 3), 1)
+
+    def test_memory(self):
+        m = 1048576
+        text = (f"memory case=8m-locations before={40 * m} peak={240 * m} after={60 * m} ws_before={50 * m} ws_peak={250 * m} "
+                f"samples=100 gap_ms=6.000 large_most=1 stored=0 stored_at_peak=0 stored_peak=0\nstages received=1\n"
+                f"load inbox_text={8 * m} inbox_cost={250 * m} frame={8 * m} skipped=0 rejected=0\noutcome 7 use(s) of area\n"
+                f"process private_peak={240 * m} working_set_peak={250 * m}\nDONE\n")
+        path = self.root / "8m-locations-r1.log"
+        path.write_text(text)
+        result = StringIO()
+        with redirect_stdout(result):
+            self.assertEqual(gate.memory(self.root, 3), 0)
+        self.assertIn("| 200.0 | 250.0 | 0.80 |", result.getvalue())
+        path.write_text(text.replace("gap_ms=6.000", "gap_ms=26.000"))
+        with redirect_stdout(StringIO()):
+            self.assertEqual(gate.memory(self.root, 3), 1)
 
 
 if __name__ == "__main__":

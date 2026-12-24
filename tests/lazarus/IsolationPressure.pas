@@ -196,7 +196,10 @@ begin
       if A is TJSONArray then V := A.Items[I] else V := A;
       if not (V is TJSONObject) then Exit;
       if Live <> nil then begin
-        if Assigned(Live^.ItemOk) and not Live^.ItemOk(TJSONObject(V)) then Exit;
+        if Assigned(Live^.ItemOk) and not Live^.ItemOk(TJSONObject(V)) then begin
+          WriteLn('graph item refused: ', Copy(V.AsJSON, 1, 1000));
+          Exit;
+        end;
         if Live^.Place = '' then begin
           Paths.Add('main');
           Continue;
