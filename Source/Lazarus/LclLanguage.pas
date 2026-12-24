@@ -442,6 +442,8 @@ begin
     MainForm.Statusbar.SimpleText := 'Open a file to use language commands.';
     Exit;
   end;
+  // What still waits here for an abandoned search must not block other commands.
+  if FBusy and FRequestSession.Waiting(FRequestId) then CancelPending;
   if FBusy then begin
     MainForm.Statusbar.SimpleText := FRequestSession.ServerName + ' is still answering the previous command. Press Esc to cancel it.';
     if FRequestSession.Stalled then

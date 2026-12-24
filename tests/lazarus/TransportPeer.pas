@@ -15,6 +15,7 @@
 //                         writes notifications
 //   t/heavy {bytes}       the next textDocument request gets a valid answer
 //                         of about that size with its ID last
+//   t/error               the next textDocument request gets an error
 //   t/gate {name}         read nothing until this event is set
 //   t/slow {piece,ms}     from now on read piece bytes, then pause ms
 //   t/spawn {ms,chatty,output}  start a grandchild, which writes if chatty and
@@ -56,6 +57,7 @@ var
   Log: TFileStream;
   Piece, Pause, Taken: Integer; // of t/slow
   Heavy: Integer;
+  Refusing: Boolean;
 
 function Framed(const Body: String): String;
 begin
@@ -288,6 +290,11 @@ var
   procedure Serve;
   var Sync: String; J: Integer;
   begin
+    if Refusing and (Pos('textDocument/', Method) = 1) then begin
+      Refusing := False;
+      WriteAll(Framed('{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"error":{"code":-32603,"message":"the peer refuses"}}'));
+      Exit;
+    end;
     if (Heavy > 0) and (Pos('textDocument/', Method) = 1) then begin
       Weighty;
       Exit;
@@ -387,6 +394,7 @@ begin
           IntToStr(Get('id', 0)) + ',"result":["', '"]}');
       end else if Method = 't/deaf' then Sleep(Get('ms', 0))
       else if Method = 't/busy' then Occupy(Get('ms', 0), P.Get('how', 'burn'))
+      else if Method = 't/error' then Refusing := True
       else if Method = 't/heavy' then Heavy := Get('bytes', 0)
       else if Method = 't/gate' then begin
         Gate := CreateEvent(nil, True, False, PChar(P.Get('name', '')));
