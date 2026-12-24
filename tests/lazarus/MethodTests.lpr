@@ -10,7 +10,8 @@ program MethodTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, Generics.Collections, StrUtils, FpcFiles, Forms, fpjson, jsonparser,
-  LspClient, LspSession, LspLifecycle, SpiderBroker, CandidateScan, IsolationMethods;
+  LspClient, LspSession, LspLifecycle, SpiderBroker, CandidateScan, IsolationMethods
+  {$IFNDEF NO_LIVE_SCENARIOS}, IsolationScenarios{$ENDIF};
 
 var
   Checks: Integer;
@@ -354,11 +355,22 @@ begin
   Check(N = 1302, 'index complete, references ' + IntToStr(N));
 end;
 
+procedure Pause(R: TMethodRunner; Ms: Integer);
+var T: QWord;
+begin
+  T := GetTickCount64 + QWord(Ms);
+  while GetTickCount64 < T do R.Pump;
+end;
+
+// Pyright looks for the files of a project only after a pause in the requests, see TestPace.
 procedure WaitKnown(R: TMethodRunner; const Path, Via: String);
 var T: QWord; A: TAnswer;
 begin
   T := GetTickCount64 + 60000;
-  repeat A := R.Ask(OutlineMethod, DocumentParams(Path), Via) until (A.Outcome = goAnswered) or (GetTickCount64 > T);
+  repeat
+    A := R.Ask(OutlineMethod, DocumentParams(Path), Via);
+    if A.Outcome <> goAnswered then Pause(R, 500);
+  until (A.Outcome = goAnswered) or (GetTickCount64 > T);
   Check(A.Outcome = goAnswered, 'Pyright knows the project: ' + OutcomeText[A.Outcome]);
 end;
 
@@ -778,6 +790,35 @@ begin
   end;
 end;
 
+{ Pyright puts off its analysis while requests keep coming }
+
+procedure TestPace;
+var R: TMethodRunner; Entry: String; S: TLspSession; T: QWord; Asked: Integer; At: TPlace; A: TAnswer;
+begin
+  Entry := EntryOf('40/python');
+  At := TargetPlace('40/python', 'hub_10', 'call');
+  R := NewRunner(MatrixRoot('40/python'));
+  try
+    S := R.Open(Entry);
+    WaitKnown(R, MatrixRoot('40/python') + '\client_0000.py', Entry);
+    Pause(R, 1000);
+    Check(S.Diagnostics(Entry) = nil, 'no diagnostics at first');
+    R.Edit(Entry, TFile.ReadAllText(Entry) + 'wrong: int = "text"'#10);
+    Asked := R.Asked;
+    T := GetTickCount64 + 4000;
+    while GetTickCount64 < T do begin
+      A := R.Ask(DefinitionMethod, PositionParams(At), Entry);
+      Check(A.Outcome = goAnswered, 'definition ' + OutcomeText[A.Outcome]);
+    end;
+    Asked := R.Asked - Asked;
+    Check(S.Diagnostics(Entry) = nil, 'definitions without a pause hold back all diagnostics');
+    T := GetTickCount64;
+    while (S.Diagnostics(Entry) = nil) and (GetTickCount64 - T < 20000) do R.Pump;
+    Check(Length(S.Diagnostics(Entry)) = 1, 'diagnostics come once the requests pause');
+    WriteLn(Format('pace: no diagnostics during 4 s of %d definition requests, then after %d ms', [Asked, GetTickCount64 - T]));
+  finally Finish(R) end;
+end;
+
 { An unsaved header }
 
 procedure TestHeader;
@@ -847,11 +888,108 @@ begin
   finally Finish(R) end;
 end;
 
+{$IFNDEF NO_LIVE_SCENARIOS}
+{ The records for the live runs, each asked twice in a project like the bench's }
+
+procedure TestLive;
+var Kind, Header, Body, Use, Args, Uri: String; F: TLiveFixture; R: TMethodRunner; S: TLiveScenario; I, N, Attempt: Integer;
+  Names: TArray<String>; A: TAnswer; O: TJSONObject; Facts: TReplyFacts; Uris: TStringList; At: TPlace; T: QWord; Origin: TGraphOrigin; Path: String;
+begin
+  Uris := TStringList.Create;
+  Uris.Sorted := True;
+  Uris.Duplicates := dupIgnore;
+  for Kind in TArray<String>.Create('c', 'cpp', 'py') do begin
+    F := Default(TLiveFixture);
+    F.Kind := Kind;
+    F.Indexed := Kind <> 'py';
+    F.Root := Work + 'live-' + Kind + '\';
+    F.Ext := '.' + Kind;
+    F.MainFile := F.Root + 'main' + F.Ext;
+    F.OtherFile := F.Root + IfThen(Kind = 'py', 'shapes.py', 'shapes.h');
+    if Kind = 'py' then begin
+      Header := 'class Shape:'#10'    width = 2'#10'    height = 3'#10'    def mix(self, n): return n'#10'    def area(self): return self.width * self.height'#10'# ';
+      Body := 'from shapes import Shape'#10;
+      Use := 'def use_%d(s: Shape): return s.area() + s.area()'#10;
+    end else begin
+      Body := '#include "shapes.h"'#10;
+      if Kind = 'c' then begin
+        Header := '#pragma once'#10'struct Shape { int width, height; };'#10#10'int area(struct Shape s);'#10'// ';
+        Use := 'int use_%d(struct Shape s) { return area(s) + area(s); }'#10;
+      end else begin
+        Header := '#pragma once'#10'struct Shape {'#10'    int width, height;'#10'    int area() const { return width * height; }'#10'};'#10'// ';
+        Use := 'int use_%d(Shape s) { return s.area() + s.area(); }'#10;
+      end;
+    end;
+    Put(F.OtherFile, Header);
+    Names := TArray<String>.Create('main');
+    for I := -1 to 39 do begin
+      Args := Body;
+      for N := 0 to 24 do Args := Args + Format(Use, [100 * (I + 1) + N]);
+      if I < 0 then Put(F.MainFile, Args)
+      else begin
+        SetLength(Names, Length(Names) + 1);
+        Names[High(Names)] := 'unit' + IntToStr(I);
+        Put(F.Root + Names[High(Names)] + F.Ext, Args);
+      end;
+    end;
+    F.Uri := '"textDocument":{"uri":"' + PathToUri(F.MainFile) + '"}';
+    for S in LiveScenarios do
+      if S.OnlyNamed and ScenarioFits(S, Kind) and Assigned(S.Prepare) then S.Prepare(F);
+    if Kind <> 'py' then Compile(F.Root, F.Ext, Names);
+    At := PlaceIn(F.MainFile, TFile.ReadAllText(F.MainFile), 'area(');
+    F.At := Format('"position":{"line":%d,"character":%d}', [At.Line, At.Col]);
+    R := NewRunner(F.Root);
+    try
+      R.Measure := True;
+      R.Uncapped := True;
+      R.Open(F.OtherFile);
+      R.Open(F.MainFile);
+      if Kind = 'py' then WaitKnown(R, F.Root + 'unit0.py', F.MainFile)
+      else begin
+        T := GetTickCount64 + 60000;
+        while (ReferenceCount(R, PlaceOf(F.OtherFile, 1, 4)) < 152) and (GetTickCount64 < T) do;
+      end;
+      for S in LiveScenarios do begin
+        if not S.OnlyNamed or not ScenarioFits(S, Kind) then Continue;
+        for Attempt := 1 to 2 do begin
+          if Assigned(S.ItemAt) then Args := S.ItemAt(F) else Args := '{' + F.Uri + ',' + F.At + '}';
+          A := R.Ask(PrepareMethod, Args, F.MainFile);
+          Check(Length(A.Items) = 1, S.Name + ' item');
+          F.Item := A.Items[0];
+          Origin := A.Origin;
+          A := R.Ask(S.Method, S.Params(F, Attempt), F.MainFile, Origin);
+          Check(A.Outcome = goAnswered, S.Name + ' ' + Kind + ' ' + OutcomeText[A.Outcome] + ' ' + A.Error);
+          Facts := Default(TReplyFacts);
+          Facts.Kind := Kind;
+          Facts.Indexed := F.Indexed;
+          Facts.Items := A.Seen;
+          Facts.Bytes := A.Bytes;
+          Uris.Clear;
+          for Uri in A.Items do begin
+            O := GetJSON(Uri) as TJSONObject;
+            try
+              for Path in SplitString(S.Place, '|') do
+                if (Path <> '') and (O.FindPath(Path) <> nil) then Uris.Add(O.FindPath(Path).AsString);
+              if Assigned(S.ItemOk) then Check(S.ItemOk(O), S.Name + ' ' + Kind + ' item ' + Uri);
+            finally O.Free end;
+          end;
+          Facts.Files := Uris.Count;
+          Check(S.Check(Facts), Format('%s %s: %d items, %d files, %d bytes', [S.Name, Kind, Facts.Items, Facts.Files, Facts.Bytes]));
+          if Attempt = 1 then WriteLn(Format('live %s %s: %d items, %d files, %d bytes', [Kind, S.Name, Facts.Items, Facts.Files, Facts.Bytes]));
+        end;
+      end;
+    finally Finish(R) end;
+  end;
+  Uris.Free;
+end;
+{$ENDIF}
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..7] of TPart = (
+const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}8{$ELSE}9{$ENDIF}] of TPart = (
   (Name: 'scan'; Run: TestScan), (Name: 'checkers'; Run: TestCheckers), (Name: 'size'; Run: TestSize),
   (Name: 'python'; Run: TestPythonUnits), (Name: 'native'; Run: TestNativeUnits), (Name: 'discovery'; Run: TestDiscovery),
-  (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader));
+  (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader), (Name: 'pace'; Run: TestPace)
+  {$IFNDEF NO_LIVE_SCENARIOS}, (Name: 'live'; Run: TestLive){$ENDIF});
 
 var I, Before, Ran: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

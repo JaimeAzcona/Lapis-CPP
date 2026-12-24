@@ -1166,7 +1166,7 @@ begin
 end;
 
 function ClosedOk(const R: TReplyFacts): Boolean;
-begin Result := R.Items >= ClosedFunctions end;
+begin Result := R.Items = 2 * ClosedFunctions end; // each with its parameter
 
 function TinyLines(Part: Integer; const Args: String): String;
 var I: Integer;
