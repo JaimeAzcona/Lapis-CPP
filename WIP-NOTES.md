@@ -19,5 +19,6 @@ clangd 14, no test in tests/lazarus (scratch only).
 ## For the merge
 - Worker 1, `FailPending`: leave out requests that were `Waiting` when it began. They were never sent, so their reply cannot be lost.
 - Worker 2, `HandleExit`: `if Relaunched then Exit;` stays the first statement. All other conflicts: keep both sides.
-## Next
-Last run of all suites: `bash third_party/out/remediation-scratch/all.sh`, logs in `third_party/out/w4run`.
+## Suites on the final sources
+Isolation 1,098; Core with toolchains 2,152; IDE builds; EditorTests --toolchains on the hidden desktop 535 PASS; test-python.ps1 190 PASS.
+Again with `bash third_party/out/remediation-scratch/all.sh`, logs in `third_party/out/w4run`.
