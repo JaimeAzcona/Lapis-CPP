@@ -477,6 +477,7 @@ procedure TestZero;
 var H: THost; S: TPeerSession; Id: Integer; Pid: DWORD; Lease: Int64;
   function Gone: Boolean; begin Result := not ProcessRuns(Pid) end;
   function Ended: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
+  function Told: Boolean; begin Result := S.Stalled and (S.NotReadyReason(Files + 'a.cpp') <> '') end;
   function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
 begin
   LspStallNotice := 300;
@@ -491,11 +492,21 @@ begin
     S.Tell('exit');
     Keep(Await(Gone, 5000), 'the server has ended');
     Id := 0;
-    Observe(not S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) or Await(Ended, 6 * LspStallLimit),
-      'a small request after that ends within six times the stall limit');
-    Observe(S.Stalled or Recovered or (S.NotReadyReason(Files + 'a.cpp') <> ''), 'or the user is told: "' + S.StatusText(Files + 'a.cpp') + '"');
+    Keep(S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and Await(Told, 3 * LspStallNotice + 500),
+      'a small request after that is not answered, and the user is told');
+    Say(S.StatusText(Files + 'a.cpp') + ', ' + BoolToStr(S.State = csReady, True) + ' ' + BoolToStr(S.Lease = Lease, True));
+    Must(Await(Recovered, 4 * LspStallLimit + 8000), 'the server is replaced');
+    Must(Ended and (H.Ended[Id] = loDisconnected) and (H.Twice = 0), 'and the request ends once');
+    H.Settle;
+
+    // The same with an edit that fills the pipe.
+    Lease := S.Lease;
+    Pid := S.Pid;
+    S.Tell('t/spawn', '{"ms":12000}');
+    S.Tell('exit');
+    Keep(Await(Gone, 5000), 'the next server has ended, too');
     H.Edit('a.cpp', StringOfChar('a', 300000));
-    Keep(Await(Recovered, 8000), 'a large edit fills the pipe, and the server is replaced');
+    Keep(Await(Recovered, 12000), 'a large edit fills the pipe, and the server is replaced');
   finally H.Free end;
 end;
 

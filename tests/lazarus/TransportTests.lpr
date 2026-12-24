@@ -17,11 +17,11 @@ program TransportTests;
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker, ReferenceTests
-  {$IFNDEF BASE}, TransportAttack{$ENDIF};
+  {$IFNDEF BASE}, TransportAttack, TransportGuards{$ENDIF};
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..{$IFDEF BASE}21{$ELSE}30{$ENDIF}] of TTest = (
+const Tests: array[0..{$IFDEF BASE}21{$ELSE}34{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -53,6 +53,10 @@ const Tests: array[0..{$IFDEF BASE}21{$ELSE}30{$ENDIF}] of TTest = (
   (Name: 'zero'; Run: TestZero; Seconds: 60; About: 'a server that ends with code 0 while its child has the pipes'),
   (Name: 'reuse'; Run: TestReuse; Seconds: 60; About: 'a client used again after its shutdown gave up once'),
   (Name: 'number'; Run: TestNumber; Seconds: 90; About: 'more than 65536 requests on one connection'),
+  (Name: 'busy'; Run: TestBusy; Seconds: 180; About: 'a server that works for long is not ended, one that does nothing is'),
+  (Name: 'large'; Run: TestLarge; Seconds: 240; About: 'editor replies over the limit for unknown ones, with their ID last'),
+  (Name: 'leave'; Run: TestLeave; Seconds: 120; About: 'the graph and the editor leave a stuck server at once'),
+  (Name: 'held'; Run: TestHeld; Seconds: 90; About: 'a search held back by an abandoned one that never settles'),
   (Name: 'wild'; Run: TestWild; Seconds: 400; About: 'long random sequences with fixed seeds')
   {$ENDIF});
 

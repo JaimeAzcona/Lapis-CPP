@@ -278,7 +278,7 @@ begin
       PumpFor(300);
     until GetTickCount64 > T;
     Keep((Q.Count = Sources + 1) and (Q.Files.Count = Sources + 1), Format('the index covers all files, %d uses in %d files', [Q.Count, Q.Files.Count]));
-    Keep(S.ReferencesNote(Q.Count) = '', 'a small complete result has no note');
+    Keep((S.ReferencesNote(Q.Count) = '') and (S.ReferencesScope = ''), 'a small complete result has no note');
 
     Seen := 2; // the first line of each function
     for J := 0 to High(Names) do begin

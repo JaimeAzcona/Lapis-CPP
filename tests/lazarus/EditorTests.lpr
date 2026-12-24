@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, Math, Variants, ComObj, ActiveX, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests;
+uses Interfaces, LazUTF8, Math, Variants, ComObj, ActiveX, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests, LanguageGuardTests;
 
 var
   Host: TForm;
@@ -1285,7 +1285,7 @@ begin
     MenuPath('Search|Find References').Click;
     Deadline := GetTickCount64 + 10000;
     while (FindOutput.Count < 3) and (GetTickCount64 < Deadline) do Pump;
-    Check((FindOutput.Count = 3) and (Pos('main.cpp  5:19', FindOutput.Items[0]) > 0) and
+    Check((FindOutput.Count = 4) and (Pos('Only open files', FindOutput.Items[3]) = 1) and (Pos('main.cpp  5:19', FindOutput.Items[0]) > 0) and
       (Pos('main.cpp  5:30', FindOutput.Items[1]) > 0) and
       (Pos('shapes.h  4:9', FindOutput.Items[2]) > 0) and
       (Statusbar.SimpleText = '3 use(s) of area'), 'three ordered references and status');
@@ -7673,6 +7673,7 @@ begin
     Exit;
   end;
   if ParamStr(1) = '--external-sleep' then begin Sleep(30000); Exit end;
+  if RanGuardPeer then Exit;
   if (ParamStr(1) = '--background-index=false') or (ParamStr(1) = '--rpc-peer') or
      ((ExtractFileName(ParamStr(1)) = 'spider-peer.js') and (ParamStr(2) = '--stdio')) then begin RpcPeer; Exit end;
   if ParamStr(1) = '--spider-slow-io' then begin
@@ -7680,6 +7681,10 @@ begin
     Exit;
   end;
   Application.Initialize;
+  if ParamStr(1) = '--language-guards' then begin
+    TestLanguageGuards(ExtractFilePath(ParamStr(0)) + 'guards\', @Check);
+    Exit;
+  end;
   if ParamStr(1) = '--spider-isolated-paint' then begin
     TestIsolatedPaint;
     Exit;
@@ -7795,6 +7800,7 @@ begin
     TestPythonEnvironment(False);
     MatchingBrackets;
     PythonEditing;
+    TestLanguageGuards(ExtractFilePath(ParamStr(0)) + 'guards\', @Check);
     if ParamStr(1) = '--toolchains' then Formatting;
   finally Host.Free end;
 end;
