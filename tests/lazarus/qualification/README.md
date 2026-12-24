@@ -51,3 +51,97 @@ The tests resolve the generated Python grammar through the AST, check both
 states against the manifest, count the C++ source sites by spelling, and
 compare two smaller generations byte for byte. The C++ check does not resolve
 symbols through a compiler.
+
+## Review matrix
+
+Generate a fresh tree at its final path. Native compilation databases record
+absolute working directories. The offline tests create and remove their own
+trees and check synthetic replies. They require no provider or network access.
+
+```powershell
+$q = 'tests/lazarus/qualification'
+$m = 'third_party/out/matrix-01'
+python -I -B "$q/matrix.py" generate $m
+python -I -B "$q/test_matrix.py" -v
+```
+
+`matrix.json` supplies inputs for future harness experiments. Generating this
+file does not run the editor matrix. Keep its runs separate from the existing
+IsolationBench scenarios. Never count a planned row as evidence.
+
+* Each of `40`, `150` and `1000` contains independent `c`, `cpp` and `python`
+  roots. File counts include headers and stubs and exclude compilation
+  databases. Use `sessions` for one root at a time and for all three together
+  in a single IDE session. Keep each provider on its own root. For mixed
+  sessions record both the foreground and pressure languages.
+* Each root contains five symbols named `hub_N` with exactly N distinct
+  function callers for 10, 200, 660, 1300 and 5000. Open `entry` first. It
+  uses each target once. In `targets`, each caller is
+  `[path, line, column, containingFunction]` at the called identifier.
+  The declaration and definition use the first three fields. Coordinates
+  are zero-based UTF-16. Paths inside a project are relative to its root,
+  except overlay values, which are relative to the matrix directory.
+* For incremental discovery experiments, use the files list and the expected
+  calls as independent test data. Check the containing function, outgoing
+  site and definition against the manifest. Keep expected answers out of
+  the discovery algorithm. The manifest supplies no semantic evidence.
+* Open the native 10,000-line heavy units and their macro or template
+  headers separately. For Python exercise `branches.py` (3,000 branches),
+  `missing.py` (300 unavailable imports) and `stubs.py` (1,000 stubbed
+  functions). Start each unread outline case with a fresh server, verify
+  that the file has not been analyzed and request the outline while idle.
+  The unread inputs have 10, 50, 100, 250 and 500 thousand bytes. Record
+  random typing offsets and keep the first read distinct from later reads.
+* Compare clean buffers, an immediate unsaved replacement of the entry
+  buffer, and a separate unsaved replacement of the native `hub.h` buffer.
+  Use the matching `overlays` file without saving. The intended target of
+  `select_target` changes from `original` to `alternate` in each edit.
+  Restore disk buffers between cases. An unsaved header blocks validation
+  even when two server answers agree. Hub positions remain unchanged.
+
+### Capturing complete native references
+
+For an authorized harness run, point clangd at the generated compilation
+database with background indexing on and `--limit-references=0`. Record
+the arguments, server version and actual index state. Use an unused root
+and empty index storage for cold startup. Capture building rows only while
+server progress shows active indexing. For ready rows wait for indexing
+to finish and verify the full reference set. Restart on the same populated
+storage for warm rows and recheck. A sleep or a fixed count near 1,000
+cannot establish readiness. Preserve partial cold or building replies as
+such. They fail the complete-reference check.
+
+Request `textDocument/references` with `includeDeclaration=true` at the
+manifest definition. Match the request ID in the capturing harness and
+save the unmodified JSON-RPC response body without LSP framing. Then run
+the offline check, for example with a saved reply for the 150-file C++ root.
+
+```powershell
+python -I -B "$q/matrix.py" check-references $m 150 cpp hub_5000 third_party/out/reply.json
+if ($LASTEXITCODE) { throw 'Incomplete or invalid references' }
+```
+
+The check requires exactly 5,002 locations across 148 files in this case,
+including the declaration and definition. It rejects errors, wrong ranges,
+duplicate locations, truncated and single-file answers. Success prints the
+body byte count, result count and distinct file count. The tests use
+synthetic locations reconstructed from source. No live result is claimed.
+
+### Additional experiment inputs
+
+Native `probe_50`, `probe_100`, `probe_160` and `probe_320` target reply
+sizes in decimal KB. Their initial caller counts assume roughly 500 bytes
+per caller. URI length and provider serialization change the actual size.
+After an authorized calibration, regenerate a fresh tree with
+`--probe-callers 100 200 320 640` adjusted in that order. Record actual
+bytes and clangd delivery wait (limit 5 ms). Labels alone prove no bound.
+Keep calibration distinct from testing a prior size check. That experiment
+also requires complete references to pass isolation independently. No
+incoming-call policy or discovery strategy is implemented here.
+
+The two `candidates` roots contain exactly 1,000 and 10,000 Python files.
+For a future search experiment compare selected paths to `calls`, reporting
+misses by kind and false positives, including the explicit `negatives`.
+Re-export callers need not contain the original name. The facade imports
+the symbol but never calls it. Keep UI slices at most 8 ms and cancellation
+at most 250 ms. Text matches cannot establish edges.
