@@ -109,7 +109,10 @@ type
     fHurry: TEvent; // set while an editor request waits for its answer
     {$ENDIF}
     {$IFDEF FPC}fOnRequest: TLspRequestHandler;{$ENDIF}
-    {$IFDEF FPC}fGone: PBoolean; // set when a callback of FailPending frees the client{$ENDIF}
+    {$IFDEF FPC}
+    // Set when a callback of FailPending frees the client.
+    fGone: PBoolean;
+    {$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
     {$IFDEF FPC}
@@ -1445,9 +1448,7 @@ procedure TLspClient.Issued(out Id, SideId: Integer);
 begin
   // The UI thread counts on before it sends a request.
   Id := InterlockedExchangeAdd(fNextId, 0) - 1;
-  SideId := 0;
-  fSideLock.Enter;
-  try if fOwed.Count > 0 then SideId := fOwed.Last finally fSideLock.Leave end;
+  SideId := LastOwed;
 end;
 
 procedure TLspClient.BeforeDestruction;

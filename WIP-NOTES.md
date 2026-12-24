@@ -1,8 +1,6 @@
 # Worker 1 (framing, memory: I2, I3, I4, I10) - WIP, delete before merge
 
-**The tip does NOT compile. Nothing below has been run, except the heap calibration.**
-Compiler stop: LspClient.pas, the `fGone` declaration. Its `//` comment swallows the closing `{$ENDIF}`.
-Fix: move the comment in front of the line. More compile errors may follow; LspFrames.pas itself compiled.
+**The tip compiles (scratch build). Nothing below has been run yet, except the heap calibration.**
 
 ## State per finding (code written, all untested)
 - I2: `TClientFramer.Refuse`/`Lose`, inbox kinds `ikMessage/ikAnswer/ikLost`, `TLspClient.FailPending`, `Issued`.
@@ -34,6 +32,6 @@ Fix: move the comment in front of the line. More compile errors may follow; LspF
 5. Remove e1.py/e2.py use (one-time edit scripts, already applied) and this file, then report.
 
 ## For the lead at merge
-- DropOwed (worker 3) must also end an ID whose lane entry is still waiting: `Lose(0, Id)` relies on it. `Issued` needs fOwed to stay an ascending TList<Integer>.
+- DropOwed (worker 3) must also end an ID whose lane entry is still waiting: `Lose(0, Id)` relies on it. `Issued` uses LastOwed (decision of the lead: fOwed is a TDictionary).
 - InSideBody is unchanged and still true for skipped bodies; worker 3 decides about pacing them.
 - Worst case memory: 64 MiB waiting (or one message up to 512 MiB), plus one being handled, plus 64 MiB of text.
