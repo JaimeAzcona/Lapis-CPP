@@ -145,3 +145,28 @@ misses by kind and false positives, including the explicit `negatives`.
 Re-export callers need not contain the original name. The facade imports
 the symbol but never calls it. Keep UI slices at most 8 ms and cancellation
 at most 250 ms. Text matches cannot establish edges.
+
+### Functional runs of the harness methods
+
+`tests/lazarus/test-methods.ps1` generates this matrix once below its own
+output folder and runs `MethodTests` against the pinned clangd and Pyright,
+without a window. It establishes answers and sizes, never latency.
+
+```powershell
+powershell -File tests/lazarus/test-methods.ps1
+powershell -File tests/lazarus/test-methods.ps1 -NoBuild -Only size
+```
+
+* `CandidateScan.pas` returns files and reasons, no positions. Calls through
+  an export under another name and names built at run time are missed.
+* `CheckSize` counts the name in the text before it asks the server. At 200
+  callers or 100,000 predicted bytes it sends nothing. References follow only
+  for a small count, because their reply is itself large for a hub: clangd
+  23.1.7 needs about 206 bytes per reference and 450 per incoming caller.
+  A macro that hides the calls from the text still leads to that large reply.
+* Pyright postpones its analysis, and with it all diagnostics, while requests
+  arrive without a pause of about a quarter of a second (part `pace`).
+* An outline of a file that Pyright does not know yet is an empty list. It is
+  recorded as a file not read, never as a file without functions.
+* The records for live measurements stand at the end of
+  `IsolationMethods.pas`. Run `sized-incoming` only with the index.
