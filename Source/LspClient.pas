@@ -200,11 +200,11 @@ const
   // Text of parsed messages that may wait for the UI thread, and their number.
   LspInboxBytes = 8 * 1024 * 1024;
   LspInboxCount = 1024;
-  // Estimated memory of the same messages. Lists of small objects take 20 to 30
-  // times their text, so this limit usually comes first, at 2 to 3 MiB of text.
+  // Estimated memory of the same messages. Lists of small objects take 15 to 30
+  // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
   LspInboxCost = 64 * 1024 * 1024;
   // The same for one message. A larger one is refused before it is parsed. This
-  // leaves room for about 200,000 locations, far more than any list can show.
+  // leaves room for about 150,000 locations, far more than any list can show.
   LspMessageCost = 512 * 1024 * 1024;
   // While the server owes a graph reply, a longer body must name its owner within
   // the first LspLastPeek bytes. The graph takes no longer reply either.
@@ -1387,8 +1387,12 @@ begin
   Method := '';
   Obj.TryGetValue<String>('method', Method);
 
-  if (Method <> '') {$IFDEF FPC}and not (Assigned(IdValue) and
-     (Assigned(Obj.Find('result')) or Assigned(Obj.Find('error')))){$ENDIF} then begin
+  {$IFDEF FPC}
+  // An ID with an answer is a reply, whatever else stands beside it.
+  if Assigned(IdValue) and (Assigned(Obj.Find('result')) or Assigned(Obj.Find('error'))) then Method := '';
+  {$ENDIF}
+
+  if Method <> '' then begin
     if Assigned(IdValue) then begin
       // Preserve the server's ID type. Server IDs are separate from fPending.
       Reply := TJSONObject.Create;

@@ -13,7 +13,8 @@ uses Windows, SysUtils;
 const
   LspHeaderLimit = 64 * 1024;
   // Larger bodies are read and dropped with an explicit error for the caller.
-  // Real servers stay far below: 100,000 locations are about 16 MiB.
+  // Real servers stay far below: 20,000 locations are about 4 MiB, and Pyright's
+  // outline of 20,000 functions is about 16 MiB.
   LspFrameLimit = 64 * 1024 * 1024;
   // The JSON parser and the tree's destructor recurse once for each level.
   LspDepthLimit = 512;
