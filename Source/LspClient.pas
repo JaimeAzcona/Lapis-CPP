@@ -1504,8 +1504,10 @@ initialization
   LogFile := GetEnvironmentVariable('LAPIS_LSP_LOG');
 
 finalization
+  {$IFDEF FPC}
   // A thread that did not end in time may still write to the log.
-  {$IFDEF FPC}if Connected = 0 then{$ENDIF}
+  if Connected = 0 then
+  {$ENDIF}
   FreeAndNil(LogLock);
 
 end.
