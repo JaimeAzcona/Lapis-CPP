@@ -4649,6 +4649,51 @@ begin
   raise Exception.CreateFmt('Spiderweb button %d not found', [Tag]);
 end;
 
+// Start with the second result selected by the native list. The fitted
+// graph leaves a margin in which both ends of a click hit the background.
+procedure TestSpiderBackground(Pane: TSpiderPane; Hits: TListView);
+var C: TSpiderCanvasAccess; Key: Word; Box: TRect; Member: String;
+    I: Integer; Inspector: TLabel;
+begin
+  C := TSpiderCanvasAccess(Pane.GraphCanvas);
+  Member := Pane.Scene.Nodes[1].Key;
+  Key := VK_HOME; C.KeyDown(Key, []);
+  Check(C.Hit(3,3) = -1, 'fitted canvas has empty space for the click');
+  C.MouseDown(mbLeft,[],3,3);
+  Check(Pane.SelectionKey = Member, 'background press keeps the selection until release');
+  C.MouseUp(mbLeft,[],3,3);
+  Inspector := nil;
+  for I := 0 to Pane.ComponentCount-1 do
+    if (Pane.Components[I] is TLabel) and
+       (TLabel(Pane.Components[I]).Caption = 'Select a file or group to inspect its membership.') then
+      Inspector := TLabel(Pane.Components[I]);
+  Check((Pane.SelectionKey = '') and (Hits.ItemIndex = -1) and (Inspector <> nil) and
+    (Inspector.Hint = Inspector.Caption) and (Pos('Nothing selected', C.Caption) > 0) and
+    not SpiderButton(Pane,2).Enabled and not SpiderButton(Pane,4).Enabled,
+    'empty click clears the result, inspector, accessible selection and actions');
+
+  Pane.SelectIndex(1,False);
+  Key := VK_SPACE; C.KeyDown(Key, []);
+  Box := C.NodeBox(0);
+  C.MouseDown(mbLeft,[],3,3);
+  C.MouseMove([ssLeft],15,11);
+  Check((C.NodeBox(0).Left = Box.Left+12) and (C.NodeBox(0).Top = Box.Top+8),
+    'background drag moves the camera by the full pointer offset');
+  C.MouseMove([ssLeft],3,3);
+  C.MouseUp(mbLeft,[],3,3);
+  Check((C.SelectedEdge = 1) and (Pane.SelectionKey = Member),
+    'panning back to the press point preserves the edge and member');
+  C.MouseDown(mbLeft,[],3,3);
+  C.MouseUp(mbLeft,[],15,11);
+  Check(C.SelectedEdge = 1, 'distant release without an intermediate move is not a click');
+  C.MouseDown(mbLeft,[],3,3);
+  C.MouseMove([ssLeft],4,4);
+  C.MouseUp(mbLeft,[],4,4);
+  Check((C.SelectedEdge = -1) and (Pane.SelectionKey = '') and
+    (C.NodeBox(0).Left = Box.Left) and (C.NodeBox(0).Top = Box.Top),
+    'a click with slight jitter clears the edge without nudging the camera');
+end;
+
 // Arrow keys follow the tree, and a search result outside the current scope
 // can be shown in its containing group and undone with Back.
 procedure TestSpiderNavigation(Pane: TSpiderPane; const ActiveSource: String);
@@ -4705,6 +4750,7 @@ begin
   Check(Hits.Focused and (Hits.ItemIndex = 1) and (Pane.SelectionKey = Pane.Scene.Nodes[1].Key)
     and (Hits.AccessibleName <> '') and (Hits.Columns[0].Width > 0),
     'native result list Home and Down select the second visible named result');
+  TestSpiderBackground(Pane, Hits);
   Explore := SpiderButton(Pane, 2);
   Hits.ItemIndex := Loose;
   Hits.OnSelectItem(Hits, Hits.Items[Hits.ItemIndex], True);

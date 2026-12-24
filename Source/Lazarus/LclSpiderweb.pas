@@ -65,6 +65,7 @@ type
     function AnyVisible: Boolean;
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
+    function PastDragThreshold(X, Y: Integer): Boolean;
     procedure MoveNode(Index: Integer; DX, DY: Double);
     procedure SceneReady(var Message: TLMessage); message SpiderReadyMessage;
   protected
@@ -629,6 +630,11 @@ begin
   if FDrag >= 0 then FPane.SelectIndex(FDrag, False);
 end;
 
+function TSpiderCanvas.PastDragThreshold(X, Y: Integer): Boolean;
+begin
+  Result := Abs(X-FStart.X)+Abs(Y-FStart.Y) > 3;
+end;
+
 procedure TSpiderCanvas.MouseMove(Shift: TShiftState; X, Y: Integer);
 var Target: Integer;
 begin
@@ -638,8 +644,11 @@ begin
     if Target <> FHover then begin FHover := Target; Invalidate end;
     Exit;
   end;
-  FMoved := FMoved or (Abs(X-FStart.X)+Abs(Y-FStart.Y) > 3);
+  FMoved := FMoved or PastDragThreshold(X,Y);
   if FDrag < 0 then begin
+    // Keep the press point until a pan begins so click jitter never moves
+    // the camera and the first pan step includes the whole displacement.
+    if not FMoved then Exit;
     FX := FX + X-FPointer.X;
     FY := FY + Y-FPointer.Y;
   end else begin
@@ -663,6 +672,11 @@ begin
   FDragging := False;
   MouseCapture := False;
   if FMoved and (FDrag >= 0) then MoveNode(FDrag, FDragX, FDragY);
+  // Capture can deliver a release outside the canvas or without a final
+  // move. Returning to the start of a pan must not turn it into a click.
+  if (FDrag = -1) and not FMoved and not PastDragThreshold(X,Y) and
+     Types.PtInRect(ClientRect,Types.Point(X,Y)) and (Hit(X,Y) = -1) then
+    FPane.SelectIndex(-1);
   FIndexed := False;
   Invalidate;
 end;
@@ -1341,6 +1355,7 @@ var V: TSpiderVisual;
 begin
   FOpen.Enabled := False;
   FExplore.Enabled := False;
+  FExplore.Caption := 'Explore group';
   if not Selection(V) then begin
     FInspector.Caption := 'Select a file or group to inspect its membership.';
     Exit;
@@ -1349,7 +1364,6 @@ begin
   if FCanvas.FEdge > 0 then
     FInspector.Caption := FScene.Nodes[FScene.Nodes[FCanvas.FEdge].Parent].Title +
       ' contains ' + V.Title + LineEnding + V.Kind;
-  FExplore.Caption := 'Explore group';
   if V.State = spNone then begin
     FExplore.Enabled := V.Children > 0;
     FInspector.Caption := FInspector.Caption + Format('%s%d direct members', [LineEnding,V.Children]);
@@ -1378,7 +1392,10 @@ begin
   FCanvas.FEdge := -1;
   if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
-  else FSelection := '';
+  else begin
+    FSelection := '';
+    if FHits.ItemIndex >= 0 then FHits.ClearSelection;
+  end;
   if FScene <> nil then KeepAnchor;
   UpdateInspector;
   // Pointer selection never pans under the cursor.
