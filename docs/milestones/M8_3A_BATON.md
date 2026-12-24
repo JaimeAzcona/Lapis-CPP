@@ -17,7 +17,7 @@ The implementation and its measurements are done. **The operator keeps the gate 
 | Base | `2a4075a` |
 | **Implementation to review** | `900b7bb`, range `2a4075a..900b7bb` |
 | Results | `50d9697` |
-| Review material | `@@REVIEW@@` |
+| Review material | `e5024da` |
 | M7 control | `789d3fd` |
 
 ### For the reviewer
