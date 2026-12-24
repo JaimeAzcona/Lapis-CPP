@@ -1482,10 +1482,15 @@ begin
   Outer := fGone;
   fGone := @Gone;
   Failure := nil;
+  Ids := nil;
   try
-    if SideUpTo > 0 then DropOwed(SideUpTo);
-    if Gone then Exit;
-    Ids := fPending.Keys.ToArray;
+    // The lane may raise as well.
+    try
+      if SideUpTo > 0 then DropOwed(SideUpTo);
+    except
+      Failure := TObject(AcquireExceptionObject);
+    end;
+    if not Gone then Ids := fPending.Keys.ToArray;
     TArrayHelper<Integer>.Sort(Ids);
     for Id in Ids do begin
       if (Id > UpTo) or not fPending.TryGetValue(Id, Handler) then Continue;
