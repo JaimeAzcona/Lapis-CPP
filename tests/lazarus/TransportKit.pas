@@ -717,7 +717,8 @@ begin
         SetLength(Text, S.Size);
         if Text <> '' then S.ReadBuffer(Text[1], Length(Text));
       finally S.Free end;
-      Result := Result + [Text];
+      // A log emptied while its server runs starts with zeros.
+      Result := Result + [StringReplace(Text, #0, '', [rfReplaceAll])];
     end;
   finally Names.Free end;
 end;

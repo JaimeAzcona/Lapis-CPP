@@ -52,7 +52,7 @@ begin
 end;
 
 procedure TestI1Graph;
-var H: THost; S: TPeerSession; Ticket, Other: Int64; T: QWord; Id: Integer;
+var H: THost; S: TPeerSession; Ticket: Int64; T: QWord; Id: Integer;
   function Answered: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
 begin
   KeepLogs;
@@ -60,20 +60,15 @@ begin
   try
     S := H.Open('a.cpp', 'int a;', TNoReferences);
     H.Settle;
-    H.Broker.BeginBatch(2);
+    H.Broker.BeginBatch(1);
     Ticket := H.Submit('{"total":300}', 'a.cpp', 'textDocument/references');
-    Other := H.Submit('{"total":300}');
-    Keep(Other <> 0, 'an allowed method is accepted');
     T := GetTickCount64 + 5000;
-    while (H.Reports < Ord(Ticket <> 0) + 1) and (GetTickCount64 < T) do begin
-      H.Tick;
-      if (H.Reports = 1) and (Ticket <> 0) and (H.Tickets[Ticket] = 1) and (H.Last <> goAnswered) then
-        Must(H.Last = goUnsupported, 'a method that the session does not allow ends as ' + OutcomeName[H.Last]);
-    end;
+    while (Ticket <> 0) and (H.Reports = 0) and (GetTickCount64 < T) do H.Tick;
     H.Settle;
     PumpFor(200);
-    Must(InLogs('G textDocument/references') = 0, 'a method that the session does not allow never reaches the server');
-    Keep(InLogs('G callHierarchy/outgoingCalls') = 1, 'the other one does');
+    Must((Ticket = 0) or (H.EveryTicketOnce(1) and (H.Last = goUnsupported)), 'a method that the session does not allow ends as unsupported');
+    Must(InLogs('G textDocument/references') = 0, 'and never reaches the server');
+    Keep(H.Run('{"total":300}') and (H.Last = goAnswered), 'an allowed method is answered');
     Keep(H.EveryTicketOnce(Ord(Ticket <> 0) + 1), 'each ticket ends once');
     // The editor is not concerned.
     Keep(S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and Await(Answered, 5000) and (H.Answers = 1), 'the editor''s requests work');
@@ -104,8 +99,11 @@ begin
       W.Client.SideLane := Hold;
       W.Works;
       W.Client.SideRequest('g', '{"pressure":{"total":' + IntToStr(Size * MiB) + '}}');
-      W.Client.Notify('t/raw', TJSONObject.Create(['text', Framed('{"jsonrpc":"2.0","method":"after"}')]));
+      // A graph request lets everything of the editor go first.
+      T := GetTickCount64 + 5000;
+      while (Lane.Taken = 0) and (GetTickCount64 < T) do Sleep(1);
       T := GetTickCount64;
+      W.Client.Notify('t/raw', TJSONObject.Create(['text', Framed('{"jsonrpc":"2.0","method":"after"}')]));
       Await(Noted, 30000);
       Took := GetTickCount64 - T;
       // The base needs 1 s for each 8 MiB, and well below 0.1 s without pauses.
@@ -397,15 +395,15 @@ begin
   SuspendThread(Main);
   ReadsThen := Host.Reads;
   SetEvent(Gate);
-  Sleep(600);
+  Sleep(300);
   ResumeThread(Main);
 end;
 
 function OpenThread(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle; stdcall; external 'kernel32.dll';
 
 procedure TestI14;
-const Count = 6000; Big = 3; Tries = 6;
-var H: THost; S: TPeerSession; I, Try1, Lost, Hits, Reads: Integer; Stop: TStopper; Name, Text: String;
+const Count = 6000; Tries = 40;
+var H: THost; S: TPeerSession; I, Try1, Lost, Hits, Reads, Spin, Step: Integer; Stop: TStopper; Name, Text: String; Early, WasEarly: Boolean;
   function Ready: Boolean; begin Result := S.State = csReady end;
   function Ended: Boolean; begin Result := Stop.Finished end;
   function InStep: Boolean; begin Result := S.Synchronized end;
@@ -420,6 +418,9 @@ begin
     Keep(Await(Ready, 10000) and H.Settle(60000), Format('%d documents are open', [Count]));
     Lost := 0;
     Hits := 0;
+    Spin := 200;
+    Step := 400;
+    WasEarly := True;
     for Try1 := 1 to Tries do begin
       Stop := TStopper.Create(True);
       try
@@ -428,30 +429,40 @@ begin
         Stop.Main := OpenThread(THREAD_SUSPEND_RESUME, False, GetCurrentThreadId);
         Stop.Host := H;
         Stop.Session := S;
-        Stop.Spin := Try1 * 15;
+        Stop.Spin := Spin;
         S.Tell('t/gate', '{"name":"' + StringToJSONString(Name) + '"}');
         Text := 'int d = ' + IntToStr(Try1) + ';';
-        // The first of the big ones makes the client hold back all later ones.
+        // The big one makes the client hold back all that the timer reaches after it.
         for I := 0 to Count - 1 do
-          if I < Big then H.Edit(Format('d%d.cpp', [I]), StringOfChar(Chr(97 + Try1), LspBacklogSoft + MiB)) else H.Edit(Format('d%d.cpp', [I]), Text);
+          if I = 1 then H.Edit(Format('d%d.cpp', [I]), StringOfChar(Chr(97 + Try1 mod 26), LspBacklogSoft + MiB)) else H.Edit(Format('d%d.cpp', [I]), Text);
         H.Reads := 0;
         Stop.Start;
         Await(Ended, 20000);
         PumpFor(30);
         Reads := H.Reads;
-        if Stop.Caught and (Reads < Count) then Inc(Hits);
-        Await(InStep, 4000);
-        if not InStep then Inc(Lost);
-        Say(Format('try %d: %d documents handed out before the pause, %d right after it, %d in the end, all sent: %s',
-          [Try1, Stop.ReadsThen, Reads, H.Reads, BoolToStr(InStep, True)]));
+        // All handed out after the pause: none was held back yet. None after
+        // it: the timer had already looked at the backlog.
+        Early := Reads = Count;
+        if Stop.Caught and not Early and (Reads > Stop.ReadsThen) then begin
+          Inc(Hits);
+          Await(InStep, 4000);
+          if not InStep then Inc(Lost);
+          Say(Format('try %d, paused %d us after the large text was queued: %d of %d documents handed out, later %d, all sent: %s',
+            [Try1, Spin, Reads, Count, H.Reads, BoolToStr(InStep, True)]));
+        end else begin
+          Await(InStep, 4000);
+          if (Early <> WasEarly) and (Step > 20) then Step := Step div 2;
+          WasEarly := Early;
+          if Early then Inc(Spin, Step) else Dec(Spin, Step);
+          if Spin < 0 then Spin := 0;
+        end;
         CloseHandle(Stop.Gate);
         CloseHandle(Stop.Main);
       finally Stop.Free end;
-      if Lost > 0 then Break;
+      if (Lost > 0) or (Hits = 5) then Break;
     end;
     Must(Lost = 0, 'every edit is sent although the backlog drained while the timer ran');
-    Say(Format('the edits were interrupted with some of them held back in %d tries', [Hits]));
-    Keep(Hits > 0, 'the test reached the moment it is about');
+    Keep(Hits > 0, Format('the test reached the moment it is about, %d times', [Hits]));
     H.Edit(Format('d%d.cpp', [Count - 1]), 'int last;');
     Keep(H.Settle(20000), 'the next edit sends all');
   finally H.Free end;
@@ -461,6 +472,7 @@ end;
 
 procedure TestI15;
 const Commands: array[0..2] of String = ('rename', 'code actions', 'workspace symbols');
+      Small = 60; // so that some come after the large one, whatever their order
       Methods: array[0..2] of String = ('textDocument/rename', 'textDocument/codeAction', 'workspace/symbol');
 var H: THost; S: TPeerSession; I, J, Id, Held: Integer; Sent: Boolean; Log, Name: String;
 
@@ -481,7 +493,7 @@ begin
   try
     S := H.Open('a.cpp', 'int a;');
     H.Open('b.h', 'int b;');
-    for J := 0 to 11 do H.Open(Format('c%d.h', [J]), 'int c;');
+    for J := 0 to Small - 1 do H.Open(Format('c%d.h', [J]), 'int c;');
     for I := 0 to 2 do begin
       H.Settle;
       ClearLogs;
@@ -504,18 +516,18 @@ begin
       ClearLogs;
       S.Tell('t/deaf', '{"ms":700}');
       H.Edit('b.h', StringOfChar(Chr(98 + I), LspBacklogSoft + MiB));
-      for J := 0 to 11 do H.Edit(Format('c%d.h', [J]), Format('int c%d;', [I]));
+      for J := 0 to Small - 1 do H.Edit(Format('c%d.h', [J]), Format('int c%d;', [I]));
       Sent := Ask;
       H.Settle;
       PumpFor(100);
       Log := String.Join('', ServerLogs);
       Held := 0;
-      for J := 0 to 11 do begin
+      for J := 0 to Small - 1 do begin
         Name := Format('didChange c%d.h', [J]);
         if Pos(Name, Log) > Pos(Methods[I], Log) then Inc(Held);
       end;
       if not Sent then Held := 0;
-      Name := Format('%s is not sent before buffers that are held back, %d of 12 were', [Commands[I], Held]);
+      Name := Format('%s is not sent before buffers that are held back, %d of %d were', [Commands[I], Held, Small]);
       // The first two look at the backlog after handing out the buffers.
       if I = 2 then Must(Held = 0, Name) else Keep(Held = 0, Name);
       Keep(S.Synchronized, 'all of them are sent in the end');
