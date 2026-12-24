@@ -17,6 +17,9 @@ PEER = ("256k", "2m-4k-pieces", "8m", "8m-two-roots", "8m-string",
 TYPE = ("2m-drip", "8m-two-roots")
 VARIANTS = ("m7", "candidate")
 OPS = ("completion", "definition", "rename", "hover")
+LOST = 10000  # ms. A diagnostic that did not appear by then is a failure, not a discard
+STREAMS = ("stream", "stream-free")  # short requests all the time, while diagnostics are awaited
+DIAGNOSTIC = ("delay40", "stream-free")  # shown, not judged
 SLICE = r"(\d+) over2=(\d+) over8=(\d+) longest=(\S+)"
 SLICES = re.compile(rf"slices (\S+) witness {SLICE} ticks {SLICE}")
 
@@ -55,12 +58,35 @@ LIVE = {"outline": check_outline, "symbols": check_symbols,
 KINDS = {"references": ("cpp", "c"), "edit-references": ("cpp", "c")}
 
 
-def scenarios_of(lane):
+def check_one(lane, size, items, files):
+    return items == files == 1 and size < 4096
+
+
+def check_closed(lane, size, items, files):
+    return items == 400
+
+
+def check_sized(lane, size, items, files):
+    return (items, files) == (150, 10) and size <= 100000
+
+
+# Scenarios of IsolationMethods.pas. They run only if named, so the report has to be
+# told to require them as well (--also). Name to (check, lanes).
+CLOSED = ("live-py-0",)
+INDEXED = ("live-cpp-1", "live-c-1")
+OPEN = ("live-cpp-0", "live-cpp-1", "live-c-0", "live-c-1", "live-py-0")
+METHODS = {"definition": (check_one, OPEN), "prepare": (check_one, OPEN), "outgoing": (check_one, OPEN),
+           "closed-outline": (check_closed, CLOSED), "sized-incoming": (check_sized, INDEXED)}
+
+
+def scenarios_of(lane, also=()):
+    if also:
+        return scenarios_of(lane) + tuple(s for s in also if lane in METHODS[s][1])
     if lane == "peer":
         return PEER
     if lane.endswith("-product"):  # only its reference limit differs
         return ("references", "edit-references")
-    return tuple(s for s in LIVE if lane.split("-")[1] in KINDS.get(s, ("cpp", "c", "py")))
+    return tuple(s for s in LIVE if lane.split("-")[1] in KINDS.get(s, ("cpp", "c", "py"))) + STREAMS
 
 
 def require(test, message):
@@ -74,32 +100,42 @@ def number(text, signed=False):
     return value
 
 
-def cases(scenarios):
+def cases(lane, scenarios):
     for scenario in scenarios:
         if scenario == "type":
             for target in TYPE:
                 yield target, "type-first"
                 yield target, "type-next"
+        elif scenario in STREAMS:
+            yield scenario, "diagnostics"
         else:
             for op in OPS:
                 yield scenario, op
+            # An edit just before would delay the diagnostics by itself.
+            if lane != "peer" and not scenario.startswith("edit-"):
+                yield scenario, "diagnostics"
 
 
-def check_response(lane, target, keys, active, fields, foreground):
+def check_response(lane, target, op, active, fields, foreground):
     """Recompute overlap and validate even replies which the broker discarded."""
     wire, delivery = fields[:2]
     size, items, files, sent, first, last = map(int, fields[2:])
+    keys, loose = op.startswith("type-"), op == "diagnostics"
+    if active and target in STREAMS:
+        # Requests sent before the diagnostic (size), answered, failed, sent in all.
+        require(wire == delivery == "stream" and sent > 0 and sent >= size and files == 0 < foreground, "bad stream")
+        return True
     if not active:
         require(fields == ["off", "off"] + ["0"] * 6, "unexpected graph activity")
         return False
     require(0 < sent and 0 < first <= last and size > 0 and foreground > 0, "missing wire data")
     if wire == "cancelled":
-        require(lane != "peer" and delivery == "preempted" and items == files == 0,
-                "unexpected cancellation")
-        return False
+        require(lane != "peer" and (delivery == "preempted" or loose and delivery == "stale")
+                and items == files == 0, "unexpected cancellation")
+        return loose and sent < foreground
     require(wire == "ok" and items > 0, f"bad graph response {wire}")
     require(delivery in ("answered", "capped", "preempted")
-            or (keys and delivery == "stale")
+            or ((keys or loose) and delivery == "stale")
             or (target == "16m-over-cap" and delivery == "oversized"), "bad delivery")
     if lane == "peer":
         expected = 262144
@@ -117,8 +153,10 @@ def check_response(lane, target, keys, active, fields, foreground):
             require(items > 1000 and files == (0 if empty else 97), "peer shape")
     else:
         require(32 * items <= size <= 8388608, "live body size")
-        require(LIVE[target](lane, size, items, files), f"incomplete answer {items} {files}")
-    return sent < foreground < last
+        check = LIVE.get(target) or METHODS[target][0]
+        require(check(lane, size, items, files), f"incomplete answer {items} {files}")
+    # The server's work delays a diagnostic also after the reply.
+    return sent < foreground and (loose or foreground < last)
 
 
 @dataclass
@@ -129,24 +167,28 @@ class Stats:
     warmups: int = 0
     skipped: int = 0
     cancellations: int = 0
+    lost: int = 0
     phases: Counter = field(default_factory=Counter)
     deliveries: Counter = field(default_factory=Counter)
 
     def record(self, row, lane, key, pressure):
         latency, stall, dialog = map(number, (row[10], row[11], row[13]))
         require(latency > 0 and stall > 0 and int(row[12]) > 0, "unmeasured operation")
-        require((key[1] == "rename") == (dialog > 0) and dialog <= latency, "rename dialog timing")
+        require((key[1] in ("rename", "diagnostics")) == (dialog > 0) and dialog <= latency, "rename dialog timing")
         for stage in row[33:40]:
             if stage:
                 number(stage, signed=True)
         number(row[40], signed=True)
         number(row[41])
-        require(key[1] == "rename" or number(row[42]) == 0, "waiting time")
+        waited = number(row[42])
+        loose = key[1] == "diagnostics"
+        require(key[1] == "rename" or waited == 0 or loose and waited < latency, "waiting time")
+        require(not loose or latency <= LOST and waited > 0, "diagnostic timing")
         foreground = int(row[21])
         typing = key[1].startswith("type-")
-        a = check_response(lane, key[0], typing, pressure, row[15:21] + row[22:24], foreground)
+        a = check_response(lane, key[0], key[1], pressure, row[15:21] + row[22:24], foreground)
         both = pressure and key[0].endswith("two-roots")
-        b = check_response(lane, key[0], typing, both, row[24:32], foreground)
+        b = check_response(lane, key[0], key[1], both, row[24:32], foreground)
         overlap = a and (b or not both)
         require(row[32] == "1" and row[14] == str(int(overlap)), "inconsistent pressure")
         if int(row[7]) <= 3:
@@ -163,7 +205,13 @@ class Stats:
                 self.others.append(latency)
                 return
             sent, last = int(row[20]), int(row[23])
-            self.phases[4 * (foreground - sent) // (last - sent)] += 1
+            if loose and key[0] not in STREAMS and latency < LOST:
+                # Between the change and the diagnostic, in 0.1 us as the wire times.
+                span = 10000 * (latency - waited)
+                self.phases[min(3, max(0, int(4 * (1 - (foreground - sent) / span))))] += 1
+            elif not loose:
+                self.phases[4 * (foreground - sent) // (last - sent)] += 1
+        self.lost += loose and latency >= LOST
         self.latency.append(latency)
 
     def p95(self, others=False):
@@ -190,7 +238,7 @@ def pair_key(row):
 
 def check_pairs(data, meta, selected, seen):
     lane, variant, attempts = meta["set"], meta["variant"], meta["attempts"]
-    expected = set(cases(selected))
+    expected = set(cases(lane, selected))
     stats, counts, orders = defaultdict(Stats), Counter(), defaultdict(set)
     latest = Counter()
     digest = hashlib.sha256()
@@ -266,7 +314,7 @@ def verify_log(log, candidate, selected, count):
     require(found == set(selected), f"wrong slice scenarios {found ^ set(selected)}")
 
 
-def load_run(path, rounds, ids, fingerprints):
+def load_run(path, rounds, ids, fingerprints, also=()):
     meta = json.loads(path.read_text(encoding="utf-8-sig"))
     run, lane, variant, n = meta["run"], meta["set"], meta["variant"], meta["round"]
     require(meta["status"] == "complete" and "error" not in meta, f"run {meta['status']}")
@@ -276,8 +324,8 @@ def load_run(path, rounds, ids, fingerprints):
             and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
     require(type(meta["seed"]) is int and 0 < meta["seed"] < 2**31
             and type(meta["attempts"]) is int and 40 <= meta["attempts"] <= 2000, "invalid run parameters")
-    options = scenarios_of(lane)
-    selected = meta["scenarios"].split(",") if meta["scenarios"] else options
+    options = scenarios_of(lane, also)
+    selected = meta["scenarios"].split(",") if meta["scenarios"] else scenarios_of(lane)
     require(len(selected) == len(set(selected)) and set(selected) <= set(options), "invalid scenario selection")
     data = {}
     for ext in ("csv", "log"):
@@ -297,6 +345,7 @@ def combine(parts):
         total.warmups += part.warmups
         total.skipped += part.skipped
         total.cancellations += part.cancellations
+        total.lost += part.lost
         total.phases.update(part.phases)
         total.deliveries.update(part.deliveries)
     return total
@@ -312,16 +361,20 @@ def judge(lane, case, rounds, groups):
     verdict = []
     if n < 100:
         verdict.append("too few")
-    if lane != "peer" and len(on.phases) != 4:
+    if lane != "peer" and case[0] not in STREAMS and len(on.phases) != 4:
         verdict.append("nothing in quarter " + "+".join(str(i + 1) for i in range(4) if not on.phases[i]))
-    if case[0] != "delay40":
+    if case[0] not in DIAGNOSTIC:
         if increase > limit or b - low > limit:
             verdict.append("over limit")
         if max(off.worst, on.worst) > 50:
             verdict.append("stall")
+        if off.lost or on.lost:
+            verdict.append("lost diagnostics")
         if min(abs(increase - limit), abs(b - low - limit)) <= 5 and (rounds < 8 or n < 400):
             verdict.append("need 400+ in 8-10 starts")
-    label = ", ".join(verdict) or ("diagnostic" if case[0] == "delay40" else "pass")
+    label = ", ".join(verdict) or ("diagnostic" if case[0] in DIAGNOSTIC else "pass")
+    if m7.lost + off.lost + on.lost:
+        label += f" (none within {LOST // 1000} s: {m7.lost}/{off.lost}/{on.lost})"
     counts = "/".join(str(len(group.latency)) for group in groups)
     warm = sum(group.warmups for group in groups)
     bins = "/".join(str(on.phases[i]) for i in range(4))
@@ -331,8 +384,9 @@ def judge(lane, case, rounds, groups):
     return bool(verdict)
 
 
-def report(directory, rounds):
+def report(directory, rounds, also=()):
     require(rounds in (3, 8, 9, 10), "invalid round count")
+    require(set(also) <= set(METHODS), "unknown scenario")
     problems, groups, ids, fingerprints = [], {}, set(), set()
     manifests = set(directory.glob("*.json"))
     for path in sorted(directory.iterdir()):
@@ -342,7 +396,7 @@ def report(directory, rounds):
                 problems.append(f"orphan evidence {path.name}")
     for path in sorted(manifests):
         try:
-            lane, variant, n, run = load_run(path, rounds, ids, fingerprints)
+            lane, variant, n, run = load_run(path, rounds, ids, fingerprints, also)
             for (case, arm), stats in run.items():
                 key = lane, case, arm, n
                 require(key not in groups, f"duplicate round {key}")
@@ -354,7 +408,7 @@ def report(directory, rounds):
     print("|" + " --- |" * 15)
     failed = 0
     for lane in LANES:
-        for case in cases(scenarios_of(lane)):
+        for case in cases(lane, scenarios_of(lane, also)):
             arms = []
             for arm in ("m7", "off", "on"):
                 missing = [n for n in range(1, rounds + 1) if (lane, case, arm, n) not in groups]
@@ -496,6 +550,8 @@ if __name__ == "__main__":
     parser.add_argument("rounds", type=int, choices=(3, 8, 9, 10))
     parser.add_argument("--dialog", action="store_true", help="openings of the rename dialog")
     parser.add_argument("--memory", action="store_true", help="memory of large replies")
+    parser.add_argument("--also", default="", help="scenarios required besides the usual ones, with commas")
     args = parser.parse_args()
-    run = dialogs if args.dialog else memory if args.memory else report
-    raise SystemExit(run(args.directory, args.rounds))
+    if args.dialog or args.memory:
+        raise SystemExit((dialogs if args.dialog else memory)(args.directory, args.rounds))
+    raise SystemExit(report(args.directory, args.rounds, tuple(filter(None, args.also.split(",")))))

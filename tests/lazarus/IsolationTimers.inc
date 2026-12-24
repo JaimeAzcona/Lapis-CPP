@@ -143,6 +143,7 @@ var T: Int64;
 begin
   {$IFDEF TICKSTEPS}StepMark(0);{$ENDIF}
   T := Counter;
+  if Streaming then Feed;
   Broker.Tick;
   Ticks.Add(Ms(Counter - T));
   {$IFDEF TICKSTEPS}CompareWork;{$ENDIF}

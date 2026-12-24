@@ -22,6 +22,11 @@ def response(lane, target, active, clock):
         files = 0 if target in ("2m-nested-two-roots", "2m-utf8", "8m-string") else 97
         items = 1 if target == "8m-string" else 1200
         size = int(size * 1048576)
+    elif target in gate.STREAMS:
+        return ["stream", "stream", 2, 5, 0, 7, 0, 0]
+    elif target in gate.METHODS:
+        items, files = {"closed-outline": (400, 1), "sized-incoming": (150, 10)}.get(target, (1, 1))
+        return ["ok", "preempted", items * 128, items, files, clock, clock + 1, clock + 100]
     else:
         full = gate.full(lane)
         if lane.endswith("product"):
@@ -51,7 +56,7 @@ def synthetic(root, lane="peer", variant="candidate", n=1, scenarios="256k", ser
         typing = scenario == "type"
         for target in gate.TYPE if typing else [scenario]:
             for attempt in range(1, 44):
-                for op in ["type"] if typing else gate.OPS:
+                for op in ["type"] if typing else [c[1] for c in gate.cases(lane, [target])]:
                     for active in ([False] if variant == "m7" else [attempt % 2 == 0, attempt % 2 != 0]):
                         off = ("burst-off" if target.startswith("burst-") else
                                "edit-off" if target.startswith("edit-") else "off")
@@ -62,10 +67,14 @@ def synthetic(root, lane="peer", variant="candidate", n=1, scenarios="256k", ser
                             command = "type-first" if key == 1 else "type-next" if key else op
                             fg = clock + 10 + 25 * (attempt % 4) + key if active or key else 0
                             phase = 0 if lane == "peer" else (0, 2, 5, 15)[(attempt - 1) % 4]
+                            wait = 0
+                            if op == "diagnostics":  # 4 us in all, sent in each quarter of them
+                                wait = 10 + serial * .00001 - .004
+                                fg = clock + 5 + 10 * (attempt % 4) if active else 0
                             row = [uid, variant, n, len(lines)+1, target, target if active else off,
                                    command, attempt, key, phase, 10 + serial * .00001, 1, 2,
-                                   3 if op == "rename" else 0, int(active),
-                                   *a[:6], fg, *a[6:], *b, 1, *([""] * 7), -1, 1, 0]
+                                   3 if op in ("rename", "diagnostics") else 0, int(active),
+                                   *a[:6], fg, *a[6:], *b, 1, *([""] * 7), -1, 1, wait]
                             lines.append(",".join(map(str, row)))
     log.extend([f"rows {len(lines)}", "DONE"])
     save(base, meta, lines, log)
@@ -141,20 +150,20 @@ class Evidence(unittest.TestCase):
         ]:
             with self.subTest(index=index):
                 changed = lines.copy()
-                sample = lines[24].split(",")  # pressure, pair four
+                sample = lines[30].split(",")  # pressure, pair four
                 sample[index] = change
-                changed[24] = ",".join(sample)
+                changed[30] = ",".join(sample)
                 save(base, meta, changed, log)
                 self.assertIn(reason, self.report()[1][:500])
         for cancelled in (False, True):
             changed = lines.copy()
-            row = lines[24].split(",")
+            row = lines[30].split(",")
             row[14] = "0"
             if cancelled:
                 row[15:20] = ["cancelled", "preempted", "50", "0", "0"]
             else:
                 row[21] = row[23]
-            changed[24] = ",".join(row)
+            changed[30] = ",".join(row)
             save(base, meta, changed, log)
             self.assertIn("insufficient overlap", self.report()[1][:500])
 
@@ -206,6 +215,57 @@ class Evidence(unittest.TestCase):
         row = next(line for line in text.splitlines() if "| outline | hover |" in line)
         self.assertIn("nothing in quarter 4", row)
         self.assertIn("| 1.0 |", row)
+
+    def test_diagnostics(self):
+        base, meta, lines, log = synthetic(self.root, "live-py-0", scenarios="outline,stream,stream-free")
+        load = lambda: gate.load_run(base.with_suffix(".json"), 3, set(), set())[3]
+        stats = load()
+        self.assertEqual(sorted(stats[("outline", "diagnostics"), "on"].phases), [0, 1, 2, 3])
+        picks = [i for i, line in enumerate(lines) if ",diagnostics," in line and line.split(",")[14] == "1"
+                 and int(line.split(",")[7]) > 3]
+        at = {name: next(i for i in picks if lines[i].split(",")[4] == name) for name in ("outline", "stream", "stream-free")}
+
+        def change(name, values):
+            changed = lines.copy()
+            row = lines[at[name]].split(",")
+            for index, value in values.items():
+                row[index] = value
+            changed[at[name]] = ",".join(row)
+            save(base, meta, changed, log)
+
+        change("stream", {10: "10000"})  # kept, with its time
+        sample = load()[("stream", "diagnostics"), "on"]
+        self.assertEqual((sample.lost, len(sample.latency), max(sample.latency)), (1, 40, 10000))
+        for name, values, reason in [
+            ("stream", {10: "10001"}, "diagnostic timing"), ("stream", {42: "0"}, "diagnostic timing"),
+            ("stream", {19: "1"}, "bad stream"), ("stream", {20: "0"}, "bad stream"),
+            ("outline", {14: "0"}, "inconsistent pressure"), ("outline", {42: "11"}, "waiting time"),
+            ("stream-free", {15: "ok"}, "bad stream")]:
+            with self.subTest(name=name, values=values):
+                change(name, values)
+                self.assertIn(reason, self.report()[1])
+
+    def test_lost_diagnostics_fail(self):
+        lost = gate.Stats(latency=[10.0] * 119 + [10000.0], lost=1)
+        fine = gate.Stats(latency=[10.0] * 120)
+        for scenario, word in (("stream", "lost diagnostics"), ("stream-free", "diagnostic (none within")):
+            result = StringIO()
+            with redirect_stdout(result):
+                self.assertEqual(gate.judge("live-py-0", (scenario, "diagnostics"), 3, (fine, fine, lost)), scenario == "stream")
+            self.assertIn(word, result.getvalue())
+
+    def test_named_methods(self):
+        names = "definition,sized-incoming"
+        base, meta, lines, log = synthetic(self.root, "live-c-1", scenarios=names)
+        self.assertIn("invalid scenario selection", self.report()[1])
+        result = StringIO()
+        with redirect_stdout(result):
+            self.assertEqual(gate.report(self.root, 3, tuple(names.split(","))), 1)
+        text = result.getvalue()
+        self.assertNotIn("json:", text)
+        self.assertIn("live-cpp-1 ('sized-incoming', 'hover') m7 missing rounds [1, 2, 3]", text)
+        self.assertNotIn("live-cpp-0 ('sized-incoming'", text)
+        self.assertIn("live-c-1 ('definition', 'hover') on missing rounds [2, 3]", text)
 
     def test_truncated_and_edited(self):
         base, meta, lines, log = synthetic(self.root)

@@ -13,6 +13,9 @@ type
     Scenario, Kind, Wire, Delivery: String;
     Indexed: Boolean;
     Limit: Integer; // clangd's --limit-references
+    // For diagnostics the request only has to be sent before they appear, and the
+    // text changes again while it may still be under way.
+    Loose: Boolean;
     Ticket, Written, Foreground, First, Last: Int64;
     Bytes, Items, Files, Seen, ErrorCode: Integer;
     function Valid: Boolean;
@@ -297,15 +300,16 @@ function TPressureSample.Valid: Boolean;
 var Facts: TReplyFacts; Live: PLiveScenario;
 begin
   if Wire = 'off' then Exit(Delivery = 'off');
+  if Wire = 'stream' then Exit((Files = 0) and (Written > 0));
   Result := False;
   if (Written <= 0) or (First <= 0) or (Last < First) or (Bytes <= 0) then Exit;
-  if Wire = 'cancelled' then Exit((Delivery = 'preempted') and (Kind <> 'peer'));
+  if Wire = 'cancelled' then Exit(((Delivery = 'preempted') or Loose and (Delivery = 'stale')) and (Kind <> 'peer'));
   if (Wire <> 'ok') or (Items = 0) then Exit;
   if (Delivery = 'answered') or (Delivery = 'capped') then begin
     if Seen <> Items then Exit;
   end else if (Delivery <> 'preempted') and
       not ((Delivery = 'oversized') and (Scenario = '16m-over-cap')) and
-      not ((Delivery = 'stale') and (Kind = 'peer')) then Exit;
+      not ((Delivery = 'stale') and (Loose or (Kind = 'peer'))) then Exit;
   if Kind = 'peer' then begin
     if Bytes <> PeerSize(Scenario) then Exit;
     if Scenario = '8m-string' then Exit((Items = 1) and (Files = 0));
@@ -326,6 +330,8 @@ end;
 function TPressureSample.Overlap(KeyStart: Int64): Boolean;
 begin
   if KeyStart = 0 then KeyStart := Foreground;
+  if Wire = 'stream' then Exit(Valid);
+  if Loose then Exit(Valid and (Written < KeyStart));
   Result := (Wire = 'ok') and Valid and (Written < KeyStart) and (KeyStart < Last);
 end;
 

@@ -16,7 +16,7 @@ const
     (Name: 'delay40'; Pressure: '"bytes":262144,"delay":40'; Both: False; Burst: False));
 
 const
-  CommandsByOp: array[0..3] of String = ('completion', 'definition', 'rename', 'hover');
+  CommandsByOp: array[0..4] of String = ('completion', 'definition', 'rename', 'hover', 'diagnostics');
   Sides = {$IFDEF CONTROL}1{$ELSE}2{$ENDIF};
 
 function Selected(const Names, Name: String): Boolean;
@@ -47,7 +47,8 @@ begin
   BeforeWait := -1;
   DialogWait := -1;
   LastWait := -1;
-  if Op <> 2 then BeforeWait := Max(0, Wait - Lags[Op])
+  if Op = 4 then LastWait := (Quarter + Random) / 4 * Lags[4] // over the usual time
+  else if Op <> 2 then BeforeWait := Max(0, Wait - Lags[Op])
   else if Wait >= DialogLag + Lags[2] then BeforeWait := Wait - DialogLag - Lags[2]
   else if Wait >= Lags[2] then DialogWait := Wait - Lags[2]
   else LastWait := Wait;
@@ -63,6 +64,12 @@ procedure TBench.Learn(Op: Integer);
 var Late: Double;
 begin
   if Op = 2 then Blend(DialogLag, Stall.DialogMs);
+  if Op = 4 then begin
+    // From the change to the diagnostic, without a graph.
+    if (Roots = 0) and (Appeared - T0 < DiagnosticLimit * (Frequency div 1000)) then
+      Blend(Lags[4], Ms(Appeared - T0) - ThinkMs);
+    Exit;
+  end;
   if Samples[1].Foreground = 0 then Exit;
   if Op <> 2 then Blend(Lags[Op], Ms(Samples[1].Foreground - T0))
   else begin
@@ -245,7 +252,7 @@ end;
 procedure TBench.Live(const Kind: String; Index: Boolean; const Names: String; Attempts: Integer);
 var F: TLiveFixture; S: PLiveScenario;
   I, N, Op, Line, Col, Side, FirstSide, J, Offset: Integer;
-  Counts: array[0..3] of Integer; Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Params, At, Want, First, AreaItem: String;
+  Counts: array[0..4] of Integer; Ops: Integer; Bad, Spot, Place, Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Text, Params, At, Want, First, AreaItem: String;
   Under, Edited: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
   Alone: array[0..4] of Double;
 
@@ -318,7 +325,6 @@ var F: TLiveFixture; S: PLiveScenario;
 
 begin
   Commands := '';
-  Line := 4;
   SecondFile := '';
   if Kind = 'cpp' then begin
     Ext := '.cpp';
@@ -369,8 +375,11 @@ begin
   end;
   for I := 0 to High(LiveScenarios) do
     if Taken(LiveScenarios[I]) and Assigned(LiveScenarios[I].Prepare) then LiveScenarios[I].Prepare(F);
+  Text := TFile.ReadAllText(OtherFile);
+  Line := 1;
+  for I := 1 to Pos(' mix(', Text) do if Text[I] = #10 then Inc(Line);
   for Scenario in Names.Split([',']) do
-    if (Scenario <> '') and (Scenario <> 'rename-dialog') then begin
+    if not MatchStr(Scenario, ['', 'rename-dialog', 'stream', 'stream-free']) then begin
       S := FindScenario(Scenario);
       Need((S <> nil) and ScenarioFits(S^, Kind), 'no scenario ' + Scenario + ' for ' + Kind);
     end;
@@ -419,6 +428,14 @@ begin
   FillChar(Ticks, SizeOf(Ticks), 0);
   FillChar(Witness, SizeOf(Witness), 0);
   Other := MainForm.FindEditor(OtherFile);
+  if Kind = 'py' then begin Spot := 's = Shape'; Place := 'Shape'; Bad := 'Shapeq' end
+  else begin Spot := 'return total'; Place := 'total'; Bad := 'totalq' end;
+  {$IFNDEF CONTROL}
+  StreamUri := F.Uri;
+  StreamLine := Main.Text.Lines.Count;
+  repeat Dec(StreamLine) until Pos('use_0(', Main.Text.Lines[StreamLine]) > 0;
+  StreamChar := 4;
+  {$ENDIF}
   for I := 0 to High(LiveScenarios) do begin
     S := @LiveScenarios[I];
     if not Taken(S^) then Continue;
@@ -430,12 +447,14 @@ begin
     LateMethod := S^.Method;
     Answer := Calibrate;
     FillChar(Counts, SizeOf(Counts), 0);
+    // A change just before would delay the diagnostics by itself.
+    if Edited then begin Ops := 4; Counts[4] := Attempts end else Ops := 5;
     N := 0;
     repeat
       Inc(N);
-      Offset := Random(4);
-      for J := 0 to 3 do begin
-        Op := (J + Offset) mod 4;
+      Offset := Random(Ops);
+      for J := 0 to Ops - 1 do begin
+        Op := (J + Offset) mod Ops;
         if Counts[Op] >= Attempts then Continue;
         PairNo := N;
         FirstSide := Random(2);
@@ -443,7 +462,8 @@ begin
         for Side := 0 to Sides - 1 do begin
           Change;
           Idle;
-          if Op = 0 then Caret('total = ', 's.', 2) else Caret('total = ', 'mix(', 1);
+          if Op = 0 then Caret('total = ', 's.', 2)
+          else if Op = 4 then Caret(Spot, Place, Length(Place)) else Caret('total = ', 'mix(', 1);
           Application.ProcessMessages;
           Under := PressureSide(Side, FirstSide);
           if Under then Scenario := Target
@@ -459,6 +479,7 @@ begin
             1: T := Definition(Line, Col);
             2: T := Rename(Want);
             3: T := Hover('mix');
+            4: T := Diagnostics(Bad);
           end;
           FinishPressure;
           Learn(Op);
@@ -470,6 +491,36 @@ begin
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);
-    for Op := 0 to 3 do Need(Counts[Op] >= Attempts, 'insufficient overlap ' + Target + ' ' + CommandsByOp[Op]);
+    for Op := 0 to 4 do Need(Counts[Op] >= Attempts, 'insufficient overlap ' + Target + ' ' + CommandsByOp[Op]);
+  end;
+  // Diagnostics while short requests keep coming, at the pace of the product and
+  // without its limits.
+  for Scenario in TStringArray.Create('stream', 'stream-free') do begin
+    if not Selected(Names, Scenario) then Continue;
+    Target := Scenario;
+    Began := GetTickCount64;
+    AskLate := False;
+    for N := 1 to Attempts + 3 do begin
+      PairNo := N;
+      Phase := 0;
+      FirstSide := Random(2);
+      for Side := 0 to Sides - 1 do begin
+        Idle;
+        Caret(Spot, Place, Length(Place));
+        Application.ProcessMessages;
+        Under := PressureSide(Side, FirstSide);
+        StartPressure('off', 'diagnostics', Kind, Index, False);
+        {$IFNDEF CONTROL}
+        if Under then
+          if Target = 'stream' then StartStream(Default_) else StartStream(Harsh);
+        {$ENDIF}
+        T := Diagnostics(Bad);
+        FinishPressure;
+        if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
+      end;
+    end;
+    Idle;
+    Slices(Target);
+    WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);
   end;
 end;

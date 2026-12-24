@@ -182,7 +182,8 @@ try {
     }
     if ($Report) {
         $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } else { @() }
-        $code = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs,"$Rounds") + $kind) "$runs/report.md"
+        $also = if ($Scenarios) { @("--also",$Scenarios) } else { @() }
+        $code = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs,"$Rounds") + $kind + $also) "$runs/report.md"
         Get-Content "$runs/report.md"
         if ($code) { throw 'Isolation evidence rejected' }
     }

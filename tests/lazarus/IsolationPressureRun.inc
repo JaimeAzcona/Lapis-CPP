@@ -9,6 +9,7 @@ begin
     Samples[I] := Default(TPressureSample);
     Samples[I].Scenario := Scenario;
     Samples[I].Kind := Kind;
+    Samples[I].Loose := Op = 'diagnostics';
     Samples[I].Indexed := Index;
     Samples[I].Limit := Limit;
     if I > Roots then begin
@@ -25,12 +26,28 @@ end;
 procedure TBench.FinishPressure;
 var I: Integer;
 begin
+  {$IFNDEF CONTROL}
+  if StreamAll > 0 then begin
+    Samples[1].Wire := 'stream';
+    Samples[1].Delivery := 'stream';
+    Samples[1].Bytes := StreamSent; // after the change and before the diagnostic
+    Samples[1].Items := StreamDone;
+    Samples[1].Files := StreamBad;
+    Samples[1].Written := StreamAll;
+    Samples[1].Foreground := Appeared;
+    Roots := 1; // the row counts
+    StreamAll := 0;
+    Idle;
+    Exit;
+  end;
+  {$ENDIF}
   if Roots = 0 then Exit;
   // After visible completion. Account for preemption and delayed server replies
   // separately. Never use the broker's idea of 'pending' to infer overlap.
   Idle;
   for I := 1 to Roots do begin
     WireFinish(I, Samples[I]);
+    if Samples[I].Loose then Samples[I].Foreground := Appeared;
     if Samples[I].ErrorCode <> 0 then
       WriteLn('graph ', Samples[I].Scenario, ' root=', I, ' ticket=', Samples[I].Ticket,
         ' server_error=', Samples[I].ErrorCode);
@@ -41,7 +58,7 @@ function TBench.PressureValid: Boolean;
 begin
   Result := Samples[1].Valid and Samples[2].Valid and
     ((Roots = 0) or KeyPress or (Samples[1].Foreground > 0)) and
-    (KeyPress or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
+    (KeyPress or Samples[1].Loose or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
 end;
 
 function TBench.PressureOverlap(KeyStart: Int64): Boolean;

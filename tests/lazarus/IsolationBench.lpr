@@ -44,11 +44,19 @@ type
     Asked: Integer; // graph requests of the live runs
     NaiveAt: Int64;
     // When the editor's request should reach the server, see Plan.
-    Lags: array[0..3] of Double; // ms from the command to its request
+    Lags: array[0..4] of Double; // ms from the command to its request
     DialogLag, BeforeWait, DialogWait, LastWait, ThinkMs: Double;
     Accepted: Int64; // the dialog was told to close
     AskLate: Boolean; // the graph asks after the command has begun
     LateMethod, LateParams: String;
+    Appeared: Int64; // when the diagnostic was drawn
+    {$IFNDEF CONTROL}
+    // The product's limits and those of the bench. A stream of short requests.
+    Default_, Harsh: TGraphLimits;
+    Streaming: Boolean;
+    StreamUri: String;
+    StreamLine, StreamChar, StreamDone, StreamBad, StreamFrom, StreamAt, StreamSent, StreamAll: Integer;
+    {$ENDIF}
     procedure Think(Wait: Double; Messages: Boolean);
     procedure BeforeRequest(const Method: String);
     procedure Pause(Wait: Double; Messages: Boolean = True);
@@ -65,6 +73,10 @@ type
     procedure RequireIndex(const Params: String);
     {$IFNDEF CONTROL}
     procedure Tick;
+    procedure Feed;
+    procedure Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+    procedure StartStream(const Limits: TGraphLimits);
+    procedure StopStream;
     procedure Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     {$ENDIF}
     procedure Beat(Sender: TObject);
@@ -83,6 +95,7 @@ type
     function Completion(Expect: Integer; const First: String): Double;
     function Definition(Line, Col: Integer): Double;
     function Hover(const Expect: String): Double;
+    function Diagnostics(const Bad: String): Double;
     function Rename(const Expect: String): Double;
     procedure Row(const Scenario, Op: String; Took: Double; KeyStart: Int64 = 0);
     procedure Caret(const Line, Before: String; Skip: Integer);
@@ -328,6 +341,8 @@ end;
 
 {$I IsolationVisible.inc}
 
+{$I IsolationDiagnostics.inc}
+
 {$I IsolationRows.inc}
 
 procedure TBench.Ready;
@@ -345,11 +360,13 @@ begin
   Timer.OnTimer := Beat;
   {$IFNDEF CONTROL}
   Broker := TGraphBroker.Create(MainForm.Language.Servers, Allow, False);
+  Default_ := Broker.Limits;
   // Harsher than the product: no quiet time and no rate limit.
   Broker.Limits.QuietMs := 0;
   Broker.Limits.StartsPerSecond := 1000000;
   Broker.Limits.RequestMs := 30000;
   Broker.Limits.BatchMs := 3600000;
+  Harsh := Broker.Limits;
   Broker.BeginBatch(MaxInt);
   {$ENDIF}
 end;
@@ -627,6 +644,7 @@ var I: Integer; T: QWord;
 begin
   if Pos('--background-index', ParamStr(1)) = 1 then begin RunIsolationPeer; Halt(0) end;
   QueryPerformanceFrequency(Frequency);
+  Need(Frequency = 10000000, 'a clock of 10 MHz, as the report expects');
   Application.Initialize;
   try
     if ParamStr(1) = '--trace' then begin
