@@ -37,13 +37,19 @@ type
     Kinds: String; // 'cpp,c,py'
     // Attempt counts from 1 and never repeats within a process.
     Params: function(const F: TLiveFixture; Attempt: Integer): String;
-    Place: String; // JSON path of the URI in one item, '' if items have none
+    // JSON path of the URI in one item, '' if items have none. 'uri|targetUri' takes
+    // the first that exists. A reply that is one object counts as one item.
+    Place: String;
     ItemOk: function(Item: TJSONObject): Boolean; // may be nil
     // A wrong reply fails the run. It is asked for every complete reply.
     Check: function(const R: TReplyFacts): Boolean;
-    // Writes more files before the server starts. May be nil.
+    // Writes more files before the server starts. May be nil. Root, Ext, MainFile and
+    // OtherFile are known. Sources with that extension in Root enter clangd's database.
     Prepare: procedure(const F: TLiveFixture);
     OnlyNamed: Boolean; // not part of a run without a scenario list
+    // Params of one prepareCallHierarchy, sent once when the server is ready. Its first
+    // item is then F.Item for this scenario. Nil: F.Item is that of area().
+    ItemAt: function(const F: TLiveFixture): String;
   end;
   PLiveScenario = ^TLiveScenario;
 

@@ -6,13 +6,15 @@
 //   IsolationBench --peer  -c <dir> <round> <attempts> <csv> [scenarios]
 //   IsolationBench --live  -c <dir> <round> <attempts> <csv> <cpp|c|py> <index 0|1> [scenarios]
 //   IsolationBench --trace -c <dir> <file> <graph 0|1>
+//   IsolationBench --memory -c <dir> <case>
+// The scenario rename-dialog of --peer and --live opens the dialog without a graph.
 program IsolationBench;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
-  fpjson, jsonparser, SynEditKeyCmds, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
-  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure{$IFNDEF CONTROL}, SpiderBroker{$ENDIF};
+uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
+  JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
+  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios{$IFNDEF CONTROL}, SpiderBroker{$ENDIF};
 
 type
   TSessionAccess = class(TLspSession);
@@ -37,6 +39,21 @@ type
     Samples: array[1..2] of TPressureSample;
     Roots: Integer;
     KeyPress: Boolean;
+    {$IFNDEF CONTROL}Broker: TGraphBroker;{$ENDIF}
+    Limit: Integer; // clangd's --limit-references, 0: none
+    Asked: Integer; // graph requests of the live runs
+    NaiveAt: Int64;
+    // When the editor's request should reach the server, see Plan.
+    Lags: array[0..3] of Double; // ms from the command to its request
+    DialogLag, BeforeWait, DialogWait, ThinkMs: Double;
+    AskInDialog: Boolean;
+    DialogMethod, DialogParams: String;
+    procedure Pause(Wait: Double);
+    procedure Plan(Op, Quarter: Integer; Answer: Double);
+    procedure Learn(Op: Integer);
+    procedure Dialogs(const Want, Kind: String; Attempts: Integer);
+    {$IFNDEF CONTROL}procedure Memory(const Name: String);{$ENDIF}
+    procedure Broken(Sender: TObject; E: Exception);
     procedure StartPressure(const Scenario, Op, Kind: String; Index, Both: Boolean);
     procedure FinishPressure;
     function PressureOverlap(KeyStart: Int64): Boolean;
@@ -44,7 +61,6 @@ type
     function PressureFields(KeyStart: Int64): String;
     procedure RequireIndex(const Params: String);
     {$IFNDEF CONTROL}
-    Broker: TGraphBroker;
     procedure Tick;
     procedure Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     {$ENDIF}
@@ -63,6 +79,7 @@ type
     procedure Press(const Method, Params: String; Both: Boolean);
     function Completion(Expect: Integer; const First: String): Double;
     function Definition(Line, Col: Integer): Double;
+    function Hover(const Expect: String): Double;
     function Rename(const Expect: String): Double;
     procedure Row(const Scenario, Op: String; Took: Double; KeyStart: Int64 = 0);
     procedure Caret(const Line, Before: String; Skip: Integer);
@@ -108,6 +125,16 @@ end;
 procedure Need(Ok: Boolean; const What: String);
 begin
   if not Ok then raise Exception.Create('FAIL ' + What);
+end;
+
+// The highest values since the process began, from the system's own counters.
+procedure WritePeaks;
+var P: PROCESS_MEMORY_COUNTERS;
+begin
+  P := Default(PROCESS_MEMORY_COUNTERS);
+  P.cb := SizeOf(P);
+  if GetProcessMemoryInfo(GetCurrentProcess, P, SizeOf(P)) then
+    WriteLn('process private_peak=', P.PeakPagefileUsage, ' working_set_peak=', P.PeakWorkingSetSize);
 end;
 
 procedure Spin;
@@ -175,6 +202,7 @@ procedure TBench.NaiveReply(Value: TJSONValue; const Error: String);
 var I: Integer; Paths: TStringList;
 begin
   Dec(Naive);
+  NaiveAt := Counter;
   Need((Error = '') and (Value is TJSONArray), 'M7 setup ' + Error);
   if Roots = 1 then begin
     Paths := TStringList.Create;
@@ -308,6 +336,7 @@ begin
       while ((Session(Path) = nil) or (Session(Path).State <> csReady)) and (GetTickCount64 < T) do Spin;
   Need((Session(MainFile) <> nil) and (Session(MainFile).State = csReady), 'the server is ready: ' + MainForm.LanguageStatus.Caption);
   Pressed := 0;
+  Limit := StrToInt(GetEnvironmentVariable('LAPIS_ISO_REFLIMIT'));
   Timer := TTimer.Create(nil);
   Timer.Interval := 15; // that of the broker, which gets its ticks from here
   Timer.OnTimer := Beat;
@@ -323,6 +352,8 @@ begin
 end;
 
 {$I IsolationSchedule.inc}
+
+{$IFNDEF CONTROL}{$I IsolationMemory.inc}{$ENDIF}
 
 { Session traces: the same script on both trees, and with graph pressure }
 
@@ -600,19 +631,28 @@ begin
       WriteLn('DONE');
       Halt(0);
     end;
-    Need((ParamStr(2) = '-c') and (ParamCount >= 6), 'arguments');
+    Need((ParamStr(2) = '-c') and ((ParamCount >= 6) or (ParamStr(1) = '--memory')), 'arguments');
     Application.CreateForm(TMainForm, MainForm);
     MainForm.SetBounds(0, 0, 1200, 800);
     MainForm.Show;
     Bench := TBench.Create;
+    Application.OnException := Bench.Broken;
     DefaultFormatSettings.DecimalSeparator := '.';
+    Bench.Root := IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'work\';
+    {$IFNDEF CONTROL}
+    if ParamStr(1) = '--memory' then begin
+      Bench.Memory(ParamStr(4));
+      WriteLn('DONE');
+      Flush(Output);
+      TerminateProcess(GetCurrentProcess, 0);
+    end;
+    {$ENDIF}
     Bench.RunId := GetEnvironmentVariable('LAPIS_ISO_RUN');
     Need(Bench.RunId <> '', 'missing run id');
     RandSeed := StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED'));
     AssignFile(Bench.Csv, ExpandFileName(ParamStr(6)));
     Rewrite(Bench.Csv);
     Bench.Round := StrToInt(ParamStr(4));
-    Bench.Root := IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(3))) + 'work\';
     Bench.Stall := TStall.Create(True);
     Bench.Stall.Window := MainForm.Handle;
     PerMs := CyclesPerMs;
@@ -633,6 +673,7 @@ begin
       [InboxPeak, InboxMost, FramePeak, OutPeak, SideOutPeak, Waits, Skipped]));
     Bench.Broker.Free;
     {$ENDIF}
+    WritePeaks;
     WriteLn('rows ', Bench.RowCount);
     WriteLn('DONE');
     for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do

@@ -18,7 +18,7 @@ begin
   end else
   {$ENDIF}
     S := S + ',,,,,,,';
-  S := S + Format(',%.6f,%.6f', [(Stall.Since - T0) * 1000.0 / Frequency, Stall.Busy / PerMs]);
+  S := S + Format(',%.6f,%.6f,%.6f', [(Stall.Since - T0) * 1000.0 / Frequency, Stall.Busy / PerMs, ThinkMs]);
   WriteLn(Csv, S);
   Flush(Csv);
   Need(PressureValid, 'unexpected graph outcome, see row ' + IntToStr(RowCount));

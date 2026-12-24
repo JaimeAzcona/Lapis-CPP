@@ -12,6 +12,7 @@ type
   TPressureSample = record
     Scenario, Kind, Wire, Delivery: String;
     Indexed: Boolean;
+    Limit: Integer; // clangd's --limit-references
     Ticket, Written, Foreground, First, Last: Int64;
     Bytes, Items, Files, Seen, ErrorCode: Integer;
     function Valid: Boolean;
@@ -26,9 +27,13 @@ procedure WireWritten(Client: Pointer; Id: Integer; Stamp: Int64);
 procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
 function WireSent(Slot: Integer): Boolean;
 procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
+// The graph's decoder calls the first before each reply. The second makes it wait
+// there, so that the text of finished replies stays stored.
+procedure WireDecode;
+procedure WireHoldDecoder(Hold: Boolean);
 
 implementation
-uses fpjson, jsonparser, StrUtils;
+uses fpjson, jsonparser, StrUtils, IsolationScenarios;
 
 type
   TChunk = record Last: Integer; Stamp: Int64 end;
@@ -48,6 +53,7 @@ type
 var
   Capture: array[1..2] of TCapture;
   Guard: TRTLCriticalSection;
+  DecoderMayGo: THandle;
 
 function WireClock: Int64;
 begin QueryPerformanceCounter(Result) end;
@@ -138,8 +144,22 @@ begin
   Result := 0;
 end;
 
+procedure WireDecode;
+begin WaitForSingleObject(DecoderMayGo, INFINITE) end;
+
+procedure WireHoldDecoder(Hold: Boolean);
+begin if Hold then ResetEvent(DecoderMayGo) else SetEvent(DecoderMayGo) end;
+
+function UriOf(Item: TJSONData; const Places: String): TJSONData;
+var Place: String;
+begin
+  Result := nil;
+  for Place in Places.Split(['|']) do
+    if Result = nil then Result := Item.FindPath(Place);
+end;
+
 procedure DecodeReply(Msg: TJSONObject; var S: TPressureSample);
-var A, V, U: TJSONData; I: Integer; Paths: TStringList;
+var A, V, U: TJSONData; I: Integer; Paths: TStringList; Live: PLiveScenario;
 begin
   S.Wire := 'invalid';
   if Msg.Get('jsonrpc','') <> '2.0' then Exit;
@@ -150,26 +170,32 @@ begin
     if S.ErrorCode = -32800 then S.Wire := 'cancelled' else S.Wire := 'error';
     Exit;
   end;
-  if not (A is TJSONArray) then Exit;
-  S.Items := A.Count;
+  Live := nil;
+  if S.Kind <> 'peer' then begin
+    Live := FindScenario(S.Scenario);
+    if Live = nil then Exit;
+  end;
+  // A single object counts as a list of one. Null is no answer.
+  if A is TJSONArray then S.Items := A.Count
+  else if (A is TJSONObject) and (Live <> nil) then S.Items := 1
+  else Exit;
   Paths := TStringList.Create;
   try
     Paths.Sorted := True;
     Paths.Duplicates := dupIgnore;
-    for I := 0 to A.Count - 1 do begin
-      V := A.Items[I];
+    for I := 0 to S.Items - 1 do begin
+      if A is TJSONArray then V := A.Items[I] else V := A;
       if not (V is TJSONObject) then Exit;
-      if EndsStr('incoming', S.Scenario) then begin
-        U := V.FindPath('from.uri');
-        if not (V.FindPath('fromRanges') is TJSONArray) or (V.FindPath('fromRanges').Count <> 2) then Exit;
-      end else if S.Scenario = 'symbols' then U := V.FindPath('location.uri')
-      else if S.Scenario = 'outline' then begin
-        if V.FindPath('name') = nil then Exit;
-        Paths.Add('main');
-        Continue;
+      if Live <> nil then begin
+        if Assigned(Live^.ItemOk) and not Live^.ItemOk(TJSONObject(V)) then Exit;
+        if Live^.Place = '' then begin
+          Paths.Add('main');
+          Continue;
+        end;
+        U := UriOf(V, Live^.Place);
       end else begin
         U := V.FindPath('uri');
-        if (S.Kind = 'peer') and (U = nil) and (V.FindPath('name') <> nil) then Continue;
+        if (U = nil) and (V.FindPath('name') <> nil) then Continue;
       end;
       if (U = nil) or (U.JSONType <> jtString) or (U.AsString = '') then Exit;
       Paths.Add(U.AsString);
@@ -233,7 +259,7 @@ begin
 end;
 
 function TPressureSample.Valid: Boolean;
-var Full: Boolean;
+var Facts: TReplyFacts; Live: PLiveScenario;
 begin
   if Wire = 'off' then Exit(Delivery = 'off');
   Result := False;
@@ -251,23 +277,15 @@ begin
     if (Scenario = '2m-nested-two-roots') or (Scenario = '2m-utf8') then Exit((Items > 1000) and (Files = 0));
     Exit((Items > 1000) and (Files = 97));
   end;
-  // The fixture has 300 local callers and 40 x 25 others, two sites each.
-  // clangd's workspace symbol search is deliberately limited to 300.
-  if (Bytes < Items * 32) or (Bytes > 8 * 1024 * 1024) then Exit;
-  Full := Indexed or (Kind = 'py');
-  if EndsStr('references', Scenario) then begin
-    if Full then Exit((Items = 2601) and (Files = 42));
-    Exit((Items = 601) and (Files = 2));
-  end;
-  if EndsStr('incoming', Scenario) then begin
-    if Full then Exit((Items = 1300) and (Files = 41));
-    Exit((Items = 300) and (Files = 1));
-  end;
-  if Scenario = 'outline' then Exit((Items >= 300) and (Files = 1));
-  if Scenario = 'symbols' then begin
-    if Kind = 'py' then Exit((Items = 1300) and (Files = 41));
-    Exit((Items = 300) and (Files >= 1) and (Files <= 41));
-  end;
+  Live := FindScenario(Scenario);
+  if Live = nil then Exit;
+  Facts.Kind := Kind;
+  Facts.Indexed := Indexed;
+  Facts.Limit := Limit;
+  Facts.Bytes := Bytes;
+  Facts.Items := Items;
+  Facts.Files := Files;
+  Result := Live^.Check(Facts);
 end;
 
 function TPressureSample.Overlap(KeyStart: Int64): Boolean;
@@ -288,6 +306,7 @@ end;
 
 initialization
   InitCriticalSection(Guard);
+  DecoderMayGo := CreateEvent(nil, True, True, nil);
 finalization
   DoneCriticalSection(Guard);
 end.

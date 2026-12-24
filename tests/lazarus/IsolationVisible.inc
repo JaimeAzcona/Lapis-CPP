@@ -50,8 +50,29 @@ begin
     'definition destination ' + MainForm.Statusbar.SimpleText);
 end;
 
+function TBench.Hover(const Expect: String): Double;
+var T: QWord; Tip: TStaticText;
+begin
+  Tip := MainForm.Language.SignatureTip;
+  Need(not Tip.Visible, 'no tip before');
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Hover Information').Click;
+    T := GetTickCount64 + 10000;
+    while not Tip.Visible and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if not Tip.Visible then WaitForInput;
+    end;
+    Tip.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need(Tip.Visible and (Pos(Expect, Tip.Caption) > 0), 'hover shows ' + Expect + ': ' + Tip.Caption + ' ' + MainForm.Statusbar.SimpleText);
+  MainForm.Language.Dismiss(nil);
+end;
+
 procedure TBench.EnterName(Data: PtrInt);
-var Form: TCustomForm; I: Integer;
+var Form: TCustomForm; I: Integer; Began: Int64;
 begin
   Form := Screen.ActiveCustomForm;
   if (Form = nil) or (Form.Caption <> 'Rename Symbol') or not Form.Visible then begin
@@ -63,6 +84,14 @@ begin
   Stall.DialogMs := Ms(Counter - T0);
   for I := 0 to Form.ComponentCount - 1 do
     if Form.Components[I] is TEdit then TEdit(Form.Components[I]).Text := NewName;
+  // A short graph request has to begin here to meet the rename request. The wait
+  // stands for the user, so it is the same without a graph and not part of the time.
+  if DialogWait >= 0 then begin
+    Began := Counter;
+    if AskInDialog then Press(DialogMethod, DialogParams, False);
+    Pause(DialogWait);
+    ThinkMs := Ms(Counter - Began);
+  end;
   Form.ModalResult := mrOK;
 end;
 
@@ -97,6 +126,7 @@ begin
   Shown := 0;
   Popups := 0;
   Preview := '';
+  ThinkMs := 0;
   Before := Main.BufferText;
   Application.QueueAsyncCall(EnterName, 0);
   Stall.Arm;
@@ -107,7 +137,7 @@ begin
     Application.ProcessMessages;
     if Preview = '' then WaitForInput;
   end;
-  Result := Ms(Shown - T0);
+  Result := Ms(Shown - T0) - ThinkMs;
   Application.ProcessMessages;
   Need((Stall.DialogMs > 0) and (Stall.DialogMs <= Result), 'rename dialog before preview');
   Need((Shown > 0) and (Preview = Expect), 'exact preview, got ' + Preview + ' ' + MainForm.Statusbar.SimpleText);

@@ -10,6 +10,7 @@ begin
     Samples[I].Scenario := Scenario;
     Samples[I].Kind := Kind;
     Samples[I].Indexed := Index;
+    Samples[I].Limit := Limit;
     if I > Roots then begin
       Samples[I].Wire := 'off';
       Samples[I].Delivery := 'off';
