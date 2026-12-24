@@ -246,12 +246,25 @@ begin
         H.Raises := N;
         Calls := 0;
         Raised := 0;
-        repeat
-          Inc(Calls);
-          try Invoke(H, Kind) except Inc(Raised) end;
-        until (H.Reports >= 3) or (Calls = 5);
         What := Format('%s with %d of 3 receivers raising', [Title[Kind], N]);
-        Keep(H.EveryTicketOnce(3) and (Raised = N), What + ': every ticket ends once');
+        if Kind = ckTick then begin
+          // Whatever is left ends in the next tick.
+          repeat
+            Inc(Calls);
+            try Invoke(H, Kind) except Inc(Raised) end;
+          until (H.Reports >= 3) or (Calls = 5);
+          Keep(H.EveryTicketOnce(3) and (Raised = N), What + ': every ticket ends once');
+        end else begin
+          try Invoke(H, Kind) except on E: Exception do if E.Message = 'a receiver raised' then Inc(Raised) end;
+          Must(H.EveryTicketOnce(3), What + ': one call ends every ticket once');
+          Keep(Raised = 1, What + ': and the caller learns of it');
+          // What a client leaves behind must not disturb the checks below.
+          while (H.Reports < 3) and (Calls < 5) do begin
+            Inc(Calls);
+            try Invoke(H, Kind) except end;
+          end;
+          H.Raises := 0;
+        end;
         Good := H.Run('{"total":300}') and (H.Last = goAnswered);
         Keep(Good, What + ': the broker works afterwards');
         // Again, and this time nothing repairs the broker's state before it goes.
@@ -378,6 +391,7 @@ type
     Host: THost;
     Session: TPeerSession;
     Main, Gate: THandle;
+    Above: Int64;
     Spin, ReadsThen: Integer;
     Caught: Boolean;
     procedure Execute; override;
@@ -386,8 +400,8 @@ type
 procedure TStopper.Execute;
 var T: QWord; Start, Now, Rate: Int64;
 begin
-  T := GetTickCount64 + 8000;
-  while (Session.Load.OutBytes <= LspBacklogSoft) and (GetTickCount64 < T) do ;
+  T := GetTickCount64 + 4000;
+  while (Session.Load.OutBytes <= Above) and (GetTickCount64 < T) do ;
   Caught := GetTickCount64 < T;
   QueryPerformanceFrequency(Rate);
   QueryPerformanceCounter(Start);
@@ -402,12 +416,13 @@ end;
 function OpenThread(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle; stdcall; external 'kernel32.dll';
 
 procedure TestI14;
-const Count = 6000; Tries = 40;
-var H: THost; S: TPeerSession; I, Try1, Lost, Hits, Reads, Spin, Step: Integer; Stop: TStopper; Name, Text: String; Early, WasEarly: Boolean;
+const Count = 6000; Tries = 40; Large = LspBacklogSoft + MiB;
+var H: THost; S: TPeerSession; I, Try1, Lost, Hits, Reads, Spin, Step: Integer; Stop: TStopper; Name, Text, First, Second: String; Early, WasEarly: Boolean; Above: Int64; Missed: Integer; Round: TStringList;
   function Ready: Boolean; begin Result := S.State = csReady end;
   function Ended: Boolean; begin Result := Stop.Finished end;
   function InStep: Boolean; begin Result := S.Synchronized end;
 begin
+  Round := nil;
   H := THost.Create;
   try
     for I := 0 to Count - 1 do begin
@@ -416,6 +431,16 @@ begin
       S := H.Manager.Bind(Files + Name, ExcludeTrailingPathDelimiter(Files), TPeerSession) as TPeerSession;
     end;
     Keep(Await(Ready, 10000) and H.Settle(60000), Format('%d documents are open', [Count]));
+    // Two large texts at the start of the timer's round make the client hold back
+    // the rest. A client that already does so after one never queues the second.
+    H.Order := TStringList.Create;
+    Round := TStringList.Create;
+    for I := 0 to Count - 1 do H.Edit(Format('d%d.cpp', [I]), 'int e;');
+    H.Settle(60000);
+    First := H.Order[5];
+    Second := H.Order[6];
+    Round.Assign(H.Order);
+    Above := 2 * LspBacklogSoft;
     Lost := 0;
     Hits := 0;
     Spin := 200;
@@ -430,25 +455,36 @@ begin
         Stop.Host := H;
         Stop.Session := S;
         Stop.Spin := Spin;
+        Stop.Above := Above;
         S.Tell('t/gate', '{"name":"' + StringToJSONString(Name) + '"}');
         Text := 'int d = ' + IntToStr(Try1) + ';';
-        // The big one makes the client hold back all that the timer reaches after it.
-        for I := 0 to Count - 1 do
-          if I = 1 then H.Edit(Format('d%d.cpp', [I]), StringOfChar(Chr(97 + Try1 mod 26), LspBacklogSoft + MiB)) else H.Edit(Format('d%d.cpp', [I]), Text);
+        for I := 0 to Count - 1 do begin
+          Name := Format('d%d.cpp', [I]);
+          if (Name = First) or (Name = Second) then H.Edit(Name, StringOfChar(Chr(97 + Try1 mod 26), Large)) else H.Edit(Name, Text);
+        end;
         H.Reads := 0;
+        H.Order.Clear;
         Stop.Start;
         Await(Ended, 20000);
         PumpFor(30);
         Reads := H.Reads;
-        // All handed out after the pause: none was held back yet. None after
-        // it: the timer had already looked at the backlog.
+        // A document that was held back is missing from its place in the round, while
+        // others behind it were sent. Then the backlog has drained inside the round.
+        Missed := 0;
+        while (Missed < Reads) and (H.Order[Missed] = Round[Missed]) do Inc(Missed);
+        // All handed out in order: none was held back yet.
         Early := Reads = Count;
-        if Stop.Caught and not Early and (Reads > Stop.ReadsThen) then begin
+        if Stop.Caught and (Missed < Reads) and (Reads > Stop.ReadsThen) then begin
           Inc(Hits);
           Await(InStep, 4000);
           if not InStep then Inc(Lost);
-          Say(Format('try %d, paused %d us after the large text was queued: %d of %d documents handed out, later %d, all sent: %s',
-            [Try1, Spin, Reads, Count, H.Reads, BoolToStr(InStep, True)]));
+          Say(Format('try %d, paused %d us after the large text was queued: number %d of the round was held back, %d of %d handed out, later %d, all sent: %s',
+            [Try1, Spin, Missed, Reads, Count, H.Reads, BoolToStr(InStep, True)]));
+        end else if not Stop.Caught then begin
+          Say(Format('try %d, never above %d MiB', [Try1, Above div MiB]));
+          Above := LspBacklogSoft;
+          Second := '';
+          Await(InStep, 4000);
         end else begin
           Await(InStep, 4000);
           if (Early <> WasEarly) and (Step > 20) then Step := Step div 2;
@@ -465,7 +501,11 @@ begin
     Keep(Hits > 0, Format('the test reached the moment it is about, %d times', [Hits]));
     H.Edit(Format('d%d.cpp', [Count - 1]), 'int last;');
     Keep(H.Settle(20000), 'the next edit sends all');
-  finally H.Free end;
+  finally
+    Round.Free;
+    H.Order.Free;
+    H.Free;
+  end;
 end;
 
 { I15: a request that needs every buffer }

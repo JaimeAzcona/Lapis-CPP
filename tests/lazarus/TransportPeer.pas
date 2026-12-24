@@ -18,12 +18,15 @@
 //   t/closeinput {ms}     close the input, live on for ms, then exit
 //   t/pad                 ignored without being parsed
 // A definition at line 98 (zero-based) gets a malformed reply with its ID last.
+// A definition or references at line 97 gets none.
 // Requests: t/sync answers "synced", t/mute never answers, t/items {kind,bytes}
 // answers with items of a real server's shape and their number.
 // Any message with params.pressure is a graph request: {total, last, garble,
-// delay, mute, items}. garble breaks the body so that nobody can own it.
+// delay, mute, items, crash}. garble breaks the body so that nobody can own it.
+// crash ends the server after so many bytes of it.
 // TRANSPORT_LOG names a folder for one log per process. TRANSPORT_DEAF=1: the
-// server answers initialize and then never reads again.
+// server answers initialize and then never reads again. TRANSPORT_FIRST is
+// written before the answer to initialize.
 unit TransportPeer;
 
 {$mode delphi}{$H+}
@@ -220,6 +223,11 @@ var
   begin
     if G.Get('delay', 0) > 0 then Sleep(G.Get('delay', 0));
     if G.Get('mute', False) then Exit;
+    if G.Find('crash') <> nil then begin
+      WriteAll('Content-Length: ' + IntToStr(G.Get('total', 200)) + #13#10#13#10'{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"result":["');
+      Fill(G.Get('crash', 0));
+      TerminateProcess(GetCurrentProcess, 3);
+    end;
     Garble := G.Get('garble', '');
     if Garble = 'malformed' then WriteAll(Framed('{"jsonrpc":"2.0","result":[1,,],"id":' + IntToStr(Id) + '}'))
     else if Garble = 'deep' then
@@ -237,6 +245,7 @@ var
     if Method = 'initialize' then begin
       Sync := SysUtils.GetEnvironmentVariable('TRANSPORT_SYNC');
       if Sync = '' then Sync := '1';
+      WriteAll(SysUtils.GetEnvironmentVariable('TRANSPORT_FIRST'));
       Answer('{"capabilities":{"definitionProvider":true,"referencesProvider":true,"renameProvider":true,"codeActionProvider":true,' +
         '"workspaceSymbolProvider":true,"documentSymbolProvider":true,"hoverProvider":true,' +
         '"textDocumentSync":{"openClose":true,"change":' + Sync + ',"save":true}}}');
@@ -246,7 +255,9 @@ var
     else if Method = 't/items' then begin
       Text := RealItems(P.Get('kind', 'location'), Get('bytes', 1000), J);
       Answer('{"count":' + IntToStr(J) + ',"items":[' + Text + ']}');
-    end else if (Method = 'textDocument/definition') and (P.GetPath('position.line').AsInteger = 98) then
+    end else if ((Method = 'textDocument/definition') or (Method = 'textDocument/references')) and
+       (P.GetPath('position.line').AsInteger = 97) then
+    else if (Method = 'textDocument/definition') and (P.GetPath('position.line').AsInteger = 98) then
       WriteAll(Framed('{"jsonrpc":"2.0","result":[1,,],"id":' + IntToStr(Id) + '}'))
     else if (Method = 'textDocument/definition') or (Method = 'textDocument/references') then begin
       Row := '{"uri":' + AnsiQuotedStr(Uri, '"') + ',"range":{"start":{"line":6,"character":2},"end":{"line":6,"character":4}}}';
@@ -301,7 +312,9 @@ begin
         Row := Row + Format(' v%d len=%d end=%s', [Doc.Get('version', 0), Length(Text), Copy(Text, Length(Text) - 19, 20)]);
       end;
       Note(Row);
-      if Method = 'exit' then Halt(0)
+      if Method = '' then // the answer to a request of this server
+        Note('answer #' + IntToStr(Id) + ' ' + Msg.FormatJSON([foSingleLineArray, foSingleLineObject]))
+      else if Method = 'exit' then Halt(0)
       else if (Method = 'textDocument/didOpen') or (Method = 'textDocument/didChange') then Publish(Doc.Get('version', 0), Length(Text))
       else if Method = 't/raw' then WriteAll(P.Get('text', ''))
       else if Method = 't/burst' then begin
