@@ -11,7 +11,8 @@
 //   hold      keep the reply until the next editor request has been read, then
 //             write it in front of that request's reply: the worst order
 //   drip      ms between two pieces
-//   gate      name of an event. The reply stops half way until it is set
+//   gate      signal <name>-ready and wait for <name> halfway through a reply
+//   before    use the same handshake before writing any bytes (even if mute)
 //   twice     send the reply two times
 //   mute      never answer
 //   crash     exit half way through the reply
@@ -122,9 +123,22 @@ begin
   Bodies.Add(Shape + IntToStr(Size), Result);
 end;
 
-procedure Answer(Id: Integer; P: TJSONObject);
-var Head, Body, Shape: String; Size, Half, Piece, I: Integer; Gate: THandle;
+procedure PauseReply(const Name: String);
+var Gate, Ready: THandle;
 begin
+  Gate := OpenEvent(SYNCHRONIZE, False, PChar(Name));
+  Ready := OpenEvent(EVENT_MODIFY_STATE, False, PChar(Name + '-ready'));
+  if (Gate = 0) or (Ready = 0) then Halt(2);
+  SetEvent(Ready);
+  CloseHandle(Ready);
+  if WaitForSingleObject(Gate, 20000) <> WAIT_OBJECT_0 then Halt(3);
+  CloseHandle(Gate);
+end;
+
+procedure Answer(Id: Integer; P: TJSONObject);
+var Head, Body, Shape: String; Size, Half, Piece, I: Integer;
+begin
+  if P.Get('before', '') <> '' then PauseReply(P.Get('before', ''));
   Shape := P.Get('shape', 'items');
   Size := P.Get('bytes', 1024);
   Piece := P.Get('fragment', 0);
@@ -146,9 +160,7 @@ begin
       WriteAll(PAnsiChar(Head), Length(Head));
       WriteAll(PAnsiChar(Body), Half);
       if P.Get('crash', False) then TerminateProcess(GetCurrentProcess, 17);
-      Gate := CreateEvent(nil, True, False, PChar(P.Get('gate', '')));
-      WaitForSingleObject(Gate, 20000);
-      CloseHandle(Gate);
+      PauseReply(P.Get('gate', ''));
       WriteAll(PAnsiChar(Body) + Half, Length(Body) - Half);
     finally OutLock.Leave end;
     Exit;
@@ -344,7 +356,7 @@ begin
       I := LastDelimiter('/', Uri);
       Other := Copy(Uri, 1, I) + 'other.cpp';
       if (P <> nil) and (P.Find('pressure') is TJSONObject) then begin
-        Note('G ' + Method);
+        Note('G ' + Method + ' #' + IntToStr(Id));
         Doc := TJSONObject(P.Find('pressure'));
         if Doc.Get('hold', False) then begin
           Held.Add(Doc.Clone as TJSONObject);
@@ -364,7 +376,8 @@ begin
       end;
       Row := Method;
       if Method = '$/cancelRequest' then begin
-        if P.Get('id', 0) >= $40000000 then Row := 'G cancel' else Row := 'cancel ' + IntToStr(P.Get('id', 0));
+        if P.Get('id', 0) >= $40000000 then Row := 'G cancel #' + IntToStr(P.Get('id', 0))
+        else Row := 'cancel ' + IntToStr(P.Get('id', 0));
       end else begin
         if Id <> 0 then Row := Row + ' #' + IntToStr(Id);
         if Uri <> '' then Row := Row + ' ' + Copy(Uri, LastDelimiter('/', Uri) + 1, MaxInt);
