@@ -8,7 +8,7 @@ unit LspFrames;
 
 interface
 
-uses SysUtils;
+uses Windows, SysUtils;
 
 const
   LspHeaderLimit = 64 * 1024;
@@ -30,6 +30,14 @@ type
     HasId, HasMethod, HasAnswer: Boolean;
   end;
 
+  // The text of one graph reply, taken straight from the system. The FPC heap
+  // returns a block to the thread that allocated it, and the reader could keep
+  // megabytes that way until the server's next message.
+  ILspText = interface
+    function Data: PAnsiChar;
+    function Size: Integer;
+  end;
+
   // Feed takes pipe data in any fragmentation. At most one body and one header
   // are held at a time.
   TLspFramer = class
@@ -37,6 +45,7 @@ type
     FHead: String;
     FHeadLen: Integer;
     FBody: String;
+    FText: ILspText; // in place of FBody for a graph reply
     FHave, FNeed, FPeekAt: Integer;
     FRoute: TFrameRoute;
     FInBody, FResync: Boolean;
@@ -49,7 +58,8 @@ type
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; virtual; abstract;
     // Asked before more of a frSide body is stored. False drops the rest.
     function Wanted: Boolean; virtual;
-    procedure Frame(ARoute: TFrameRoute; var Body: String); virtual; abstract;
+    procedure Frame(var Body: String); virtual; abstract;
+    procedure SideFrame(const Text: ILspText); virtual; abstract;
     // A frSkip body has been read to its end.
     procedure Skipped(Size: Integer); virtual;
     procedure Malformed; virtual;
@@ -58,6 +68,8 @@ type
     procedure Feed(P: PAnsiChar; Count: Integer);
     // Bytes held now for an incomplete message.
     function Held: Integer;
+    // In the middle of a body that the editor does not wait for.
+    function InSideBody: Boolean;
   end;
 
 // Moves P past one JSON value. jsShort: the value continues beyond Stop.
@@ -69,8 +81,47 @@ function ReadEnvelope(P, Stop: PAnsiChar; out E: TLspEnvelope): TJsonScan;
 function ReadName(var P: PAnsiChar; Stop: PAnsiChar; out Name: ShortString): TJsonScan;
 // Greatest nesting, whether or not the text is valid JSON.
 function JsonDepth(P, Stop: PAnsiChar): Integer;
+// Nil if there is no memory.
+function NewLspText(Size: Integer): ILspText;
 
 implementation
+
+type
+  TLspText = class(TInterfacedObject, ILspText)
+  private
+    FData: Pointer;
+    FSize: Integer;
+  public
+    destructor Destroy; override;
+    function Data: PAnsiChar;
+    function Size: Integer;
+  end;
+
+destructor TLspText.Destroy;
+begin
+  if FData <> nil then VirtualFree(FData, 0, MEM_RELEASE);
+  inherited;
+end;
+
+function TLspText.Data: PAnsiChar;
+begin
+  Result := FData;
+end;
+
+function TLspText.Size: Integer;
+begin
+  Result := FSize;
+end;
+
+function NewLspText(Size: Integer): ILspText;
+var Text: TLspText;
+begin
+  Text := TLspText.Create;
+  Result := Text;
+  Text.FSize := Size;
+  Text.FData := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
+  if Text.FData = nil then Result := nil;
+end;
 
 procedure SkipBlank(var P: PAnsiChar; Stop: PAnsiChar);
 begin
@@ -265,9 +316,15 @@ procedure TLspFramer.Malformed;
 begin
 end;
 
+function TLspFramer.InSideBody: Boolean;
+begin
+  Result := FInBody and (FRoute in [frSide, frSkip]);
+end;
+
 function TLspFramer.Held: Integer;
 begin
   Result := FHeadLen + Length(FBody);
+  if FText <> nil then Inc(Result, FText.Size);
 end;
 
 // Reads the length from the finished header in FHead[1..FHeadLen].
@@ -323,16 +380,18 @@ begin
 end;
 
 procedure TLspFramer.EndBody;
-var Body: String; Done: TFrameRoute;
+var Body: String; Text: ILspText; Done: TFrameRoute;
 begin
   FInBody := False;
   Done := FRoute;
   Body := FBody;
   FBody := '';
-  if Done = frSkip then Skipped(FNeed)
-  else begin
-    if Done = frUnknown then Done := frMain; // an empty body
-    Frame(Done, Body);
+  Text := FText;
+  FText := nil;
+  case Done of
+    frSkip: Skipped(FNeed);
+    frSide: SideFrame(Text);
+  else Frame(Body); // or an empty body, which has no owner
   end;
 end;
 
@@ -360,7 +419,10 @@ begin
     N := FNeed - FHave;
     if N > Count then N := Count;
     if (FRoute = frSide) and not Wanted then FRoute := frSkip;
-    if FRoute = frSkip then FBody := ''
+    if FRoute = frSkip then begin
+      FBody := '';
+      FText := nil;
+    end else if FRoute = frSide then Move(P^, FText.Data[FHave], N)
     else begin
       if (FRoute = frUnknown) and (N > FPeekAt - FHave) then N := FPeekAt - FHave;
       Reserve(FHave + N);
@@ -373,6 +435,12 @@ begin
       FRoute := Route(PAnsiChar(FBody), FHave, FNeed);
       if FRoute = frUnknown then
         if FPeekAt = FirstPeek then FPeekAt := SecondPeek else FPeekAt := FNeed;
+      if FRoute = frSide then begin
+        // Its size was accepted, so it gets the whole block at once.
+        FText := NewLspText(FNeed);
+        if FText = nil then FRoute := frSkip else Move(FBody[1], FText.Data^, FHave);
+        FBody := '';
+      end;
     end;
     if FHave = FNeed then EndBody;
   end;

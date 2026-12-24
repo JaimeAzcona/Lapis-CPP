@@ -51,10 +51,10 @@ type
     ['{6E0C9B0B-5C1C-4F0E-9B5E-0E3C2B4D7A11}']
     // Reader thread. Accept decides from the ID and the size whether to store
     // a reply, Wanted whether to go on storing it. Every reply then ends in
-    // exactly one Receive (which takes Body) or Dropped.
+    // exactly one Receive or Dropped.
     function Accept(Id, Size: Integer): Boolean;
     function Wanted(Id: Integer): Boolean;
-    procedure Receive(Id: Integer; var Body: String);
+    procedure Receive(Id: Integer; const Text: ILspText);
     procedure Dropped(Id: Integer);
     // UI thread. Expect comes before the request is queued. Unsent takes back
     // a request that never reached the pipe.
@@ -104,6 +104,7 @@ type
     // Graph requests the server has not answered yet, cancelled ones included.
     fOwed: TList<Integer>;
     fSideLock: TCriticalSection; // guards fSideLane and fOwed
+    fHurry: TEvent; // set while an editor request waits for its answer
     {$ENDIF}
     {$IFDEF FPC}fOnRequest: TLspRequestHandler;{$ENDIF}
     fOnNotification: TLspNotificationEvent;
@@ -115,6 +116,7 @@ type
     function GetLane: ILspSideLane;
     procedure SetLane(const Value: ILspSideLane);
     procedure Settle(RequestId: Integer);
+    procedure Unpend(RequestId: Integer);
     procedure DropLane;
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
@@ -177,6 +179,8 @@ const
   // Text of parsed messages that may wait for the UI thread, and their number.
   LspInboxBytes = 8 * 1024 * 1024;
   LspInboxCount = 1024;
+  // Read from a graph reply before the reader pauses.
+  SidePortion = 128 * 1024;
 
 var
   LspProbe: TLspProbe = nil;
@@ -311,7 +315,8 @@ type
   protected
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
     function Wanted: Boolean; override;
-    procedure Frame(ARoute: TFrameRoute; var Body: String); override;
+    procedure Frame(var Body: String); override;
+    procedure SideFrame(const Text: ILspText); override;
     procedure Skipped(Size: Integer); override;
     procedure Malformed; override;
     procedure Refuse(const Why: String);
@@ -503,19 +508,25 @@ begin
   end else Refuse('The language server sent a reply that is too large.');
 end;
 
-procedure TClientFramer.Frame(ARoute: TFrameRoute; var Body: String);
+procedure TClientFramer.SideFrame(const Text: ILspText);
+var Start: String;
+begin
+  if Assigned(LspProbe) then LspProbe(lsFrame, fId, Text.Size);
+  if LogFile <> '' then begin
+    if Text.Size < 4096 then SetString(Start, Text.Data, Text.Size) else SetString(Start, Text.Data, 4096);
+    LogMessage('<-', Start);
+  end;
+  fLane.Receive(fId, Text);
+  fLane := nil;
+  TReaderThread(fReader).fClient.Settle(fId);
+end;
+
+procedure TClientFramer.Frame(var Body: String);
 var Value: TJSONValue; Id, Size: Integer;
 begin
   Size := Length(Body);
   Id := fId;
   if Assigned(LspProbe) then LspProbe(lsFrame, Id, Size);
-  if ARoute = frSide then begin
-    LogMessage('<-', Copy(Body, 1, 4096));
-    fLane.Receive(Id, Body);
-    fLane := nil;
-    TReaderThread(fReader).fClient.Settle(Id);
-    Exit;
-  end;
   LogMessage('<-', Body);
   if JsonDepth(PAnsiChar(Body), PAnsiChar(Body) + Size) > LspDepthLimit then begin
     Refuse('The language server sent a reply that is nested too deeply.');
@@ -540,7 +551,9 @@ var
   Chunk: array of Byte;
   Got: DWORD;
   Framer: TClientFramer;
+  Portion: Integer;
 begin
+  Portion := 0;
   SetLength(Chunk, 64 * 1024);
   Framer := TClientFramer.Create;
   try
@@ -549,6 +562,17 @@ begin
       if not ReadFile(fHandle, Chunk[0], Length(Chunk), Got, nil) or (Got = 0) then
         Break; // pipe closed: the server exited
       Framer.Feed(@Chunk[0], Got);
+      // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
+      // for a graph reply, so it comes in portions until an editor request needs
+      // the pipe. A pause lasts 1 to 16 ms.
+      if not Framer.InSideBody then Portion := 0
+      else begin
+        Inc(Portion, Got);
+        if Portion >= SidePortion then begin
+          Portion := 0;
+          fClient.fHurry.WaitFor(1);
+        end;
+      end;
       if Framer.Held > fLoad.FramePeak then fLoad.FramePeak := Framer.Held;
     end;
   finally
@@ -671,6 +695,7 @@ begin
   fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);
   fOwed := TList<Integer>.Create;
   fSideLock := TCriticalSection.Create;
+  fHurry := TEvent.Create(nil, True, False, '');
   fNextSideId := LspSideIds;
   {$ENDIF}
   fNextId := 1;
@@ -687,6 +712,7 @@ begin
   FreeAndNil(fReplyOwners);
   FreeAndNil(fOwed);
   FreeAndNil(fSideLock);
+  FreeAndNil(fHurry);
   {$ENDIF}
   inherited;
 end;
@@ -1009,6 +1035,12 @@ begin
     Notify('$/cancelRequest', TJSONObject.Create(['id', RequestId]));
 end;
 
+procedure TLspClient.Unpend(RequestId: Integer);
+begin
+  fPending.Remove(RequestId);
+  if fPending.Count = 0 then fHurry.ResetEvent;
+end;
+
 procedure TLspClient.PreemptSide;
 var Id: Integer; Lane: ILspSideLane;
 begin
@@ -1078,7 +1110,8 @@ begin
   Inc(fNextId);
   if Assigned(OnResponse) then begin
     fPending.Add(Result, OnResponse);
-    {$IFDEF FPC}if Assigned(Owner) then fReplyOwners.Add(Result, Owner);{$ENDIF}
+    {$IFDEF FPC}fHurry.SetEvent;
+    if Assigned(Owner) then fReplyOwners.Add(Result, Owner);{$ENDIF}
   end else begin
     {$IFDEF FPC}Owner.Free;{$ENDIF}
   end;
@@ -1088,7 +1121,7 @@ end;
 procedure TLspClient.Cancel(RequestId: Integer);
 begin
   if not fPending.ContainsKey(RequestId) then Exit;
-  fPending.Remove(RequestId);
+  {$IFDEF FPC}Unpend(RequestId){$ELSE}fPending.Remove(RequestId){$ENDIF};
   {$IFDEF FPC}fReplyOwners.Remove(RequestId);{$ENDIF}
   if fRunning then
     Notify('$/cancelRequest', TJSONObject.Create.AddPair('id',
@@ -1152,7 +1185,7 @@ begin
   if Assigned(IdValue) and (IdValue is TJSONNumber) then begin
     {$IFDEF FPC}Id := IdValue.AsInteger;{$ELSE}Id := TJSONNumber(IdValue).AsInt;{$ENDIF}
     if fPending.TryGetValue(Id, Handler) then begin
-      fPending.Remove(Id);
+      {$IFDEF FPC}Unpend(Id){$ELSE}fPending.Remove(Id){$ENDIF};
       {$IFDEF FPC}
       // A callback can pump messages. EOF must not free its receiver mid-call.
       Owner := fReplyOwners.ExtractPair(Id).Value;

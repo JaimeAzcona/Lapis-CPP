@@ -47,7 +47,9 @@ type
     Bad: Integer;
     SkipOver: Integer;
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
-    procedure Frame(ARoute: TFrameRoute; var Body: String); override;
+    procedure Frame(var Body: String); override;
+    procedure SideFrame(const Data: ILspText); override;
+    procedure Note(const Kind: String; const Body: String);
     procedure Skipped(Size: Integer); override;
     procedure Malformed; override;
   end;
@@ -63,9 +65,21 @@ begin
   if Have = Need then Result := frMain else Result := frUnknown;
 end;
 
-procedure TFrameNote.Frame(ARoute: TFrameRoute; var Body: String);
+procedure TFrameNote.Frame(var Body: String);
 begin
-  if ARoute = frSide then Text := Text + 'side:' else Text := Text + 'main:';
+  Note('main:', Body);
+end;
+
+procedure TFrameNote.SideFrame(const Data: ILspText);
+var S: String;
+begin
+  SetString(S, Data.Data, Data.Size);
+  Note('side:', S);
+end;
+
+procedure TFrameNote.Note(const Kind, Body: String);
+begin
+  Text := Text + Kind;
   if Length(Body) > 200 then Text := Text + IntToStr(Length(Body)) + '|' else Text := Text + Body + '|';
 end;
 
@@ -169,7 +183,7 @@ var R: TGraphReply; I: Integer; Body: String;
   begin
     R.Free;
     R := TGraphReply.Create;
-    Result := SliceReply(Text, R);
+    Result := SliceReply(PAnsiChar(Text), Length(Text), R);
   end;
 begin
   R := nil;
@@ -811,6 +825,8 @@ begin
     Ready;
     B.Ask('{"bytes":4011,"delay":30}');
     B.Tick;
+    T := GetTickCount64 + 5000;
+    while (Pos('G textDocument/references', PeerLog) = 0) and (GetTickCount64 < T) do Sleep(1);
     S.FindDefinition(Main, 1, 1, False, B.Located);
     N := B.Locations;
     T := GetTickCount64 + 5000;
@@ -1135,6 +1151,102 @@ begin
   finally B.Free end;
 end;
 
+type
+  TPeakThread = class(TThread)
+    Peak: Int64;
+    procedure Execute; override;
+  end;
+
+procedure TPeakThread.Execute;
+var N: Int64;
+begin
+  while not Terminated do begin
+    N := PrivateBytes;
+    if N > Peak then Peak := N;
+    Sleep(1);
+  end;
+end;
+
+// Two servers send the largest supported reply at once, many times.
+procedure TestMemory;
+var B: TBench; One, Two: String; I, N: Integer; Sampler: TPeakThread; Before, After: Int64;
+begin
+  One := Files + 'one\main.cpp';
+  Two := Files + 'two\main.cpp';
+  B := TBench.Create;
+  Sampler := nil;
+  try
+    B.Open(One, Files + 'one');
+    B.Open(Two, Files + 'two');
+    B.Settle('memory');
+    Before := PrivateBytes;
+    Sampler := TPeakThread.Create(False);
+    Sampler.Priority := tpHighest;
+    for I := 1 to 12 do begin
+      B.Broker.BeginBatch(2);
+      N := B.Seen;
+      B.Ask('{"bytes":8388608,"n":' + IntToStr(I) + '}', One);
+      B.Ask('{"bytes":8388608,"n":' + IntToStr(I) + '}', Two);
+      B.WaitFor(N + 2, 'two large replies');
+      Check(B.Last = goCapped, 'both arrive');
+      B.Settle('memory');
+    end;
+    Sampler.Terminate;
+    Sampler.WaitFor;
+    After := PrivateBytes;
+    WriteLn(Format('two replies of 8 MiB at once, 12 times: private bytes +%.1f MiB at the peak, +%.1f MiB afterwards, stored peak %d',
+      [(Sampler.Peak - Before) / MiB, (After - Before) / MiB, B.Broker.Stats.StoredPeak]));
+    Check(Sampler.Peak - Before <= 24 * MiB, 'within the active budget of the smallest workspace');
+    Check(After - Before <= 5 * MiB, 'and released');
+  finally
+    Sampler.Free;
+    B.Free;
+  end;
+end;
+
+// A large reply comes in portions, but not once the editor waits behind it.
+procedure TestPacing;
+var B: TBench; S: TLspSession; Main: String; I: Integer; T: QWord; Start, Rate: Int64; Paced, Hurried: Double;
+  function Took: Double;
+  var Now: Int64;
+  begin
+    QueryPerformanceCounter(Now);
+    Result := (Now - Start) * 1000 / Rate;
+  end;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  try
+    S := B.Open(Main, Files + 'one');
+    QueryPerformanceFrequency(Rate);
+    Paced := 1e9;
+    Hurried := 1e9;
+    for I := 1 to 5 do begin
+      B.Settle('pacing');
+      B.Broker.BeginBatch(2);
+      QueryPerformanceCounter(Start);
+      B.Ask('{"bytes":8388608,"n":1}');
+      B.WaitFor(B.Seen + 1, 'a paced reply');
+      if Took < Paced then Paced := Took;
+      Check((B.Last = goCapped) and (Took < 3000), 'well before its time limit');
+      B.Settle('hurry');
+      B.Broker.BeginBatch(2);
+      B.Ask('{"bytes":8388608,"n":2}');
+      B.Tick;
+      T := GetTickCount64;
+      while (B.Broker.Stored.Stored = 0) and (GetTickCount64 - T < 5000) do Sleep(0);
+      Check(B.Broker.Stored.Stored > 0, 'the reply is arriving');
+      QueryPerformanceCounter(Start);
+      Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request in the middle');
+      while (S.Pending > 0) and (Took < 5000) do Pump;
+      if Took < Hurried then Hurried := Took;
+      Check(S.Pending = 0, 'answered');
+    end;
+    WriteLn(Format('8 MiB: %.1f ms alone, %.1f ms until the editor request behind it is answered', [Paced, Hurried]));
+    Check((Paced >= 64) and (Hurried * 2 < Paced), 'an editor request ends the pauses');
+  finally B.Free end;
+end;
+
 procedure Drain;
 var T: QWord;
 begin
@@ -1143,10 +1255,11 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..8] of TPart = (
+const Parts: array[0..11] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
-  (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire));
+  (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
+  (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin
@@ -1161,16 +1274,14 @@ begin
   Windows.SetEnvironmentVariable('LAPIS_PEER_LOG', PChar(LogDir));
   Application.Initialize;
   Failed := False;
-  for I := 0 to High(Parts) + 1 do begin
-    if I <= High(Parts) then begin
-      if (Only <> '') and (Pos('-' + Parts[I].Name + '-', '-' + Only + '-') = 0) then Continue;
-    end else if (Only <> '') and (Pos('-cycles-', '-' + Only + '-') = 0) then Continue;
+  for I := 0 to High(Parts) do begin
+    if (Only <> '') and (Pos('-' + Parts[I].Name + '-', '-' + Only + '-') = 0) then Continue;
     Before := Checks;
     T := GetTickCount64;
     try
-      if I <= High(Parts) then Parts[I].Run() else TestCycles;
+      Parts[I].Run();
       Drain;
-      if I <= High(Parts) then Write('PASS ', Parts[I].Name) else Write('PASS cycles');
+      Write('PASS ', Parts[I].Name);
       WriteLn(Format(' %d checks, %d ms', [Checks - Before, GetTickCount64 - T]));
     except
       on E: Exception do begin

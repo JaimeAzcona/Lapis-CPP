@@ -101,9 +101,9 @@ try {
                 if (!$m7 -or !$off) { continue }
                 $a = P95 $m7; $b = P95 $off; $c = P95 $on; $sorted = @($on | Sort-Object)
                 $low = [Math]::Min($a, $b)
-                $limit = if ($op -eq 'type') { 2 } else { [Math]::Max(20, 0.1 * $low) }
+                $limit = if ($op -like 'type*') { 2 } else { [Math]::Max(20, 0.1 * $low) }
                 $n = [Math]::Min([Math]::Min($m7.Count, $off.Count), $on.Count)
-                $verdict = if ($n -lt 100) { 'too few' } elseif ($c - $low -le $limit) { 'pass' } else { 'over' }
+                $verdict = if ($n -lt 100) { 'too few' } elseif (($op -like 'type*' -and $sorted[-1] -gt 50) -or $stalls[$key] -gt 50) { 'stall' } elseif ($c - $low -le $limit) { 'pass' } else { 'over' }
                 if ($scenario -eq 'delay40') { $verdict = "($verdict)" } elseif ($verdict -ne 'pass') { $failed++ }
                 $naive = $groups["m7|$scenario|$op"]
                 $before = if ($naive -and $scenario -notmatch 'off$') { '{0:n1} ({1})' -f (P95 $naive), $naive.Count } else { '' }

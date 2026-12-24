@@ -162,6 +162,18 @@ begin
   inherited;
 end;
 
+// Sleep alone is late by up to one timer interrupt, 15.6 ms.
+procedure Work(Ms: Integer);
+var Rate, Start, Now: Int64;
+begin
+  QueryPerformanceFrequency(Rate);
+  QueryPerformanceCounter(Start);
+  repeat
+    ThreadSwitch;
+    QueryPerformanceCounter(Now);
+  until (Now - Start) * 1000 >= Int64(Ms) * Rate;
+end;
+
 procedure TLate.Execute;
 begin
   Sleep(Delay);
@@ -247,7 +259,7 @@ var
   var Items: TJSONArray; J: Integer;
   begin
     while Held.Count > 0 do begin
-      if Held[0].Get('delay', 0) > 0 then Sleep(Held[0].Get('delay', 0));
+      if Held[0].Get('delay', 0) > 0 then Work(Held[0].Get('delay', 0));
       Answer(Held[0].Get('id', 0), Held[0]);
       Held[0].Free;
       Held.Delete(0);

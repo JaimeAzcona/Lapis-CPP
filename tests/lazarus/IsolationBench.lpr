@@ -71,11 +71,27 @@ var
   Stages: array[TLspStage] of Int64;
   {$ENDIF}
 
+function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): LongBool; stdcall; external 'kernel32.dll';
+
 function Counter: Int64;
 begin QueryPerformanceCounter(Result) end;
 
 function Ms(Ticks: Int64): Double;
 begin Result := Ticks * 1000.0 / Frequency end;
+
+// Cycles of a busy millisecond. The best of several, as any of them can be interrupted.
+function CyclesPerMs: Double;
+var I: Integer; T: Int64; A, B: QWord;
+begin
+  Result := 0;
+  for I := 1 to 20 do begin
+    T := Counter;
+    QueryThreadCycleTime(GetCurrentThread, A);
+    repeat until Ms(Counter - T) >= 1;
+    QueryThreadCycleTime(GetCurrentThread, B);
+    if (B - A) / Ms(Counter - T) > Result then Result := (B - A) / Ms(Counter - T);
+  end;
+end;
 
 procedure Need(Ok: Boolean; const What: String);
 begin
@@ -340,7 +356,7 @@ var S: String; {$IFNDEF CONTROL}Stage: TLspStage;{$ENDIF}
 begin
   S := Format('%s,%d,%s,%s,%d,%.3f,%.3f,%d', [Variant, Round, Scenario, Op, N, Ms, Stall.Worst * 1000.0 / Frequency, Ord(Under)]);
   {$IFNDEF CONTROL}
-  if Op <> 'type' then
+  if Pos('type', Op) = 0 then
     for Stage := Low(Stage) to High(Stage) do
       if Stages[Stage] = 0 then S := S + ',' else S := S + Format(',%.3f', [(Stages[Stage] - T0) * 1000.0 / Frequency]);
   {$ENDIF}
@@ -438,11 +454,13 @@ begin
   end;
 end;
 
+// The first character after a pause costs more than the next ones, and under pressure
+// fewer characters fit in before the reply has arrived. So they are never pooled.
 procedure TBench.Typing(const Scenario, Pressure: String; Both: Boolean; Attempts: Integer);
-var N, K: Integer; T: QWord; Under: Boolean; Start: Int64; Took: Double;
+var N, K, Later: Integer; T: QWord; Under: Boolean; Start: Int64; Took: Double;
 begin
-  N := -3;
-  while N < Attempts do begin
+  Later := 0;
+  for N := -2 to Attempts do begin
     T := GetTickCount64 + 450; // the editor sends its edits after 400 ms
     while GetTickCount64 < T do Spin;
     Idle;
@@ -457,8 +475,12 @@ begin
       Main.Text.CommandProcessor(ecChar, 'x', nil);
       Main.Text.Update;
       Took := Ms(Counter - Start);
-      Inc(N);
-      if N > 0 then Row(Scenario, 'type', N, Took, Under);
+      if N > 0 then
+        if K = 1 then Row(Scenario, 'type-first', N, Took, Under)
+        else begin
+          Inc(Later);
+          Row(Scenario, 'type-next', Later, Took, Under);
+        end;
       Application.ProcessMessages;
     end;
     for K := 1 to 5 do if Main.Text.CanUndo then Main.Text.Undo;
@@ -759,7 +781,8 @@ var Id: Integer; T: QWord; Dir: String; F: TSearchRec; Names, Log: TStringList; 
 begin
   Rows := TStringList.Create;
   Texts := TStringList.Create;
-  Dir := ExtractFilePath(FileName) + ChangeFileExt(ExtractFileName(FileName), '') + '-log\';
+  // The same for every build: open files are sent again in the order of their path's hash.
+  Dir := ExtractFilePath(FileName) + 'trace-log\';
   ForceDirectories(Dir);
   if FindFirst(Dir + '*.log', faAnyFile, F) = 0 then repeat SysUtils.DeleteFile(Dir + F.Name) until FindNext(F) <> 0;
   SysUtils.FindClose(F);
@@ -911,8 +934,8 @@ begin
     Bench.Csv.SaveToFile(ExpandFileName(ParamStr(6)));
     Bench.Stall.Terminate;
     {$IFNDEF CONTROL}
-    with Bench.Broker.Stats do WriteLn(Format('graph started=%d longest_tick_ms=%.3f stored_peak=%d decoders=%d',
-      [Started, LongestTickUs / 1000, StoredPeak, TGraphBroker.Decoders]));
+    with Bench.Broker.Stats do WriteLn(Format('graph started=%d longest_tick_ms=%.3f busiest_tick_ms=%.3f stored_peak=%d decoders=%d',
+      [Started, LongestTickUs / 1000, BusiestTick / CyclesPerMs, StoredPeak, TGraphBroker.Decoders]));
     with Bench.Session(Bench.MainFile).Load do WriteLn(Format('load inbox_peak=%d inbox_most=%d frame_peak=%d out_peak=%d side_out_peak=%d waits=%d skipped=%d',
       [InboxPeak, InboxMost, FramePeak, OutPeak, SideOutPeak, Waits, Skipped]));
     Bench.Broker.Free;

@@ -10,7 +10,7 @@ unit SpiderBroker;
 
 interface
 
-uses Windows, Classes, SysUtils, SyncObjs, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities;
+uses Windows, Classes, SysUtils, SyncObjs, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames;
 
 const
   GraphReplyLimit = 8 * 1024 * 1024; // a larger reply is read and dropped
@@ -67,7 +67,8 @@ type
     Started, Finished: Integer;
     Outcomes: array[TGraphOutcome] of Integer;
     StoredPeak: Int64; // reply text
-    LongestTickUs: Int64;
+    LongestTickUs: Int64; // by the clock
+    BusiestTick: QWord;   // most processor cycles the UI thread used in a tick
   end;
 
   // Counts reply text from the first stored byte until the decoder frees it.
@@ -104,7 +105,7 @@ type
     destructor Destroy; override;
     function Accept(Id, Size: Integer): Boolean;
     function Wanted(Id: Integer): Boolean;
-    procedure Receive(Id: Integer; var Body: String);
+    procedure Receive(Id: Integer; const Text: ILspText);
     procedure Dropped(Id: Integer);
     procedure Expect(Id: Integer);
     procedure Unsent(Id: Integer);
@@ -120,7 +121,7 @@ type
   // One low-priority thread turns reply text into bounded items.
   TGraphDecoder = class(TThread)
   private type
-    TJob = record Id, Size: Integer; Body: String; Lane: TGraphLane; Hold: ILspSideLane end;
+    TJob = record Id, Size: Integer; Text: ILspText; Lane: TGraphLane; Hold: ILspSideLane end;
   private
     FLock: TCriticalSection;
     FWake: TEvent;
@@ -131,7 +132,7 @@ type
   public
     constructor Create(const Meter: IGraphMeter);
     destructor Destroy; override;
-    procedure Push(Lane: TGraphLane; Id: Integer; var Body: String);
+    procedure Push(Lane: TGraphLane; Id: Integer; const Text: ILspText);
     // Returns at once. The thread drops its jobs and ends by itself.
     procedure Retire;
   end;
@@ -210,17 +211,19 @@ type
   end;
 
 // Reads one reply. False if the text is not a valid JSON-RPC answer.
-function SliceReply(const Body: String; Reply: TGraphReply; Stop: PBoolean = nil): Boolean;
+function SliceReply(Data: PAnsiChar; Size: Integer; Reply: TGraphReply; Stop: PBoolean = nil): Boolean;
 
 implementation
 
-uses fpjson, FpcJsonAccess, LspFrames, LspDocuments;
+uses fpjson, FpcJsonAccess, LspDocuments;
+
+function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): LongBool; stdcall; external 'kernel32.dll';
 
 var Retired: TList<TGraphDecoder>; // UI thread only
 
 { Reply text }
 
-function SliceReply(const Body: String; Reply: TGraphReply; Stop: PBoolean): Boolean;
+function SliceReply(Data: PAnsiChar; Size: Integer; Reply: TGraphReply; Stop: PBoolean): Boolean;
 var P, Last, First, ErrorAt, ErrorEnd: PAnsiChar; Name: ShortString; Found: Boolean; V: TJSONData; Text: String;
 
   procedure Keep(Item: PAnsiChar);
@@ -260,8 +263,8 @@ var P, Last, First, ErrorAt, ErrorEnd: PAnsiChar; Name: ShortString; Found: Bool
 
 begin
   Result := False;
-  P := PAnsiChar(Body);
-  Last := P + Length(Body);
+  P := Data;
+  Last := P + Size;
   Found := False;
   ErrorAt := nil;
   ErrorEnd := nil;
@@ -450,19 +453,18 @@ begin
   try Free1(Id) finally FLock.Leave end;
 end;
 
-procedure TGraphLane.Receive(Id: Integer; var Body: String);
+procedure TGraphLane.Receive(Id: Integer; const Text: ILspText);
 var E: TEntry;
 begin
   FLock.Enter;
   try
     if FDown or not FEntries.TryGetValue(Id, E) or (E.State <> lnWaiting) then begin
-      Body := '';
       Free1(Id);
       Exit;
     end;
     E.State := lnDecoding;
     FHeld.Remove(Id); // the decoder releases it
-    FDecoder.Push(Self, Id, Body);
+    FDecoder.Push(Self, Id, Text);
   finally FLock.Leave end;
 end;
 
@@ -553,13 +555,12 @@ begin
   inherited;
 end;
 
-procedure TGraphDecoder.Push(Lane: TGraphLane; Id: Integer; var Body: String);
+procedure TGraphDecoder.Push(Lane: TGraphLane; Id: Integer; const Text: ILspText);
 var Job: TJob;
 begin
   Job.Id := Id;
-  Job.Size := Length(Body);
-  Job.Body := Body;
-  Body := '';
+  Job.Size := Text.Size;
+  Job.Text := Text;
   Job.Lane := Lane;
   Job.Hold := Lane;
   FLock.Enter;
@@ -599,13 +600,13 @@ begin
     Reply := TGraphReply.Create;
     try
       try
-        Good := SliceReply(Job.Body, Reply, @FStop);
+        Good := SliceReply(Job.Text.Data, Job.Size, Reply, @FStop);
       except
         on Exception do Good := False;
       end;
       if not Good then FreeAndNil(Reply);
     finally
-      Job.Body := '';
+      Job.Text := nil;
       FMeter.Release(Job.Size);
     end;
     Job.Lane.Decoded(Job.Id, Reply);
@@ -993,10 +994,11 @@ begin
 end;
 
 procedure TGraphBroker.Tick;
-var Work: TWork; Session: TLspSession; Why: TGraphHold; Began, Ended, Rate: Int64; Alive: Boolean; Outer: PBoolean;
+var Work: TWork; Session: TLspSession; Why: TGraphHold; Began, Ended, Rate: Int64; Used, Now: QWord; Alive: Boolean; Outer: PBoolean;
 begin
   if FTicking or FGone then Exit;
   QueryPerformanceCounter(Began);
+  QueryThreadCycleTime(GetCurrentThread, Used);
   FTicking := True;
   Alive := True;
   Outer := FAlive;
@@ -1017,6 +1019,8 @@ begin
   QueryPerformanceFrequency(Rate);
   Ended := (Ended - Began) * 1000000 div Rate;
   if Ended > FStats.LongestTickUs then FStats.LongestTickUs := Ended;
+  QueryThreadCycleTime(GetCurrentThread, Now);
+  if Now - Used > FStats.BusiestTick then FStats.BusiestTick := Now - Used;
 end;
 
 initialization
