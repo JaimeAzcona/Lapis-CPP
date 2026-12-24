@@ -29,6 +29,7 @@ type
     procedure SettingsChanged(Kind: TLspSessionClass; const Root: String = '');
     procedure Retire(Kind: TLspSessionClass; const Root: String = '');
     function Sessions(Kind: TLspSessionClass; const Root: String = ''): TArray<TLspSession>;
+    function All: TArray<TLspSession>;
     class function Matches(Session: TLspSession; Kind: TLspSessionClass; const Root: String): Boolean; static;
     property Count: Integer read GetCount;
   end;
@@ -120,6 +121,11 @@ begin
   Result := nil;
   for Session in FSessions do
     if Matches(Session, Kind, Root) then Result := Result + [Session];
+end;
+
+function TLspManager.All: TArray<TLspSession>;
+begin
+  Result := FSessions.ToArray;
 end;
 
 procedure TLspManager.Retire(Kind: TLspSessionClass; const Root: String);

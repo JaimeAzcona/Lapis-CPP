@@ -113,6 +113,7 @@ type
     procedure SourceHidden;
     property CompletionList: TListBox read FPopup;
     property SignatureTip: TStaticText read FTip;
+    property Servers: TLspManager read FManager;
     procedure Refresh;
     procedure ConfigurePython(Enabled: Boolean; const Node, Script: String);
     procedure PythonChanged(const Root: String);

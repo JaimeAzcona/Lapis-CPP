@@ -1,0 +1,1185 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// M8.3a: deterministic tests of the shared language-server transport and the
+// graph request broker, against a peer process (IsolationPeer.pas). Timing is
+// measured by IsolationBench.lpr, not here.
+program IsolationTests;
+
+{$mode delphi}{$H+}{$codepage utf8}
+
+uses Interfaces, Windows, SysUtils, Classes, SyncObjs, Generics.Collections, Forms, fpjson, jsonparser, FpcJsonAccess,
+  LspFrames, LspOutbox, LspClient, LspDocuments, LspSession, LspCapabilities, LspLifecycle, LspManager, SpiderBroker, IsolationPeer;
+
+const MiB = 1024 * 1024;
+
+var
+  Checks: Integer;
+  LogDir: String;
+
+procedure Check(Ok: Boolean; const Msg: String);
+begin
+  if not Ok then raise Exception.Create('FAIL ' + Msg);
+  Inc(Checks);
+end;
+
+function PrivateBytes: Int64;
+type TCounters = record cb, Faults: DWORD; A: array[0..7] of PtrUInt; PrivateUse: PtrUInt end;
+var C: TCounters; Get: function(P: THandle; out C: TCounters; cb: DWORD): BOOL; stdcall;
+begin
+  Pointer(@Get) := GetProcAddress(GetModuleHandle('kernel32.dll'), 'K32GetProcessMemoryInfo');
+  C := Default(TCounters);
+  C.cb := SizeOf(C);
+  Get(GetCurrentProcess, C, SizeOf(C));
+  Result := C.PrivateUse;
+end;
+
+function Handles: DWORD;
+var F: function(P: THandle; out N: DWORD): BOOL; stdcall;
+begin
+  Pointer(@F) := GetProcAddress(GetModuleHandle('kernel32.dll'), 'GetProcessHandleCount');
+  F(GetCurrentProcess, Result);
+end;
+
+{ Frames and scanning }
+
+type
+  TFrameNote = class(TLspFramer)
+    Text: String;
+    Bad: Integer;
+    SkipOver: Integer;
+    function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
+    procedure Frame(ARoute: TFrameRoute; var Body: String); override;
+    procedure Skipped(Size: Integer); override;
+    procedure Malformed; override;
+  end;
+
+function TFrameNote.Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute;
+var E: TLspEnvelope;
+begin
+  if (SkipOver > 0) and (Need > SkipOver) then Exit(frSkip);
+  if (ReadEnvelope(P, P + Have, E) = jsOk) and (E.HasMethod or E.HasAnswer and E.HasId) then begin
+    if E.HasAnswer and (E.Id >= LspSideIds) then Exit(frSide);
+    Exit(frMain);
+  end;
+  if Have = Need then Result := frMain else Result := frUnknown;
+end;
+
+procedure TFrameNote.Frame(ARoute: TFrameRoute; var Body: String);
+begin
+  if ARoute = frSide then Text := Text + 'side:' else Text := Text + 'main:';
+  if Length(Body) > 200 then Text := Text + IntToStr(Length(Body)) + '|' else Text := Text + Body + '|';
+end;
+
+procedure TFrameNote.Skipped(Size: Integer);
+begin
+  Text := Text + 'skip:' + IntToStr(Size) + '|';
+end;
+
+procedure TFrameNote.Malformed;
+begin
+  Inc(Bad);
+end;
+
+function Framed(const Body: String): String;
+begin
+  Result := 'Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10 + Body;
+end;
+
+function FeedAll(const Data: String; Piece: Integer; out Bad: Integer; SkipOver: Integer = 0): String;
+var F: TFrameNote; At, N: Integer;
+begin
+  F := TFrameNote.Create;
+  try
+    F.SkipOver := SkipOver;
+    At := 1;
+    while At <= Length(Data) do begin
+      N := Piece;
+      if N > Length(Data) - At + 1 then N := Length(Data) - At + 1;
+      F.Feed(@Data[At], N);
+      Inc(At, N);
+    end;
+    Result := F.Text;
+    Bad := F.Bad;
+    Check(F.Held <= LspHeaderLimit + 1024, 'the framer holds nothing after complete frames');
+  finally F.Free end;
+end;
+
+procedure TestFrames;
+const
+  Side = '{"jsonrpc":"2.0","id":1073741824,"result":["é中😀"]}';
+  Main = '{"jsonrpc":"2.0","id":7,"result":{"a":"\u00e9\ud83d\ude00\\\""}}';
+  Note = '{"jsonrpc":"2.0","method":"x","params":{"id":1073741824}}';
+  Last = '{"result":{"id":1073741825},"id":8}';
+var Data, Want, Long, Got: String; Piece, Bad, N: Integer; E: TLspEnvelope; P: PAnsiChar; Name: ShortString;
+begin
+  Data := Framed(Side) + 'content-length:' + IntToStr(Length(Main)) + #13#10'Content-Type: x'#13#10#13#10 + Main +
+    Framed('') + Framed(Note) + Framed(Last);
+  Want := 'side:' + Side + '|main:' + Main + '|main:|main:' + Note + '|main:' + Last + '|';
+  for Piece in TArray<Integer>.Create(1, 2, 3, 5, 7, 31, 64, 4096) do
+    Check((FeedAll(Data, Piece, Bad) = Want) and (Bad = 0), 'frames in pieces of ' + IntToStr(Piece));
+
+  // An ID far behind other members, and one a server puts last after a large result.
+  Long := '{"result":["' + StringOfChar('x', 40000) + '"],"id":1073741830}';
+  Check(FeedAll(Framed(Long), 1000, Bad) = 'side:' + IntToStr(Length(Long)) + '|', 'owner found at the end of a body');
+  Check(FeedAll(Framed(Long) + Framed(Main), 999, Bad, 30000) = 'skip:' + IntToStr(Length(Long)) + '|main:' + Main + '|',
+    'a skipped body does not disturb the next');
+
+  Check((FeedAll('Content-Length: abc'#13#10#13#10 + Framed(Main), 5, Bad) = 'main:' + Main + '|') and (Bad = 1),
+    'an unreadable length is dropped alone');
+  Check((FeedAll('Content-Length: -4'#13#10#13#10 + Framed(Main), 64, Bad) = 'main:' + Main + '|') and (Bad = 1), 'negative length');
+  Check((FeedAll('Content-Length: 99999999999999999999'#13#10#13#10 + Framed(Main), 64, Bad) = 'main:' + Main + '|') and (Bad = 1),
+    'length beyond 64 bits');
+  Check((FeedAll('Content-Length: 4294967297'#13#10#13#10 + Framed(Main), 64, Bad) = 'main:' + Main + '|') and (Bad = 1),
+    'length beyond 32 bits');
+  Check((FeedAll('Content-Size: 5'#13#10#13#10'{"a":1}' + Framed(Main), 3, Bad) = 'main:' + Main + '|') and (Bad = 1),
+    'unread body before the next header');
+  Got := FeedAll(StringOfChar('z', 200000) + Framed(Main), 4096, Bad);
+  Check((Got = 'main:' + Main + '|') and (Bad = 1), 'an endless header is dropped once');
+
+  for N := 0 to Length(Main) - 2 do begin
+    P := PAnsiChar(Main);
+    Check(SkipJson(P, PAnsiChar(Main) + N) = jsShort, 'a cut value asks for more');
+  end;
+  P := PAnsiChar(Main);
+  Check((SkipJson(P, PAnsiChar(Main) + Length(Main)) = jsOk) and (P = PAnsiChar(Main) + Length(Main)), 'whole value');
+  for Data in TArray<String>.Create('[1,]', '{"a"}', '{,}', '[}', '{"a":1]', 'nul ', '[tru]', '{1:2}', '[1 2]', '?') do begin
+    P := PAnsiChar(Data);
+    Check(SkipJson(P, PAnsiChar(Data) + Length(Data)) = jsBad, 'refuse ' + Data);
+  end;
+  Data := StringOfChar('[', 512) + StringOfChar(']', 512);
+  P := PAnsiChar(Data);
+  Check(SkipJson(P, P + Length(Data)) = jsOk, 'depth 512');
+  Check(JsonDepth(PAnsiChar(Data), PAnsiChar(Data) + Length(Data)) = 512, 'measured depth');
+  Data := '[' + Data + ']';
+  P := PAnsiChar(Data);
+  Check(SkipJson(P, P + Length(Data)) = jsDeep, 'depth 513');
+  Data := '{"id":"1073741824","result":1}';
+  Check((ReadEnvelope(PAnsiChar(Data), PAnsiChar(Data) + Length(Data), E) = jsOk) and not E.HasId, 'a string ID is not ours');
+  Data := '{"id":1073741824.0,"result":1}';
+  Check((ReadEnvelope(PAnsiChar(Data), PAnsiChar(Data) + Length(Data), E) = jsOk) and not E.HasId, 'nor a fraction');
+  Data := '{"id":0,"error":{}}';
+  Check((ReadEnvelope(PAnsiChar(Data), PAnsiChar(Data) + Length(Data), E) = jsOk) and E.HasId and (E.Id = 0) and E.HasAnswer, 'ID zero');
+  Data := '"a\"b" : 1';
+  P := PAnsiChar(Data);
+  Check((ReadName(P, P + Length(Data), Name) = jsOk) and (P^ = ' '), 'quoted name');
+end;
+
+procedure TestSlices;
+var R: TGraphReply; I: Integer; Body: String;
+  function Slice(const Text: String): Boolean;
+  begin
+    R.Free;
+    R := TGraphReply.Create;
+    Result := SliceReply(Text, R);
+  end;
+begin
+  R := nil;
+  try
+    Check(Slice('{"jsonrpc":"2.0","id":1,"result":[ {"a" : [1,2.5e3,null,true]} , "é\u00e9😀" ,[] ]} ') and (Length(R.Items) = 3) and
+      (R.Items[0] = '{"a" : [1,2.5e3,null,true]}') and (R.Items[1] = '"é\u00e9😀"') and (R.Items[2] = '[]') and (R.Skipped = 0),
+      'items keep their exact text');
+    Check(Slice('{"id":1,"result":null}') and (R.Seen = 0), 'null');
+    Check(Slice('{"id":1,"result":[]}') and (R.Seen = 0), 'empty');
+    Check(Slice('{"result":{"x":1},"id":1}') and (R.Seen = 1) and (R.Items[0] = '{"x":1}'), 'single object');
+    Check(Slice('{"id":1,"error":{"code":1,"message":"no \u00e9"}}') and (R.Error = 'no é'), 'error text');
+    Check(Slice('{"id":1,"error":{}}') and (R.Error <> ''), 'error without text');
+    Check(Slice('{"id":1,"error":null,"result":[1]}') and (R.Error = '') and (R.Seen = 1), 'null error');
+    Check(not Slice('{"id":1,"result":[1,2'), 'cut');
+    Check(not Slice('{"id":1,"result":[1,]}'), 'invalid');
+    Check(not Slice('{"id":1,"result":[1]} x'), 'text after the end');
+    Check(not Slice('{"id":1}'), 'no result');
+    Check(not Slice(''), 'nothing');
+    Check(Slice('{"id":1,"result":[' + StringOfChar('[', 128) + StringOfChar(']', 128) + ']}'), 'depth 128');
+    Check(not Slice('{"id":1,"result":[' + StringOfChar('[', 129) + StringOfChar(']', 129) + ']}'), 'depth 129');
+    Body := '0';
+    for I := 1 to 1200 do Body := Body + ',' + IntToStr(I);
+    Check(Slice('{"id":1,"result":[' + Body + ']}') and (Length(R.Items) = 1000) and (R.Seen = 1201) and (R.Skipped = 201), 'item cap');
+    Check(Slice('{"id":1,"result":["' + StringOfChar('a', 2 * MiB) + '",5]}') and (Length(R.Items) = 1) and (R.Items[0] = '5') and
+      (R.Skipped = 1), 'a value over the byte cap is counted, never cut');
+  finally R.Free end;
+end;
+
+procedure TestOutbox;
+var O: TLspOutbox; D: TBytes; Id: Integer; I: Integer;
+  function Bytes(N: Integer): TBytes; begin Result := nil; SetLength(Result, N) end;
+begin
+  O := TLspOutbox.Create;
+  try
+    Check(O.PushSide(100, Bytes(10)), 'graph frame queued first');
+    O.PushItem(Bytes(20), 1);
+    O.PushItem(Bytes(30), 2);
+    Check(O.Backlog = 50, 'editor backlog excludes graph frames');
+    O.PopItem(D, Id); Check(Id = 1, 'editor frame first');
+    O.PushItem(Bytes(5), 3);
+    O.PopItem(D, Id); Check(Id = 2, 'editor order');
+    O.PopItem(D, Id); Check(Id = 3, 'a new editor frame passes the graph frame');
+    O.PopItem(D, Id); Check(Id = 100, 'graph frame last');
+    Check(not O.Idle, 'still being written');
+    Check(not O.PushSide(1, Bytes(LspSideFrame + 1)), 'graph frame limit');
+    for I := 1 to 4 do Check(O.PushSide(I, Bytes(LspSideFrame)), 'graph queue');
+    Check(not O.PushSide(5, Bytes(1)), 'graph queue limit');
+    Check(O.Withdraw(2) and not O.Withdraw(2), 'withdraw once');
+    Check(O.PushSide(5, Bytes(1)), 'withdrawing makes room');
+    Check(O.SidePeak <= LspSideBacklog, 'graph peak');
+    O.PushItem(nil);
+    O.PopItem(D, Id);
+    Check(Length(D) = 0, 'the stop marker passes graph frames');
+  finally O.Free end;
+end;
+
+{ The client alone }
+
+type
+  TReplies = class
+    Seen, Errors, Notes, Exits, Order: Integer;
+    LastError, Trace: String;
+    Bytes: Int64;
+    procedure Reply(Value: TJSONValue; const Error: String);
+    procedure Note(const Method: String; Params: TJSONValue);
+    procedure Gone(Sender: TObject);
+  end;
+
+procedure TReplies.Reply(Value: TJSONValue; const Error: String);
+begin
+  Inc(Seen);
+  if Error <> '' then begin Inc(Errors); LastError := Error end
+  else if Value is TJSONString then Trace := Trace + Value.AsString + ';';
+end;
+
+procedure TReplies.Note(const Method: String; Params: TJSONValue);
+var S: String;
+begin
+  Inc(Notes);
+  S := TJSONObject(Params).GetPath('diagnostics[0].message').AsString;
+  Inc(Bytes, Length(S));
+  if StrToIntDef(Copy(S, 1, 6), -1) = Notes then Inc(Order);
+end;
+
+procedure TReplies.Gone(Sender: TObject);
+begin
+  Inc(Exits);
+end;
+
+procedure Pump(Ms: Integer = 1);
+begin
+  Application.ProcessMessages;
+  CheckSynchronize(Ms);
+end;
+
+// Lets the inbox fill while this thread dispatches nothing.
+procedure Hold(C: TLspClient; Bytes, Count: Integer);
+var T: QWord;
+begin
+  T := GetTickCount64 + 20000;
+  repeat Sleep(5) until (GetTickCount64 > T) or ((C.Load.InboxBytes >= Bytes) and (C.Load.InboxCount >= Count) and (C.Load.Waits > 0));
+  Sleep(50);
+end;
+
+procedure TestClient;
+var C: TLspClient; R: TReplies; Err: String; L: TLspLoad; T: QWord; I, Was: Integer; Big: String;
+  procedure Open;
+  begin
+    C := TLspClient.Create;
+    R := TReplies.Create;
+    C.OnNotification := R.Note;
+    C.OnExit := R.Gone;
+    Check(C.Start(ParamStr(0), '--iso-peer', ExtractFilePath(ParamStr(0)), Err), 'start the peer ' + Err);
+  end;
+  procedure Close;
+  begin
+    C.Free;
+    R.Free;
+  end;
+  procedure Await(Count: Integer; const What: String; Ms: Integer = 20000);
+  var Until_: QWord;
+  begin
+    Until_ := GetTickCount64 + QWord(Ms);
+    while (R.Seen < Count) and (GetTickCount64 < Until_) do Pump;
+    Check(R.Seen = Count, What);
+  end;
+  function Obj(const S: String): TJSONObject; begin Result := GetJSON(S, True) as TJSONObject end;
+begin
+  Open;
+  try
+    // An editor reply over every limit ends in an error, and the next one works.
+    C.Request('lapis/huge', Obj('{"bytes":' + IntToStr(LspFrameLimit + 1) + '}'), R.Reply);
+    C.Request('lapis/sync', nil, R.Reply);
+    Await(2, 'both requests end');
+    L := C.Load;
+    Check((R.Errors = 1) and (R.Trace = 'synced;') and (Pos('too large', R.LastError) > 0), 'oversized editor reply');
+    Check((L.FramePeak <= MiB) and (L.Skipped = LspFrameLimit + 1), 'an oversized body is never stored');
+    C.Request('lapis/deep', Obj('{"depth":511}'), R.Reply);
+    Await(3, 'depth 512 passes');
+    Check(R.Errors = 1, 'depth 512 is no error');
+    C.Request('lapis/deep', Obj('{"depth":512}'), R.Reply);
+    C.Request('lapis/deep', Obj('{"depth":3000000}'), R.Reply);
+    Await(5, 'deep replies end');
+    Check(R.Errors = 3, 'deep replies are errors');
+    C.Request('lapis/invalid', nil, R.Reply);
+    Await(6, 'an invalid reply ends');
+    Check((R.Errors = 4) and (C.PendingCount = 0), 'an invalid reply is an error, and nothing stays pending');
+    C.Notify('lapis/raw', Obj('{"text":"Content-Length: x\r\n\r\nrubbish"}'));
+    C.Request('lapis/sync', nil, R.Reply);
+    Await(7, 'resynchronize after a bad header');
+    Check(R.Errors = 4, 'the message after a bad header survives');
+    Was := R.Notes;
+    Check(Was = 0, 'no notification yet');
+
+    // 32 MiB of notifications while the UI thread does nothing.
+    C.Notify('lapis/burst', Obj('{"count":512,"bytes":65536,"uri":"file:///c%3A/a.cpp"}'));
+    Hold(C, LspInboxBytes - 65600, 0);
+    L := C.Load;
+    Check((L.InboxBytes > 6 * MiB) and (L.InboxPeak <= LspInboxBytes) and (L.Waits > 0), 'the inbox stops at its byte limit');
+    C.Request('lapis/sync', nil, R.Reply);
+    Await(8, 'the blocked server goes on');
+    Check((R.Notes = 512) and (R.Order = 512) and (R.Bytes = 512 * (65536 + 6)), 'nothing lost or reordered under backpressure');
+    R.Notes := 0; R.Order := 0;
+    C.Notify('lapis/burst', Obj('{"count":3000,"bytes":1,"uri":"file:///c%3A/a.cpp"}'));
+    Hold(C, 0, LspInboxCount);
+    L := C.Load;
+    Check(L.InboxMost = LspInboxCount, 'the inbox stops at its message limit');
+    C.Request('lapis/sync', nil, R.Reply);
+    Await(9, 'after the small burst');
+    Check((R.Notes = 3000) and (R.Order = 3000), 'small burst in order');
+    L := C.Load;
+    Check((L.InboxBytes = 0) and (L.InboxCount = 0) and (L.OutBytes = 0), 'all queues drain');
+    WriteLn(Format('inbox peak %d bytes, %d messages, %d waits, frame peak %d', [L.InboxPeak, L.InboxMost, L.Waits, L.FramePeak]));
+    // Close while the reader waits for a UI thread that dispatches nothing.
+    C.Notify('lapis/burst', Obj('{"count":512,"bytes":65536,"uri":"file:///c%3A/a.cpp"}'));
+    Hold(C, LspInboxBytes - 65600, 0);
+    Check(C.Load.InboxBytes > 4 * MiB, 'full inbox before closing');
+    T := GetTickCount64;
+    C.Stop(0);
+    Check(GetTickCount64 - T < 1000, 'close with a full inbox');
+  finally Close end;
+
+  // A server that stops reading.
+  Open;
+  try
+    Big := StringOfChar('b', 8 * MiB);
+    C.Notify('lapis/deaf', Obj('{"ms":60000}'));
+    for I := 1 to 2 do C.Notify('x', TJSONObject.Create(['text', Big]));
+    Check(not C.Congested or (C.Load.OutBytes > LspBacklogSoft), 'soft limit');
+    C.Notify('x', TJSONObject.Create(['text', Big]));
+    Check(C.Congested, 'congested above the soft limit');
+    T := GetTickCount64;
+    C.Stop(0);
+    Check(GetTickCount64 - T < 1000, 'close under a blocked writer');
+  finally Close end;
+  Open;
+  try
+    C.Notify('lapis/deaf', Obj('{"ms":60000}'));
+    for I := 1 to 40 do C.Notify('x', TJSONObject.Create(['text', Big]));
+    T := GetTickCount64 + 5000;
+    while (R.Exits = 0) and (GetTickCount64 < T) do Pump;
+    L := C.Load;
+    Check((R.Exits = 1) and (L.OutPeak <= Int64(LspBacklogHard) + 9 * MiB), 'the hard limit ends the connection');
+    WriteLn(Format('deaf server: outgoing peak %d bytes', [L.OutPeak]));
+  finally Close end;
+end;
+
+{ Sessions and broker }
+
+type
+  TIsoSession = class(TLspSession)
+  protected
+    function FindServer: String; override;
+    function Arguments: String; override;
+  public
+    class function LanguageId(const FileName: String): String; override;
+    class function ServerName: String; override;
+  end;
+
+  TTestBroker = class(TGraphBroker)
+    Skew: QWord;
+    function Clock: QWord; override;
+  end;
+
+  TBench = class
+    Manager: TLspManager;
+    Broker: TTestBroker;
+    Text: TDictionary<String, String>;
+    Blind: Boolean; // the buffer cannot be read
+    Unsent: Boolean; // the server takes no changes
+    Trace, LastError, Sink: String;
+    Items: TArray<String>;
+    Seen, Kept: Integer;
+    Last: TGraphOutcome;
+    Origin: TGraphOrigin;
+    Tickets: TDictionary<Int64, Integer>;
+    Locations, Lost: Integer;
+    OnGraph: procedure of object;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Setup(S: TLspSession);
+    function Read(const FileName: String; out Value: String): Boolean;
+    procedure Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+    procedure Located(const FileName: String; Line, Char: Integer);
+    procedure Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
+    function Open(const Path: String; Root: String = ''): TLspSession;
+    procedure Edit(const Path, Value: String);
+    procedure Tick(Skip: Integer = 0);
+    function Ask(const Pressure: String; const Path: String = ''; Focus: Boolean = False; const Method: String = 'textDocument/references'): Int64;
+    procedure WaitFor(Count: Integer; const What: String; Ms: Integer = 15000);
+    procedure Settle(const What: String);
+    function Run(const Pressure: String): TGraphOutcome;
+    procedure KillBroker;
+    procedure SubmitMore;
+    procedure CancelRest;
+  end;
+
+const
+  OutcomeName: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded',
+    'cancelled', 'preempted', 'stale', 'timedout', 'unsupported', 'unavailable', 'disconnected');
+
+var Files: String;
+
+function TIsoSession.FindServer: String; begin Result := ParamStr(0) end;
+function TIsoSession.Arguments: String; begin Result := '--iso-peer' end;
+class function TIsoSession.ServerName: String; begin Result := 'Isolation peer' end;
+class function TIsoSession.LanguageId(const FileName: String): String;
+begin
+  if ExtractFileExt(FileName) = '.cpp' then Result := 'cpp' else Result := '';
+end;
+
+function TTestBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
+
+function Permit(Session: TLspSession; const Method: String): Boolean;
+begin
+  Result := Method <> 'workspace/executeCommand';
+end;
+
+constructor TBench.Create;
+begin
+  Text := TDictionary<String, String>.Create;
+  Tickets := TDictionary<Int64, Integer>.Create;
+  Manager := TLspManager.Create(Setup);
+  Broker := TTestBroker.Create(Manager, Permit, False);
+end;
+
+destructor TBench.Destroy;
+begin
+  Broker.Free;
+  Manager.Free;
+  Tickets.Free;
+  Text.Free;
+end;
+
+procedure TBench.Setup(S: TLspSession);
+begin
+  S.ReadBuffer := Read;
+  S.OnFinished := Finished;
+end;
+
+function TBench.Read(const FileName: String; out Value: String): Boolean;
+begin
+  Result := not Blind and Text.TryGetValue(LowerCase(FileName), Value);
+end;
+
+procedure TBench.Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+var N: Integer;
+begin
+  if not Tickets.TryGetValue(Ticket, N) then N := 0;
+  Tickets.AddOrSetValue(Ticket, N + 1);
+  Check(N = 0, 'one outcome for each ticket');
+  Inc(Seen);
+  Last := Outcome;
+  Trace := Trace + OutcomeName[Outcome] + ';';
+  Items := nil;
+  if Reply <> nil then begin
+    Items := Copy(Reply.Items);
+    LastError := Reply.Error;
+    Kept := Reply.Seen;
+    Origin := Reply.Origin;
+  end;
+  if Assigned(OnGraph) then OnGraph;
+end;
+
+procedure TBench.Located(const FileName: String; Line, Char: Integer);
+begin
+  if (Line = 1) and (Char = 5) and (ExtractFileName(FileName) = 'other.cpp') then Inc(Locations);
+end;
+
+procedure TBench.Finished(Sender: TObject; Id: Integer; Outcome: TLspOutcome);
+begin
+  if Outcome <> loSuccess then Inc(Lost);
+end;
+
+function TBench.Open(const Path: String; Root: String): TLspSession;
+var T: QWord;
+begin
+  if not Text.ContainsKey(LowerCase(Path)) then Text.AddOrSetValue(LowerCase(Path), 'int area;');
+  Result := Manager.Bind(Path, Root, TIsoSession);
+  T := GetTickCount64 + 10000;
+  while (Result.State <> csReady) and (GetTickCount64 < T) do Pump;
+  Check(Result.State = csReady, 'peer ready');
+end;
+
+procedure TBench.Edit(const Path, Value: String);
+begin
+  Text.AddOrSetValue(LowerCase(Path), Value);
+  Manager.Find(Path).DocumentChanged(Path);
+end;
+
+procedure TBench.Tick(Skip: Integer);
+begin
+  if Broker <> nil then Inc(Broker.Skew, Skip);
+  Pump;
+  if Broker <> nil then Broker.Tick;
+end;
+
+function TBench.Ask(const Pressure, Path: String; Focus: Boolean; const Method: String): Int64;
+var I: TGraphIntent;
+begin
+  I := Default(TGraphIntent);
+  I.Method := Method;
+  I.Path := Path;
+  if Path = '' then I.Path := Files + 'one\main.cpp';
+  I.Params := '{"pressure":' + Pressure + '}';
+  I.Focus := Focus;
+  I.Receiver := Graph;
+  Result := Broker.Submit(I);
+end;
+
+procedure TBench.WaitFor(Count: Integer; const What: String; Ms: Integer);
+var T: QWord;
+begin
+  T := GetTickCount64 + QWord(Ms);
+  while (Seen < Count) and (GetTickCount64 < T) do Tick;
+  Check(Seen = Count, What + ', trace ' + Trace);
+end;
+
+// The quiet time and the start rate pass at once, and the server owes nothing.
+procedure TBench.Settle(const What: String);
+var T: QWord; S: TLspSession; Busy: Boolean;
+begin
+  T := GetTickCount64 + 15000;
+  repeat
+    Pump;
+    Busy := Broker.Stored.Stored <> 0;
+    for S in Manager.All do Busy := Busy or not S.Quiet or not (S.Synchronized or Unsent) or (S.SideOwed <> 0);
+  until not Busy or (GetTickCount64 > T);
+  Check(not Busy, 'all graph storage and debts are gone, ' + What);
+  Inc(Broker.Skew, 2000);
+end;
+
+function TBench.Run(const Pressure: String): TGraphOutcome;
+begin
+  Settle('before ' + Pressure);
+  Broker.BeginBatch(8);
+  Check(Ask(Pressure) <> 0, 'submitted');
+  WaitFor(Seen + 1, Pressure);
+  Result := Last;
+end;
+
+procedure TBench.KillBroker; begin FreeAndNil(Broker) end;
+procedure TBench.SubmitMore; begin OnGraph := nil; Ask('{"shape":"empty"}') end;
+procedure TBench.CancelRest; begin OnGraph := nil; Broker.CancelAll end;
+
+function PeerLog(Name: String = ''): String;
+var F: TSearchRec; S: TFileStream; Best: String; Part: String;
+begin
+  Best := '';
+  if FindFirst(LogDir + '*.log', faAnyFile, F) = 0 then
+    repeat if F.Name > Best then Best := F.Name until FindNext(F) <> 0;
+  SysUtils.FindClose(F);
+  if Name = '' then Name := Best;
+  S := TFileStream.Create(LogDir + Name, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Part, S.Size);
+    if Part <> '' then S.ReadBuffer(Part[1], Length(Part));
+  finally S.Free end;
+  Result := Part;
+end;
+
+procedure ClearLogs;
+var F: TSearchRec;
+begin
+  if FindFirst(LogDir + '*.log', faAnyFile, F) = 0 then
+    repeat SysUtils.DeleteFile(LogDir + F.Name) until FindNext(F) <> 0;
+  SysUtils.FindClose(F);
+end;
+
+procedure TestOutcomes;
+var B: TBench; Main: String; S: TLspSession; I: Integer; T1: Int64; L: TLspLoad; Want: String;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  try
+    B.Broker.BeginBatch(8);
+    B.Ask('{}');
+    B.Tick;
+    Check(B.Last = goUnavailable, 'no session');
+    S := B.Open(Main);
+    B.Seen := 0;
+    B.Trace := '';
+    Check(B.Run('{"bytes":4096}') = goAnswered, 'answered');
+    Check((Length(B.Items) > 10) and (Pos('"unknown":{"keep":0}', B.Items[0]) > 0), 'items with unknown fields');
+    Check((B.Origin.Lease = S.Lease) and (B.Origin.Stamp = LspMutations), 'origin of a reply');
+    Check(B.Run('{"bytes":9000,"shape":"utf8","fragment":1}') = goAnswered, 'one byte at a time');
+    Want := '{"name":"é中😀\u00e9\ud83d\ude00\"0","kind":12,"data":[true,1.5,null,"\\"]}';
+    Check(B.Items[0] = Want, 'UTF-8 text survives any fragmentation, got ' + B.Items[0]);
+    Check(B.Run('{"bytes":100000,"shape":"nested","fragment":4093}') = goAnswered, 'nested items');
+    Check(B.Run('{"shape":"null"}') = goEmpty, 'null');
+    Check(B.Run('{"shape":"empty"}') = goEmpty, 'empty');
+    Check((B.Run('{"shape":"object"}') = goAnswered) and (B.Items[0] = '{"one":1}'), 'object');
+    Check((B.Run('{"shape":"error"}') = goError) and (B.LastError = 'refused by the peer'), 'error');
+    Check(B.Run('{"shape":"invalid"}') = goInvalid, 'invalid');
+    Check(B.Run('{"shape":"truncated"}') = goInvalid, 'truncated');
+    Check(B.Run('{"shape":"deep"}') = goInvalid, 'deep');
+    Check((B.Run('{"bytes":8388608}') = goCapped) and (Length(B.Items) = GraphItemLimit) and (B.Kept > 40000), 'largest supported reply');
+    Check((B.Run('{"bytes":8388608,"shape":"string"}') = goCapped) and (Length(B.Items) = 0) and (B.Kept = 1), 'one very long string');
+    Check(B.Run('{"bytes":8388609}') = goOversized, 'one byte more');
+    Check(B.Run('{"bytes":50000000}') = goOversized, 'far beyond');
+    B.Settle('before a full store');
+    Check(B.Broker.Stored.Reserve(9 * MiB), 'occupy the store');
+    B.Broker.BeginBatch(1);
+    B.Ask('{"bytes":8388608}');
+    B.WaitFor(B.Seen + 1, 'a full store');
+    Check(B.Last = goOverloaded, 'overloaded');
+    B.Broker.Stored.Release(9 * MiB);
+    Check(B.Run('{"twice":true,"bytes":70000}') = goAnswered, 'duplicate reply');
+    B.Settle('duplicate');
+    Check(B.Run('{"bytes":1000}') = goAnswered, 'after a duplicate reply');
+    B.Broker.BeginBatch(1);
+    B.Ask('{}', '', False, 'workspace/executeCommand');
+    B.Tick;
+    Check(B.Last = goUnsupported, 'method outside the permit');
+    L := S.Load;
+    Check((L.InboxPeak < 65536) and (L.FramePeak <= GraphReplyLimit + 65536) and (B.Broker.Stats.StoredPeak <= GraphReservation),
+      'graph replies never enter the editor''s queue');
+    WriteLn(Format('graph frame peak %d, stored peak %d, longest tick %d us', [L.FramePeak, B.Broker.Stats.StoredPeak, B.Broker.Stats.LongestTickUs]));
+
+    // Cancelled while waiting: nothing is ever written.
+    B.Settle('cancel');
+    ClearLogs;
+    B.Broker.BeginBatch(8);
+    B.Broker.Visible := False;
+    T1 := B.Ask('{"bytes":77}');
+    B.Tick;
+    Check(B.Broker.Hold = ghHidden, 'a hidden graph starts nothing');
+    B.Broker.Cancel(T1);
+    Check((B.Last = goCancelled) and (S.SideOwed = 0) and (B.Broker.Waiting = 0), 'cancelled before dispatch');
+    B.Broker.Cancel(T1);
+    B.Broker.Visible := True;
+    // 20 cancelled requests whose replies come anyway.
+    for I := 1 to 20 do begin
+      B.Settle('late reply');
+      B.Broker.BeginBatch(1);
+      T1 := B.Ask('{"bytes":2097152,"delay":15,"tag":' + IntToStr(I) + '}');
+      B.Tick;
+      Check(B.Broker.InFlight = 1, 'started');
+      B.Broker.Cancel(T1);
+      Check(B.Last = goCancelled, 'cancel ends the ticket at once');
+    end;
+    B.Settle('20 late replies');
+    Check((B.Broker.Stored.Stored = 0) and (S.Load.InboxCount = 0) and (S.State = csReady), 'late replies leave nothing behind');
+
+    // Time limits.
+    B.Broker.BeginBatch(1);
+    B.Ask('{"mute":true}');
+    B.Tick;
+    B.Tick(5001);
+    Check(B.Last = goTimedOut, 'request timeout');
+    B.Broker.BeginBatch(4);
+    B.Ask('{"bytes":81}');
+    B.Broker.NoteInput;
+    B.Tick(10001);
+    Check(B.Last = goTimedOut, 'batch timeout before dispatch');
+    B.Broker.CancelAll;
+  finally B.Free end;
+end;
+
+procedure TestFences;
+var B: TBench; Main, Head, Row: String; S: TLspSession; Old: TGraphOrigin; I: TGraphIntent; Lease: Int64; T: QWord; N, A, C: Integer;
+  procedure Ready; begin B.Settle('fence'); B.Broker.BeginBatch(4) end;
+begin
+  Main := Files + 'one\main.cpp';
+  Head := Files + 'one\head.cpp';
+  B := TBench.Create;
+  try
+    S := B.Open(Main);
+    B.Open(Head);
+    // An editor request cancels the graph request, which was sent first.
+    Ready;
+    ClearLogs;
+    B.Ask('{"bytes":4000,"delay":60}');
+    B.Tick;
+    Check(B.Broker.InFlight = 1, 'graph request in flight');
+    Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request during a graph request');
+    B.Ask('{"bytes":4001}');
+    B.Tick(1500);
+    Check((B.Last = goPreempted) and (B.Seen = 1), 'the editor''s request preempts');
+    Check(B.Broker.Hold in [ghEditor, ghTyping], 'and holds back others');
+    T := GetTickCount64 + 5000;
+    while (B.Locations = 0) and (GetTickCount64 < T) do Pump;
+    Check((B.Locations = 1) and (B.Lost = 0), 'the editor''s answer arrives');
+    B.Broker.CancelAll;
+    // A request still queued behind a large editor frame is taken back.
+    Ready;
+    B.Ask('{"bytes":4002,"delay":60}');
+    B.Tick;
+    B.Edit(Main, 'int edited;');
+    B.Tick;
+    Check((B.Last = goStale) and (S.SideOwed <= 1), 'an edit ends the request, trace ' + B.Trace);
+    B.Ask('{"bytes":4003}');
+    B.Tick(1500);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold in [ghTyping, ghUnsynchronized]), 'no start on unsent text');
+    B.Settle('flush');
+    B.Broker.CancelAll;
+    // The reply is here, but the text changes before it is delivered.
+    Ready;
+    B.Ask('{"bytes":4004}');
+    B.Tick;
+    T := GetTickCount64 + 5000;
+    while (S.SideOwed > 0) and (GetTickCount64 < T) do Pump;
+    Sleep(50);
+    B.Edit(Head, 'int other;'); // another document
+    B.Tick;
+    Check((B.Last = goStale) and (B.Items = nil), 'a workspace change makes an arrived reply stale');
+    // A continuation from old text.
+    Check(B.Run('{"bytes":4005}') = goAnswered, 'fresh');
+    Old := B.Origin;
+    I := Default(TGraphIntent);
+    I.Method := 'callHierarchy/incomingCalls';
+    I.Path := Main;
+    I.Params := '{"item":' + B.Items[0] + ',"pressure":{"bytes":4006}}';
+    I.Origin := Old;
+    I.Receiver := B.Graph;
+    Ready;
+    B.Broker.Submit(I);
+    B.WaitFor(B.Seen + 1, 'continuation');
+    Check(B.Last = goAnswered, 'an item goes back as it came');
+    B.Edit(Head, 'int third;');
+    Ready;
+    B.Broker.Submit(I);
+    B.Tick;
+    Check(B.Last = goStale, 'an old item is never sent');
+    // A buffer that cannot be read stays unsent, and the broker waits.
+    Ready;
+    B.Edit(Main, 'int unreadable;');
+    B.Blind := True;
+    B.Ask('{"bytes":4007}');
+    T := GetTickCount64 + 900;
+    while GetTickCount64 < T do B.Tick;
+    B.Tick(1500);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghUnsynchronized), 'failed snapshot');
+    B.Blind := False;
+    B.Broker.CancelAll;
+    B.Edit(Main, 'int readable;');
+    // Close the tab during the request, and with a delivery queued.
+    Ready;
+    B.Ask('{"bytes":4008,"delay":40}', Head);
+    B.Tick;
+    Check(B.Broker.InFlight = 1, 'request for the closing tab');
+    B.Manager.Close(Head);
+    B.Tick;
+    Check((B.Last = goStale) or (B.Last = goPreempted) or (B.Last = goDisconnected), 'closed tab');
+    B.Settle('closed tab');
+    // A graph request on a document of the session survives nothing of a restart.
+    Ready;
+    B.Ask('{"bytes":4000000,"crash":true}');
+    B.Tick;
+    Lease := S.Lease;
+    B.WaitFor(B.Seen + 1, 'crash during a reply');
+    Check(B.Last = goDisconnected, 'disconnected, trace ' + B.Trace);
+    Check(B.Broker.Stored.Stored = 0, 'a reply cut by a crash is released');
+    T := GetTickCount64 + 10000;
+    while (S.State <> csReady) and (GetTickCount64 < T) do Pump;
+    Check((S.State = csReady) and (S.Lease <> Lease), 'a restart has a new lease');
+    I.Origin := Old;
+    I.Origin.Stamp := LspMutations;
+    Ready;
+    B.Broker.Submit(I);
+    B.Tick;
+    Check(B.Last = goStale, 'an item of the old connection is refused');
+    Check(B.Run('{"bytes":4009}') = goAnswered, 'reused IDs on the new connection');
+    // Retire the session with a request in flight, then use its path again.
+    Ready;
+    B.Ask('{"bytes":3000000,"delay":80}');
+    B.Tick;
+    B.Manager.Close(Main);
+    B.Tick;
+    Check(B.Last = goDisconnected, 'retired session');
+    S := B.Open(Main);
+    Check(B.Run('{"bytes":4010}') = goAnswered, 'new session for the same path');
+
+    // Order on the wire: the cancellation goes before the editor's request.
+    Ready;
+    ClearLogs;
+    B.Manager.Close(Main);
+    S := B.Open(Main);
+    Ready;
+    B.Ask('{"bytes":4011,"delay":30}');
+    B.Tick;
+    S.FindDefinition(Main, 1, 1, False, B.Located);
+    N := B.Locations;
+    T := GetTickCount64 + 5000;
+    while (B.Locations = N) and (GetTickCount64 < T) do Pump;
+    Row := PeerLog;
+    A := Pos('G cancel', Row);
+    C := Pos('textDocument/definition', Row);
+    Check((A > 0) and (C > A), 'cancellation before the request: ' + Row);
+    B.Tick;
+
+    // lcNone: the server only knows the disk, so an edited buffer holds the graph.
+    B.Broker.CancelAll;
+    B.Settle('before lcNone');
+    B.Manager.Close(Main);
+    Windows.SetEnvironmentVariable('LAPIS_PEER_SYNC', '0');
+    S := B.Open(Main);
+    Check(B.Run('{"bytes":4012}') = goAnswered, 'no-sync server, clean buffer');
+    B.Edit(Main, 'int never sent;');
+    B.Broker.BeginBatch(4);
+    B.Ask('{"bytes":4013}');
+    B.Tick(2000);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghUnsynchronized), 'no-sync server, edited buffer');
+    S.DocumentSaved(Main);
+    B.Broker.CancelAll;
+    Check(B.Run('{"bytes":4014}') = goAnswered, 'no-sync server after a save');
+    Windows.SetEnvironmentVariable('LAPIS_PEER_SYNC', nil);
+  finally B.Free end;
+end;
+
+procedure TestScheduling;
+var B: TBench; One, Two: String; S1, S2: TLspSession; I: Integer; T1, T2: Int64; T: QWord; Row: String;
+begin
+  One := Files + 'one\main.cpp';
+  Two := Files + 'two\main.cpp';
+  B := TBench.Create;
+  try
+    S1 := B.Open(One, Files + 'one');
+    S2 := B.Open(Two, Files + 'two');
+    Check(S1 <> S2, 'two roots');
+    B.Settle('start');
+    Check((B.Ask('{"bytes":90}') = 0) and (B.Seen = 0), 'nothing is accepted outside a batch');
+    B.Broker.BeginBatch(0);
+    B.Ask('{"bytes":90}');
+    B.Tick;
+    Check((B.Broker.Hold = ghBatch) and (B.Broker.InFlight = 0), 'no start beyond the batch');
+    B.Broker.BeginBatch(3);
+    Check(B.Last = goCancelled, 'a new batch cancels older work');
+    B.Seen := 0;
+    B.Trace := '';
+    T1 := B.Ask('{"bytes":1,"gate":"none","mute":true}', One);
+    Check(B.Ask('{"bytes":1,"gate":"none","mute":true}', One, True) = T1, 'equal waiting work is joined');
+    B.Ask('{"bytes":2,"mute":true}', One);
+    B.Ask('{"bytes":3,"mute":true}', Two);
+    B.Tick;
+    B.Tick;
+    B.Tick;
+    Check((B.Broker.InFlight = 2) and (S1.SideOwed = 1) and (S2.SideOwed = 1), 'one request for each server');
+    Check(B.Broker.Hold = ghInFlight, 'two requests in all');
+    B.Broker.CancelAll;
+    Check((B.Seen = 3) and (S1.SideOwed = 1), 'an unanswered cancelled request is still owed');
+    // Four starts in a second, and no more than four unanswered at one server.
+    B.Broker.BeginBatch(100);
+    for I := 1 to 3 do begin
+      T1 := B.Ask('{"mute":true,"bytes":' + IntToStr(100 + I) + '}', One);
+      B.Tick;
+      B.Tick(1000);
+      B.Broker.Cancel(T1);
+    end;
+    Check(S1.SideOwed = 4, 'four owed');
+    B.Ask('{"bytes":200}', One);
+    B.Tick(1000);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghOwed), 'a server that never answers gets no more');
+    B.Broker.CancelAll;
+    for I := 1 to 4 do begin
+      T2 := B.Ask('{"shape":"empty","bytes":' + IntToStr(300 + I) + '}', Two);
+      B.Tick;
+      B.Broker.Cancel(T2);
+      Pump(20);
+    end;
+    B.Ask('{"bytes":310}', Two);
+    B.Tick;
+    Check(B.Broker.Hold in [ghRate, ghOwed], 'start rate');
+    B.Broker.CancelAll;
+    // The queue is bounded, and a refusal calls nobody.
+    B.Broker.BeginBatch(100);
+    B.Broker.Visible := False;
+    B.Seen := 0;
+    for I := 1 to 32 do Check(B.Ask('{"bytes":' + IntToStr(1000 + I) + '}', Two) <> 0, 'queued');
+    Check((B.Ask('{"bytes":2000}', Two) = 0) and (B.Seen = 0), 'the 33rd is refused');
+    B.Broker.CancelAll;
+    Check(B.Seen = 32, 'all cancelled');
+    B.Broker.Visible := True;
+  finally B.Free end;
+
+  // Focus first, then the server served least recently.
+  ClearLogs;
+  B := TBench.Create;
+  try
+    B.Open(One, Files + 'one');
+    B.Settle('focus');
+    B.Broker.BeginBatch(8);
+    B.Ask('{"shape":"empty","bytes":1}', One, False, 'breadth/first');
+    B.Ask('{"shape":"empty","bytes":2}', One, True, 'focus/second');
+    B.WaitFor(2, 'both answered');
+    Row := PeerLog;
+    Check((Pos('G focus/second', Row) > 0) and (Pos('G focus/second', Row) < Pos('G breadth/first', Row)), 'focus before breadth');
+    // What a receiver may do.
+    B.Settle('reentrancy');
+    B.Broker.BeginBatch(8);
+    B.OnGraph := B.SubmitMore;
+    B.Ask('{"shape":"empty","bytes":3}');
+    B.Tick;
+    B.Settle('more');
+    B.WaitFor(4, 'a receiver submits');
+    B.Settle('cancel in receiver');
+    B.Broker.BeginBatch(8);
+    B.OnGraph := B.CancelRest;
+    B.Ask('{"shape":"empty","bytes":4}');
+    B.Ask('{"shape":"empty","bytes":5}');
+    B.WaitFor(6, 'a receiver cancels the rest');
+    Check((B.Broker.Waiting = 0) and (B.Broker.InFlight = 0), 'nothing left');
+    B.Settle('free in receiver');
+    B.Broker.BeginBatch(8);
+    B.OnGraph := B.KillBroker;
+    B.Ask('{"bytes":3000}');
+    B.Ask('{"bytes":3001}');
+    T := GetTickCount64 + 5000;
+    while (B.Broker <> nil) and (GetTickCount64 < T) do B.Tick;
+    Check((B.Broker = nil) and (B.Seen = 8), 'a receiver frees the broker');
+    B.OnGraph := nil;
+    Check(B.Manager.Find(One).State = csReady, 'the editor''s session is untouched');
+    Check(B.Manager.Find(One).FindDefinition(One, 1, 1, False, B.Located), 'and still works');
+    T := GetTickCount64 + 5000;
+    while (B.Locations = 0) and (GetTickCount64 < T) do Pump;
+    Check(B.Locations = 1, 'editor answer after the broker is gone');
+  finally B.Free end;
+end;
+
+// Closes and frees everything at bad moments.
+procedure TestTeardown;
+var B: TBench; Main: String; S: TLspSession; I: Integer; T: QWord; Gate: THandle; Took, Worst: QWord;
+begin
+  Main := Files + 'one\main.cpp';
+  Worst := 0;
+  for I := 0 to 5 do begin
+    B := TBench.Create;
+    try
+      S := B.Open(Main);
+      B.Settle('teardown');
+      B.Broker.BeginBatch(4);
+      Gate := 0;
+      case I of
+        0: B.Ask('{"bytes":100,"delay":300}'); // before any reply
+        1: begin // in the middle of a body
+          Gate := CreateEvent(nil, True, False, 'LapisIsoGate');
+          B.Ask('{"bytes":4000000,"gate":"LapisIsoGate"}');
+        end;
+        2: B.Ask('{"bytes":8388608}'); // while decoding
+        3: begin // blocked writer
+          B.Text.AddOrSetValue(LowerCase(Main), StringOfChar('x', 9 * MiB));
+          S.DocumentChanged(Main);
+          S.DocumentSaved(Main);
+          B.Ask('{"bytes":100}');
+        end;
+        4: begin B.Ask('{"mute":true}'); end;
+        5: B.Broker.CancelAll;
+      end;
+      B.Tick;
+      if I in [1, 2] then Sleep(60 * (3 - I));
+      T := GetTickCount64;
+      if Odd(I) then B.KillBroker else B.Manager.Close(Main);
+      Took := GetTickCount64 - T;
+      if Took > Worst then Worst := Took;
+      Check(Took < 250, 'local work stops at once, case ' + IntToStr(I));
+      if B.Broker <> nil then B.Tick;
+      if Gate <> 0 then SetEvent(Gate);
+      if I = 1 then begin
+        Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request behind the rest of a graph reply');
+        T := GetTickCount64 + 5000;
+        while (B.Locations = 0) and (GetTickCount64 < T) do Pump;
+        Check(B.Locations = 1, 'the rest of the body is skipped');
+        CloseHandle(Gate); // the peer may have opened it late
+      end;
+    finally B.Free end;
+  end;
+  T := GetTickCount64 + 9000;
+  while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
+  Check(PendingLspShutdowns = 0, 'all connections end');
+  T := GetTickCount64 + 3000;
+  while (TGraphBroker.Decoders <> 0) and (GetTickCount64 < T) do begin Pump; TGraphBroker.ReapRetired end;
+  Check(TGraphBroker.Decoders = 0, 'all decoder threads end');
+  WriteLn(Format('slowest local stop %d ms', [Worst]));
+end;
+
+// The editor's messages are the same with and without a busy graph.
+procedure TestWire;
+var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0..1] of String; S: TLspSession; Rows: TStringList;
+    Gone: Integer; N: Integer; T: QWord; Refused: String;
+
+  function Editor(const Text: String): String;
+  var J: Integer; Row: String;
+  begin
+    Rows.Text := Text;
+    Result := '';
+    for J := 0 to Rows.Count - 1 do begin
+      Row := Rows[J];
+      if Copy(Row, 1, 2) <> 'G ' then Result := Result + Row + #10;
+    end;
+  end;
+
+  procedure Step;
+  begin
+    if Turn = 1 then begin
+      B.Broker.Skew := B.Broker.Skew + 3000;
+      B.Broker.BeginBatch(2);
+      Inc(N);
+      B.Ask('{"bytes":' + IntToStr(200000 + N) + '}', Main);
+      B.Tick;
+      if B.Broker.InFlight > 0 then Inc(Gone);
+    end;
+  end;
+
+  procedure Ask;
+  var Was: Integer;
+  begin
+    Was := B.Locations;
+    if not S.FindDefinition(Main, 1, 1, False, B.Located) then begin
+      Refused := Refused + IntToStr(K) + ' ';
+      Exit;
+    end;
+    T := GetTickCount64 + 5000;
+    while (B.Locations = Was) and (GetTickCount64 < T) do B.Tick;
+    Check(B.Locations = Was + 1, 'definition answered');
+  end;
+
+begin
+  Main := Files + 'one\main.cpp';
+  Head := Files + 'one\head.cpp';
+  Other := Files + 'two\main.cpp';
+  Rows := TStringList.Create;
+  try
+    for Sync := 0 to 2 do begin
+      Windows.SetEnvironmentVariable('LAPIS_PEER_SYNC', PChar(IntToStr(Sync)));
+      for Turn := 0 to 1 do begin
+        ClearLogs;
+        Gone := 0;
+        N := 0;
+        Refused := 'refused ';
+        B := TBench.Create;
+        try
+          B.Unsent := Sync = 0;
+          B.Text.AddOrSetValue(LowerCase(Main), 'int area(int);');
+          S := B.Open(Main, Files + 'one');
+          B.Open(Head, Files + 'one');
+          B.Settle('wire');
+          for K := 1 to 3 do begin
+            Step;
+            B.Edit(Main, 'int area(int);' + StringOfChar('m', K));
+            Ask;
+            B.Settle('wire');
+            Step;
+            B.Edit(Head, 'head' + StringOfChar('h', K));
+            B.Edit(Main, 'int area(int);' + StringOfChar('n', 10 * K));
+            S.DocumentSaved(Main);
+            Step;
+            S.DocumentSaved(Head);
+            Step;
+            Ask;
+          end;
+          B.Settle('wire');
+          Step;
+          B.Manager.Close(Head);
+          Step;
+          B.Open(Head, Files + 'one'); // version 1 again
+          Ask;
+          B.Settle('wire end');
+          Logs[Turn] := Editor(PeerLog) + Refused;
+          if Turn = 1 then Check(Gone >= 8, 'the graph really was active, sync ' + IntToStr(Sync));
+        finally B.Free end;
+      end;
+      Check(Logs[0] = Logs[1], 'identical editor messages, sync ' + IntToStr(Sync) + #10 + Logs[0] + '---'#10 + Logs[1]);
+      Check((Pos('textDocument/didOpen', Logs[0]) > 0) and ((Pos('refused '#10, Logs[0] + #10) > 0) = (Sync > 0)), 'the trace has the documents ' + Logs[0]);
+    end;
+    WriteLn('editor messages in one run: ', Rows.Count);
+  finally
+    Windows.SetEnvironmentVariable('LAPIS_PEER_SYNC', nil);
+    Rows.Free;
+  end;
+end;
+
+procedure TestCycles;
+var B: TBench; Main: String; S: TLspSession; I, K: Integer; Mem: array[1..20] of Int64; First: DWORD; T: QWord; L: TLspLoad; Heap: Int64;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  try
+    S := B.Open(Main);
+    First := 0;
+    for I := 1 to 20 do begin
+      for K := 1 to 3 do begin
+        B.Settle('cycle');
+        B.Broker.BeginBatch(1);
+        B.Ask('{"bytes":8388608,"n":' + IntToStr(K) + '}');
+        if K = 3 then begin B.Tick; Sleep(8); B.Broker.CancelAll end
+        else B.WaitFor(B.Seen + 1, 'cycle reply');
+      end;
+      Check(S.FindDefinition(Main, 1, 1, False, B.Located), 'editor request in the cycle');
+      T := GetTickCount64 + 5000;
+      while (B.Locations < I) and (GetTickCount64 < T) do Pump;
+      Check(B.Locations = I, 'answered');
+      B.Settle('drained');
+      L := S.Load;
+      Check((L.InboxBytes = 0) and (L.OutBytes = 0) and (B.Broker.Stored.Stored = 0), 'drained');
+      Mem[I] := PrivateBytes;
+      if I = 2 then First := Handles;
+    end;
+    Heap := Mem[20] - Mem[3];
+    WriteLn(Format('20 cycles: private MiB after 1/3/10/20: %.1f %.1f %.1f %.1f, handles %d to %d, frame peak %d, stored peak %d',
+      [Mem[1] / MiB, Mem[3] / MiB, Mem[10] / MiB, Mem[20] / MiB, First, Handles, L.FramePeak, B.Broker.Stats.StoredPeak]));
+    Check(Heap < 5 * MiB, 'memory does not grow over 20 cycles');
+    Check(Handles <= First + 3, 'nor do handles');
+  finally B.Free end;
+end;
+
+procedure Drain;
+var T: QWord;
+begin
+  T := GetTickCount64 + 9000;
+  while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
+end;
+
+type TPart = record Name: String; Run: procedure end;
+const Parts: array[0..8] of TPart = (
+  (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
+  (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
+  (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire));
+
+var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
+begin
+  if ParamStr(1) = '--iso-peer' then begin RunIsolationPeer; Halt(0) end;
+  Only := ParamStr(1);
+  Files := ExtractFilePath(ParamStr(0)) + 'isolation-' + Only + '\';
+  LogDir := Files + 'log\';
+  ForceDirectories(LogDir);
+  ForceDirectories(Files + 'one');
+  ForceDirectories(Files + 'two');
+  ClearLogs;
+  Windows.SetEnvironmentVariable('LAPIS_PEER_LOG', PChar(LogDir));
+  Application.Initialize;
+  Failed := False;
+  for I := 0 to High(Parts) + 1 do begin
+    if I <= High(Parts) then begin
+      if (Only <> '') and (Pos('-' + Parts[I].Name + '-', '-' + Only + '-') = 0) then Continue;
+    end else if (Only <> '') and (Pos('-cycles-', '-' + Only + '-') = 0) then Continue;
+    Before := Checks;
+    T := GetTickCount64;
+    try
+      if I <= High(Parts) then Parts[I].Run() else TestCycles;
+      Drain;
+      if I <= High(Parts) then Write('PASS ', Parts[I].Name) else Write('PASS cycles');
+      WriteLn(Format(' %d checks, %d ms', [Checks - Before, GetTickCount64 - T]));
+    except
+      on E: Exception do begin
+        Failed := True;
+        WriteLn(E.Message);
+        DumpExceptionBackTrace(Output);
+      end;
+    end;
+  end;
+  if Failed then Halt(1);
+  WriteLn(Checks, ' isolation checks passed');
+end.

@@ -112,6 +112,7 @@ type
     fFeatures: TLspFeatures;
     fSync: TLspSync;
     fWorkspace: TLspWorkspace;
+    fLease: Int64;
     {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TLspDiagnostics>;
@@ -164,6 +165,22 @@ type
     function FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
       const OnResult: TLspLocationsProc; RequestId: System.PInteger = nil): Boolean;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
+
+    // The narrow surface a graph request broker uses. None of it sends or
+    // changes documents, and nothing in the product calls it yet.
+    // Lease names one ready connection and is never reused. Zero while not ready.
+    property Lease: Int64 read fLease;
+    function Synchronized: Boolean;
+    // No editor request is pending and everything queued has been written.
+    function Quiet: Boolean;
+    function Pending: Integer; // editor requests without an answer
+    function DocumentRevision(const FileName: String): Int64;
+    procedure AttachSide(const Lane: ILspSideLane);
+    procedure DetachSide(const Lane: ILspSideLane);
+    function SideRequest(const Method, Params: String): Integer;
+    procedure SideCancel(RequestId: Integer);
+    function SideOwed: Integer;
+    function Load: TLspLoad;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
     class function LanguageId(const FileName: String): String; virtual; abstract;
@@ -223,6 +240,8 @@ uses Windows, StrUtils
   {$IFNDEF FPC}, System.Generics.Defaults, main, Editor{$ENDIF};
 
 {$IFDEF FPC}
+var LeaseCount: Int64;
+
 type
   TJSONBool = TJSONBoolean;
   TJSONNumber = TJSONIntegerNumber;
@@ -331,6 +350,59 @@ begin
   try fClient.Cancel(RequestId) finally fDropReason := loDisconnected end;
 end;
 
+function TLspSession.Synchronized: Boolean;
+begin
+  Result := (fLease <> 0) and fDocuments.Synchronized;
+end;
+
+function TLspSession.Quiet: Boolean;
+begin
+  Result := (fLease <> 0) and (fClient.PendingCount = 0) and fClient.OutboxIdle;
+end;
+
+function TLspSession.Pending: Integer;
+begin
+  if fLease = 0 then Exit(0);
+  Result := fClient.PendingCount;
+end;
+
+function TLspSession.DocumentRevision(const FileName: String): Int64;
+begin
+  Result := fDocuments.RevisionOf(FileName);
+end;
+
+procedure TLspSession.AttachSide(const Lane: ILspSideLane);
+begin
+  if (fLease <> 0) and (fClient.SideLane <> Lane) then fClient.SideLane := Lane;
+end;
+
+procedure TLspSession.DetachSide(const Lane: ILspSideLane);
+begin
+  if Assigned(fClient) and (fClient.SideLane = Lane) then fClient.SideLane := nil;
+end;
+
+function TLspSession.SideRequest(const Method, Params: String): Integer;
+begin
+  if fLease = 0 then Exit(0);
+  Result := fClient.SideRequest(Method, Params);
+end;
+
+procedure TLspSession.SideCancel(RequestId: Integer);
+begin
+  if fLease <> 0 then fClient.SideCancel(RequestId);
+end;
+
+function TLspSession.SideOwed: Integer;
+begin
+  if fLease = 0 then Exit(0);
+  Result := fClient.SideOwed;
+end;
+
+function TLspSession.Load: TLspLoad;
+begin
+  if Assigned(fClient) then Result := fClient.Load else Result := Default(TLspLoad);
+end;
+
 procedure TLspSession.EnsureStarted(const FileName: String);
 var Root: String;
 begin
@@ -398,6 +470,7 @@ end;
 
 procedure TLspSession.Detach;
 begin
+  fLease := 0;
   if Assigned(fTimer) then fTimer.Enabled := False;
   if Assigned(fDocuments) then fDocuments.Disconnect;
   if Assigned(fDiags) then fDiags.Clear;
@@ -495,7 +568,11 @@ procedure TLspSession.Initialized;
 begin
   fClient.Notify('initialized', TJSONObject.Create);
   fState := csReady;
-  {$IFDEF FPC}fReadySince := RecoveryClock;{$ENDIF}
+  {$IFDEF FPC}
+  fReadySince := RecoveryClock;
+  Inc(LeaseCount);
+  fLease := LeaseCount;
+  {$ENDIF}
   fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
   Changed('');
 end;
@@ -530,6 +607,8 @@ procedure TLspSession.DocumentChanged(const FileName: String);
 var K: String;
 begin
   fDocuments.Edit(FileName);
+  // Whatever the graph asked for describes the text before this edit.
+  {$IFDEF FPC}if fLease <> 0 then fClient.PreemptSide;{$ENDIF}
   K := Key(FileName);
   if fDiags.ContainsKey(K) then begin
     fDiags.Remove(K);

@@ -1,9 +1,9 @@
 # Build only from the local, pinned Win64 SDK. Keep compiler outputs out of Source.
 param(
-    [ValidateSet('Core','IDE','EditorTests')][string]$Target = 'IDE',
+    [ValidateSet('Core','IDE','EditorTests','Isolation')][string]$Target = 'IDE',
     [switch]$Toolchains
 )
-if ($Toolchains -and $Target -eq 'IDE') { throw 'Use -Toolchains with a test target' }
+if ($Toolchains -and $Target -in 'IDE','Isolation') { throw 'Use -Toolchains with Core or EditorTests' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $root 'third_party\lazarus\sdk\{app}'
@@ -15,6 +15,14 @@ $oldPath = $env:Path
 Push-Location $root
 try {
     $env:Path = "$bin;$sdk;$oldPath"
+    if ($Target -eq 'Isolation') {
+        # Language-server isolation (M8.3a). Shows no window. Parts can be named: client-fences.
+        & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -gl -Cr -Co -Ci -FuSource -FuSource\Lazarus -Futests\lazarus "-Fu$sdk\components\lazutils\lib\x86_64-win64" "-Fu$sdk\lcl\units\x86_64-win64" "-Fu$sdk\lcl\units\x86_64-win64\win32" "-FU$out" "-FE$out" tests\lazarus\IsolationTests.lpr
+        if ($LASTEXITCODE) { throw 'FPC compilation failed' }
+        & "$out\IsolationTests.exe"
+        if ($LASTEXITCODE) { throw 'Isolation tests failed' }
+        return
+    }
     if ($Target -ne 'Core') {
         # FPC 3.2.2 quotes a trailing backslash in windres's include path on Windows.
         # Supply the SDK preprocessor explicitly so cpp reads the file, not stdin.

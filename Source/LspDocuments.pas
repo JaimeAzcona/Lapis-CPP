@@ -35,7 +35,7 @@ type
     procedure Touch(D: TDocument);
     procedure SendOpen(D: TDocument);
     procedure SendClose(D: TDocument);
-    function Flush(D: TDocument): Boolean;
+    function Flush(D: TDocument{$IFDEF FPC}; Force: Boolean = False{$ENDIF}): Boolean;
     procedure OnTimer(Sender: TObject);
   public
     constructor Create(Read: TLspBufferReader; Prepare: TLspPrepareOpen);
@@ -56,10 +56,35 @@ type
     function BeforeRequest(const Path: String): Boolean;
     // Sends every pending edit: workspace-wide requests must see all open buffers.
     procedure FlushAll;
+    {$IFDEF FPC}
+    // The server has the current text of every document.
+    function Synchronized: Boolean;
+    {$ENDIF}
     function AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
   end;
 
+{$IFDEF FPC}
+// Counts every change to any open document of any server. A result computed
+// before the count moved may describe text that no longer exists.
+function LspMutations: Int64;
+{$ENDIF}
+
 implementation
+
+{$IFDEF FPC}
+var Mutations: Int64;
+
+function LspMutations: Int64;
+begin
+  Result := Mutations;
+end;
+
+procedure Mutated;
+begin
+  Inc(Mutations);
+  NoteLspActivity;
+end;
+{$ENDIF}
 
 constructor TLspDocuments.Create(Read: TLspBufferReader; Prepare: TLspPrepareOpen);
 begin
@@ -113,6 +138,7 @@ end;
 procedure TLspDocuments.Touch(D: TDocument);
 begin
   Inc(FRevision);
+  {$IFDEF FPC}Mutated;{$ENDIF}
   D.Revision := FRevision;
 end;
 
@@ -193,12 +219,14 @@ begin
   if not FItems.TryGetValue(K, D) then Exit;
   SendClose(D);
   Inc(FRevision);
+  {$IFDEF FPC}Mutated;{$ENDIF}
   FItems.Remove(K);
 end;
 
 procedure TLspDocuments.Edit(const Path: String);
 var D: TDocument;
 begin
+  {$IFDEF FPC}Mutated;{$ENDIF}
   // During startup didOpen will read the latest contents itself.
   if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
   Touch(D);
@@ -207,12 +235,27 @@ begin
   FTimer.Enabled := True;
 end;
 
-function TLspDocuments.Flush(D: TDocument): Boolean;
+{$IFDEF FPC}
+function TLspDocuments.Synchronized: Boolean;
+var D: TDocument;
+begin
+  for D in FItems.Values do
+    if D.Dirty or (D.Version = 0) then Exit(False);
+  Result := FClient <> nil;
+end;
+{$ENDIF}
+
+function TLspDocuments.Flush(D: TDocument{$IFDEF FPC}; Force: Boolean{$ENDIF}): Boolean;
 var Text: String; Doc, Params, Change: TJSONObject; Changes: TJSONArray;
 begin
   if D.Version = 0 then Exit(False);
   if not D.Dirty then Exit(True);
-  {$IFDEF FPC}if FSync.Change = lcNone then Exit(False);{$ENDIF}
+  {$IFDEF FPC}
+  if FSync.Change = lcNone then Exit(False);
+  // The server is far behind. The document stays dirty, and a later flush sends
+  // its latest text once instead of queueing every version of it.
+  if FClient.Congested and not Force then Exit(False);
+  {$ENDIF}
   if not FRead(D.Path, Text) then Exit(False);
   Inc(D.Version);
   Doc := TJSONObject.Create.AddPair('uri', PathToUri(D.Path));
@@ -239,11 +282,13 @@ begin
   FTimer.Enabled := False;
   for D in FItems.Values do
     if D.Dirty then Flush(D);
+  {$IFDEF FPC}if Assigned(FClient) and FClient.Congested then FTimer.Enabled := True;{$ENDIF}
 end;
 
 function TLspDocuments.BeforeRequest(const Path: String): Boolean;
 var D: TDocument;
 begin
+  {$IFDEF FPC}if Assigned(FClient) and FClient.Congested then Exit(False);{$ENDIF}
   Result := FItems.TryGetValue(Key(Path), D) and Flush(D);
 end;
 
@@ -265,7 +310,7 @@ begin
   // With sync disabled the server only has access to the disk copy.
   if FSync.Change = lcNone then D.Dirty := False;
   {$ENDIF}
-  if not Flush(D) then Exit;
+  if not Flush(D{$IFDEF FPC}, True{$ENDIF}) then Exit;
   {$IFDEF FPC}
   if not FSync.Save then Exit;
   if FSync.IncludeText and not FRead(D.Path, Text) then Exit;
