@@ -288,6 +288,7 @@ var F: TLiveFixture; S: PLiveScenario;
   begin
     Got := 0;
     Idle;
+    Roots := 0; // not part of the last row
     Submit(MainFile, 'textDocument/prepareCallHierarchy', Position);
     Deadline := GetTickCount64 + 20000;
     while (Got = 0) and (GetTickCount64 < Deadline) do Spin;
