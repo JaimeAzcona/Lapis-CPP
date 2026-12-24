@@ -69,6 +69,7 @@ type
   // Highest and current sizes of everything the connection stores.
   TLspLoad = record
     InboxBytes, InboxPeak: Int64; // text of messages parsed but not dispatched
+    InboxCost, InboxCostPeak: Int64; // estimated memory of those messages once parsed
     InboxCount, InboxMost: Integer;
     FramePeak: Integer; // one incomplete message
     OutBytes, OutPeak, SideOutPeak: Int64;
@@ -99,6 +100,7 @@ type
     fRunning: boolean;
     {$IFDEF FPC}
     fClosing, fOverflow: Boolean;
+    fExitReason: String;
     fSideLane: ILspSideLane;
     fNextSideId: Integer;
     // Graph requests the server has not answered yet, cancelled ones included.
@@ -118,6 +120,9 @@ type
     procedure Settle(RequestId: Integer);
     procedure Unpend(RequestId: Integer);
     procedure DropLane;
+    // A reply arrived that nobody can be matched with. Graph requests up to this
+    // ID stop being owed; their late replies are dropped.
+    procedure DropOwed(UpTo: Integer);
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
@@ -161,6 +166,8 @@ type
     function SideOwed: Integer;
     function Load: TLspLoad;
     property SideLane: ILspSideLane read GetLane write SetLane;
+    // Why the connection ended, if the client knows. Valid in OnExit.
+    property ExitReason: String read fExitReason;
     {$ENDIF}
     property Running: boolean read fRunning;
     // Zero before launch and after teardown. Diagnostics and tests only.
@@ -184,6 +191,10 @@ const
 
 var
   LspProbe: TLspProbe = nil;
+  // A server that takes none of the waiting input for this long is reported, then
+  // ended and restarted. Variables only so that tests need not wait.
+  LspStallNotice: Cardinal = 10000;
+  LspStallLimit: Cardinal = 120000;
 
 // When the editor last asked a server for something or changed a document.
 function LspActivity: QWord;
@@ -985,6 +996,10 @@ begin
   if Lane = nil then Exit;
   for Id in fOwed.ToArray do fOutQueue.Withdraw(Id);
   SetLane(nil);
+end;
+
+procedure TLspClient.DropOwed(UpTo: Integer);
+begin
 end;
 
 procedure TLspClient.Settle(RequestId: Integer);

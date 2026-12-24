@@ -181,6 +181,14 @@ type
     procedure SideCancel(RequestId: Integer);
     function SideOwed: Integer;
     function Load: TLspLoad;
+    // False for a method that the graph must not send to this server.
+    function SideAllowed(const Method: String): Boolean; virtual;
+    // The server runs but has not taken any waiting input for some time.
+    function Stalled: Boolean;
+    // Why a command cannot be sent for this file now; '' if nothing special is known.
+    function NotReadyReason(const FileName: String): String;
+    // What a references result of this size may be missing; '' if nothing is known to be.
+    function ReferencesNote(Count: Integer): String; virtual;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
     class function LanguageId(const FileName: String): String; virtual; abstract;
@@ -401,6 +409,26 @@ end;
 function TLspSession.Load: TLspLoad;
 begin
   if Assigned(fClient) then Result := fClient.Load else Result := Default(TLspLoad);
+end;
+
+function TLspSession.SideAllowed(const Method: String): Boolean;
+begin
+  Result := True;
+end;
+
+function TLspSession.Stalled: Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.NotReadyReason(const FileName: String): String;
+begin
+  Result := '';
+end;
+
+function TLspSession.ReferencesNote(Count: Integer): String;
+begin
+  Result := '';
 end;
 
 procedure TLspSession.EnsureStarted(const FileName: String);

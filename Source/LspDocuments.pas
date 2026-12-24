@@ -67,6 +67,8 @@ type
 // Counts every change to any open document of any server. A result computed
 // before the count moved may describe text that no longer exists.
 function LspMutations: Int64;
+// The IDE learned that files changed on disk, by its own save or from outside.
+procedure LspFilesChanged;
 {$ENDIF}
 
 implementation
@@ -83,6 +85,10 @@ procedure Mutated;
 begin
   Inc(Mutations);
   NoteLspActivity;
+end;
+
+procedure LspFilesChanged;
+begin
 end;
 {$ENDIF}
 
