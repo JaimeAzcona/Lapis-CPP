@@ -71,6 +71,12 @@ begin
   CloseHandle(P);
 end;
 
+// The parameters of t/raw for one framed body.
+function Raw(const Body: String): String;
+begin
+  Result := '{"text":"' + StringToJSONString(Framed(Body)) + '"}';
+end;
+
 function InLogs(const Part: String): Integer;
 var S: String;
 begin
@@ -298,7 +304,7 @@ begin
     S := H.Open('a.cpp', 'int a;', TCareful);
 
     Setup('a lost reply');
-    S.Tell('t/raw', TJSONObject.Create(['text', Framed(Nobody)]).AsJSON);
+    S.Tell('t/raw', Raw(Nobody));
     Keep(Is1(Next, loSuccess) and Is1(Third, loSuccess) and (F.Count = 2) and (F.Errors = 0) and (H.Twice = 0),
       'both are sent after it and answered, although they were asked before the reply was lost');
     Keep(H.Run('{"total":300}') and (H.Last = goAnswered), 'and the graph is free again');
@@ -410,7 +416,7 @@ begin
     Ticket := H.Submit('{"mute":true}');
     T := GetTickCount64 + 3000;
     while (H.Broker.InFlight = 0) and (GetTickCount64 < T) do H.Tick;
-    S.Tell('t/raw', TJSONObject.Create(['text', Framed(Nobody)]).AsJSON);
+    S.Tell('t/raw', Raw(Nobody));
     S.Tell('t/deaf', '{"ms":60000}');
     T := GetTickCount64 + 3000;
     while (H.Tickets[Ticket] = 0) and (GetTickCount64 < T) do H.Tick;
@@ -730,7 +736,7 @@ begin
     9: S.DocumentSaved(Files + Names[I]);
     10..13: Submit;
     14: if H.Broker <> nil then try H.Broker.BeginBatch(3) except end;
-    15, 16: if S.State = csReady then S.Tell('t/raw', TJSONObject.Create(['text', Framed(Wrong[Dice(9)])]).AsJSON);
+    15, 16: if S.State = csReady then S.Tell('t/raw', Raw(Wrong[Dice(9)]));
     17: if S.State = csReady then S.Tell('t/deaf', '{"ms":' + IntToStr(Dice(120)) + '}');
     18: if S.State = csReady then S.Tell('t/burst', '{"count":40,"text":"{\"method\":\"n#\",\"params\":[]}"}');
     19: if (Dice(5) = 0) and (S.State = csReady) and Dead(S.Pid) then Inc(Crashes);
@@ -759,7 +765,7 @@ begin
   N := 0;
   repeat
     if (N mod 200 = 0) and Ready then
-      for I := 0 to 1 do Sessions[I].Tell('t/raw', TJSONObject.Create(['text', Framed(Nobody)]).AsJSON);
+      for I := 0 to 1 do Sessions[I].Tell('t/raw', Raw(Nobody));
     Inc(N);
     Tick;
   until AllDone or (GetTickCount64 >= T);
@@ -793,7 +799,7 @@ begin
     Keep(Await(Closed, 8000), Format('seed %d: no server and no thread is left', [I]));
     TGraphBroker.ReapRetired;
     Left := HeapUsed;
-    if I >= 2 then Keep(Left - Used < 512 * 1024, Format('seed %d: %d KB more heap than after the one before', [I, (Left - Used) div 1024]));
+    if I >= 2 then Keep(Left - Used < 32 * 1024, Format('seed %d: %d KB more heap than after the one before', [I, (Left - Used) div 1024]));
     Used := Left;
   end;
 end;
