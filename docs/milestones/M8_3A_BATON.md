@@ -2,13 +2,15 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · Phase 1 paused, gate closed
+## State · 2026-12-24 · Phase 1 resumed, gate closed
 
 **Start with [the remediation page](M8_3A_REMEDIATION.md).** It has the state of each branch, the file ownership, the merge conflicts and the next steps.
 
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
 - The operator authorized **Phase 1**, the transport and editor fixes. Another team does **Phase 2**, the measurement harness. The [decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) are in the architecture.
-- Five workers started and were stopped at the usage limit. **No fix is finished, merged or pushed.** Their work is in local commits, in five worktrees under `C:\Users\jazco\.codex\worktrees\m83a-remediation`.
+- Five workers were stopped once at the usage limit and work again since `188333b`. **No fix is merged or pushed yet.** Their work is in local commits, in five worktrees under `C:\Users\jazco\.codex\worktrees\m83a-remediation`.
+
+The table shows where they resumed. The tip of each branch and its `WIP-NOTES.md` are newer.
 
 | Branch | Findings | State |
 |---|---|---|
@@ -21,7 +23,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 ### For the next session
 
 1. Continue Phase 1 with parallel coding agents, as the operator asked. Each worktree has a `WIP-NOTES.md`.
-2. First settle the conflict over `fOwed` between workers 1 and 3.
+2. The conflict over `fOwed` between workers 1 and 3 is settled: a dictionary, see `188333b`.
 3. Test before merging, merge one branch at a time, and push verified checkpoints to `origin/m8-wip`.
 4. Ask the operator before full performance measurements. The other team uses the same machine.
 
@@ -42,6 +44,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 | Independent review | `b3ee17b` |
 | Shared interface for the workers, no behaviour change | `9dd8b2f` |
 | Operator decisions | `f6e1318` |
+| Shared set of owed replies, no behaviour change | `188333b` |
 | M7 control | `789d3fd` |
 
 The rest of this page is the original brief. It describes the state before M8.3a.
