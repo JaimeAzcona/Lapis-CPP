@@ -1,6 +1,4 @@
 # Run prebuilt Win64 EditorTests without a visible desktop or live debugger.
-# Use PowerShell 7 so the quoted command reaches HiddenDesktop as one argument.
-#Requires -Version 7.3
 param(
     [ValidateSet('Editor','Debugger','Spiderweb')]
     [string[]]$Scenario = @('Editor','Debugger','Spiderweb')
@@ -27,6 +25,8 @@ try {
             Debugger { '"{0}" --python-debug -c "{1}\debug"' -f $editor,$run }
             Spiderweb { '"{0}" --spider-host -c "{1}\host"' -f $editor,$run }
         }
+        # Before 7.3 PowerShell drops the inner quotes of an argument.
+        if ($PSVersionTable.PSVersion -lt [version]'7.3') { $command = $command -replace '"','\"' }
         $log = Join-Path $run "$name.log"
         & $runner 210 $command *> $log
         $status = $LASTEXITCODE
