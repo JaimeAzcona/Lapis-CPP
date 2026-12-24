@@ -13,6 +13,7 @@ type
   protected
     function FindServer: String; override;
     function Arguments: String; override;
+    function RestartHint: String; override;
   public
     ScriptPath, Interpreter: String;
     constructor Create; override;
@@ -58,6 +59,11 @@ begin Result := 'Pyright' end;
 function TPyright.CancelSafe(const Method: String): Boolean;
 begin
   Result := (Method <> 'textDocument/references') and (Method <> 'workspace/executeCommand');
+end;
+
+function TPyright.RestartHint: String;
+begin
+  Result := 'To restart it, turn "Use Pyright for Python files" off and on again in Tools > Editor Options > Python.';
 end;
 
 function TPyright.Setting(const Section, ScopeUri: String): TJSONData;

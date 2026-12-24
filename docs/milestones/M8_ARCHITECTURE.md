@@ -314,6 +314,18 @@ Made after the [independent review](M8_3A_INDEPENDENT_REVIEW.md), which is accep
 - **Conservative fallback** · Not adopted as the final architecture.
 - **Objectives** · Meaningful Trace and Impact for C, C++ and Python remain eventual goals. Progressive results and explicit coverage gaps are acceptable. Silent incompleteness is not.
 
+**Second decision, the same day.** The [proposed transport and editor values](M8_3A_REMEDIATION.md#values) are approved **provisionally**, until performance qualification, with these conditions:
+
+- **Memory** · 512 MiB for one parsed message is an emergency bound, not an ordinary footprint. Measure actual peak memory and simultaneous allocations. The Spiderweb memory budgets are unchanged.
+- **Replies without a known owner** · The limit must not silently lose an editor reply. Verify that the error is explicit and recovery is safe.
+- **Restart after 120 s** · Only for a demonstrable lack of connection progress, not for an expensive request. Unsaved documents are kept, and synchronization is restored.
+- **Shutdown limits** · They do not replace the Spiderweb requirements for cancellation and worker exit.
+- **2,000 references** · The interface says clearly that the list may be incomplete.
+- **Python references held back** · Esc still closes the interface at once, the feedback is understandable, and a request that never settles does not block recovery.
+- **Graph pacing** · Provisional until typing and diagnostic latency are measured.
+
+Also authorized: taking over the unfinished work of the parallel team, the harness-only experiments, and performance measurements while the machine is otherwise idle, one at a time. The gate stays closed until qualification, independent review and operator approval.
+
 ## 10. Verification and regression strategy
 
 Use [CoreTests](../../tests/lazarus/CoreTests.lpr), [EditorTests](../../tests/lazarus/EditorTests.lpr) and [LspTestPeer](../../tests/lazarus/LspTestPeer.pas), plus disposable live fixtures. Assert exact normalized tuples, spans, absence of false edges and stop reasons. An initialized tab, successful exit or nonempty graph alone fails the test design.

@@ -10,6 +10,12 @@
 //                         before the ID, "last" puts the ID behind the result,
 //                         "note" makes it a notification
 //   t/deaf {ms}           read nothing for so long
+//   t/busy {ms,how}       read nothing for so long and work meanwhile: "burn" uses the
+//                         processor, "files" reads a file now and then, "notes"
+//                         writes notifications
+//   t/heavy {bytes}       the next textDocument request gets a valid answer
+//                         of about that size with its ID last
+//   t/error               the next textDocument request gets an error
 //   t/gate {name}         read nothing until this event is set
 //   t/slow {piece,ms}     from now on read piece bytes, then pause ms
 //   t/spawn {ms,chatty,output}  start a grandchild, which writes if chatty and
@@ -19,7 +25,8 @@
 //   t/pad                 ignored without being parsed
 // A definition at line 98 (zero-based) gets a malformed reply with its ID last.
 // A definition or references at line 97 gets none.
-// Requests: t/sync answers "synced", t/mute never answers, t/items {kind,bytes}
+// Requests: t/sync answers "synced", t/mute never answers, t/text {name} answers
+// with the text of that document, or null, t/items {kind,bytes}
 // answers with items of a real server's shape and their number.
 // Any message with params.pressure is a graph request: {total, last, garble,
 // delay, mute, items, crash}. garble breaks the body so that nobody can own it.
@@ -43,12 +50,14 @@ function Framed(const Body: String): String;
 
 implementation
 
-uses Windows, SysUtils, Classes, fpjson, jsonparser;
+uses Windows, SysUtils, Classes, Generics.Collections, fpjson, jsonparser;
 
 var
   Input, Output: THandle;
   Log: TFileStream;
   Piece, Pause, Taken: Integer; // of t/slow
+  Heavy: Integer;
+  Refusing: Boolean;
 
 function Framed(const Body: String): String;
 begin
@@ -143,6 +152,22 @@ begin
   end;
 end;
 
+procedure Occupy(Ms: Integer; const How: String);
+var Stop: QWord; Source: TFileStream; Block: array of Byte;
+begin
+  Stop := GetTickCount64 + QWord(Ms);
+  SetLength(Block, 65536);
+  while GetTickCount64 < Stop do
+    if How = 'notes' then begin
+      WriteAll(Framed('{"jsonrpc":"2.0","method":"busy","params":{}}'));
+      Sleep(50);
+    end else if How = 'files' then begin
+      Source := TFileStream.Create(ParamStr(0), fmOpenRead or fmShareDenyNone);
+      try Source.Read(Block[0], Length(Block)) finally Source.Free end;
+      Sleep(50);
+    end;
+end;
+
 procedure Note(const S: String);
 var Row: String;
 begin
@@ -158,6 +183,7 @@ var
   Msg, P, Doc: TJSONObject;
   Body, Method, Uri, Text, Row: String;
   Gate: THandle;
+  Texts: TDictionary<String, String>;
 
   function Take(var Into; Most: Integer): Integer;
   var Got: DWORD;
@@ -239,19 +265,53 @@ var
     else Big(G.Get('total', 200), '{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"result":["', '"]}');
   end;
 
+  procedure Weighty;
+  var Value, S: String; J: Integer; B: TStringBuilder;
+  begin
+    if Method = 'textDocument/hover' then Value := '{"contents":{"kind":"plaintext","value":"' + StringOfChar('h', Heavy) + '"}}'
+    else if Method = 'textDocument/completion' then Value := '{"isIncomplete":false,"items":[' + RealItems('completion', Heavy, J) + ']}'
+    else if Method = 'textDocument/rename' then begin
+      B := TStringBuilder.Create(Heavy + 1000);
+      try
+        J := 0;
+        while B.Length < Heavy do begin
+          S := Format('{"range":{"start":{"line":%d,"character":0},"end":{"line":%d,"character":1}},"newText":"z"}', [J, J]);
+          if J > 0 then B.Append(',');
+          B.Append(S);
+          Inc(J);
+        end;
+        Value := '{"changes":{' + AnsiQuotedStr(Uri, '"') + ':[' + B.ToString + ']}}';
+      finally B.Free end;
+    end else Value := '[' + RealItems('location', Heavy, J) + ']';
+    Heavy := 0;
+    WriteAll(Framed('{"jsonrpc":"2.0","result":' + Value + ',"id":' + IntToStr(Id) + '}'));
+  end;
+
   procedure Serve;
   var Sync: String; J: Integer;
   begin
+    if Refusing and (Pos('textDocument/', Method) = 1) then begin
+      Refusing := False;
+      WriteAll(Framed('{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"error":{"code":-32603,"message":"the peer refuses"}}'));
+      Exit;
+    end;
+    if (Heavy > 0) and (Pos('textDocument/', Method) = 1) then begin
+      Weighty;
+      Exit;
+    end;
     if Method = 'initialize' then begin
       Sync := SysUtils.GetEnvironmentVariable('TRANSPORT_SYNC');
       if Sync = '' then Sync := '1';
       WriteAll(SysUtils.GetEnvironmentVariable('TRANSPORT_FIRST'));
-      Answer('{"capabilities":{"definitionProvider":true,"referencesProvider":true,"renameProvider":true,"codeActionProvider":true,' +
+      Answer('{"capabilities":{"definitionProvider":true,"completionProvider":{},"referencesProvider":true,"renameProvider":true,"codeActionProvider":true,' +
         '"workspaceSymbolProvider":true,"documentSymbolProvider":true,"hoverProvider":true,' +
         '"textDocumentSync":{"openClose":true,"change":' + Sync + ',"save":true}}}');
       if SysUtils.GetEnvironmentVariable('TRANSPORT_DEAF') = '1' then Sleep(INFINITE);
     end else if Method = 't/sync' then Answer('"synced"')
-    else if Method = 't/mute' then
+    else if Method = 't/text' then begin
+      if not Texts.TryGetValue(P.Get('name', ''), Text) then Answer('null')
+      else Answer('"' + StringToJSONString(Text) + '"');
+    end else if Method = 't/mute' then
     else if Method = 't/items' then begin
       Text := RealItems(P.Get('kind', 'location'), Get('bytes', 1000), J);
       Answer('{"count":' + IntToStr(J) + ',"items":[' + Text + ']}');
@@ -276,6 +336,7 @@ begin
   Have := 0;
   Used := 0;
   Log := nil;
+  Texts := TDictionary<String, String>.Create;
   Row := SysUtils.GetEnvironmentVariable('TRANSPORT_LOG');
   if Row <> '' then
     Log := TFileStream.Create(IncludeTrailingPathDelimiter(Row) + Format('%.12d-%d.log', [GetTickCount64, GetCurrentProcessId]),
@@ -308,6 +369,7 @@ begin
       if (Method = 'textDocument/didOpen') or (Method = 'textDocument/didChange') then begin
         if Method = 'textDocument/didOpen' then Text := Doc.Get('text', '')
         else Text := P.GetPath('contentChanges[0].text').AsString;
+        Texts.AddOrSetValue(Copy(Uri, LastDelimiter('/', Uri) + 1, MaxInt), Text);
         // Its end tells the versions of one text apart.
         Row := Row + Format(' v%d len=%d end=%s', [Doc.Get('version', 0), Length(Text), Copy(Text, Length(Text) - 19, 20)]);
       end;
@@ -328,6 +390,9 @@ begin
         else Big(P.Get('total', Int64(0)), '{"jsonrpc":"2.0","x":"' + StringOfChar('x', Get('lead', 0)) + '","id":' +
           IntToStr(Get('id', 0)) + ',"result":["', '"]}');
       end else if Method = 't/deaf' then Sleep(Get('ms', 0))
+      else if Method = 't/busy' then Occupy(Get('ms', 0), P.Get('how', 'burn'))
+      else if Method = 't/error' then Refusing := True
+      else if Method = 't/heavy' then Heavy := Get('bytes', 0)
       else if Method = 't/gate' then begin
         Gate := CreateEvent(nil, True, False, PChar(P.Get('name', '')));
         WaitForSingleObject(Gate, 20000);

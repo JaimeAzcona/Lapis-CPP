@@ -51,7 +51,10 @@ type
     function FindServer: String; override;
     function Arguments: String; override;
     procedure PrepareOpen(const FileName: String); override;
-    {$IFDEF FPC}function OtherArguments: Boolean; override;{$ENDIF}
+    {$IFDEF FPC}
+    function OtherArguments: Boolean; override;
+    function RestartHint: String; override;
+    {$ENDIF}
   public
     {$IFDEF FPC}
     Profile: TdevCompilerSet;
@@ -68,6 +71,7 @@ type
     // (profile changed, build configured or removed): the session must restart.
     function IndexMoved: Boolean;
     function ReferencesNote(Count: Integer): String; override;
+    function ReferencesScope: String; override;
     {$ENDIF}
     class function ServerName: String; override;
     class function LanguageId(const FileName: String): String; override;
@@ -179,7 +183,22 @@ begin
   Result := '';
   if FNoReferenceLimit then Limit := ClangdResultLimit else Limit := ClangdReferenceLimit;
   if Count + ReferencesHere + Limit div 20 >= Limit then
-    Result := Format('Some may be missing: clangd stops searching at %d.', [Limit]);
+    Result := Format('This list may be incomplete: %d uses shown. clangd stops at its limit of %d, so other uses may be missing.',
+      [Count, Limit]);
+end;
+
+// Without an index clangd knows only the open files and the headers they include.
+function TClangd.ReferencesScope: String;
+begin
+  Result := '';
+  if not BackgroundIndex then Result := 'Only open files and their headers were searched: the project index is off.'
+  else if not OwnDatabase and (FLaunchedIndex = '') then
+    Result := 'Only open files and their headers were searched: there is no compilation database to index.';
+end;
+
+function TClangd.RestartHint: String;
+begin
+  Result := 'To restart it, turn "Use clangd" off and on again in Tools > Editor Options.';
 end;
 
 function TClangd.OwnDatabase: Boolean;
