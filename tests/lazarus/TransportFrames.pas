@@ -48,6 +48,15 @@ var W: TWire; Deep: String;
     Result := StringReplace(Text, '$', IntToStr(Id), [rfReplaceAll]);
   end;
 
+  // Frames a body after its ID is known. Other text is written as it is.
+  procedure Send(const Text: String; Id: Integer);
+  var S: String;
+  begin
+    S := Fill(Text, Id);
+    if S[1] in ['{', '['] then S := Framed(S);
+    W.Write(S);
+  end;
+
   function Ends(Call: TCall; Ms: Integer = 2500): Boolean;
     function Done: Boolean; begin Result := Call.Freed > 0 end;
   begin
@@ -61,14 +70,14 @@ var W: TWire; Deep: String;
   begin
     Exits := W.Exits;
     Call := W.Ask('t/mute');
-    if Big <> '' then W.Tell('t/big', Fill(Big, Call.Id)) else W.Write(Fill(Text, Call.Id));
+    if Big <> '' then W.Tell('t/big', Fill(Big, Call.Id)) else Send(Text, Call.Id);
     Ends(Call);
     Ok := Call.Once and (Loose or (Call.Error <> ''));
     if Open then Must(Ok, Name + ': the caller gets exactly one answer, an error')
     else Keep(Ok, Name + ': the caller gets exactly one answer, an error');
     if Call.Freed = 0 then W.Client.Cancel(Call.Id);
     // Then the real reply after all, and an ordinary request.
-    W.Write(Framed(Fill(Late, Call.Id)));
+    Send(Late, Call.Id);
     Keep(W.Works and (Call.Seen <= 1) and (Call.Freed = 1) and (W.Exits = Exits),
       Name + ': a late reply is ignored and the next request works');
   end;
@@ -78,9 +87,9 @@ var W: TWire; Deep: String;
   var Call: TCall;
   begin
     Call := W.Ask('t/mute');
-    if Big <> '' then W.Tell('t/big', Big) else W.Write(Fill(Text, Call.Id));
+    if Big <> '' then W.Tell('t/big', Big) else Send(Text, Call.Id);
     PumpFor(150);
-    W.Write(Framed(Fill('{"jsonrpc":"2.0","id":$,"result":"mine"}', Call.Id)));
+    Send('{"jsonrpc":"2.0","id":$,"result":"mine"}', Call.Id);
     Ends(Call, 10000);
     Keep(Call.Answered('mine'), Name + ' fails nobody');
   end;
@@ -92,24 +101,24 @@ begin
     Deep := StringOfChar('[', 700) + StringOfChar(']', 700);
     Over := IntToStr(Int64(LspFrameLimit) + 1);
     Keep(W.Works, 'the connection works');
-    Lost('malformed before the ID', True, Framed('{"jsonrpc":"2.0","result":[1,,],"id":7}'));
-    Lost('cut off before the ID', True, Framed('{"jsonrpc":"2.0","result":[1,2'));
-    Lost('more than 512 levels before the ID', True, Framed('{"jsonrpc":"2.0","result":' + Deep + ',"id":1}'));
-    Lost('ID as a string', True, Framed('{"jsonrpc":"2.0","id":"$","result":"x"}'), '', True);
-    Lost('reply in a batch', True, Framed('[{"jsonrpc":"2.0","id":$,"result":"x"}]'), '', True);
+    Lost('malformed before the ID', True, '{"jsonrpc":"2.0","result":[1,,],"id":7}');
+    Lost('cut off before the ID', True, '{"jsonrpc":"2.0","result":[1,2');
+    Lost('more than 512 levels before the ID', True, '{"jsonrpc":"2.0","result":' + Deep + ',"id":1}');
+    Lost('ID as a string', True, '{"jsonrpc":"2.0","id":"$","result":"x"}', '', True);
+    Lost('reply in a batch', True, '[{"jsonrpc":"2.0","id":$,"result":"x"}]', '', True);
     Lost('over the size limit, ID after 20 KB', True, '', '{"id":$,"lead":20000,"total":' + Over + '}');
     Lost('over the size limit, ID last', True, '', '{"id":$,"last":true,"total":' + Over + '}');
     Lost('length beyond 2 GiB', True, 'Content-Length: 4294967297'#13#10#13#10);
-    Lost('malformed after the ID', False, Framed('{"jsonrpc":"2.0","id":$,"result":[1,,]}'));
-    Lost('more than 512 levels after the ID', False, Framed('{"jsonrpc":"2.0","id":$,"result":' + Deep + '}'));
+    Lost('malformed after the ID', False, '{"jsonrpc":"2.0","id":$,"result":[1,,]}');
+    Lost('more than 512 levels after the ID', False, '{"jsonrpc":"2.0","id":$,"result":' + Deep + '}');
     Lost('over the size limit, ID first', False, '', '{"id":$,"total":' + Over + '}');
 
-    Bystander('a malformed notification', Framed('{"jsonrpc":"2.0","method":"x","params":[1,,]}'));
-    Bystander('a notification with more than 512 levels', Framed('{"jsonrpc":"2.0","method":"x","params":' + Deep + '}'));
+    Bystander('a malformed notification', '{"jsonrpc":"2.0","method":"x","params":[1,,]}');
+    Bystander('a notification with more than 512 levels', '{"jsonrpc":"2.0","method":"x","params":' + Deep + '}');
     Bystander('a notification over the size limit', '', '{"note":true,"total":' + Over + '}');
     // The server numbers its own requests, so the same number means nothing.
-    Bystander('a malformed request of the server with the same ID', Framed('{"jsonrpc":"2.0","id":$,"method":"x","params":[1,,]}'));
-    Bystander('a malformed reply to an unknown request', Framed('{"jsonrpc":"2.0","id":900000,"result":[1,,]}'));
+    Bystander('a malformed request of the server with the same ID', '{"jsonrpc":"2.0","id":$,"method":"x","params":[1,,]}');
+    Bystander('a malformed reply to an unknown request', '{"jsonrpc":"2.0","id":900000,"result":[1,,]}');
     Bystander('server output with a blank line', 'a warning'#13#10#13#10);
 
     // Several pending requests, and one sent after the lost reply arrived but

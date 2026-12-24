@@ -49,11 +49,11 @@ const
   Title: array[TStopKind] of String = ('an idle connection', 'an editor reply arriving', 'a full inbox',
     'a graph reply arriving', 'a grandchild that goes on writing');
   Rounds: array[TStopKind] of Integer = (6, 30, 6, 12, 6);
-  // The review measured only replies in progress. A busy grandchild was not
-  // measured there, but ends the same wait even less.
-  Open: array[TStopKind] of Boolean = (False, True, False, True, True);
+  // The review measured only replies in progress. A full inbox and a busy
+  // grandchild lead to the same wait: the reader is between two reads.
+  Open: array[TStopKind] of Boolean = (False, True, True, True, True);
 var Kind: TStopKind; I, Slow, Done, Baseline, Code: Integer; W: TWire; T, Took, Worst: QWord; Lane: TPlainLane; Hold: ILspSideLane;
-    Call: TCall; Ok: Boolean; Exited: DWORD; Handle1, Handle2, Exits, Left: Integer; Launch: TLspLaunch;
+    Call: TCall; Ok: Boolean; Exited: DWORD; Handle1, Handle2, Exits, Left: Integer; Launch: TLspLaunch; Connection: TLspClient;
   function Closed: Boolean; begin Result := PendingLspShutdowns = 0 end;
 begin
   Baseline := Threads;
@@ -122,10 +122,9 @@ begin
   // Retiring while the program runs, the server ignoring all politeness.
   Launch := TLspLaunch.Create(ParamStr(0), '--transport-peer');
   while not Launch.Finished do Pump;
-  if Launch.Attach <> nil then begin
-    Launch.Attach.Notify('t/spawn', Obj('{"ms":' + IntToStr(2 * HolderLife) + '}'));
-    Launch.Attach.Notify('t/deaf', Obj('{"ms":60000}'));
-  end;
+  Connection := Launch.Attach; // starts the threads, so only once
+  Connection.Notify('t/spawn', Obj('{"ms":' + IntToStr(3 * HolderLife) + '}'));
+  Connection.Notify('t/deaf', Obj('{"ms":60000}'));
   PumpFor(200);
   Launch.Retire;
   Keep(Await(Closed, 5000), 'a retired connection ends within its 2 s and a little');
