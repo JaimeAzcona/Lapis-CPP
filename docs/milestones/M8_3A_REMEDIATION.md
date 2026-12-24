@@ -39,7 +39,24 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
 
 **Trial of all four together.** The local branch `m83a-integration`, worktree `lead-integration`, holds the four branches merged one at a time, in the order 1, 3, 4, 2. It is not on `m8-wip`, because the values are not approved. After each merge 1,098 isolation checks passed. With all four 2,152 core checks pass. The workers' own tests ran again on the merged source where branches meet: lost replies with the real `DropOwed` (workers 1 and 3), abandoned searches with the real `FailPending` (worker 4), 0 of 24 rounds broken with real Pyright. The lead added there that `FailPending` leaves out searches that were never sent. The IDE builds, and 535 editor checks with toolchains pass. The independent tests are merged there too, tip `4e5c3d3`. The Python suite passes there with 190 checks.
 
-**First run of the independent tests on the combination:** 120 of 124 checks for open findings pass, and 183 of 191 guards. 12 checks fail, in the tests for I2, I6, I10, I12, I14 and I17. By the lead's reading the tests assume the old behaviour or contain a mistake, but for one check each of I2 and I6 this is only a guess. Worker 5 has to prove or refute each. Until then I14 is not confirmed independently, because its test did not reach the moment it is about.
+**Independent tests on the combination.** In the first run 12 checks failed. Worker 5 checked each one: the tests were wrong, not the product. The corrected tests still fail on the base and pass on the combination. I14 now reaches its moment and is confirmed.
+
+**Attack on the combination** (`TransportAttack.pas`). Three defects were found, and the lead fixed them on the trial branch, tip `0e9232b`:
+
+- **P2, older than M8.3a:** the caller of a request got its number through a 16-bit pointer. From request 65,536 on one connection its command would stay busy, and Esc would do nothing.
+- **P3, new with these fixes:** a message without an owner before the answer to `initialize` ended a healthy server.
+- **P3, not reachable in the product:** a reused client gave up at once after an earlier shutdown had timed out.
+
+The full regressions on `0e9232b` are under way.
+
+**Open after the attack:**
+
+- **Suspected, P2:** Pyright has one thread and may read nothing while it computes. If it computes for 120 s while an edit over 4 KB waits, a working server would be ended. To weigh before the stall limit is approved.
+- **I18, partly fixed:** if a server ends with code 0 while its child holds the pipes, small requests stay open without a message. Only a large edit starts the recovery.
+- **I2:** a reply with an ID that was never given out, or a malformed one with the ID 0, still ends nothing. A lost reply also ends requests that are still queued.
+- **I13:** files written by external tools, builds or CMake, and closed files that nothing watches, are not counted.
+- **I8:** if a new clangd fails once at its start, the note about missing references appears from about 285 uses on (suspected).
+- **I11 and I3:** see workers 3 and 1 above.
 
 ## Findings from this stage
 
