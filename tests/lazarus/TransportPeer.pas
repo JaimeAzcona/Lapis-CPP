@@ -14,8 +14,10 @@
 //   t/slow {piece,ms}     from now on read piece bytes, then pause ms
 //   t/spawn {ms,chatty,output}  start a grandchild, which writes if chatty and
 //                         gets only the output pipe with "output"
+//   t/launch              start this server again on the same pipes and exit
 //   t/closeinput {ms}     close the input, live on for ms, then exit
 //   t/pad                 ignored without being parsed
+// A definition at line 98 (zero-based) gets a malformed reply with its ID last.
 // Requests: t/sync answers "synced", t/mute never answers, t/items {kind,bytes}
 // answers with items of a real server's shape and their number.
 // Any message with params.pressure is a graph request: {total, last, garble,
@@ -121,7 +123,7 @@ begin
   end;
 end;
 
-procedure Spawn(Ms: Integer; Chatty, OnlyOutput: Boolean);
+procedure Spawn(const Arguments: String; OnlyOutput: Boolean = False);
 var SI: TStartupInfoA; PI: TProcessInformation; Command: String;
 begin
   SI := Default(TStartupInfoA);
@@ -130,7 +132,7 @@ begin
   if OnlyOutput then SetHandleInformation(Input, HANDLE_FLAG_INHERIT, 0) else SI.hStdInput := Input;
   SI.hStdOutput := Output;
   SI.hStdError := GetStdHandle(STD_ERROR_HANDLE);
-  Command := '"' + ParamStr(0) + '" --transport-grandchild ' + IntToStr(Ord(Chatty)) + ' ' + IntToStr(Ms);
+  Command := '"' + ParamStr(0) + '" ' + Arguments;
   UniqueString(Command);
   if CreateProcessA(nil, PChar(Command), nil, nil, True, CREATE_NO_WINDOW, nil, nil, SI, PI) then begin
     CloseHandle(PI.hProcess);
@@ -244,7 +246,9 @@ var
     else if Method = 't/items' then begin
       Text := RealItems(P.Get('kind', 'location'), Get('bytes', 1000), J);
       Answer('{"count":' + IntToStr(J) + ',"items":[' + Text + ']}');
-    end else if (Method = 'textDocument/definition') or (Method = 'textDocument/references') then begin
+    end else if (Method = 'textDocument/definition') and (P.GetPath('position.line').AsInteger = 98) then
+      WriteAll(Framed('{"jsonrpc":"2.0","result":[1,,],"id":' + IntToStr(Id) + '}'))
+    else if (Method = 'textDocument/definition') or (Method = 'textDocument/references') then begin
       Row := '{"uri":' + AnsiQuotedStr(Uri, '"') + ',"range":{"start":{"line":6,"character":2},"end":{"line":6,"character":4}}}';
       Answer('[' + Row + ']');
     end else if Method = 'textDocument/rename' then
@@ -319,7 +323,12 @@ begin
         Piece := Get('piece', 0);
         Pause := Get('ms', 0);
         Taken := 0;
-      end else if Method = 't/spawn' then Spawn(Get('ms', 0), P.Get('chatty', False), P.Get('output', False))
+      end else if Method = 't/spawn' then Spawn('--transport-grandchild ' +
+        IntToStr(Ord(P.Get('chatty', False))) + ' ' + IntToStr(Get('ms', 0)), P.Get('output', False))
+      else if Method = 't/launch' then begin
+        Spawn('--transport-peer');
+        Halt(0);
+      end
       else if Method = 't/closeinput' then begin
         CloseHandle(Input);
         Sleep(Get('ms', 0));

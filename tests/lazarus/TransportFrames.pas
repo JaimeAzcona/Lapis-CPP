@@ -411,7 +411,7 @@ begin
   try
     S := H.Open('a.cpp');
     Keep(H.Run('{"last":true,"total":200000}') and (H.Last = goAnswered), 'a small graph reply with its result first is answered');
-    Must(H.Run('{"last":true,"total":' + IntToStr(Huge) + '}', 4000) and (H.Last <> goAnswered) and (H.Last <> goTimedOut),
+    Keep(H.Run('{"last":true,"total":' + IntToStr(Huge) + '}', 4000) and (H.Last <> goAnswered) and (H.Last <> goTimedOut),
       'the large one ends its ticket with an outcome of its own, ' + OutcomeName[H.Last]);
     Await(Free, 10000);
     Keep(H.Broker.Stored.Stored = 0, 'no graph storage is left');

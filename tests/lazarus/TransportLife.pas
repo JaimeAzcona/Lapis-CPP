@@ -10,12 +10,16 @@ interface
 procedure TestI5;
 procedure TestI6;
 procedure TestI7;
+procedure TestI16;
+procedure TestI17;
+procedure TestI18;
+procedure TestLauncher;
 // The program started again to measure how long the process needs to end.
 procedure RunExitCase(Phase: Integer);
 
 implementation
 
-uses Windows, SysUtils, Classes, Generics.Collections, fpjson, LspFrames, LspClient, LspSession, LspLifecycle, SpiderBroker,
+uses Windows, SysUtils, Classes, Generics.Collections, fpjson, LspFrames, LspOutbox, LspClient, LspSession, LspLifecycle, SpiderBroker,
   TransportPeer, TransportKit;
 
 const
@@ -143,6 +147,7 @@ begin
   end;
   Say(Format('ending the program with a connection to close: %d hung, longest %d ms', [Slow, Worst]));
   Must((Slow = 0) and (Code = 0), 'the process ends when the program does');
+  Must(RunSelf('--transport-exit 9', 8000, Exited) and (Exited = 0), 'also if a launcher left its server on the pipes');
 end;
 
 procedure RunExitCase(Phase: Integer);
@@ -150,6 +155,12 @@ var H: THost; S: TPeerSession;
 begin
   H := THost.Create;
   S := H.Open('a.cpp');
+  if Phase = 9 then begin
+    S.Tell('t/launch');
+    PumpFor(1000);
+    H.Free;
+    Exit;
+  end;
   S.Tell('t/spawn', '{"ms":20000,"chatty":' + LowerCase(BoolToStr(Phase > 6, True)) + '}');
   PumpFor(300);
   S.Tell('t/big', '{"id":1,"total":' + IntToStr(24 * MiB) + '}');
@@ -197,17 +208,18 @@ begin
     Pid := S.Pid;
     Lease := S.Lease;
     Ready := S.StatusText(Files + 'a.cpp');
-    Changes := H.Changes;
+    PumpFor(200);
     S.Tell('t/deaf', '{"ms":60000}');
     H.Edit('a.cpp', StringOfChar('a', 300000));
     Id := 0;
     Seen := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
+    Changes := H.Changes;
     Keep(Seen and (Id <> 0), 'a request is accepted before anyone can know');
     Must(Await(IsStalled, 1400), 'the stall is reported before the server is ended');
     Must(S.NotReadyReason(Files + 'a.cpp') <> '', 'with a reason for refused commands: "' + S.NotReadyReason(Files + 'a.cpp') + '"');
     Said := S.StatusText(Files + 'a.cpp');
     Must((Said <> Ready) and (Pos('checking', Said) = 0), 'and in the status text: "' + Said + '"');
-    Must(H.Changes > Changes, 'and the editor is told to show it');
+    Must(S.Stalled and (H.Changes > Changes), 'and the editor is told to show it');
     H.Edit('a.cpp', StringOfChar('a', 1000) + 'the current text');
     H.Edit('b.cpp', 'also the current text');
     Must(Await(Replaced, 8000), 'a new server is started');
@@ -221,7 +233,7 @@ begin
     Id := 0;
     Must((S.Pid <> Pid) and S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and Await(Answered, 5000) and (H.Answers = 1),
       'and the editor works again');
-    Must(not S.Stalled and (S.NotReadyReason(Files + 'a.cpp') = ''), 'nothing is reported any more');
+    Must((S.Lease <> Lease) and not S.Stalled and (S.NotReadyReason(Files + 'a.cpp') = ''), 'nothing is reported any more');
   finally H.Free end;
 
   // Slow is not stuck: every pause is shorter than the limits, the whole is not.
@@ -396,6 +408,171 @@ begin
     PumpFor(200);
     Must(InLogs('didOpen a.cpp v1 len=25 end= before it was known'#10) = 1,
       'the new server has the current text');
+  finally H.Free end;
+end;
+
+{ I16: the hard limit of the backlog }
+
+procedure TestI16;
+var H: THost; S: TPeerSession; I: Integer; Lease: Int64; Said: String; Pad: String;
+  function Recovered: Boolean;
+  begin
+    if S.State = csStopped then Said := S.StatusText(Files + 'a.cpp');
+    Result := (S.State = csReady) and (S.Lease <> Lease);
+  end;
+begin
+  KeepLogs;
+  // Not the limit that is tested here.
+  LspStallNotice := 100000;
+  LspStallLimit := 200000;
+  H := THost.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    Lease := S.Lease;
+    Said := '';
+    S.Tell('t/deaf', '{"ms":60000}');
+    Pad := '{"x":"' + StringOfChar('p', 8 * MiB) + '"}';
+    for I := 1 to 40 do S.Tell('t/pad', Pad);
+    Keep(Await(Recovered, 10000), 'a server with too much input waiting is replaced');
+    Say('meanwhile the status is "' + Said + '"');
+    Must((Said <> '') and (Pos('server exited', Said) = 0), 'the status names the reason, not only that the server exited');
+    Keep(H.Settle, 'the new server has the documents');
+  finally H.Free end;
+end;
+
+{ I17: one document larger than the soft limit }
+
+procedure TestI17;
+var H: THost; S: TPeerSession; Id: Integer; Sent: Boolean;
+  function Ready: Boolean; begin Result := S.Quiet end;
+  function Answered: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
+begin
+  KeepLogs;
+  H := THost.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    S.Tell('t/deaf', '{"ms":1500}');
+    H.Open('b.cpp', StringOfChar('b', LspBacklogSoft + 2 * MiB));
+    Sent := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
+    Keep(not Sent, 'a command is refused while the large document waits');
+    Must(not Sent and (S.NotReadyReason(Files + 'a.cpp') <> ''), 'and there is a reason to show: "' + S.NotReadyReason(Files + 'a.cpp') + '"');
+    Keep(Await(Ready, 20000) and (S.State = csReady), 'the server takes the document');
+    Sent := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id);
+    Keep(Sent and Await(Answered, 5000) and (H.Answers = 1), 'then commands work');
+    Keep(S.NotReadyReason(Files + 'a.cpp') = '', 'and no reason is left');
+    Keep(InLogs(Format('didOpen b.cpp v1 len=%d ', [LspBacklogSoft + 2 * MiB])) = 1, 'the document arrived whole');
+  finally H.Free end;
+end;
+
+{ I18: the server crashes while another process holds its output }
+
+procedure TestI18;
+var W: TWire; H: THost; S: TPeerSession; Call: TCall; Lease: Int64; Pid: DWORD;
+  function Gone: Boolean; begin Result := W.Exits > 0 end;
+  function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
+  procedure Kill(Id: DWORD);
+  var P: THandle;
+  begin
+    P := OpenProcess(PROCESS_TERMINATE or SYNCHRONIZE, False, Id);
+    TerminateProcess(P, 3);
+    WaitForSingleObject(P, 5000);
+    CloseHandle(P);
+  end;
+begin
+  KeepLogs;
+  W := TWire.Create;
+  try
+    W.Works;
+    Call := W.Ask('t/mute');
+    Kill(W.Client.ProcessId);
+    Keep(Await(Gone, 3000) and (W.Exits = 1) and (Call.Freed = 1), 'a crash is noticed when nobody else has the pipes');
+  finally W.Free end;
+
+  W := TWire.Create;
+  try
+    W.Tell('t/spawn', '{"ms":60000}');
+    W.Works;
+    Call := W.Ask('t/mute');
+    Kill(W.Client.ProcessId);
+    Must(Await(Gone, 6000), 'a crash is noticed while another process holds the pipes');
+    PumpFor(500);
+    Must((W.Exits = 1) and (Call.Freed = 1) and (Call.Seen <= 1), 'with one exit event, and the waiting request ends');
+  finally W.Free end;
+
+  // What a server wrote before it ended is still valid.
+  W := TWire.Create;
+  try
+    W.Tell('t/spawn', '{"ms":60000}');
+    W.Works;
+    Call := W.Ask('t/mute');
+    W.Tell('t/big', Format('{"id":%d,"total":%d}', [Call.Id, 600000]));
+    Pid := W.Client.ProcessId;
+    Sleep(200); // it is in the pipe, and this thread has dispatched nothing
+    Kill(Pid);
+    PumpFor(300);
+    Keep(Call.Once and (Call.Error = '') and (StrToIntDef(Call.Text, 0) > 599000), 'a reply written before the crash is delivered');
+  finally W.Free end;
+
+  H := THost.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    Lease := S.Lease;
+    S.Tell('t/spawn', '{"ms":60000}');
+    H.Settle;
+    Kill(S.Pid);
+    Must(Await(Recovered, 8000), 'the session starts a new server');
+    H.Settle(3000);
+    PumpFor(200);
+    Must(InLogs('didOpen a.cpp v1 len=6 end=int a;'#10) = 2, 'which gets the documents');
+  finally H.Free end;
+end;
+
+{ A launcher that ends while the server it started uses the same pipes. The
+  review did not decide what should happen, so this only records it. }
+
+procedure TestLauncher;
+var W: TWire; H: THost; S: TPeerSession; Lease: Int64; Pid: DWORD; I, Id: Integer; Went: Boolean; Alive: Boolean;
+  function Ended: Boolean; begin Result := not ProcessRuns(Pid) end;
+  function Answered: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
+begin
+  KeepLogs;
+  W := TWire.Create;
+  try
+    Keep(W.Works, 'the connection works');
+    Pid := W.Client.ProcessId;
+    W.Tell('t/launch');
+    Went := Await(Ended, 5000);
+    Keep(Went, 'the launcher has ended');
+    PumpFor(3000);
+    Alive := W.Client.Running and W.Works(3000);
+    Observe(Alive, 'the server that it started goes on answering after 3 s');
+    Observe(W.Exits > 0, 'the client reports the end of the connection, reason "' + W.Reason + '"');
+    Keep(Alive <> (W.Exits > 0), 'either it works or its end is reported, never neither');
+    Id := GetTickCount64 and $FFFFFF;
+    W.Client.Stop(1000);
+    Id := (GetTickCount64 and $FFFFFF) - Id;
+    Observe(Id < 3000, Format('Stop took %d ms', [Id]));
+    PumpFor(300);
+    Observe(CountIn('exit', String.Join('', ServerLogs)) > 0, 'the started server was asked to exit');
+  finally W.Free end;
+
+  ClearLogs;
+  H := THost.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    Lease := S.Lease;
+    S.Tell('t/launch');
+    PumpFor(4000);
+    I := InLogs('initialize #');
+    Observe(S.Lease = Lease, Format('the session keeps this connection, servers initialized: %d', [I]));
+    Id := 0;
+    Went := S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and Await(Answered, 5000) and (H.Answers = 1);
+    Observe(Went, 'and the editor''s requests are answered');
+    Keep(Went or (S.State <> csReady) , 'a ready session answers');
   finally H.Free end;
 end;
 

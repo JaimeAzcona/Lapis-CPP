@@ -12,20 +12,33 @@
 // Exit code 0 means that every must and keep passed.
 program TransportTests;
 
-{$mode delphi}{$H+}{$codepage utf8}
+{$mode delphi}{$H+}{$modeswitch nestedprocvars}{$codepage utf8}
 
-uses Interfaces, Windows, SysUtils, Classes, Forms, TransportPeer, TransportKit, TransportFrames, TransportLife;
+uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker;
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..6] of TTest = (
+const Tests: array[0..19] of TTest = (
+  (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
   (Name: 'i4'; Run: TestI4; Seconds: 240; About: 'memory of messages waiting for the UI thread'),
   (Name: 'i5'; Run: TestI5; Seconds: 240; About: 'Stop waits without limit'),
   (Name: 'i6'; Run: TestI6; Seconds: 240; About: 'a server that does not read'),
   (Name: 'i7'; Run: TestI7; Seconds: 120; About: 'the writer ends without notice'),
-  (Name: 'i10'; Run: TestI10; Seconds: 180; About: 'a graph reply with its result before its ID'));
+  (Name: 'i9'; Run: TestI9; Seconds: 120; About: 'text that nobody wants is read slowly'),
+  (Name: 'i10'; Run: TestI10; Seconds: 180; About: 'a graph reply with its result before its ID'),
+  (Name: 'i11'; Run: TestI11; Seconds: 120; About: 'lost replies block the graph'),
+  (Name: 'i12'; Run: TestI12; Seconds: 120; About: 'receivers that raise'),
+  (Name: 'i13'; Run: TestI13; Seconds: 120; About: 'saves and files changed on disk'),
+  (Name: 'i14'; Run: TestI14; Seconds: 180; About: 'the backlog drains while the timer runs'),
+  (Name: 'i15'; Run: TestI15; Seconds: 120; About: 'a request that needs every buffer'),
+  (Name: 'i16'; Run: TestI16; Seconds: 60; About: 'the hard limit reports only "server exited"'),
+  (Name: 'i17'; Run: TestI17; Seconds: 60; About: 'one document over 16 MiB'),
+  (Name: 'i18'; Run: TestI18; Seconds: 60; About: 'a crash while another process holds the pipes'),
+  (Name: 'i19'; Run: TestI19; Seconds: 60; About: 'a request is cancelled twice'),
+  (Name: 'i20'; Run: TestI20; Seconds: 60; About: 'connections closed while replies arrive, guard only'),
+  (Name: 'launcher'; Run: TestLauncher; Seconds: 60; About: 'a launcher that ends before the server it started'));
 
 type
   TLimits = record // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
@@ -45,12 +58,15 @@ function AssignProcessToJobObject(Job, Process: THandle): BOOL; stdcall; externa
 
 // Runs one test in this process. 0 passed, 1 failed checks, 2 an exception.
 procedure RunHere(const Test: TTest);
+  function Closed: Boolean; begin Result := PendingLspShutdowns = 0 end;
 begin
   Files := ExtractFilePath(ParamStr(0)) + 'transport\' + Test.Name + '\';
   ForceDirectories(Files);
   Application.Initialize;
   try
     Test.Run();
+    // Otherwise finalization has to end them, which only i5 is about.
+    Await(Closed, 6000);
   except
     on E: Exception do begin
       WriteLn('  FAIL must ', E.ClassName, ': ', E.Message);

@@ -121,6 +121,7 @@ type
     Texts: TDictionary<String, String>;
     Unreadable: String;
     Changes: Integer; // OnChange events
+    Reads: Integer; // buffers handed out
     // Editor requests: outcome per ID, and how often one ended twice.
     Ended: TDictionary<Integer, TLspOutcome>;
     Twice, Answers: Integer;
@@ -579,6 +580,7 @@ end;
 
 function THost.Read(const FileName: String; out Text: String): Boolean;
 begin
+  Inc(Reads);
   Result := not SameText(ExtractFileName(FileName), Unreadable) and Texts.TryGetValue(LowerCase(ExtractFileName(FileName)), Text);
 end;
 
