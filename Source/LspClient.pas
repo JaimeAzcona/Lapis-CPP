@@ -129,6 +129,8 @@ type
     procedure Unpend(RequestId: Integer);
     procedure DropLane;
     function OwedIds: TArray<Integer>;
+    // The highest ID still owed, 0 if there is none. Any thread.
+    function LastOwed: Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
     // ID stop being owed; their late replies are dropped.
     procedure DropOwed(UpTo: Integer);
@@ -1030,11 +1032,22 @@ begin
   SetLane(nil);
 end;
 
-// A copy, because the reader removes entries at any time.
+// A copy in ascending order, because the reader removes entries at any time.
 function TLspClient.OwedIds: TArray<Integer>;
 begin
   fSideLock.Enter;
   try Result := fOwed.Keys.ToArray finally fSideLock.Leave end;
+  TArrayHelper<Integer>.Sort(Result);
+end;
+
+function TLspClient.LastOwed: Integer;
+var Id: Integer;
+begin
+  Result := 0;
+  fSideLock.Enter;
+  try
+    for Id in fOwed.Keys do if Id > Result then Result := Id;
+  finally fSideLock.Leave end;
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
