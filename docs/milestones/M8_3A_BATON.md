@@ -4,7 +4,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ## State · 2026-12-24 · waiting for independent review
 
-The work is done and the **gate is closed**. Product commit `900b7bb`. The recommendation is to keep it closed and hold the architecture review, because incoming calls on clangd with the background index, and references and incoming calls on Pyright, delay the editor too much.
+The work is done and the **gate is closed**. Product commit `900b7bb`, verification commit `50d9697`. Later commits change only documents. The recommendation is to keep it closed and hold the architecture review, because incoming calls on clangd with the background index, and references and incoming calls on Pyright, delay the editor too much.
 
 **Next session, in this order:**
 
