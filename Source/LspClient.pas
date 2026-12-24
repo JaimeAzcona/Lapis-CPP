@@ -144,6 +144,8 @@ type
     // True: the request was still queued and is never written. Otherwise the server
     // is told to stop, but only once.
     function TakeBack(RequestId: Integer): Boolean;
+    // Sends the requests that waited for an abandoned one, oldest first.
+    procedure SendWaiting;
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
@@ -173,10 +175,18 @@ type
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
     // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
     function Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     {$IFDEF FPC}
+    // NoCancel requests are for methods the server cannot cancel safely. Only one
+    // per method is with the server; the next waits here. Cancel takes a waiting
+    // one back. One already sent is abandoned: its receiver is freed at once, and
+    // it stays pending until its late answer or DropAbandoned.
+    function Waiting(RequestId: Integer): Boolean;
+    // Forgets requests abandoned for LspGiveUpLimit, so that a lost answer blocks
+    // nothing for good. Returns the ms until the next one is due, 0 if there is none.
+    function DropAbandoned: Cardinal;
     // A graph request. Params is JSON text, sent as it is. Zero means refused:
     // offline, no lane, a frame over LspSideFrame, or too many of them waiting.
     function SideRequest(const Method, Params: String): Integer;
@@ -240,6 +250,8 @@ var
   // ended and restarted. Variables only so that tests need not wait.
   LspStallNotice: Cardinal = 10000;
   LspStallLimit: Cardinal = 120000;
+  // How long an abandoned request may hold back the next one of its method.
+  LspGiveUpLimit: Cardinal = 60000;
 
 // When the editor last asked a server for something or changed a document.
 function LspActivity: QWord;
@@ -940,6 +952,41 @@ begin
   end;
 end;
 
+{$IFDEF FPC}
+{ THeldRequest }
+
+type
+  // A NoCancel request. Owned by fReplyOwners in place of the receiver, so it
+  // ends with the answer or with the connection, like any other.
+  THeldRequest = class
+    FClient: TLspClient;
+    FId: Integer;
+    FMethod: String;
+    FMessage: TJSONObject; // while it waits, nil once it is sent
+    FOnResponse: TLspResponseProc;
+    FReceiver: TObject;
+    FGivenUp: Boolean;
+    FSince: QWord; // when it was given up
+    destructor Destroy; override;
+    procedure Reply(Value: TJSONValue; const Error: String);
+  end;
+
+destructor THeldRequest.Destroy;
+begin
+  FMessage.Free;
+  FReceiver.Free;
+  inherited;
+end;
+
+// The client has already let go of this request, so the next one may start. It
+// starts first, because the callback may show a dialog or retire the session.
+procedure THeldRequest.Reply(Value: TJSONValue; const Error: String);
+begin
+  FClient.SendWaiting;
+  if not FGivenUp then FOnResponse(Value, Error);
+end;
+{$ENDIF}
+
 { TLspClient }
 
 constructor TLspClient.Create;
@@ -1403,10 +1450,67 @@ begin
   Send(Msg);
 end;
 
+{$IFDEF FPC}
+procedure TLspClient.SendWaiting;
+var Owner: TObject; Held, Next: THeldRequest; Msg: TJSONObject; Sent: TStringList;
+begin
+  Sent := TStringList.Create;
+  try
+    for Owner in fReplyOwners.Values do
+      if (Owner is THeldRequest) and (THeldRequest(Owner).FMessage = nil) then Sent.Add(THeldRequest(Owner).FMethod);
+    repeat
+      Next := nil;
+      for Owner in fReplyOwners.Values do begin
+        if not (Owner is THeldRequest) then Continue;
+        Held := THeldRequest(Owner);
+        if Assigned(Held.FMessage) and (Sent.IndexOf(Held.FMethod) < 0) and
+           ((Next = nil) or (Held.FId < Next.FId)) then Next := Held;
+      end;
+      if Next = nil then Break;
+      Sent.Add(Next.FMethod);
+      Msg := Next.FMessage;
+      Next.FMessage := nil;
+      NoteLspActivity;
+      PreemptSide;
+      Send(Msg, Next.FId);
+    until False;
+  finally Sent.Free end;
+end;
+
+function TLspClient.Waiting(RequestId: Integer): Boolean;
+var Owner: TObject;
+begin
+  Result := fReplyOwners.TryGetValue(RequestId, Owner) and (Owner is THeldRequest) and
+    Assigned(THeldRequest(Owner).FMessage);
+end;
+
+function TLspClient.DropAbandoned: Cardinal;
+var Owner: TObject; Held: THeldRequest; Id: Integer; Late: TArray<Integer>; Age: QWord;
+begin
+  Result := 0;
+  Late := nil;
+  for Owner in fReplyOwners.Values do begin
+    if not (Owner is THeldRequest) then Continue;
+    Held := THeldRequest(Owner);
+    if not Held.FGivenUp then Continue;
+    Age := GetTickCount64 - Held.FSince;
+    if Age >= LspGiveUpLimit then Late := Late + [Held.FId]
+    else if (Result = 0) or (LspGiveUpLimit - Age < Result) then Result := LspGiveUpLimit - Age;
+  end;
+  if Late = nil then Exit;
+  for Id in Late do begin
+    Unpend(Id);
+    fReplyOwners.Remove(Id);
+  end;
+  SendWaiting;
+end;
+{$ENDIF}
+
 function TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
 var
   Msg: TJSONObject;
+  {$IFDEF FPC}Held: THeldRequest;{$ENDIF}
 begin
   if not fRunning then begin
     Params.Free;
@@ -1425,6 +1529,22 @@ begin
   if Assigned(Params) then
     Msg.AddPair('params', Params);
   Inc(fNextId);
+  {$IFDEF FPC}
+  if NoCancel and Assigned(OnResponse) then begin
+    Held := THeldRequest.Create;
+    Held.FClient := Self;
+    Held.FId := Result;
+    Held.FMethod := Method;
+    Held.FMessage := Msg;
+    Held.FOnResponse := OnResponse;
+    Held.FReceiver := Owner;
+    fPending.Add(Result, Held.Reply);
+    fHurry.SetEvent;
+    fReplyOwners.Add(Result, Held);
+    SendWaiting;
+    Exit;
+  end;
+  {$ENDIF}
   if Assigned(OnResponse) then begin
     fPending.Add(Result, OnResponse);
     {$IFDEF FPC}fHurry.SetEvent;
@@ -1436,8 +1556,23 @@ begin
 end;
 
 procedure TLspClient.Cancel(RequestId: Integer);
+{$IFDEF FPC}var Owner: TObject; Held: THeldRequest;{$ENDIF}
 begin
   if not fPending.ContainsKey(RequestId) then Exit;
+  {$IFDEF FPC}
+  if fReplyOwners.TryGetValue(RequestId, Owner) and (Owner is THeldRequest) then begin
+    Held := THeldRequest(Owner);
+    if Assigned(Held.FMessage) then begin // never sent
+      Unpend(RequestId);
+      fReplyOwners.Remove(RequestId);
+    end else if not Held.FGivenUp then begin
+      Held.FGivenUp := True;
+      Held.FSince := GetTickCount64;
+      FreeAndNil(Held.FReceiver);
+    end;
+    Exit;
+  end;
+  {$ENDIF}
   {$IFDEF FPC}Unpend(RequestId){$ELSE}fPending.Remove(RequestId){$ENDIF};
   {$IFDEF FPC}fReplyOwners.Remove(RequestId);{$ENDIF}
   if fRunning then
@@ -1565,10 +1700,13 @@ begin
     except
       Failure := TObject(AcquireExceptionObject);
     end;
-    if not Gone then Ids := fPending.Keys.ToArray;
+    // Not what still waits here: it was never sent. It is sent when the request
+    // before it ends below, and can then be answered.
+    if not Gone then
+      for Id in fPending.Keys do if (Id <= UpTo) and not Waiting(Id) then Ids := Ids + [Id];
     TArrayHelper<Integer>.Sort(Ids);
     for Id in Ids do begin
-      if (Id > UpTo) or not fPending.TryGetValue(Id, Handler) then Continue;
+      if not fPending.TryGetValue(Id, Handler) then Continue;
       Unpend(Id);
       Owner := fReplyOwners.ExtractPair(Id).Value;
       try

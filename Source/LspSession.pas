@@ -113,6 +113,8 @@ type
     fSync: TLspSync;
     fWorkspace: TLspWorkspace;
     fLease: Int64;
+    fReferencesHere: Integer;
+    fGiveUp: TTimer; // runs while an abandoned request is still with the server
     {$ENDIF}
     fDocuments: TLspDocuments;
     fDiags: TDictionary<String, TLspDiagnostics>;
@@ -122,8 +124,10 @@ type
     {$IFDEF FPC}
     function GetEncoding: TLspEncoding;
     procedure Tick(Sender: TObject);
+    procedure GiveUp(Sender: TObject);
     procedure Detach;
     procedure Failed(const Reason: String; Retry: Boolean = False);
+    function Relaunched: Boolean;
     {$ENDIF}
     procedure EnsureStarted(const FileName: String);
     procedure Initialized;
@@ -134,7 +138,14 @@ type
     procedure Changed(const FileName: String);
     function PositionParams(const FileName: String; Line, Char: integer): TJSONObject;
   protected
-    {$IFDEF FPC}function RecoveryClock: QWord; virtual;{$ENDIF}
+    {$IFDEF FPC}
+    function RecoveryClock: QWord; virtual;
+    // The server ended before it answered initialize. True if it should start again at
+    // once with other arguments. That costs no restart, so it must not be True forever.
+    function OtherArguments: Boolean; virtual;
+    // Uses in the asked file itself, of the references result being delivered.
+    property ReferencesHere: Integer read fReferencesHere;
+    {$ENDIF}
     function FindServer: String; virtual; abstract;
     function Arguments: String; virtual; abstract;
     procedure PrepareOpen(const FileName: String); virtual;
@@ -151,6 +162,11 @@ type
     function Hover(const FileName: String; Line, Char: Integer; OnResult: TLspHoverProc;
       RequestId: System.PInteger = nil): Boolean;
     procedure Cancel(RequestId: Integer);
+    // The request waits here for an abandoned one that the server still works on.
+    function Waiting(RequestId: Integer): Boolean;
+    // False if a $/cancelRequest for this method can harm the server. Then the
+    // client never sends one, and the graph must not use the method at all.
+    function CancelSafe(const Method: String): Boolean; virtual;
     // textDocument/documentSymbol: hierarchical DocumentSymbol[] or flat SymbolInformation[].
     // textDocument/codeAction at Line:Char (1-based, negotiated units) with the diagnostics on that
     // line as context; only edit-only actions come back.
@@ -188,6 +204,7 @@ type
     // Why a command cannot be sent for this file now; '' if nothing special is known.
     function NotReadyReason(const FileName: String): String;
     // What a references result of this size may be missing; '' if nothing is known to be.
+    // Valid while the result is delivered.
     function ReferencesNote(Count: Integer): String; virtual;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
@@ -356,6 +373,33 @@ begin
   if not Assigned(fClient) then Exit;
   fDropReason := loCancelled;
   try fClient.Cancel(RequestId) finally fDropReason := loDisconnected end;
+  GiveUp(nil);
+end;
+
+procedure TLspSession.GiveUp(Sender: TObject);
+var Left: Cardinal;
+begin
+  Left := 0;
+  if Assigned(fClient) then Left := fClient.DropAbandoned;
+  if Assigned(fGiveUp) then fGiveUp.Enabled := False
+  else if Left > 0 then begin
+    fGiveUp := TTimer.Create(fTimer); // freed with it
+    fGiveUp.Enabled := False;
+    fGiveUp.OnTimer := GiveUp;
+  end;
+  if Left = 0 then Exit;
+  fGiveUp.Interval := Left;
+  fGiveUp.Enabled := True;
+end;
+
+function TLspSession.Waiting(RequestId: Integer): Boolean;
+begin
+  Result := Assigned(fClient) and fClient.Waiting(RequestId);
+end;
+
+function TLspSession.CancelSafe(const Method: String): Boolean;
+begin
+  Result := True;
 end;
 
 function TLspSession.Synchronized: Boolean;
@@ -413,7 +457,7 @@ end;
 
 function TLspSession.SideAllowed(const Method: String): Boolean;
 begin
-  Result := True;
+  Result := CancelSafe(Method);
 end;
 
 function TLspSession.Stalled: Boolean;
@@ -715,9 +759,26 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF FPC}
+function TLspSession.OtherArguments: Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.Relaunched: Boolean;
+begin
+  Result := (fState = csStarting) and fDocuments.HasDocuments and OtherArguments;
+  if not Result then Exit;
+  Detach;
+  fState := csIdle;
+  EnsureStarted(fStartPath);
+end;
+{$ENDIF}
+
 procedure TLspSession.HandleExit(Sender: TObject);
 begin
   {$IFDEF FPC}
+  if Relaunched then Exit;
   // Evaluate uptime at EOF. A handshake alone never refills the budget.
   if (fState = csReady) and (RecoveryClock - fReadySince >= 60000) then fRestarts := 0;
   Failed('server exited', True);
@@ -1294,17 +1355,29 @@ var
   Locs: TLspLocations;
   Loc: TLspLocation;
   Uri: String;
+  {$IFDEF FPC}N: Integer;{$ENDIF}
 begin
   Locs := nil;
+  {$IFDEF FPC}
+  // Growing one by one copies the whole list for every use.
+  N := 0;
+  if (Error = '') and (Res is TJSONArray) then SetLength(Locs, Res.Count);
+  {$ENDIF}
   if (Error = '') and (Res is TJSONArray) then
     for I := 0 to TJSONArray(Res).Count - 1 do begin
       V := TJSONArray(Res).Items[I];
       Loc := Default(TLspLocation);
       if (V.TryGetValue<String>('uri', Uri)) and ReadRange(V, Loc.Line, Loc.Char, Loc.EndLine, Loc.EndChar) then begin
         Loc.FileName := UriToPath(Uri);
+        {$IFDEF FPC}
+        Locs[N] := Loc;
+        Inc(N);
+        {$ELSE}
         Locs := Locs + [Loc];
+        {$ENDIF}
       end;
     end;
+  {$IFDEF FPC}SetLength(Locs, N);{$ENDIF}
   // In file order, then by position
   {$IFDEF FPC}
   TArrayHelper<TLspLocation>.Sort(Locs, TComparer<TLspLocation>.Construct(CompareLocs));
@@ -1324,7 +1397,19 @@ end;
 
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
+var I, Here: Integer; Uri, Last: String; Same: Boolean;
 begin
+  Here := 0;
+  Last := '';
+  Same := False;
+  if (Error = '') and (Res is TJSONArray) then
+    for I := 0 to Res.Count - 1 do begin
+      if not (Res.Items[I].TryGetValue<String>('uri', Uri)) then Continue;
+      if Uri <> Last then Same := FDocuments.Key(UriToPath(Uri)) = FDocuments.Key(FPath);
+      Last := Uri;
+      if Same then Inc(Here);
+    end;
+  FSession.fReferencesHere := Here; // Current lets go of the session
   if Current(Error) then ReadReferencesReply(Res, Error, Locations);
 end;
 {$ENDIF}
@@ -1347,7 +1432,8 @@ begin
   {$IFDEF FPC}
   Reply := TLspReply.Create(Self, FileName);
   Reply.Locations := OnResult;
-  Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply);
+  Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply,
+    not CancelSafe('textDocument/references'));
   if Assigned(RequestId) then RequestId^ := Id;
   if Id = 0 then Exit(False); // offline, receiver already disposed
   Reply.Id := Id;
