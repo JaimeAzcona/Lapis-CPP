@@ -13,9 +13,13 @@ uses Windows, SysUtils;
 const
   LspHeaderLimit = 64 * 1024;
   // Larger bodies are read and dropped with an explicit error for the caller.
-  LspFrameLimit = 256 * 1024 * 1024;
+  // Real servers stay far below: 20,000 locations are about 4 MiB, and Pyright's
+  // outline of 20,000 functions is about 16 MiB.
+  LspFrameLimit = 64 * 1024 * 1024;
   // The JSON parser and the tree's destructor recurse once for each level.
   LspDepthLimit = 512;
+  // The framer looks for the owner of a body here and at its end.
+  LspLastPeek = 16 * 1024;
   // Request IDs from here on belong to the graph. The editor counts from 1, so
   // its IDs stay the same whether or not a graph is open.
   LspSideIds = $40000000;
@@ -28,6 +32,39 @@ type
   TLspEnvelope = record
     Id: Integer;
     HasId, HasMethod, HasAnswer: Boolean;
+  end;
+
+  // Reads a message as a stream and stores nothing of it: how deep it goes, what
+  // it will take once parsed, and whose it is, wherever the ID stands.
+  TJsonWatch = record
+  private type
+    TStep = (wsStart, wsFirst, wsName, wsColon, wsValue, wsNext, wsEnd, wsOdd);
+  private
+    FObjects: array[0..LspDepthLimit - 1] of Boolean;
+    FStep: TStep; // among the top-level members
+    FDepth, FRun: Integer;
+    FLast: Int64; // what the string just read was charged, 0 after anything else
+    FQuoted, FEscaped, FScalar, FTaking, FIsId: Boolean;
+    FFirst: AnsiChar; // the bracket just opened, if nothing followed yet
+    FText: ShortString;
+    procedure Take(P: PAnsiChar; Count: Integer);
+    procedure TakeId;
+    procedure EndString;
+    procedure Item;
+  public
+    Deepest: Integer;
+    Cost: Int64; // bytes of heap for the parsed tree, a little more than it takes
+    HasMethod, HasAnswer: Boolean;
+    // The parser also takes 'text' for a string and names without quotes, which
+    // are no JSON and were misread here.
+    Foreign: Boolean;
+    IdText: ShortString; // as written, quotes included
+    procedure Reset;
+    procedure Read(P: PAnsiChar; Count: Integer);
+    // One object with matching brackets, read to its end. Errors deeper inside
+    // are not seen.
+    function Whole: Boolean;
+    function IdNumber(out Id: Int64): Boolean;
   end;
 
   // The text of one graph reply, taken straight from the system. The FPC heap
@@ -49,20 +86,30 @@ type
     FHave, FNeed, FPeekAt: Integer;
     FRoute: TFrameRoute;
     FInBody, FResync: Boolean;
-    procedure BeginBody;
+    procedure EndHeader(Strict: Boolean);
     procedure EndBody;
-    procedure Reserve(Count: Integer);
+    function Reserve(Count: Integer): Boolean;
   protected
+    // Has read the current body so far, unless Watching was switched off.
+    Watch: TJsonWatch;
+    Watching: Boolean;
+    Starved: Boolean; // the body was dropped because there was no memory
+    // A header has announced a body.
+    procedure Started; virtual;
     // Whose body this is, from its first Have bytes. frUnknown asks for more;
     // it is not allowed once Have = Need. frSkip drops the body.
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; virtual; abstract;
     // Asked before more of a frSide body is stored. False drops the rest.
     function Wanted: Boolean; virtual;
+    // The same for any other body.
+    function Keep: Boolean; virtual;
     procedure Frame(var Body: String); virtual; abstract;
     procedure SideFrame(const Text: ILspText); virtual; abstract;
     // A frSkip body has been read to its end.
     procedure Skipped(Size: Integer); virtual;
     procedure Malformed; virtual;
+    // A length beyond 2 GiB. The body is passed over like text between messages.
+    procedure TooLong; virtual;
   public
     constructor Create;
     procedure Feed(P: PAnsiChar; Count: Integer);
@@ -81,10 +128,22 @@ function ReadEnvelope(P, Stop: PAnsiChar; out E: TLspEnvelope): TJsonScan;
 function ReadName(var P: PAnsiChar; Stop: PAnsiChar; out Name: ShortString): TJsonScan;
 // Greatest nesting, whether or not the text is valid JSON.
 function JsonDepth(P, Stop: PAnsiChar): Integer;
-// Nil if there is no memory.
+// Nil if there is no memory. Zero bytes take none.
 function NewLspText(Size: Integer): ILspText;
 
 implementation
+
+const
+  // Heap taken by fpjson of FPC 3.2.2 on Win64, measured. The estimate is 1.0 to
+  // 2.0 times the real figure. {"":0} is the worst text, 102 times its length.
+  CostScalar = 48;       // 41: the object and its place in a list
+  CostText = 108;        // and the text itself, with 1/8 for rounding
+  CostArray = 108;
+  CostFirstItem = 96;
+  CostObject = 176;
+  CostFirstMember = 480; // the hash list starts with 16 places
+  CostName = 40;         // and the name twice, since its store grows in steps
+  MostName = 255;        // that the hash list stores of a name
 
 type
   TLspText = class(TInterfacedObject, ILspText)
@@ -119,6 +178,7 @@ begin
   Text := TLspText.Create;
   Result := Text;
   Text.FSize := Size;
+  if Size = 0 then Exit;
   Text.FData := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
   if Text.FData = nil then Result := nil;
 end;
@@ -234,7 +294,7 @@ begin
 end;
 
 function ReadEnvelope(P, Stop: PAnsiChar; out E: TLspEnvelope): TJsonScan;
-var Name: ShortString; Start: PAnsiChar; Text: ShortString; Value: Int64; Code: Integer;
+var Name: ShortString; Start: PAnsiChar; Text: ShortString; Value: Int64; Code: Integer; Was: TLspEnvelope;
 begin
   E := Default(TLspEnvelope);
   SkipBlank(P, Stop);
@@ -254,10 +314,13 @@ begin
     Result := SkipJson(P, Stop);
     if Result <> jsOk then Exit;
     if (Name = 'id') and (P - Start < 20) then begin
+      Was := E;
       SetString(Text, Start, P - Start);
       Val(Text, Value, Code);
       E.HasId := (Code = 0) and (Value >= 0) and (Value <= High(Integer));
       if E.HasId then E.Id := Value;
+      // Two different IDs: neither can be trusted.
+      if Was.HasId and (not E.HasId or (E.Id <> Was.Id)) then Exit(jsBad);
       if E.HasId and E.HasAnswer then Exit(jsOk);
     end;
     SkipBlank(P, Stop);
@@ -269,24 +332,182 @@ begin
 end;
 
 function JsonDepth(P, Stop: PAnsiChar): Integer;
-var Depth: Integer;
+var W: TJsonWatch;
 begin
-  Result := 0;
-  Depth := 0;
+  W.Reset;
+  W.Read(P, Stop - P);
+  Result := W.Deepest;
+end;
+
+{ TJsonWatch }
+
+procedure TJsonWatch.Reset;
+begin
+  Self := Default(TJsonWatch);
+end;
+
+procedure TJsonWatch.Take(P: PAnsiChar; Count: Integer);
+var Have: Integer;
+begin
+  Have := Length(FText);
+  if Count > 255 - Have then Count := 255 - Have;
+  if Count <= 0 then Exit;
+  SetLength(FText, Have + Count);
+  Move(P^, FText[Have + 1], Count);
+end;
+
+procedure TJsonWatch.TakeId;
+begin
+  FTaking := False;
+  // Two different IDs, or one that does not fit: nobody can be named.
+  if (Length(FText) = 255) or ((IdText <> '') and (IdText <> FText)) then FStep := wsOdd
+  else IdText := FText;
+end;
+
+// A value begins here.
+procedure TJsonWatch.Item;
+begin
+  FLast := 0;
+  if FFirst = '[' then begin
+    Inc(Cost, CostFirstItem);
+    FFirst := #0;
+  end;
+end;
+
+procedure TJsonWatch.EndString;
+begin
+  FQuoted := False;
+  if FRun = 0 then FLast := CostScalar else FLast := CostText + Int64(FRun) + FRun shr 3;
+  Inc(Cost, FLast);
+  if FDepth <> 1 then Exit;
+  if FStep in [wsFirst, wsName] then begin
+    FTaking := False;
+    FStep := wsColon;
+  end else if FStep = wsValue then begin
+    FStep := wsNext;
+    if FTaking then TakeId;
+  end;
+end;
+
+procedure TJsonWatch.Read(P: PAnsiChar; Count: Integer);
+var Stop, Start: PAnsiChar;
+begin
+  Stop := P + Count;
   while P < Stop do begin
+    if FQuoted then begin
+      Start := P;
+      if FEscaped then begin
+        FEscaped := False;
+        Inc(P);
+      end;
+      while (P < Stop) and (P^ <> '"') and (P^ <> '\') do Inc(P);
+      Inc(FRun, P - Start);
+      if FTaking then Take(Start, P - Start);
+      if P = Stop then Exit;
+      if FTaking then Take(P, 1);
+      if P^ = '"' then EndString
+      else begin
+        FEscaped := True;
+        Inc(FRun);
+      end;
+      Inc(P);
+      Continue;
+    end;
+    if FScalar then begin
+      Start := P;
+      while (P < Stop) and (P^ in ['0'..'9', 'a'..'z', 'A'..'Z', '-', '+', '.', '_']) do Inc(P);
+      if FTaking then Take(Start, P - Start);
+      if P = Stop then Exit;
+      FScalar := False;
+      if FTaking then TakeId;
+    end;
     case P^ of
+      ' ', #9, #10, #13: ;
       '"': begin
-        SkipString(P, Stop);
+        Item;
+        FQuoted := True;
+        FRun := 0;
+        if FDepth = 0 then FStep := wsOdd
+        else if FDepth = 1 then begin
+          FTaking := (FStep in [wsFirst, wsName]) or ((FStep = wsValue) and FIsId);
+          if not (FStep in [wsFirst, wsName, wsValue]) then FStep := wsOdd;
+          FText := '"';
+        end;
+      end;
+      ':': begin
+        if FLast > 0 then begin
+          // The string before it was a name, which takes less.
+          if FRun > MostName then FRun := MostName;
+          Inc(Cost, CostName + 2 * FRun - FLast);
+          FLast := 0;
+          if FFirst = '{' then Inc(Cost, CostFirstMember);
+          FFirst := #0;
+        end else if FStep <> wsEnd then Foreign := True;
+        if FDepth <= 1 then
+          if FStep = wsColon then begin
+            FStep := wsValue;
+            FIsId := FText = '"id"';
+            if FText = '"method"' then HasMethod := True
+            else if (FText = '"result"') or (FText = '"error"') then HasAnswer := True;
+          end else FStep := wsOdd;
+      end;
+      ',':
+        if FDepth <= 1 then
+          if FStep = wsNext then FStep := wsName else FStep := wsOdd;
+      '{', '[': begin
+        Item;
+        FFirst := P^;
+        if P^ = '{' then Inc(Cost, CostObject) else Inc(Cost, CostArray);
+        if FDepth < LspDepthLimit then FObjects[FDepth] := P^ = '{';
+        if FDepth = 0 then begin
+          if (FStep = wsStart) and (P^ = '{') then FStep := wsFirst else FStep := wsOdd;
+        end else if FDepth = 1 then
+          if FStep = wsValue then FStep := wsNext else FStep := wsOdd;
+        Inc(FDepth);
+        if FDepth > Deepest then Deepest := FDepth;
+      end;
+      '}', ']': begin
+        FFirst := #0;
+        if FDepth = 0 then FStep := wsOdd
+        else begin
+          Dec(FDepth);
+          if (FDepth < LspDepthLimit) and (FObjects[FDepth] <> (P^ = '}')) then FStep := wsOdd;
+          if FDepth = 0 then
+            if FStep in [wsFirst, wsNext] then FStep := wsEnd else FStep := wsOdd;
+        end;
+      end;
+      '0'..'9', 'a'..'z', 'A'..'Z', '-', '+', '.', '_': begin
+        Item;
+        FScalar := True;
+        Inc(Cost, CostScalar);
+        if FDepth <= 1 then begin
+          FTaking := (FStep = wsValue) and FIsId;
+          FText := '';
+          if FStep = wsValue then FStep := wsNext else FStep := wsOdd;
+        end;
         Continue;
       end;
-      '{', '[': begin
-        Inc(Depth);
-        if Depth > Result then Result := Depth;
-      end;
-      '}', ']': Dec(Depth);
+    else
+      if (P^ = '''') and (FStep <> wsEnd) then Foreign := True;
+      FStep := wsOdd;
     end;
     Inc(P);
   end;
+end;
+
+function TJsonWatch.Whole: Boolean;
+begin
+  Result := (FStep = wsEnd) and not FQuoted;
+end;
+
+function TJsonWatch.IdNumber(out Id: Int64): Boolean;
+var C: AnsiChar; Code: Integer;
+begin
+  Id := 0;
+  if IdText = '' then Exit(False);
+  for C in IdText do if not (C in ['0'..'9', '-']) then Exit(False);
+  Val(IdText, Id, Code);
+  Result := Code = 0;
 end;
 
 { TLspFramer }
@@ -295,7 +516,7 @@ const
   // Servers put the ID first, or after "jsonrpc". The first look settles nearly
   // every message; the second allows for a server that writes more before it.
   FirstPeek = 256;
-  SecondPeek = 16 * 1024;
+  SecondPeek = LspLastPeek;
 
 constructor TLspFramer.Create;
 begin
@@ -306,6 +527,20 @@ end;
 function TLspFramer.Wanted: Boolean;
 begin
   Result := True;
+end;
+
+function TLspFramer.Keep: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TLspFramer.Started;
+begin
+end;
+
+procedure TLspFramer.TooLong;
+begin
+  Malformed;
 end;
 
 procedure TLspFramer.Skipped(Size: Integer);
@@ -327,56 +562,81 @@ begin
   if FText <> nil then Inc(Result, FText.Size);
 end;
 
-// Reads the length from the finished header in FHead[1..FHeadLen].
-procedure TLspFramer.BeginBody;
-const Name = 'Content-Length:';
-var I, First: Integer; Size: Int64; Value: String;
+// A blank line stands at the end of FHead[1..FHeadLen]. Lines may end in CR LF, LF
+// or a lone CR, since a program can print a line of its own in front of a message.
+// CR LF CR LF always ends a header. A blank line with a lone LF in it does so only
+// behind a Content-Length line, else it belongs to such printed text. A body is
+// never searched for headers, unless the length of its own could not be read.
+procedure TLspFramer.EndHeader(Strict: Boolean);
+const Name = 'content-length:';
+var I, First: Integer; Size: Int64; Head: String; Seen: Boolean;
+
+  // The number from First up to the end of its line.
+  function Number: Int64;
+  var Last: Integer; Value: String;
+  begin
+    Last := First;
+    while (Last <= Length(Head)) and not (Head[Last] in [#13, #10]) do Inc(Last);
+    Value := Trim(Copy(Head, First, Last - First));
+    if TryStrToInt64(Value, Result) then Exit;
+    // More digits than an integer has is still a length.
+    Result := High(Int64);
+    if Value = '' then Result := -1;
+    for Last := 1 to Length(Value) do if not (Value[Last] in ['0'..'9']) then Result := -1;
+  end;
+
 begin
+  Head := LowerCase(Copy(FHead, 1, FHeadLen));
+  FHeadLen := 0;
   Size := -1;
-  First := 1;
-  for I := 1 to FHeadLen - 1 do
-    if (FHead[I] = #13) and (FHead[I + 1] = #10) then begin
-      if SameText(Copy(FHead, First, Length(Name)), Name) then begin
-        Value := Trim(Copy(FHead, First + Length(Name), I - First - Length(Name)));
-        if not TryStrToInt64(Value, Size) then Size := -1;
-      end;
-      First := I + 2;
-    end;
+  Seen := False;
+  I := 0;
+  repeat
+    I := Pos(Name, Head, I + 1);
+    if I = 0 then Break;
+    if (I > 1) and not (Head[I - 1] in [#13, #10]) then Continue;
+    Seen := True;
+    First := I + Length(Name);
+    Size := Number;
+  until False;
   if (Size < 0) and FResync then begin
     // After a bad header the unread body runs into the next header, on the same
     // line. Servers escape line breaks inside JSON, so the last name counts.
-    Value := LowerCase(Copy(FHead, 1, FHeadLen - 4));
     First := 0;
     repeat
-      I := Pos(LowerCase(Name), Value, First + 1);
-      if I > 0 then First := I;
+      I := Pos(Name, Head, I + 1);
+      if I > 0 then First := I + Length(Name);
     until I = 0;
-    if (First > 0) and not TryStrToInt64(Trim(Copy(Value, First + Length(Name), MaxInt)), Size) then Size := -1;
+    if First > 0 then Size := Number;
   end;
-  FHeadLen := 0;
   FResync := (Size < 0) or (Size > High(Integer));
-  if FResync then begin
-    Malformed;
-    Exit;
-  end;
+  if Size > High(Integer) then TooLong
+  else if (Size < 0) and (Strict or Seen) then Malformed;
+  if FResync then Exit;
   FNeed := Size;
   FHave := 0;
   FRoute := frUnknown;
   FPeekAt := FirstPeek;
   FInBody := True;
+  Watch.Reset;
+  Watching := True;
+  Starved := False;
+  Started;
   if FNeed = 0 then EndBody;
 end;
 
 // A header can announce any length, so storage follows what has arrived.
-procedure TLspFramer.Reserve(Count: Integer);
+// False if there is no memory.
+function TLspFramer.Reserve(Count: Integer): Boolean;
 var Size: Int64;
 begin
+  Result := True;
   if Length(FBody) >= Count then Exit;
   Size := Int64(Length(FBody)) * 2;
   if Size < 64 * 1024 then Size := 64 * 1024;
   if Size < Count then Size := Count;
   if Size > FNeed then Size := FNeed;
-  SetLength(FBody, Size);
+  try SetLength(FBody, Size) except on EOutOfMemory do Result := False end;
 end;
 
 procedure TLspFramer.EndBody;
@@ -405,8 +665,9 @@ begin
       FHead[FHeadLen] := P^;
       Inc(P);
       Dec(Count);
-      if (FHeadLen >= 4) and (FHead[FHeadLen] = #10) and (FHead[FHeadLen - 1] = #13) and
-         (FHead[FHeadLen - 2] = #10) and (FHead[FHeadLen - 3] = #13) then BeginBody
+      if (FHead[FHeadLen] = #10) and (((FHeadLen >= 2) and (FHead[FHeadLen - 1] = #10)) or
+         ((FHeadLen >= 3) and (FHead[FHeadLen - 1] = #13) and (FHead[FHeadLen - 2] = #10))) then
+        EndHeader((FHeadLen >= 4) and (FHead[FHeadLen - 1] = #13) and (FHead[FHeadLen - 3] = #13))
       else if FHeadLen >= LspHeaderLimit then begin
         // No header is this long. Keep the end, where the next one may begin.
         Move(FHead[FHeadLen - 255], FHead[1], 256);
@@ -418,16 +679,22 @@ begin
     end;
     N := FNeed - FHave;
     if N > Count then N := Count;
-    if (FRoute = frSide) and not Wanted then FRoute := frSkip;
+    if (FRoute = frSide) and not Wanted then FRoute := frSkip
+    else if (FRoute in [frUnknown, frMain]) and not Keep then FRoute := frSkip;
     if FRoute = frSkip then begin
       FBody := '';
       FText := nil;
     end else if FRoute = frSide then Move(P^, FText.Data[FHave], N)
     else begin
       if (FRoute = frUnknown) and (N > FPeekAt - FHave) then N := FPeekAt - FHave;
-      Reserve(FHave + N);
-      Move(P^, FBody[FHave + 1], N);
+      if Reserve(FHave + N) then Move(P^, FBody[FHave + 1], N)
+      else begin
+        Starved := True;
+        FRoute := frSkip;
+        FBody := '';
+      end;
     end;
+    if Watching then Watch.Read(P, N);
     Inc(FHave, N);
     Inc(P, N);
     Dec(Count, N);
@@ -438,7 +705,12 @@ begin
       if FRoute = frSide then begin
         // Its size was accepted, so it gets the whole block at once.
         FText := NewLspText(FNeed);
-        if FText = nil then FRoute := frSkip else Move(FBody[1], FText.Data^, FHave);
+        if FText <> nil then Move(FBody[1], FText.Data^, FHave)
+        else begin
+          Starved := True;
+          FRoute := frSkip;
+        end;
+        Watching := False;
         FBody := '';
       end;
     end;
