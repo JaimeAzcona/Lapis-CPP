@@ -132,8 +132,13 @@ type
     // The highest ID still owed, 0 if there is none. Any thread.
     function LastOwed: Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
-    // ID stop being owed; their late replies are dropped.
+    // ID stop being owed; their late replies are dropped. The lane may raise, pump
+    // messages or free this client: every request ends, and the first exception is
+    // raised again after the last.
     procedure DropOwed(UpTo: Integer);
+    // True: the request was still queued and is never written. Otherwise the server
+    // is told to stop, but only once.
+    function TakeBack(RequestId: Integer): Boolean;
     {$ENDIF}
     procedure Send(Msg: TJSONObject{$IFDEF FPC}; Id: Integer = 0{$ENDIF}); // takes ownership
     procedure DispatchMessage(Msg: TJSONValue); // UI thread
@@ -1051,20 +1056,28 @@ begin
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
-var Id: Integer; Lane: ILspSideLane; Loss: ILspSideLoss;
+var Id: Integer; Ids: TArray<Integer>; Lane: ILspSideLane; Loss: ILspSideLoss; Failure: TObject;
 begin
+  Ids := OwedIds;
   Lane := GetLane;
   if not Supports(Lane, ILspSideLoss, Loss) then Loss := nil;
-  for Id in OwedIds do begin
-    if Id > UpTo then Continue;
-    // First the lane, so that a reply coming at this moment is either complete
-    // already or refused. The reader may settle the same request, which does no harm.
-    if Assigned(Loss) then Loss.Lost(Id)
-    else if Assigned(Lane) then Lane.Unsent(Id);
-    // Never written, or else the server need not go on with it.
-    SideCancel(Id);
-    Settle(Id);
-  end;
+  // A reply may still come in meanwhile. It then counts, and nothing below harms it.
+  for Id in Ids do
+    if Id <= UpTo then begin
+      TakeBack(Id);
+      Settle(Id);
+    end;
+  if Lane = nil then Exit;
+  // Only local variables from here on: the client may be gone.
+  Failure := nil;
+  for Id in Ids do
+    if Id <= UpTo then
+      try
+        if Assigned(Loss) then Loss.Lost(Id) else Lane.Unsent(Id);
+      except
+        if Failure = nil then Failure := TObject(AcquireExceptionObject);
+      end;
+  if Failure <> nil then raise Failure;
 end;
 
 procedure TLspClient.Settle(RequestId: Integer);
@@ -1086,6 +1099,8 @@ begin
   if not fRunning or fOverflow or (Lane = nil) or (fNextSideId = High(Integer)) or
      (Length(Params) > LspSideFrame) then Exit(0);
   Result := fNextSideId;
+  // Also if the queue refuses it: LastOwed may have named this ID already.
+  Inc(fNextSideId);
   Body := '{"jsonrpc":"2.0","id":' + IntToStr(Result) + ',"method":"' + Method + '","params":' + Params + '}';
   fSideLock.Enter;
   try fOwed.Add(Result, False) finally fSideLock.Leave end;
@@ -1097,16 +1112,22 @@ begin
     Exit(0);
   end;
   LogMessage('->', Body);
-  Inc(fNextSideId);
 end;
 
 procedure TLspClient.SideCancel(RequestId: Integer);
-var Lane: ILspSideLane; Told, Tell: Boolean;
+var Lane: ILspSideLane;
 begin
-  if fOutQueue.Withdraw(RequestId) then begin
+  if not TakeBack(RequestId) then Exit;
+  Lane := GetLane;
+  if Assigned(Lane) then Lane.Unsent(RequestId);
+end;
+
+function TLspClient.TakeBack(RequestId: Integer): Boolean;
+var Told, Tell: Boolean;
+begin
+  Result := fOutQueue.Withdraw(RequestId);
+  if Result then begin
     Settle(RequestId);
-    Lane := GetLane;
-    if Assigned(Lane) then Lane.Unsent(RequestId);
     Exit;
   end;
   // Both the editor's preemption and the owner of the request come here.
