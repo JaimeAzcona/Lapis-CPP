@@ -245,7 +245,9 @@ procedure NoteLspActivity;
 implementation
 
 {$IFDEF FPC}
-var LastActivity: QWord;
+var
+  LastActivity: QWord;
+  Connected: Integer; // clients whose threads may still run. UI thread
 
 function LspActivity: QWord;
 begin
@@ -978,6 +980,7 @@ begin
   {$ENDIF}
   fReader.Start;
   fWriter.Start;
+  {$IFDEF FPC}Inc(Connected);{$ENDIF}
   fRunning := True;
   {$IFNDEF FPC}Result := True;{$ENDIF}
 end;
@@ -1183,6 +1186,7 @@ begin
     {$IFNDEF FPC}fReader.WaitFor;{$ENDIF}
     TThread.RemoveQueuedEvents(fReader); // nothing may run after the client is gone
     FreeAndNil(fReader);
+    {$IFDEF FPC}Dec(Connected);{$ENDIF}
   end;
   if fProcess.hProcess <> 0 then begin
     {$IFDEF FPC}
@@ -1500,6 +1504,8 @@ initialization
   LogFile := GetEnvironmentVariable('LAPIS_LSP_LOG');
 
 finalization
+  // A thread that did not end in time may still write to the log.
+  {$IFDEF FPC}if Connected = 0 then{$ENDIF}
   FreeAndNil(LogLock);
 
 end.
