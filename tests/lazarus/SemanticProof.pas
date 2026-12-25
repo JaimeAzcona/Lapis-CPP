@@ -42,7 +42,7 @@ type
     function Current(const Path: String; out Why: String): Boolean;
     function OwnBody(const Claim: TEdgeClaim; out Why: String): TProofResult;
     function OneProgram(const Claim: TEdgeClaim; out Why: String): TProofResult;
-    function Present(const Claim: TEdgeClaim; out Why: String): TProofResult;
+    function Present(const Claim: TEdgeClaim; const Symbol: String; out Why: String): TProofResult;
   public
     Sources: TArray<String>; // all files of the project, for the search for equal names
     // Via is an open file whose server is asked, or '' to ask the one of each claim.
@@ -63,7 +63,7 @@ const
 
 implementation
 
-uses StrUtils, FpcFiles, SpiderBroker, CandidateScan, PyrightSupport, SemanticTruth;
+uses StrUtils, fpjson, jsonparser, FpcFiles, SpiderBroker, CandidateScan, PyrightSupport, SemanticTruth;
 
 // Pyright gives a property a kind of its own.
 const BodyKinds = [6, 7, 9, 12];
@@ -319,9 +319,25 @@ begin
   Result := (TPyright.LanguageId(Path) <> '') and FRunner.SameOnDisk(Path);
 end;
 
+// The number that clangd gives a symbol. It depends on the types of the
+// parameters, so overloads have different ones. Pyright has none.
+function SymbolOf(const Item: TReplyItem): String;
+var V: TJSONData; O: TJSONObject;
+begin
+  Result := '';
+  V := GetJSON(Item.Raw, True);
+  try
+    if not (V is TJSONObject) then Exit;
+    O := V as TJSONObject;
+    if O.Find('to') is TJSONObject then O := O.Objects['to'];
+    if O.Find('data') is TJSONString then Result := O.Strings['data'];
+  finally V.Free end;
+end;
+
 // Both witnesses can come from the same old index. So the server is asked at the
-// target itself, where it answers from the text that is there now.
-function TProver.Present(const Claim: TEdgeClaim; out Why: String): TProofResult;
+// target itself, where it answers from the text that is there now. An overload may
+// stand at the old place, so for clangd the name is not enough.
+function TProver.Present(const Claim: TEdgeClaim; const Symbol: String; out Why: String): TProofResult;
 var A: TAnswer; Got: TReplyItems; Key, Via, Name: String;
 begin
   Name := SimpleName(Claim.TargetName);
@@ -329,7 +345,10 @@ begin
   if TPyright.LanguageId(Claim.Site.Path) <> '' then
     if UTF8Encode(FBinding.TextOf(Claim.Site.Path).NameAt(Claim.Site.Line, Claim.Site.Col)) = Name then
       Name := UTF8Encode(FBinding.TextOf(Claim.Target.Path).NameAt(Claim.Target.Line, Claim.Target.Col));
-  Key := PlaceKey(Claim.Target) + ' ' + Name;
+  Result := prUndecided;
+  Why := 'the server gives the target no number';
+  if (TPyright.LanguageId(Claim.Site.Path) = '') and (Symbol = '') then Exit;
+  Key := PlaceKey(Claim.Target) + ' ' + Name + ' ' + Symbol;
   if not FPresent.TryGetValue(Key, Why) then begin
     Via := FVia;
     if Via = '' then Via := Claim.Target.Path;
@@ -339,7 +358,8 @@ begin
     else begin
       Got := ReadItems(A);
       if (Length(Got) <> 1) or not Got[0].At.Same(Claim.Target) or (SimpleName(Got[0].Name) <> Name) then
-        Why := 'the target is not there';
+        Why := 'the target is not there'
+      else if (Symbol <> '') and (SymbolOf(Got[0]) <> Symbol) then Why := 'another function of this name is there';
     end;
     FPresent.Add(Key, Why);
   end;
@@ -348,7 +368,7 @@ begin
 end;
 
 function TProver.Prove(const Claim: TEdgeClaim; out Why: String): TProofResult;
-var Items, Targets: TReplyItems; Item: TReplyItem; Site: TPlace; A: TAnswer; Via: String; Reported, Named, Loose: Boolean; InTree: TInTree;
+var Items, Targets: TReplyItems; Item: TReplyItem; Site: TPlace; A: TAnswer; Via, Symbol: String; Reported, Named, Loose: Boolean; InTree: TInTree;
 begin
   Result := prRejected;
   if FRevision <> FRunner.Revision then raise Exception.Create('FAIL a prover serves one revision');
@@ -375,11 +395,13 @@ begin
   if Result <> prUse then Exit;
   Reported := False;
   Named := True;
+  Symbol := '';
   for Item in Items do
     for Site in Item.Sites do
       if (Site.Line = Claim.Site.Line) and (Site.Col = Claim.Site.Col) and Item.At.Same(Claim.Target) then begin
         Reported := True;
         Named := SimpleName(Item.Name) = SimpleName(Claim.TargetName);
+        Symbol := SymbolOf(Item);
       end;
   Result := prRejected;
   Why := 'the server does not report it';
@@ -403,7 +425,7 @@ begin
   if Length(Targets) <> 1 then Exit;
   Why := 'the definition is ' + Targets[0].At.Text;
   if not Targets[0].At.Same(Claim.Target) then Exit;
-  Result := Present(Claim, Why);
+  Result := Present(Claim, Symbol, Why);
   if Result <> prUse then Exit;
   if TPyright.LanguageId(Claim.Site.Path) <> '' then begin
     FBinding.Sources := Sources;
