@@ -182,8 +182,11 @@ try {
     if ($Report) { }
     elseif ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
     elseif (!$Memory) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
-    # The order alternates, so that drift during the day does not favour one side.
-    $order = if ($Round % 2) { 'm7','candidate' } else { 'candidate','m7' }
+    # The order alternates, so that drift during the day does not favour one side. Three
+    # rounds cannot be shared equally by two programs, so half of the live lanes begin
+    # with the other one. The report requires this order.
+    $swapped = 'live-cpp-0','live-c-1','live-cpp-1-product'
+    $order = if (($Round + [int]($swapped -contains $kind)) % 2) { 'm7','candidate' } else { 'candidate','m7' }
     # Dialogs alternate Rounds times within one call.
     $turns = if ($Dialog) { 1..$Rounds } else { @($Round) }
     $position = 0

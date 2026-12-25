@@ -55,7 +55,7 @@ begin
   WireFinish(1, Result);
 end;
 
-var S: TPressureSample; Good, Exe: String;
+var S: TPressureSample; Good, Exe: String; Sent, Arrived: Int64;
 begin
   Good := References(42, 2601);
   S := Replay(Good, 20);
@@ -108,9 +108,40 @@ begin
   S.Kind := 'py';
   S.Wire := 'stream';
   S.Written := 5;
+  S.Last := 15;
   Check(not S.Overlap(20), 'no request between the change and the diagnostic');
   S.Bytes := 1;
+  Check(not S.Overlap(20), 'started, but not written');
+  S.First := 14;
   Check(S.Overlap(20), 'one request between them');
+  S.Kind := 'cpp';
+  Check(S.Overlap(20), 'the same with clangd');
+  S.Bytes := 0;
+  Check(not S.Overlap(20), 'clangd without a request');
+  S.Bytes := 1;
+  S.First := 15;
+  Check(not S.Overlap(20), 'written when the diagnostic was there');
+  // The stamps of a stream.
+  WireMark(@Client, 'totalq');
+  WireQueued(@Other, 7, 'textDocument/definition', True);
+  WireQueued(@Client, 8, 'textDocument/definition', False);
+  WireQueued(@Client, 9, 'textDocument/definition', True);
+  WireQueued(@Client, 10, 'textDocument/definition', True);
+  WireWritten(@Other, 9, 3);
+  WireWritten(@Client, 9, 4);
+  WireWritten(@Client, 10, 5);
+  Exe := 'total tototal';
+  WireRead(@Client, @Exe[1], Length(Exe), 6);
+  Exe := 'q'' and totalq';
+  WireRead(@Other, @Exe[1], Length(Exe), 7);
+  WireRead(@Client, @Exe[1], 1, 8);
+  WireRead(@Client, @Exe[1], Length(Exe), 9);
+  WireMarked(Sent, Arrived);
+  Check((Sent = 4) and (Arrived = 8), 'first request and a text in two pieces');
+  WireMark(@Client, 'totalq');
+  WireWritten(@Client, 10, 5);
+  WireMarked(Sent, Arrived);
+  Check((Sent = 0) and (Arrived = 0), 'an earlier request is not one after the change');
   WireStarted('one.exe');
   WireStarted('ONE.exe');
   Check((WireStarts(Exe) = 2) and SameText(ExtractFileName(Exe), 'one.exe'), 'server starts are counted');

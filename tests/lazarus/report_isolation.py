@@ -3,7 +3,8 @@
 
 Exit code 0: everything passed. 3: the evidence is complete and valid and all shared
 parts passed, but at least one graph method is not eligible for at least one server.
-1: anything else. Neither 0 nor 3 opens the gate."""
+4: no row failed, but a row without enough overlap needs a ruling of the operator.
+1: anything else. No code opens the gate."""
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -39,7 +40,9 @@ SERVERS = re.compile(r"servers starts=(\d+) sessions=(\d+) exe=(.+)")
 ENOUGH = {lane: (10, 40) if lane == "peer" else (3, 40) for lane in LANES}
 NEAR = 5  # ms. Closer to a limit than this needs MANY attempts in at least STARTS starts
 MANY, STARTS = 400, 8
-MANY_TRIES = 16  # tries for one counted attempt. The bench gives up at 32
+MANY_TRIES = 16  # tries for one counted attempt
+SWAPPED = ("live-cpp-0", "live-c-1", "live-cpp-1-product")  # M7 first in the even rounds
+ANSWER = re.compile(r"answer (\S+) ms=(\S+) least=\S+ most=\S+")
 CONTROL = "789d3fd42bfc70ac84bda1b60e3cabbe1b90f649"
 WAIT = 50  # ms
 MEMORY = ("8m-locations", "32m-wide", "most-wide", "32m-locations")  # each also with -graph
@@ -49,14 +52,14 @@ MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in
 
 # Printed in every report, so that nothing is left out silently.
 NOT_COVERED = (
-    "Diagnostics of clangd at the pace of the product mostly come before the graph's next request. "
-    "The rows of the single methods have a request under way in each attempt, the row stream does not.",
     "Files changed by other programs: neither their correctness under graph load nor their cost.",
     "The refusal of a request by a text count and its visible gap: it exists only in the harness, no product code can be tested.",
     "The budgets of 64 and 128 MiB for larger workspaces. Only the smallest one, 24 MiB, is measured.",
     "Hover dismissal by the mouse, and code actions that change something, under graph load.",
     "Unsaved headers and failed snapshot reads with live servers. The isolation tests cover them with the test peer.",
-    "The 10 rounds of the peer are balanced, the 3 of a live lane are not: M7 runs first in two of them.",
+    "The order in a live lane is not fully balanced. Graph off and on share one process and are each first in half of "
+    "the pairs, but M7 is another program, and two programs cannot share three rounds equally. M7 comes first in two "
+    "rounds of three lanes and in one round of the other three.",
     "Processor time and memory of the language servers themselves.",
 )
 
@@ -169,17 +172,23 @@ def quota(target, attempts):
     return min(FREE, attempts) if target == "stream-free" else attempts
 
 
+def most_tries(lane, target):
+    """The bench gives up after so many tries for each planned attempt. An attempt with a
+    diagnostic takes seconds, and for clangd more tries would hardly change the answer."""
+    return 12 if target == "stream" and lane != "live-py-0" else 32
+
+
 def check_response(lane, target, op, active, fields, foreground):
     """Recompute overlap and validate even replies which the broker discarded."""
     wire, delivery = fields[:2]
     size, items, files, sent, first, last = map(int, fields[2:])
     keys, loose = op.startswith("type-"), op == "diagnostics"
     if active and target in STREAMS:
-        # Requests sent before the diagnostic (size), answered, failed, sent in all.
-        require(wire == delivery == "stream" and sent > 0 and sent >= size >= 0 and files == 0 < foreground, "bad stream")
-        # Pyright puts its diagnostics off with each request. clangd does not, and at the
-        # pace of the product hardly any request falls into its short time.
-        return size > 0 or lane != "live-py-0"
+        # Requests started between change and diagnostic (size), answered, failed, started in
+        # all, then when the first of them was written and when the diagnostic arrived.
+        require(wire == delivery == "stream" and sent > 0 and sent >= size >= 0 and files == 0 < foreground
+                and 0 <= first and 0 < last <= foreground + 10 and (size > 0 or first == 0), "bad stream")
+        return 0 < first < last
     if not active:
         require(fields == ["off", "off"] + ["0"] * 6, "unexpected graph activity")
         return False
@@ -237,8 +246,8 @@ class Stats:
     deliveries: Counter = field(default_factory=Counter)
     turns: list = field(default_factory=list)  # stream: ms from the change to the graph's first answer
     pairs: list = field(default_factory=list)  # a wait over 50 ms: (graph off, graph on)
-    halves: bool = False
-    between: int = 0  # stream: attempts with a request between the change and the diagnostic
+    halves: bool = False  # decided by the bench's calibration, before the first attempt
+    during: int = 0  # diagnostics of a method: counted attempts whose request came after the change
 
     def record(self, row, lane, key, pressure, variant="candidate"):
         """Returns whether a wait over 50 ms counts here. Warm-ups return None."""
@@ -268,8 +277,6 @@ class Stats:
         self.longest = max(self.longest, stall)
         self.apart += stall > WAIT >= wait
         self.worst = max(self.worst, wait, latency if typing else 0)
-        if pressure and key[0] in STREAMS:
-            self.between += int(row[17]) > 0
         if row[47]:
             require(pressure and key[0] in STREAMS, "unexpected turn")
             self.turns.append(number(row[47]))
@@ -287,6 +294,7 @@ class Stats:
             if loose and key[0] not in STREAMS and latency < LOST:
                 # Between the change and the diagnostic, in 0.1 us as the wire times.
                 span = 10000 * (latency - waited)
+                self.during += foreground - sent <= span + 1000
                 self.phases[min(3, max(0, int(4 * (1 - (foreground - sent) / span))))] += 1
             elif not loose and lane != "peer":
                 self.phases[4 * (foreground - sent) // (first - sent)] += 1
@@ -328,15 +336,11 @@ class Stats:
         """Attempts with a graph request for each one that counts."""
         return (len(self.latency) + len(self.others)) / max(1, len(self.latency))
 
-    def short(self):
-        """Most answers began within a millisecond. The bench cannot place the
-        editor's request in a quarter of that."""
-        return 2 * sum(span < 1 for span in self.spans) > len(self.spans)
-
     def parts(self):
-        """Quarters of the time until the answer began, or halves if it was short."""
+        """Quarters of the time until the answer began, or halves if the calibration found
+        under a millisecond. The bench cannot place a request in a quarter of that."""
         quarters = [self.phases[i] for i in range(4)]
-        if self.halves or self.short():
+        if self.halves:
             return [quarters[0] + quarters[1], quarters[2] + quarters[3]]
         return quarters
 
@@ -374,10 +378,16 @@ def pair_key(row):
     return row[4], "type" if row[6].startswith("type-") else row[6], int(row[7])
 
 
-def check_pairs(data, meta, selected, seen):
+def check_pairs(data, meta, selected, seen, answers):
     lane, variant, planned = meta["set"], meta["variant"], meta["attempts"]
     expected = set(cases(lane, selected))
-    stats, counts, orders = defaultdict(Stats), Counter(), defaultdict(set)
+    stats, counts, orders = defaultdict(Stats), Counter(), defaultdict(dict)
+    if lane != "peer" and variant == "candidate":
+        for target in selected:
+            if target not in STREAMS:
+                require(target in answers, f"no calibration of {target}")
+                for case in cases(lane, [target]):
+                    stats[case, "on"].halves = answers[target] < 1
     latest = Counter()
     digest = hashlib.sha256()
 
@@ -400,13 +410,15 @@ def check_pairs(data, meta, selected, seen):
             commands = ("type-first", "type-next") if typing else (op,)
             require(any(not satisfied((target, c)) for c in commands), f"attempt after qualifying quota {key}")
         counts[key] += 1
-        require(n == counts[key] and n <= 32 * planned + 3, f"duplicate or missing attempt {key} {n}")
+        require(n == counts[key] and n <= most_tries(lane, target) * quota(target, planned) + 3, f"duplicate or missing attempt {key} {n}")
         require(len(group) == (1 if variant == "m7" else 2) * width, f"broken pair {key} {n}")
         off = ("edit-off" if target.startswith("edit-") else
                "burst-off" if target == "burst-2m" else "off")
         sides = [r[5] for r in group[::width]]
         require(set(sides) == ({off} if variant == "m7" else {off, target}), f"wrong controls {key}")
-        orders[key].add(sides[0])
+        orders[key][n] = sides[0]
+        # Drawn for four pairs, then turned round for four.
+        require(variant == "m7" or (n - 1) % 8 < 4 or orders[key][n - 4] != sides[0], f"order of the sides {key} {n}")
         waits = {}
         for i, row in enumerate(group):
             k = i % width + 1 if typing else 0
@@ -433,12 +445,13 @@ def check_pairs(data, meta, selected, seen):
         if variant == "m7":
             require(counts[key] == attempts + 3, f"extra attempts {case}")
         if variant == "candidate":
-            require(len(orders[key]) == 2, f"fixed control order {case}")
+            require(len(set(orders[key].values())) == 2, f"fixed control order {case}")
         measured = stats[case, "on" if variant == "candidate" else "m7"]
-        require(len(measured.latency) >= attempts or case[0] == "stream-free",
+        gave_up = counts[key] == most_tries(lane, target) * attempts + 3 and (
+            target == "stream-free" or target == "stream" and lane != "live-py-0")
+        require(len(measured.latency) >= attempts or gave_up,
                 f"insufficient overlap {case}: {len(measured.latency)} qualified, "
                 f"{measured.skipped} missed, {measured.cancellations} cancelled")
-        measured.halves = measured.short()
     return stats
 
 
@@ -470,7 +483,9 @@ def verify_log(log, candidate, selected, count, steps=False):
                     slow.append(f"{match[1]}: {over8} graph tick(s) exceeded 8 ms, longest {longest:.1f}, "
                                 f"beside {match[4]} of the fixed work")
     require(found == set(selected), f"wrong slice scenarios {found ^ set(selected)}")
-    return slow, servers[0][3]
+    answers = [ANSWER.fullmatch(line) for line in lines if line.startswith("answer ")]
+    require(all(answers) and len({a[1] for a in answers}) == len(answers), "malformed or duplicate calibration")
+    return slow, servers[0][3], {a[1]: number(a[2]) for a in answers}
 
 
 def digest_of(path):
@@ -507,10 +522,12 @@ def load_run(path, plan, ids, fingerprints, origin=None):
     named = tuple(METHODS)
     selected = meta["scenarios"].split(",") if meta["scenarios"] else [s for s in scenarios_of(lane) if s not in named]
     require(len(selected) == len(set(selected)) and set(selected) <= set(scenarios_of(lane)), "invalid scenario selection")
-    slow, exe = verify_log(data["log"], variant == "candidate", selected, len(data["csv"].splitlines()))
+    # Kept for each lane, so that no part of the day favours one program.
+    require(meta["position"] == 1 + ((variant == "m7") != ((n + (lane in SWAPPED)) % 2 == 1)), "order of the programs")
+    slow, exe, answers = verify_log(data["log"], variant == "candidate", selected, len(data["csv"].splitlines()))
     if origin and lane != "peer":
         require(exe.lower() == origin["paths"][meta["servername"]], f"another server was started: {exe}")
-    return lane, variant, n, check_pairs(data["csv"], meta, selected, fingerprints), slow
+    return lane, variant, n, check_pairs(data["csv"], meta, selected, fingerprints, answers), slow
 
 
 def combine(parts):
@@ -520,7 +537,7 @@ def combine(parts):
             getattr(total, name).extend(getattr(part, name))
         for name in ("worst", "longest", "warmest", "warmwait", "halves"):
             setattr(total, name, max(getattr(total, name), getattr(part, name)))
-        for name in ("warmups", "skipped", "cancellations", "lost", "apart", "between"):
+        for name in ("warmups", "skipped", "cancellations", "lost", "apart", "during"):
             setattr(total, name, getattr(total, name) + getattr(part, name))
         total.phases.update(part.phases)
         total.deliveries.update(part.deliveries)
@@ -530,32 +547,39 @@ def combine(parts):
 @dataclass
 class Verdict:
     """What failed in one row. Shared: without any graph method being the reason. Weak:
-    the evidence does not decide. Near: more rounds would."""
+    the evidence does not decide. Near: more rounds would. Ruling: no evidence, and no
+    rounds would change that, so the operator has to decide what follows."""
     shared: list = field(default_factory=list)
     method: list = field(default_factory=list)
     weak: list = field(default_factory=list)
+    ruling: list = field(default_factory=list)
     near: bool = False
 
     def __bool__(self):
-        return bool(self.shared or self.method or self.weak or self.near)
+        return bool(self.shared or self.method or self.weak or self.ruling or self.near)
 
     def label(self):
-        return ", ".join(self.shared + self.method + self.weak + ([f"within {NEAR} ms of the limit"] if self.near else []))
+        return ", ".join(self.shared + self.method + self.weak + self.ruling + ([f"within {NEAR} ms of the limit"] if self.near else []))
 
 
 def judge(lane, case, rounds, groups):
     """The rules. Returns the verdict and the numbers of the table."""
     m7, off, on = groups
-    a, b, c = (group.p95() for group in groups)
+    alone = lane.startswith("live-") and lane != "live-py-0" and case[0] == "stream" and len(on.latency) < 100
+    # Without enough overlap no attempt is evidence, but each is still judged.
+    a, b, c = m7.p95(), off.p95(), on.p95(alone or not on.latency)
     low = min(a, b)
     # The editor waits before it sends an edit. That time is the same in every
     # build and must not widen the tenth that is allowed for the server.
     base = low - EDIT_DELAY if case[1] == "diagnostics" else low
     limit = 2 if case[1].startswith("type-") else max(20, .1 * base)
     increase, everything = c - low, on.p95(True) - low
-    n = min(len(group.latency) for group in groups)
+    n = min(len(group.latency) for group in ((m7, off) if alone else groups))
     verdict = Verdict()
     if case[0] not in DIAGNOSTIC:
+        if alone:
+            verdict.ruling.append(f"no overlap, not evidence: a request came between in {len(on.latency)} of "
+                                  f"{len(on.latency) + len(on.others)} attempts, 100 are needed")
         if n < 100:
             verdict.weak.append("too few")
         if lane != "peer" and case[0] not in STREAMS:
@@ -603,16 +627,17 @@ HEAD = ("Lane", "Scenario", "Command", "Counted M7/off/on", "No overlap", "Cance
 def print_row(lane, case, groups, verdict, numbers):
     m7, off, on = groups
     a, b, c, increase, limit = numbers
-    label = verdict.label() or ("diagnostic" if case[0] in DIAGNOSTIC else "pass")
+    label = verdict.label() or ("shown only, never judged" if case[0] in DIAGNOSTIC else "pass")
+    if case[0] == "stream-free":
+        label += f", at most {FREE} attempts in each round"
     if m7.lost + off.lost + on.lost:
         label += f" (none within {LOST // 1000} s: {m7.lost}/{off.lost}/{on.lost})"
     if on.apart:
         label += f" ({on.apart} wait(s) over {WAIT} ms ended before graph work began)"
     if on.tries() > MANY_TRIES:
-        label += f" ({on.tries():.0f} tries for each counted attempt, the bench gives up at 32)"
+        label += f" ({on.tries():.0f} tries for each counted attempt, the bench gives up at {most_tries(lane, case[0])})"
     if on.turns:
         turns = sorted(on.turns)
-        label += f" (a request came between the change and the diagnostic in {on.between} of {len(turns)})"
         late = sum(t >= LOST for t in turns)
         label += f" (the graph's first answer {turns[len(turns) // 2]:.0f} ms after a change, at most {turns[-1]:.0f}" + \
             (f", none in {late} cases)" if late else ")")
@@ -621,7 +646,7 @@ def print_row(lane, case, groups, verdict, numbers):
     warm = max(group.warmest for group in groups), max(group.warmwait for group in groups)
     print("| " + " | ".join([
         lane, *case, "/".join(str(len(group.latency)) for group in groups), str(on.skipped), str(on.cancellations),
-        f"{on.tries():.1f}", "/".join(map(str, on.parts())) if lane != "peer" and case[0] not in STREAMS else "",
+        f"{on.tries():.1f}", "/".join(map(str, on.parts())) + (" (halves)" if on.halves else "") if lane != "peer" and case[0] not in STREAMS else "",
         f"{a:.3f}/{b:.3f}/{c:.3f}", f"{on.p95(True):.3f}", f"{increase:.3f}/{limit:.3f}", f"{first:.1f} to {last:.1f}", over,
         f"{m7.longest:.1f}/{off.longest:.1f}/{on.longest:.1f}", f"{warm[0]:.1f}, {warm[1]:.1f}",
         str(dict(on.deliveries)), label]) + " |")
@@ -679,7 +704,12 @@ def report(directory, plan=None):
             verdict, numbers, pooled = decide(lane, case, lanes[lane], arms)
             print_row(lane, case, pooled, verdict, numbers)
             results[lane, case] = verdict, pooled
+    halves = [f"{lane} {case[0]} {case[1]}" for (lane, case), (_, pooled) in results.items() if pooled[2].halves]
+    if halves:
+        print("\nJudged in halves instead of quarters, because the calibration before the first attempt found an answer "
+              f"in under 1 ms: {', '.join(halves)}.")
     print_waits(results)
+    rulings = find_rulings(results)
     repeat = print_methods(results, problems, shared)
     for title, part in (("## Graph ticks, step by step", ticks), ("## Rename dialog without a graph", dialogs),
                         ("## Memory of large replies", memory)):
@@ -693,12 +723,15 @@ def report(directory, plan=None):
     for text in NOT_COVERED:
         print(f"- {text}")
     print("\n## Verdict\n")
+    for text in rulings:
+        print(f"RULING NEEDED {text}")
     for text in problems:
         print(f"FAIL {text}")
     for text in shared:
         print(f"FAIL {text}")
     methods = sum(bool(v.method) for (lane, _), (v, _) in results.items() if lane != "peer")
-    print(f"\nEvidence problems: {len(problems)}, failed shared parts: {len(shared)}, failed rows of graph methods: {methods}")
+    print(f"\nEvidence problems: {len(problems)}, failed shared parts: {len(shared)}, failed rows of graph methods: {methods}, "
+          f"open rulings: {len(rulings)}")
     if repeat:
         print(f"Not decided yet: {', '.join(repeat)}. Repeat these lanes until they have 10 rounds:\n"
               f"  qualify-isolation.ps1 -OutputDir <this folder> -Repeat {','.join(repeat)} ...")
@@ -709,8 +742,31 @@ def report(directory, plan=None):
         print("Result 3: the evidence is complete and all shared parts passed, but the table above names methods that are "
               "not eligible.\n**This does not open the gate.** The contract requires a review of the architecture in this case.")
         return 3
+    if rulings:
+        print("Result 4: no row failed, but the evidence has a gap that only the operator can rule on, see above.\n"
+              "**This does not open the gate.**")
+        return 4
     print("Result 0: every required row passed. This does not open the gate by itself: an independent review and the operator decide.")
     return 0
+
+
+def find_rulings(results):
+    """Rows without evidence that more rounds would not change, with what else is known."""
+    found = []
+    for (lane, case), (verdict, pooled) in results.items():
+        if not verdict.ruling:
+            continue
+        others = [(v, p[2]) for (where, c), (v, p) in results.items()
+                  if where == lane and c[1] == "diagnostics" and c[0] not in STREAMS]
+        failed = sum(bool(v) for v, _ in others)
+        found.append(
+            f"{lane} {case[0]} {case[1]}: {verdict.ruling[0]}. clangd has the diagnostic ready about when the product's "
+            "pause after the input ends. " + (
+                f"The {len(others)} diagnostics rows of single methods in this lane do have a graph request written between "
+                f"the change and the diagnostic, in {sum(on.during for _, on in others)} of "
+                f"{sum(len(on.latency) for _, on in others)} counted attempts, but with the pauses of the test bench, not of "
+                f"the product. " + (f"{failed} of them did not pass." if failed else "All of them passed.") if others else "No other row covers it."))
+    return found
 
 
 def print_waits(results):
@@ -755,9 +811,11 @@ def print_methods(results, problems, shared):
             if near and (not clear or any(v.near and v.shared for _, v in found)) and lane not in repeat:
                 repeat.append(lane)
             state = "not eligible" if clear else "undecided" if near else "eligible"
+            if state == "eligible" and any(v.ruling for _, v in found):
+                state = "ruling needed"
             if any(v.weak or v.shared for _, v in found) and state == "eligible":
                 state = "undecided"
-            print(f"| {lane} | {method} | {state} | {'; '.join(clear + near) or '-'} |")
+            print(f"| {lane} | {method} | {state} | {'; '.join(clear + near + [f'{name} ({v.label()})' for name, v in found if v.ruling]) or '-'} |")
     return repeat
 
 
@@ -895,7 +953,7 @@ def ticks(directory, origin=None):
         try:
             meta, data = load_meta(path, origin, ids)
             require(meta["set"] == "peer" and meta["variant"] == "candidate" and not meta["scenarios"], "not the whole peer matrix")
-            slow, _ = verify_log(data["log"], True, PEER, len(data["csv"].splitlines()), steps=True)
+            slow, *_ = verify_log(data["log"], True, PEER, len(data["csv"].splitlines()), steps=True)
             require(data["log"].count("EXPERIMENT ") == len(PEER) and "\nstep " in data["log"], "no steps")
             seen += 1
             failed += slow

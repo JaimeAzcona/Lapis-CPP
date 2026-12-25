@@ -49,6 +49,8 @@ begin
     Samples[1].Items := StreamDone;
     Samples[1].Files := StreamBad;
     Samples[1].Written := StreamAll;
+    Samples[1].First := StreamWritten; // the first request after the change
+    Samples[1].Last := StreamArrived; // the diagnostic
     Samples[1].Foreground := Appeared;
     Roots := 1; // the row counts
     StreamAll := 0;

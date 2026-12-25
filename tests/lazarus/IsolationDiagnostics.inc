@@ -94,6 +94,7 @@ begin
       StreamAt := Broker.Stats.Started;
       StreamChanged := Now;
       TurnMs := 0;
+      if Streaming then WireMark(TSessionAccess(Session(MainFile)).Client, Bad);
       {$ENDIF}
     end;
     if Seen then Break;
@@ -120,6 +121,9 @@ begin
   StreamAll := 0;
   if Streaming then begin
     StreamSent := Broker.Stats.Started - StreamAt;
+    WireMarked(StreamWritten, StreamArrived);
+    if Result >= DiagnosticLimit then StreamArrived := Appeared; // never came
+    Need(StreamArrived > 0, 'the diagnostic was seen on its way');
     StreamAll := Broker.Stats.Started - StreamFrom;
     // How long the graph waits after a change. Not part of the time.
     while (TurnMs = 0) and (Ms(Counter - Changed) < DiagnosticLimit) do Spin;

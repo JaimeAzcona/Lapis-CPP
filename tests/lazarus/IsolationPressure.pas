@@ -29,6 +29,10 @@ function WireClock: Int64;
 procedure WireStarted(const Exe: String);
 function WireStarts(out Exe: String): Integer;
 procedure WireArm(Slot: Integer; Client: Pointer; const Op: String);
+// For a stream of graph requests: from now on, when was the first one written, and when
+// did the first bytes with this text arrive? 0: not yet. The second call ends the watch.
+procedure WireMark(Client: Pointer; const Text: String);
+procedure WireMarked(out Sent, Arrived: Int64);
 procedure WireQueued(Client: Pointer; Id: Integer; const Method: String; Side: Boolean);
 procedure WireWritten(Client: Pointer; Id: Integer; Stamp: Int64);
 procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
@@ -66,6 +70,12 @@ var
   DecoderMayGo: THandle;
   // The last good reply. Servers repeat them to the byte, and parsing 16 MiB
   // again for each attempt would take most of the run.
+  Mark: record
+    Client: Pointer;
+    Text: array[0..63] of AnsiChar;
+    Size, Matched, Id: Integer;
+    Sent, Arrived: Int64;
+  end;
   Starts: Integer;
   Servers: String;
   Known: record Body, Scenario, Kind: String; Lead, Items, Files: Integer end;
@@ -115,11 +125,53 @@ begin
   finally LeaveCriticalSection(Guard) end;
 end;
 
+procedure WireMark(Client: Pointer; const Text: String);
+begin
+  EnterCriticalSection(Guard);
+  try
+    FillChar(Mark, SizeOf(Mark), 0);
+    Mark.Client := Client;
+    Mark.Size := Length(Text);
+    if (Mark.Size = 0) or (Mark.Size > Length(Mark.Text)) then raise Exception.Create('FAIL text to wait for');
+    Move(Text[1], Mark.Text[0], Mark.Size);
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure WireMarked(out Sent, Arrived: Int64);
+begin
+  EnterCriticalSection(Guard);
+  try
+    Sent := Mark.Sent;
+    Arrived := Mark.Arrived;
+    Mark.Client := nil;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+// The text can be cut by the end of a piece. After a mismatch, the longest beginning of
+// it that the last letters still match is kept.
+procedure LookForMark(Data: PAnsiChar; Count: Integer; Stamp: Int64);
+var I, K: Integer;
+begin
+  for I := 0 to Count - 1 do begin
+    while (Mark.Matched > 0) and (Data[I] <> Mark.Text[Mark.Matched]) do begin
+      K := Mark.Matched - 1;
+      while (K > 0) and not CompareMem(@Mark.Text[0], @Mark.Text[Mark.Matched - K], K) do Dec(K);
+      Mark.Matched := K;
+    end;
+    if Data[I] = Mark.Text[Mark.Matched] then Inc(Mark.Matched);
+    if Mark.Matched = Mark.Size then begin
+      Mark.Arrived := Stamp;
+      Exit;
+    end;
+  end;
+end;
+
 procedure WireQueued(Client: Pointer; Id: Integer; const Method: String; Side: Boolean);
 var I: Integer;
 begin
   EnterCriticalSection(Guard);
   try
+    if Side and (Mark.Client = Client) and (Mark.Id = 0) then Mark.Id := Id;
     for I := 1 to 2 do if Capture[I].Client = Client then begin
       if Side then begin
         if Capture[I].GraphId <> 0 then Capture[I].Failed := True;
@@ -138,6 +190,7 @@ begin
   if Id <= 0 then Exit;
   EnterCriticalSection(Guard);
   try
+    if (Mark.Client = Client) and (Mark.Id = Id) then Mark.Sent := Stamp;
     for I := 1 to 2 do if Capture[I].Client = Client then begin
       if Id = Capture[I].GraphId then Capture[I].GraphAt := Stamp;
       if Id = Capture[I].EditorId then Capture[I].EditorAt := Stamp;
@@ -150,6 +203,7 @@ var I: Integer;
 begin
   EnterCriticalSection(Guard);
   try
+    if (Mark.Client = Client) and (Mark.Arrived = 0) then LookForMark(Data, Count, Stamp);
     for I := 1 to 2 do if Capture[I].Client = Client then begin
       if (Count > Length(Capture[I].Data) - Capture[I].Used) or
          (Capture[I].Parts >= Length(Capture[I].Chunks)) then begin
@@ -356,8 +410,8 @@ end;
 function TPressureSample.Overlap(KeyStart: Int64): Boolean;
 begin
   if KeyStart = 0 then KeyStart := Foreground;
-  // Pyright puts its diagnostics off with each request, so one must have come between.
-  if Wire = 'stream' then Exit(Valid and ((Bytes > 0) or (Kind <> 'py')));
+  // A request must have been written after the change and before the diagnostic arrived.
+  if Wire = 'stream' then Exit(Valid and (Bytes > 0) and (First > 0) and (First < Last));
   Result := (Wire = 'ok') and Valid and (Written < KeyStart);
   if Loose then Exit;
   // The load of the peer is the arrival of its reply. A real server is free again

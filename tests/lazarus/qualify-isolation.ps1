@@ -2,7 +2,8 @@
 # after another, on a hidden desktop. It decides nothing itself: a failed step is
 # recorded and the next one runs. The last step is the report, whose exit code is
 # that of the campaign: 0 everything passed, 3 complete but some graph methods are
-# not eligible, 1 anything else. Neither 0 nor 3 opens the gate.
+# not eligible, 4 no row failed but one needs a ruling of the operator, 1 anything
+# else. No code opens the gate.
 #
 #   qualify-isolation.ps1 -OutputDir <new folder> -Node <node.exe> -Pyright <langserver.index.js>
 #   qualify-isolation.ps1 -OutputDir <same folder> -Continue    goes on where it stopped

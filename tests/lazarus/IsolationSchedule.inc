@@ -84,19 +84,29 @@ end;
 
 // An attempt counts if its command met the graph's request. Commands to a real
 // server must also be spread over its work: at least a tenth in each quarter of it,
-// or in each half if it mostly takes less than a millisecond. The report has the
+// or in each half if Calibrate found less than a millisecond. The report has the
 // same rule, and refuses attempts after it was met.
 procedure TSpread.Add(const S: TPressureSample; Live: Boolean);
 begin
   Inc(Count);
   if not Live or S.Loose then Exit;
   Inc(Quarters[4 * (S.Foreground - S.Written) div (S.First - S.Written)]);
-  if Ms(S.First - S.Written) < 1 then Inc(Short);
+end;
+
+// Which side of a pair comes first is drawn, but after four pairs the next four turn it
+// round. So both sides are first equally often, also for each quarter (see Plan).
+function TBench.FirstOf(Op, N: Integer): Integer;
+var Q: Integer;
+begin
+  Q := (N - 1) mod 4;
+  if (N - 1) mod 8 < 4 then Firsts[Op, Q] := Random(2)
+  else Firsts[Op, Q] := 1 - Firsts[Op, Q];
+  Result := Firsts[Op, Q];
 end;
 
 function TSpread.Even(Attempts: Integer): Boolean;
 begin
-  if 2 * Short > Count then
+  if Halves then
     Result := Min(Quarters[0] + Quarters[1], Quarters[2] + Quarters[3]) >= Attempts div 10
   else Result := MinIntValue(Quarters) >= Attempts div 10;
 end;
@@ -185,7 +195,7 @@ begin
       for J := 0 to 3 do begin
         Op := (J + Offset) mod 4;
         if Counts[Op] >= Attempts then Continue;
-        First := Random(2);
+        First := FirstOf(Op, N);
         PairNo := N;
         for Side := 0 to Sides - 1 do begin
           Idle;
@@ -246,7 +256,7 @@ begin
   repeat
     Inc(N);
     PairNo := N;
-    First := Random(2);
+    First := FirstOf(0, N);
     for Side := 0 to Sides - 1 do begin
       T := GetTickCount64 + 450;
       while GetTickCount64 < T do Spin;
@@ -305,7 +315,7 @@ var F: TLiveFixture; S: PLiveScenario;
   Under, Edited, Loaded, Rebuild: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
   Alone: array[0..4] of Double;
   Tried: array[0..8] of Integer;
-  Quota: Integer;
+  Quota, Most: Integer;
 
   function Taken(const S: TLiveScenario): Boolean;
   begin
@@ -523,6 +533,7 @@ begin
     LateMethod := S^.Method;
     Answer := Calibrate;
     FillChar(Counts, SizeOf(Counts), 0);
+    for Op := 0 to High(Counts) do Counts[Op].Halves := Answer < 1;
     // A change just before would delay the diagnostics by itself.
     if Edited then Ops := 4 else Ops := 5;
     FirstOp := 0;
@@ -538,7 +549,7 @@ begin
         if Counts[Op].Enough(Attempts, (Sides = 2) and (Op <> 4)) then Continue;
         PairNo := N;
         Tried[Op] := N - 3;
-        FirstSide := Random(2);
+        FirstSide := FirstOf(Op, N);
         Plan(Op, (N - 1) mod 4, Answer);
         for Side := 0 to Sides - 1 do begin
           Change;
@@ -606,13 +617,18 @@ begin
     // The second only shows why the pauses are needed.
     Quota := Attempts;
     if Target = 'stream-free' then Quota := Min(5, Attempts);
+    // clangd often has the diagnostic ready before the product's pause after the input
+    // ends. Those attempts count for nothing. If too many are like that, the report asks
+    // the operator for a ruling, so it is no failure of this run.
+    Most := 32;
+    if (Target = 'stream') and (Kind <> 'py') then Most := 12;
     Counts[4] := Default(TSpread);
     N := 0;
     repeat
       Inc(N);
       PairNo := N;
       Phase := 0;
-      FirstSide := Random(2);
+      FirstSide := FirstOf(4, N);
       for Side := 0 to Sides - 1 do begin
         Idle;
         Caret(Spot, Place, Length(Place));
@@ -628,8 +644,9 @@ begin
         if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);
       end;
-    until (Counts[4].Count >= Quota) or (N >= 32 * Quota + 3);
-    CheckSpread(Counts[4], 'diagnostics', N - 3, Quota, False);
+    until (Counts[4].Count >= Quota) or (N >= Most * Quota + 3);
+    if (Most = 32) and (Target = 'stream') then CheckSpread(Counts[4], 'diagnostics', N - 3, Quota, False)
+    else WriteLn('overlap ', Target, ' ', Counts[4].Count, ' of ', Quota, ' in ', N - 3, ' tries');
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);

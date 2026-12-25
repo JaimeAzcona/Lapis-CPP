@@ -23,7 +23,8 @@ type
 
   // Counted attempts of one command.
   TSpread = record
-    Count, Short: Integer;
+    Count: Integer;
+    Halves: Boolean; // decided before the first attempt
     Quarters: array[0..3] of Integer;
     procedure Add(const S: TPressureSample; Live: Boolean);
     function Even(Attempts: Integer): Boolean;
@@ -53,6 +54,7 @@ type
     Asked: Integer; // graph requests of the live runs
     NaiveAt: Int64;
     // When the editor's request should reach the server, see Plan.
+    Firsts: array[0..8,0..3] of Integer; // see FirstOf
     Lags: array[0..8] of Double; // ms from the command to its request
     DialogLag, BeforeWait, DialogWait, LastWait, ThinkMs: Double;
     Accepted: Int64; // the dialog was told to close
@@ -68,7 +70,7 @@ type
     Default_, Harsh: TGraphLimits;
     Streaming: Boolean;
     StreamUri: String;
-    StreamChanged: Int64;
+    StreamChanged, StreamWritten, StreamArrived: Int64;
     StreamLine, StreamChar, StreamDone, StreamBad, StreamFrom, StreamAt, StreamSent, StreamAll: Integer;
     {$ENDIF}
     procedure Think(Wait: Double; Messages: Boolean);
@@ -76,6 +78,7 @@ type
     procedure Pause(Wait: Double; Messages: Boolean = True);
     procedure Plan(Op, Quarter: Integer; Answer: Double);
     procedure Learn(Op: Integer);
+    function FirstOf(Op, N: Integer): Integer;
     procedure CheckSpread(const S: TSpread; const Op: String; Tried, Attempts: Integer; Live: Boolean);
     procedure TellServers;
     procedure Dialogs(const Want, Kind: String; Attempts: Integer);
