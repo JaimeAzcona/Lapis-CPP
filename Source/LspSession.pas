@@ -123,6 +123,7 @@ type
     fWatch: TLspFileWatch;
     fSaved: TDictionary<String, Int64>; // what the editor wrote, by LspFileStamp
     fMissed: Boolean; // changes on disk that the server could not be told yet
+    fWatchAgain: QWord; // when to try once more to watch the files, 0 if there is no need
     fEpoch, fReplyEpoch: Integer;
     fReplyTouched: Boolean;
     fGiveUp: TTimer; // runs while an abandoned request is still with the server
@@ -613,14 +614,24 @@ end;
 
 procedure TLspSession.WatchFiles;
 begin
-  if not Assigned(fWatch) and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
-    fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles());
+  try
+    if not Assigned(fWatch) and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
+      fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles());
+  except
+    // No thread or no handle. The server works without it, and TakeFileChanges tries again.
+    on E: Exception do fWatchAgain := GetTickCount64 + LspWatchRetry;
+  end;
 end;
 
 function TLspSession.TakeFileChanges: Boolean;
 var Changes: TLspFileChanges; C: TLspFileChange; Many: Boolean; I, N: Integer; Stamp: Int64;
 begin
   Result := False;
+  if (fWatchAgain <> 0) and (GetTickCount64 >= fWatchAgain) then begin
+    fWatchAgain := 0;
+    WatchFiles;
+    fMissed := Assigned(fWatch); // nobody has looked until now
+  end;
   if not Assigned(fWatch) then Exit;
   N := 0;
   if fWatch.Take(Changes, Many) then begin

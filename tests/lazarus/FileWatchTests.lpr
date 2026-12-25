@@ -151,6 +151,40 @@ begin
   Result := UTF8Encode(S);
 end;
 
+var Explosive: Boolean;
+
+function Fragile(const Name: String): Boolean;
+begin
+  if Explosive and (Name = 'boom.py') then begin
+    Explosive := False;
+    raise Exception.Create('test');
+  end;
+  Result := IsPy(Name);
+end;
+
+// The filter fails while a report is made. Then Windows still owns the buffer.
+procedure TestFailure;
+begin
+  WriteLn('== failure');
+  LspWatchQuiet := 200;
+  LspWatchRetry := 500;
+  Empty(Work);
+  Empty(Outside);
+  ForceDirectories(Work);
+  Store(Outside + '\pack\boom.py', '1');
+  Explosive := True;
+  Watch := TLspFileWatch.Create(Work, Fragile);
+  Sleep(300);
+  Move(Outside + '\pack', Work + '\pack');
+  Expect('MANY 0', 'after a failure anything may have changed');
+  while Reported(1000) <> '' do;
+  Check(not Explosive, 'it has failed');
+  Store(Work + '\a.py', '1');
+  Expect('a.py+', 'and the watch goes on');
+  Watch.Stop;
+  LspWatchRetry := 5000;
+end;
+
 procedure TestNames;
 var Deep, Short: String; I: Integer;
 
@@ -945,6 +979,50 @@ begin
   finally H.Free end;
 end;
 
+type
+  // Windows gives no thread for the watch at first.
+  TUnwatched = class(TClangd)
+  protected
+    class function WatchedFiles: TLspFileFilter; override;
+  end;
+
+class function TUnwatched.WatchedFiles: TLspFileFilter;
+begin
+  if Explosive then raise EOSError.Create('test');
+  Result := inherited WatchedFiles;
+end;
+
+procedure TestUnwatched;
+var H: THost; S: TLspSession;
+begin
+  Empty(Work);
+  Store(Work + '\part.h', 'int none;'#10);
+  Store(Work + '\main.cpp', '#include "part.h"'#10'int main() { return none; }'#10);
+  Explosive := True;
+  LspWatchRetry := 500;
+  H := THost.Create;
+  try
+    S := nil;
+    try
+      S := H.Open(Work + '\main.cpp', Work, TUnwatched);
+    except
+      on E: EOSError do Check(False, 'a server needs no watch');
+    end;
+    if S <> nil then begin
+      Pump(H, 4000);
+      Check((S.State = csReady) and (ActiveLspWatches = 0), 'a server works without a watch');
+      Store(Work + '\part.h', 'int other;'#10);
+      Pump(H, 2000);
+      Check(Messages(S, Work + '\main.cpp') = '', 'and does not hear of a change');
+      Explosive := False;
+      Check(Await(H, S, Work + '\main.cpp', 'undeclared', 20000), 'but as soon as there can be a watch');
+    end;
+  finally
+    H.Free;
+    LspWatchRetry := 5000;
+  end;
+end;
+
 function Chosen(const Part: String): Boolean;
 begin
   Result := (ParamStr(2) = '') or AnsiMatchText(Part, ParamStr(2).Split([',']));
@@ -974,6 +1052,11 @@ begin
     if Chosen('folders') then begin
       TestFolders(False);
       TestFolders(True);
+      LspWatchQuiet := 500;
+    end;
+    if Chosen('failure') then begin
+      TestFailure;
+      TestUnwatched;
       LspWatchQuiet := 500;
     end;
     if Chosen('names') then begin

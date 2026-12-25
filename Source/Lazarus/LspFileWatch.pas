@@ -35,7 +35,7 @@ type
   private
     FRoot: String;
     FFilter: TLspFileFilter;
-    FStop: THandle;
+    FStop, FSignal: THandle;
     FLock: TRTLCriticalSection; // guards the next four
     FReady: TDictionary<String, TLspFileChange>;
     FMany, FFull: Boolean;
@@ -56,7 +56,7 @@ type
     function Skipped(const Name: String): Boolean;
     function SameRoot(Folder: THandle): Boolean;
     function HasFiles(const Folder: String; Depth: Integer; var Budget: Integer): Boolean;
-    procedure Wait(Folder, Signal: THandle; Lost: Boolean);
+    procedure Wait(Folder: THandle; Lost: Boolean);
   protected
     procedure Execute; override;
   public
@@ -171,7 +171,8 @@ begin
   InitializeCriticalSection(FLock);
   InterlockedIncrement(Watches);
   FStop := CreateEvent(nil, True, False, nil);
-  if FStop = 0 then raise EOSError.Create('Cannot create an event for the file watch');
+  FSignal := CreateEvent(nil, True, False, nil);
+  if (FStop = 0) or (FSignal = 0) then raise EOSError.Create('Cannot create an event for the file watch');
   Start;
 end;
 
@@ -183,30 +184,17 @@ begin
   FSeen.Free;
   DeleteCriticalSection(FLock);
   if FStop <> 0 then CloseHandle(FStop);
+  if FSignal <> 0 then CloseHandle(FSignal);
   InterlockedDecrement(Watches);
 end;
 
-type
-  // Waits for the I/O of a watch to end, so that nobody else has to.
-  TReaper = class(TThread)
-    Watch: TLspFileWatch;
-    procedure Execute; override;
-  end;
-
-procedure TReaper.Execute;
-begin
-  Watch.WaitFor;
-  Watch.Free;
-end;
-
+// Needs no second thread that could fail to start. Execute does not end before FStop is
+// set, so it cannot have missed FreeOnTerminate, and its creator has long returned from
+// Start, which still writes to the object after the thread runs.
 procedure TLspFileWatch.Stop;
-var Reaper: TReaper;
 begin
-  SetEvent(FStop);
-  Reaper := TReaper.Create(True);
-  Reaper.Watch := Self;
-  Reaper.FreeOnTerminate := True;
-  Reaper.Start;
+  FreeOnTerminate := True;
+  SetEvent(FStop); // from here on it may be gone
 end;
 
 function TLspFileWatch.Unsettled: Boolean;
@@ -496,28 +484,30 @@ begin
 end;
 
 // Until the end, or until the folder can no longer be watched.
-procedure TLspFileWatch.Wait(Folder, Signal: THandle; Lost: Boolean);
+procedure TLspFileWatch.Wait(Folder: THandle; Lost: Boolean);
 var
   Buffer: PByte;
   Overlap: TOverlapped;
   Handles: array[0..1] of THandle;
   Bytes, Got, Time: DWORD;
   First, Last, Clock, Due, Most, Check: QWord;
-  Pending: Boolean;
+  Pending, Busy: Boolean;
 begin
   Handles[0] := FStop;
-  Handles[1] := Signal;
+  Handles[1] := FSignal;
   First := GetTickCount64;
   Last := First;
   Check := First + LspWatchRetry;
   Pending := False;
+  Busy := False;
   GetMem(Buffer, BufferSize);
   try
     repeat
       FillChar(Overlap, SizeOf(Overlap), 0);
-      Overlap.hEvent := Signal;
-      ResetEvent(Signal);
-      if not Listen(Folder, Buffer, Overlap) then Exit;
+      Overlap.hEvent := FSignal;
+      ResetEvent(FSignal);
+      Busy := Listen(Folder, Buffer, Overlap);
+      if not Busy then Exit;
       if Lost then Flood; // nobody knows what happened meanwhile
       Lost := False;
       repeat
@@ -549,11 +539,8 @@ begin
           Check := GetTickCount64 + LspWatchRetry;
         end;
       until False;
-      if Got <> WAIT_OBJECT_0 + 1 then begin
-        CancelIoOf(Folder, @Overlap);
-        GetOverlappedResult(Folder, Overlap, Bytes, True); // the buffer is in use until then
-        Exit;
-      end;
+      if Got <> WAIT_OBJECT_0 + 1 then Exit;
+      Busy := False;
       if not GetOverlappedResult(Folder, Overlap, Bytes, False) then begin
         // Some file systems take the question and then refuse it.
         if not FHeard then FPlain := True;
@@ -566,28 +553,38 @@ begin
         Last := GetTickCount64;
       end else if Read(Buffer, Bytes) then Last := GetTickCount64;
     until False;
-  finally FreeMem(Buffer) end;
+  finally
+    if Busy then begin
+      CancelIoOf(Folder, @Overlap);
+      GetOverlappedResult(Folder, Overlap, Bytes, True); // the buffer is in use until then
+    end;
+    FreeMem(Buffer);
+  end;
 end;
 
 procedure TLspFileWatch.Execute;
-var Folder, Signal: THandle; Lost: Boolean;
+var Folder: THandle; Lost: Boolean;
 begin
   Lost := False;
   FPlain := LspWatchPlain;
-  Signal := CreateEvent(nil, True, False, nil);
-  if Signal = 0 then Exit;
-  try
-    repeat
+  repeat
+    try
       Folder := CreateFileW(PWideChar(Whole(FRoot)), FILE_LIST_DIRECTORY, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
         nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OVERLAPPED, 0);
       if Folder <> INVALID_HANDLE_VALUE then
         try
-          Wait(Folder, Signal, Lost);
+          Wait(Folder, Lost);
         finally CloseHandle(Folder) end;
       if (FFlood or (FSeen.Count > 0)) and (WaitForSingleObject(FStop, 0) = WAIT_TIMEOUT) then Publish; // the last there is
-      Lost := True;
-    until WaitForSingleObject(FStop, LspWatchRetry) <> WAIT_TIMEOUT;
-  finally CloseHandle(Signal) end;
+    except
+      // Probably no memory. Go on later, and report Many for what is lost.
+      on E: Exception do begin
+        FSeen.Clear;
+        FFlood := True;
+      end;
+    end;
+    Lost := True;
+  until WaitForSingleObject(FStop, LspWatchRetry) <> WAIT_TIMEOUT;
 end;
 
 end.
