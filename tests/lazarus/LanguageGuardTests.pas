@@ -203,6 +203,11 @@ begin
     Seen := MainForm.FindOutput.Items[1];
     Choose(1);
     Expect(Status('The file no longer exists: ' + Copy(Seen, 1, Pos('  ', Seen) - 1)), 'and each use still leads to its own place');
+    Caret(3);
+    Command('Goto Implementation');
+    Await(Moved, 5000);
+    Choose(1);
+    Expect(Status('The file no longer exists: ' + Copy(Seen, 1, Pos('  ', Seen) - 1)), 'also after a jump to somewhere else');
 
     // Every failed command says so, and the next one works.
     Caret(3);
