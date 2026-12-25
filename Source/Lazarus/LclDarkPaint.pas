@@ -23,6 +23,9 @@ var
 
 // False when comctl32 subclassing is unavailable (callers then keep native light parts).
 function DarkPaintAvailable: Boolean;
+// Explorer styling for scroll bars, buttons and edit controls.
+procedure DarkScrollBars(Wnd: HWND; Dark: Boolean);
+function DarkExplorerCount: Integer;
 // Tab control (SysTabControl32): headers, frame and the background of its pages.
 procedure DarkTabs(Wnd: HWND; Dark: Boolean);
 // Combo box: the closed box and the drop-down list.
@@ -63,6 +66,7 @@ const
   GroupId = 4;
   CheckId = 5;
   ArrowsId = 6;
+  ExplorerId = 7;
   EM_GETCUEBANNER = $1502;
   BP_RADIOBUTTON = 2;
   BP_CHECKBOX = 3;
@@ -104,6 +108,7 @@ type
     Flags: DWORD;
   end;
   TGetMenuBarInfo = function(Wnd: HWND; Obj, Item: LONG; var Info: TMenuBarInfo): BOOL; stdcall;
+  TSetWindowTheme = function(Wnd: HWND; SubApp, SubIdList: PWideChar): HRESULT; stdcall;
   TOpenThemeData = function(Wnd: HWND; Classes: PWideChar): THandle; stdcall;
   TCloseThemeData = function(Theme: THandle): HRESULT; stdcall;
   TDrawThemeBackground = function(Theme: THandle; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT; stdcall;
@@ -128,6 +133,8 @@ var
   ComboInfo: TGetComboBoxInfo;
   SetMenuInfoW: TSetMenuInfo;
   MenuBarInfo: TGetMenuBarInfo;
+  SetTheme: TSetWindowTheme;
+  ExplorerCount: Integer;
   OpenTheme: TOpenThemeData;
   CloseTheme: TCloseThemeData;
   DrawThemeBack: TDrawThemeBackground;
@@ -151,6 +158,39 @@ end;
 function DarkTabStateCount: Integer;
 begin
   Result := TabStates;
+end;
+
+function DarkExplorerCount: Integer;
+begin
+  Result := ExplorerCount;
+end;
+
+// Let the native window own the marker. A closed dialog must never leave a
+// stale numeric handle that suppresses theming on a later control.
+function ExplorerProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
+begin
+  if (Msg = WM_NCDESTROY) and RemoveSubclass(Wnd, ExplorerProc, Id) then Dec(ExplorerCount);
+  Result := DefSubclass(Wnd, Msg, WP, LP);
+end;
+
+procedure DarkScrollBars(Wnd: HWND; Dark: Boolean);
+var Data: DWORD_PTR;
+begin
+  if not Assigned(SetTheme) or (Wnd = 0) then Exit;
+  if not DarkPaintAvailable or not Assigned(GetSubclass) then begin
+    if Dark then SetTheme(Wnd, 'DarkMode_Explorer', nil) else SetTheme(Wnd, nil, nil);
+    Exit;
+  end;
+  if GetSubclass(Wnd, ExplorerProc, ExplorerId, Data) = Dark then Exit;
+  if Dark then begin
+    if not SetSubclass(Wnd, ExplorerProc, ExplorerId, 0) then Exit;
+    Inc(ExplorerCount);
+    if Failed(SetTheme(Wnd, 'DarkMode_Explorer', nil)) and
+      RemoveSubclass(Wnd, ExplorerProc, ExplorerId) then Dec(ExplorerCount);
+  end else if RemoveSubclass(Wnd, ExplorerProc, ExplorerId) then begin
+    Dec(ExplorerCount);
+    SetTheme(Wnd, nil, nil);
+  end;
 end;
 
 function RGBOf(C: TColor): COLORREF;
@@ -996,6 +1036,7 @@ initialization
   MenuBarInfo := TGetMenuBarInfo(GetProcAddress(Lib, 'GetMenuBarInfo'));
   Lib := LoadLibrary('uxtheme.dll');
   if Lib <> 0 then begin
+    SetTheme := TSetWindowTheme(GetProcAddress(Lib, 'SetWindowTheme'));
     OpenTheme := TOpenThemeData(GetProcAddress(Lib, 'OpenThemeData'));
     CloseTheme := TCloseThemeData(GetProcAddress(Lib, 'CloseThemeData'));
     DrawThemeBack := TDrawThemeBackground(GetProcAddress(Lib, 'DrawThemeBackground'));

@@ -21,9 +21,37 @@ type
   published
     procedure DropDownListPrintsDarkClient;
     procedure EditChildFocusHighlightsCombo;
+    procedure DestroyedDialogsReleaseExplorerTheme;
   end;
 
 implementation
+
+uses Forms, StdCtrls, LclTheme, LclPrompt;
+
+procedure TDarkComboTests.DestroyedDialogsReleaseExplorerTheme;
+var D: TForm; E: TEdit; Before, I: Integer; Prompts: Boolean;
+begin
+  if not DarkPaintAvailable then Exit;
+  Before := DarkExplorerCount;
+  Prompts := UseFormPrompts;
+  try
+    for I := 1 to 3 do begin
+      D := TForm.CreateNew(nil);
+      try
+        E := TEdit.Create(D);
+        E.Parent := D;
+        E.HandleNeeded;
+        ThemeControls(D, 10);
+        ThemeControls(D, 10);
+        AssertEquals('One Explorer theme per edit', Before + 1, DarkExplorerCount);
+        ThemeControls(D, 9);
+        AssertEquals('Light mode removes the theme', Before, DarkExplorerCount);
+        ThemeControls(D, 10);
+      finally D.Free end;
+      AssertEquals('Destroying a dark dialog releases the theme', Before, DarkExplorerCount);
+    end;
+  finally UseFormPrompts := Prompts end;
+end;
 
 procedure TDarkComboTests.SetUp;
 begin

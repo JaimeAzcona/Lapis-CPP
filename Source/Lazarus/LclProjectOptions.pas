@@ -24,6 +24,7 @@ type
     FUnitList: TListBox;
     FUnitCompile, FUnitCpp, FUnitLink, FUnitOverride: TCheckBox;
     FUnitPriority: TEdit;
+    FPriorityText: array of String;
     FUnitCmd: TMemo;
     FLibs, FIncludes, FResIncludes, FMakeIncludes: TMemo;
     FExeOut, FObjOut, FOutName, FLogFile, FMakefile: TEdit;
@@ -168,8 +169,11 @@ begin
   FUnitList := TListBox.Create(Sheet);
   FUnitList.Parent := Sheet;
   FUnitList.SetBounds(8, 8, 300, 450);
-  for I := 0 to High(FUnits) do
+  SetLength(FPriorityText, Length(FUnits));
+  for I := 0 to High(FUnits) do begin
     FUnitList.Items.Add(ExtractRelativePath(IncludeTrailingPathDelimiter(P.Root), FUnits[I].Path));
+    FPriorityText[I] := IntToStr(FUnits[I].Priority);
+  end;
   FUnitList.OnClick := SelectUnit;
   Lbl(Sheet, 'Build priority:', 320, 8, 120);
   FUnitPriority := Edit(Sheet, '', 450, 8, 100);
@@ -338,7 +342,7 @@ begin
     FUnitLink.Checked := FUnits[I].Link;
     FUnitCpp.Checked := FUnits[I].Cpp;
     FUnitOverride.Checked := FUnits[I].OverrideBuild;
-    FUnitPriority.Text := IntToStr(FUnits[I].Priority);
+    FUnitPriority.Text := FPriorityText[I];
     FUnitCmd.Text := StringReplace(FUnits[I].BuildCmd, '<CRTAB>', LineEnding + #9, [rfReplaceAll]);
   finally FLoadingUnit := False end;
 end;
@@ -352,7 +356,8 @@ begin
   FUnits[I].Link := FUnitLink.Checked;
   FUnits[I].Cpp := FUnitCpp.Checked;
   FUnits[I].OverrideBuild := FUnitOverride.Checked;
-  FUnits[I].Priority := StrToIntDef(Trim(FUnitPriority.Text), FUnits[I].Priority);
+  // Keep incomplete input when switching files. Validate every draft on OK.
+  FPriorityText[I] := FUnitPriority.Text;
   // ProjectOptionsFrm stores multi-line commands on one line with <CRTAB> markers.
   FUnits[I].BuildCmd := StringReplace(StringReplace(TrimRight(FUnitCmd.Text), #13#10, #10, [rfReplaceAll]),
     #10#9, '<CRTAB>', [rfReplaceAll]);
@@ -377,13 +382,17 @@ procedure TProjectDialog.Accept(Sender: TObject);
 var
   New: TProjOptions;
   I: Integer;
+  procedure Invalid(E: TEdit; const Msg: String);
+  begin
+    FPages.ActivePage := TTabSheet(E.Parent);
+    ActiveControl := E;
+    E.SelectAll;
+    raise Exception.Create(Msg);
+  end;
   function Number(E: TEdit; const Title: String): Integer;
   begin
-    if not TryStrToInt(Trim(E.Text), Result) or (Result < 0) or (Result > 65535) then begin
-      FPages.ActivePage := TTabSheet(E.Parent);
-      E.SetFocus;
-      raise Exception.Create(Title + ' must be a number from 0 to 65535.');
-    end;
+    if not TryStrToInt(Trim(E.Text), Result) or (Result < 0) or (Result > 65535) then
+      Invalid(E, Title + ' must be a number from 0 to 65535.');
   end;
   procedure Lines(M: TMemo; L: TStrings);
   var S: String;
@@ -392,6 +401,13 @@ var
     for S in M.Lines do if Trim(S) <> '' then L.Add(Trim(S));
   end;
 begin
+  if Trim(FName.Text) = '' then Invalid(FName, 'The project needs a name.');
+  for I := 0 to High(FUnits) do
+    if not TryStrToInt(Trim(FPriorityText[I]), FUnits[I].Priority) then begin
+      FUnitList.ItemIndex := I;
+      SelectUnit(nil);
+      Invalid(FUnitPriority, 'Build priority must be an integer.');
+    end;
   FProfile.Flags(FValues, False);
   New := TProjOptions.Create;
   try
@@ -424,7 +440,7 @@ begin
       Release := Number(FRelease, 'Release');
       Build := Number(FBuild, 'Build');
       if not TryStrToInt('$' + Trim(FLanguage.Text), I) or (I < 0) or (I > $FFFF) then
-        raise Exception.Create('Language ID must be a hexadecimal number such as 0409.');
+        Invalid(FLanguage, 'Language ID must be a hexadecimal number such as 0409.');
       LanguageID := I;
       CompanyName := FInfo[0].Text;
       FileVersion := FInfo[1].Text;
@@ -439,9 +455,9 @@ begin
       SyncProduct := FSync.Checked;
     end;
     if New.OverrideOutput and (New.OverridenOutput = '') then
-      raise Exception.Create('Enter the output filename or clear "Override output filename".');
+      Invalid(FOutName, 'Enter the output filename or clear "Override output filename".');
     if New.UseCustomMakefile and not FileExists(TPath.Combine(FProject.Root, New.CustomMakefile)) then
-      raise Exception.Create('The custom Makefile does not exist.');
+      Invalid(FMakefile, 'The custom Makefile does not exist.');
     FProject.SaveOptions(Trim(FName.Text), New, FUnits);
   finally New.Free end;
   ModalResult := mrOK;

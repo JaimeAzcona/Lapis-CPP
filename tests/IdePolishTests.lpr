@@ -3,10 +3,13 @@ program IdePolishTests;
 {$mode delphi}{$H+}
 
 uses Interfaces, Forms, ConsoleTestRunner,
-  IdePolishGitTests, IdePolishTerminalTests, IdePolishThemeTests;
+  IdePolishGitTests, IdePolishTerminalTests, IdePolishThemeTests, IdePolishOptionsTests;
 
 var Runner: TTestRunner;
 begin
+  // The compiler fixture uses this executable for the two discovery probes.
+  if ParamStr(1) = '-dumpmachine' then begin WriteLn('x86_64-test'); Halt(0) end;
+  if ParamStr(1) = '-dumpversion' then begin WriteLn('1'); Halt(0) end;
   Forms.Application.Initialize;
   Runner := TTestRunner.Create(nil);
   try

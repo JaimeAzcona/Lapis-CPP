@@ -8,7 +8,11 @@ uses Windows, fpcunit, testregistry, TerminalScreen, TerminalKeys;
 
 type
   TIdePolishTerminalTests = class(TTestCase)
+  private
+    FInput: RawByteString;
+    procedure Capture(const Data: RawByteString);
   published
+    procedure HistoryAndTypingRevealPrompt;
     procedure ShrinkKeepsPromptAndScrollback;
     procedure ShrinkBelowCursorKeepsVisibleRows;
     procedure AlternateResizePreservesOnlyShellHistory;
@@ -18,6 +22,41 @@ type
   end;
 
 implementation
+
+uses Forms, Controls, LCLType, LclTerminal;
+
+type
+  TTestTerminal = class(TTerminalControl);
+
+procedure TIdePolishTerminalTests.Capture(const Data: RawByteString);
+begin
+  FInput := FInput + Data;
+end;
+
+procedure TIdePolishTerminalTests.HistoryAndTypingRevealPrompt;
+var Host: TForm; Terminal: TTestTerminal; Key: Word; Ch: TUTF8Char;
+begin
+  Host := TForm.CreateNew(nil);
+  try
+    Terminal := TTestTerminal.Create(Host);
+    Terminal.Parent := Host;
+    Terminal.OnInput := Capture;
+    Terminal.Screen.Resize(20, 2);
+    Terminal.Screen.Feed('old'#13#10'output'#13#10'>');
+    Terminal.ScrollLines(1);
+    AssertEquals(1, Terminal.ScrollOffset);
+    Key := VK_UP;
+    Terminal.ProcessKeyDown(Key, []);
+    AssertEquals(0, Key);
+    AssertEquals(#27'[A', String(FInput));
+    AssertEquals('History must reveal the shell prompt', 0, Terminal.ScrollOffset);
+    Terminal.ScrollLines(1);
+    Ch := 'x';
+    Terminal.UTF8KeyPress(Ch);
+    AssertEquals(#27'[Ax', String(FInput));
+    AssertEquals('Typing must reveal the shell prompt', 0, Terminal.ScrollOffset);
+  finally Host.Free end;
+end;
 
 procedure TIdePolishTerminalTests.ShrinkKeepsPromptAndScrollback;
 var S: TTerminalScreen;

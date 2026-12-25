@@ -125,7 +125,10 @@ begin
       if SameText(Trim(S), '[' + Section + ']') then begin
         Found := True;
         AfterSection := P;
-        if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
+        if P > Length(Data) then begin
+          // A final empty section may end at ']' without a line break.
+          if Pos(#13#10, Data) = 0 then Eol := #10;
+        end else if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
       end;
     end else if Found then begin
       Equal := Pos('=', S);
@@ -145,7 +148,7 @@ begin
     Data := Data + Eol + '[' + Section + ']' + Eol + Key + '=' + Value + Eol;
     Exit;
   end;
-  if not Found or (Eol = '') then raise Exception.Create('Missing project section.');
+  if not Found then raise Exception.Create('Missing project section.');
   Insert(Eol + Key + '=' + Value, Data, AfterSection);
 end;
 

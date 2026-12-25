@@ -189,10 +189,7 @@ begin
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;
     Ini := TMemIniFile.Create(Tmp);
     try
-      for S in Sets do begin
-        Ini.EraseSection(S.SettingsSection);
-        S.WriteSettings(Ini, S.SettingsSection, ExeDir);
-      end;
+      for S in Sets do S.WriteSettings(Ini, S.SettingsSection, ExeDir);
       Ini.UpdateFile;
     finally Ini.Free end;
     if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(FileName)),
@@ -365,7 +362,8 @@ procedure TCompilerSetsDialog.Accept(Sender: TObject);
 var I, J: Integer; Err: String; Missing: TStringList; Names: array[0..5] of String; Changed: Boolean;
 begin
   Keep;
-  // Check every set before changing any, so Cancel after an error leaves them all as they were.
+  // Resolve the edited programs on private copies. A failed save must not
+  // change the programs or flags used by the next build.
   for I := 0 to High(FSets) do begin
     Err := CheckValues(FSets[I], FValues[I]);
     if Err <> '' then begin
@@ -382,8 +380,9 @@ begin
     // sets changed here only (Clang has no gdb of its own; debugging then uses WinLibs' gdb).
     for I := 0 to High(FSets) do begin
       Changed := not SameValues(ValuesOf(FSets[I]), FValues[I]);
-      ApplyValues(FSets[I], FValues[I]);
       if not Changed then Continue;
+      Err := ApplyValues(FSets[I], FValues[I]);
+      if Err <> '' then raise Exception.Create(Err);
       Names[0] := FSets[I].MakeName;
       Names[1] := FSets[I].GdbName;
       Names[2] := FSets[I].WindresName;
@@ -400,22 +399,30 @@ end;
 function TCompilerSetsDialog.Edit(const Sets: array of TdevCompilerSet; Current: Integer; const FileName: String): Boolean;
 var I: Integer;
 begin
-  SetLength(FSets, Length(Sets));
-  SetLength(FValues, Length(Sets));
-  SetBox.Items.Clear;
-  for I := 0 to High(Sets) do begin
-    FSets[I] := Sets[I];
-    FValues[I] := ValuesOf(Sets[I]);
-    SetBox.Items.Add(Sets[I].Name + ' (' + Sets[I].Key + ')');
-  end;
   if Length(Sets) = 0 then raise Exception.Create('No compiler sets were found.');
   if (Current < 0) or (Current > High(Sets)) then Current := 0;
   FShown := -1;
-  SetBox.ItemIndex := Current;
-  Show(Current);
-  for I := 0 to Pages.PageCount - 1 do Pages.Pages[I].HandleNeeded;
-  Result := ShowModal = mrOK;
-  if Result then SaveCompilerSets(FileName, Sets);
+  SetBox.Items.Clear;
+  SetLength(FValues, Length(Sets));
+  SetLength(FSets, Length(Sets));
+  try
+    for I := 0 to High(Sets) do begin
+      FSets[I] := TdevCompilerSet.CreateCopy(Sets[I]);
+      FValues[I] := ValuesOf(Sets[I]);
+      SetBox.Items.Add(Sets[I].Name + ' (' + Sets[I].Key + ')');
+    end;
+    SetBox.ItemIndex := Current;
+    Show(Current);
+    for I := 0 to Pages.PageCount - 1 do Pages.Pages[I].HandleNeeded;
+    Result := ShowModal = mrOK;
+    if Result then begin
+      SaveCompilerSets(FileName, FSets);
+      for I := 0 to High(Sets) do Sets[I].AssignSettings(FSets[I]);
+    end;
+  finally
+    for I := 0 to High(FSets) do FSets[I].Free;
+    FSets := nil;
+  end;
 end;
 
 end.
