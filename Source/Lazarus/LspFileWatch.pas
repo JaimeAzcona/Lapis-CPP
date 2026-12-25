@@ -27,7 +27,10 @@ type
 
   TLspFileWatch = class(TThread)
   private type
-    TSeen = record Name: String; Existed, Folder: Boolean end;
+    TSeen = record
+      Name, Last: String; // at first and now. Only the case can differ
+      Existed, Folder: Boolean;
+    end;
     TKind = (nkUnknown, nkFile, nkFolder);
   private
     FRoot: String;
@@ -283,9 +286,13 @@ begin
       Exit;
     end;
     Seen.Name := Name;
+    Seen.Last := Name;
     Seen.Existed := not (Action in [ActionAdded, ActionNewName]);
     Seen.Folder := not Known;
     FSeen.Add(Key, Seen);
+  end else if (Seen.Last <> Name) and (Action in [ActionAdded, ActionNewName]) then begin
+    Seen.Last := Name;
+    FSeen[Key] := Seen;
   end;
   Noticed; // for each one, because a request may have been made since the last
 end;
@@ -322,11 +329,18 @@ var
   Budget: Integer;
   Found: TNamedChanges;
   P: TNamedChange;
+
+  // The key of a spelling that is gone although the file is there.
+  function Former(const Path: String): String;
+  begin
+    Result := '*' + Path;
+  end;
+
 begin
   Found := TNamedChanges.Create;
   try
     for Item in FSeen do begin
-      New.Path := FRoot + Item.Value.Name;
+      New.Path := FRoot + Item.Value.Last;
       New.Folder := Item.Value.Folder;
       New.Brief := False;
       if not Attributes(New.Path, Data) then begin
@@ -339,6 +353,15 @@ begin
         New.Event := feCreated;
       end else if Item.Value.Existed then New.Event := feChanged
       else New.Event := feCreated;
+      if Item.Value.Existed and (Item.Value.Last <> Item.Value.Name) and (New.Event <> feDeleted) then begin
+        // Renamed, but only the case. To an import that is another module.
+        P.Value := New;
+        P.Value.Path := FRoot + Item.Value.Name;
+        P.Value.Event := feDeleted;
+        P.Key := Former(P.Value.Path);
+        Found.Add(P);
+        New.Event := feCreated;
+      end;
       P.Key := Item.Key;
       P.Value := New;
       Found.Add(P);
@@ -358,7 +381,9 @@ begin
               Continue;
             end;
           end else if (Old.Event = feCreated) or Old.Brief then New.Event := feCreated
-          else if (Old.Event = feDeleted) and (New.Event = feCreated) and not New.Folder then New.Event := feChanged;
+          else if (Old.Event = feDeleted) and (New.Event = feCreated) and not New.Folder then
+            if Old.Path = New.Path then New.Event := feChanged else FReady.AddOrSetValue(Former(Old.Path), Old);
+        if New.Event <> feDeleted then FReady.Remove(Former(New.Path)); // spelled so again
         FReady.AddOrSetValue(P.Key, New);
         if FReady.Count > LspWatchFiles then FMany := True;
       end;

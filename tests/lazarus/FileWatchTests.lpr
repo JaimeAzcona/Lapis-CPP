@@ -208,6 +208,29 @@ begin
   Move(Work + '\pack', Outside + '\pack');
   Expect('pack/-', 'a folder moved out');
 
+  // Another case is another name to an import.
+  Store(Work + '\case.py', '1');
+  Expect('case.py+', 'a file');
+  Move(Work + '\case.py', Work + '\Case.py');
+  Expect('case.py- Case.py+', 'spelled another way');
+  Store(Work + '\CASE.PY', '2');
+  Expect('Case.py~', 'and changed through a third spelling');
+  Move(Work + '\Case.py', Work + '\case.py');
+  Sleep(600);
+  Move(Work + '\case.py', Work + '\Case.py');
+  Sleep(600);
+  Expect('case.py- Case.py+', 'back and forth without anybody taking it');
+  Move(Work + '\Case.py', Work + '\cAse.py');
+  Move(Work + '\cAse.py', Work + '\Case.py');
+  Expect('Case.py~', 'back and forth at once');
+  SysUtils.DeleteFile(Work + '\Case.py');
+  Sleep(600);
+  Store(Work + '\case.py', '1');
+  Sleep(600);
+  Expect('Case.py- case.py+', 'deleted and made again in another spelling');
+  SysUtils.DeleteFile(Work + '\case.py');
+  Expect('case.py-', 'and deleted');
+
   for I := 1 to 60 do Store(Work + '\old.py', IntToStr(I));
   Expect('old.py~', '60 writes of one file are one change');
   Expect('', 'and nothing follows');
@@ -473,6 +496,21 @@ begin
     Change('a renamed module', 'could not be resolved');
     Move(Outside + '\helper', Work + '\helper');
     Change('a package moved in as a folder', '"int" is not assignable to "str"');
+
+    Move(Work + '\helper', Work + '\Helper');
+    Change('a package that is spelled another way', 'could not be resolved');
+    Move(Work + '\Helper', Work + '\helper');
+    Change('and back', '"int" is not assignable to "str"');
+    Store(Work + '\third.py', 'def size() -> int:'#10'    return 1'#10);
+    H.Text[LowerCase(Main)] := 'from third import size'#10'text: str = size()'#10;
+    S.DocumentChanged(Main);
+    Change('a third module', '"int" is not assignable to "str"');
+    Move(Work + '\third.py', Work + '\Third.py');
+    Change('that is spelled another way', 'could not be resolved');
+    Move(Work + '\Third.py', Work + '\third.py');
+    Change('and back', '"int" is not assignable to "str"');
+    H.Text[LowerCase(Main)] := 'from helper import size'#10'text: str = size()'#10;
+    S.DocumentChanged(Main);
 
     // More than can be named: one message, and everything is read again.
     N := Sent(Told);
