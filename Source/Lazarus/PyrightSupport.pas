@@ -20,6 +20,7 @@ type
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
     function CancelSafe(const Method: String): Boolean; override;
+    function NeedsPauses: Boolean; override;
     // Problem: a missing tool, so no server starts. Warning: the server runs, but
     // without a usable interpreter only the bundled standard library stubs resolve.
     property Problem: String read FProblem;
@@ -59,6 +60,14 @@ begin Result := 'Pyright' end;
 function TPyright.CancelSafe(const Method: String): Boolean;
 begin
   Result := (Method <> 'textDocument/references') and (Method <> 'workspace/executeCommand');
+end;
+
+// Its analysis starts when no definition, declaration, symbol list, code action or
+// edit has come for 250 ms, and each of them puts it off again. It works in slices,
+// and every slice waits like that. Seen in scheduleReanalysis of 1.1.414.
+function TPyright.NeedsPauses: Boolean;
+begin
+  Result := True;
 end;
 
 function TPyright.RestartHint: String;

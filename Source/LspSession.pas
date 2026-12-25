@@ -20,7 +20,7 @@ interface
 
 uses
   SysUtils, Classes, LspClient, LspDocuments,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace,
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace, LspLocations,
     ExtCtrls, LspLifecycle;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
@@ -50,12 +50,17 @@ type
   // Incomplete: the server sent only its best matches (it may send others once more text is typed)
   TLspCompletionProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Items: TLspCompletionItems; Incomplete: boolean){$IFDEF FPC} of object{$ENDIF};
 
+  {$IFDEF FPC}
+  TLspLocation = LspLocations.TLspLocation;
+  TLspLocations = LspLocations.TLspLocations;
+  {$ELSE}
   // A range in a file (1-based lines and characters, like SynEdit's buffer coordinates)
   TLspLocation = record
     FileName: String;
     Line, Char, EndLine, EndChar: integer;
   end;
   TLspLocations = TArray<TLspLocation>;
+  {$ENDIF}
   TLspLocationsProc = {$IFNDEF FPC}reference to {$ENDIF}procedure(const Locations: TLspLocations; const Error: String){$IFDEF FPC} of object{$ENDIF};
 
   TLspTextEdit = record
@@ -222,6 +227,11 @@ type
     function Load: TLspLoad;
     // False for a method that the graph must not send to this server.
     function SideAllowed(const Method: String): Boolean; virtual;
+    // True if the server computes diagnostics only in a pause between requests, so
+    // that steady requests would keep them away for good.
+    function NeedsPauses: Boolean; virtual;
+    // Open documents whose latest text has no diagnostics yet. They may never come.
+    function Undiagnosed: Integer;
     // The server runs but has not taken any waiting input for some time.
     function Stalled: Boolean;
     // Why a command cannot be sent for this file now; '' if nothing special is known.
@@ -495,6 +505,18 @@ end;
 function TLspSession.SideAllowed(const Method: String): Boolean;
 begin
   Result := CancelSafe(Method);
+end;
+
+function TLspSession.NeedsPauses: Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.Undiagnosed: Integer;
+begin
+  // An edit removes the entry, and only an open document has one.
+  if fLease = 0 then Exit(0);
+  Result := fDocuments.Count - fDiags.Count;
 end;
 
 function TLspSession.Stalled: Boolean;
@@ -1296,13 +1318,6 @@ function CompareItems(constref A, B: TLspCompletionItem): Integer;
 begin
   Result := CompareStr(A.SortText, B.SortText);
 end;
-
-function CompareLocs(constref A, B: TLspLocation): Integer;
-begin
-  Result := CompareText(A.FileName, B.FileName);
-  if Result = 0 then Result := A.Line - B.Line;
-  if Result = 0 then Result := A.Char - B.Char;
-end;
 {$ENDIF}
 
 procedure ReadCompletionReply(Res: TJSONValue; const Error: String; const OnResult: TLspCompletionProc);
@@ -1530,7 +1545,7 @@ begin
   {$IFDEF FPC}SetLength(Locs, N);{$ENDIF}
   // In file order, then by position
   {$IFDEF FPC}
-  TArrayHelper<TLspLocation>.Sort(Locs, TComparer<TLspLocation>.Construct(CompareLocs));
+  SortLocations(Locs);
   {$ELSE}
   TArray.Sort<TLspLocation>(Locs, TComparer<TLspLocation>.Construct(
     function(const A, B: TLspLocation): integer
@@ -1547,9 +1562,17 @@ end;
 
 {$IFDEF FPC}
 procedure TLspReply.ReferencesResult(Res: TJSONValue; const Error: String);
-var I, Here: Integer; Uri, Last: String; Same: Boolean;
+var I, Here: Integer; Uri, Last: String; Same: Boolean; List: TLspLocationList;
 begin
   Here := 0;
+  if Res is TLspLocationList then begin
+    List := TLspLocationList(Res);
+    Last := FDocuments.Key(FPath);
+    for I := 0 to High(List.Files) do if FDocuments.Key(List.Files[I]) = Last then Inc(Here, List.Counts[I]);
+    FSession.fReferencesHere := Here;
+    if Current(Error) then Locations(List.Items, Error);
+    Exit;
+  end;
   Last := '';
   Same := False;
   if (Error = '') and (Res is TJSONArray) then
@@ -1583,7 +1606,7 @@ begin
   Reply := TLspReply.Create(Self, FileName);
   Reply.Locations := OnResult;
   Id := fClient.Request('textDocument/references', Params, Reply.ReferencesResult, Reply,
-    not CancelSafe('textDocument/references'));
+    not CancelSafe('textDocument/references'), True);
   if Assigned(RequestId) then RequestId^ := Id;
   if Id = 0 then Exit(False); // offline, receiver already disposed
   Reply.Id := Id;
