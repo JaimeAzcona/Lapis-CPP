@@ -100,7 +100,7 @@ type
     procedure Definitions(const Locations: TLspLocations; const Error: String);
     function OpenLines(const FileName: String): TStrings;
     procedure KeepOpenLines;
-    function RowText(Index: Integer; Read: Boolean; out Text: String): Boolean;
+    function RowText(Index: Integer; Detail: TRowDetail; out Text: String): Boolean;
     procedure RowsGone(Sender: TObject);
     procedure GoTo1(I: Integer);
     procedure Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
@@ -774,7 +774,7 @@ end;
 
 // The rows are made when they are shown, so their files are read only then: a file that
 // changed after the answer shows what is on that line now, which is where the row leads.
-function TLanguageActions.RowText(Index: Integer; Read: Boolean; out Text: String): Boolean;
+function TLanguageActions.RowText(Index: Integer; Detail: TRowDetail; out Text: String): Boolean;
 var Loc: TLspLocation; Name: String;
 begin
   Result := True;
@@ -784,7 +784,8 @@ begin
   Loc := FShown[Index];
   Name := Loc.FileName;
   if (FShownDir <> '') and StartsText(FShownDir, Name) then Name := ExtractRelativePath(FShownDir, Name);
-  Result := FSources.Line(Loc.FileName, Loc.Line, Read, Text);
+  if Detail = rdStart then begin Text := Name; Exit end;
+  Result := FSources.Line(Loc.FileName, Loc.Line, Detail = rdAll, Text);
   Text := Format('%s  %d:%d   %s', [Name, Loc.Line, Loc.Char, Copy(Text, 1, 200)]);
 end;
 

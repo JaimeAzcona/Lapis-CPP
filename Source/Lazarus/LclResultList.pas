@@ -11,9 +11,10 @@ interface
 uses Classes, SysUtils, Controls, StdCtrls, Graphics, LCLType, LMessages;
 
 type
-  // The text of one row. Read False: do not read files now. The result is False if the
-  // text lacks something for that reason.
-  TRowText = function(Index: Integer; Read: Boolean; out Text: String): Boolean of object;
+  // rdStart: only how the text begins; rdKnown: all of it that needs no file; rdAll.
+  TRowDetail = (rdStart, rdKnown, rdAll);
+  // The text of one row. The result is False if a file must be read to complete it.
+  TRowText = function(Index: Integer; Detail: TRowDetail; out Text: String): Boolean of object;
   TOpenLines = function(const FileName: String): TStrings of object;
 
   // Lines of the files a list points at, each file taken once: from its editor if it is
@@ -42,7 +43,7 @@ type
     procedure Clear;
     // Keeps what an editor shows now.
     procedure Keep(const FileName: String; Lines: TStrings);
-    // '' if there is no such line. False: only reading the file would tell.
+    // '' if there is no such line. False: the file is not here yet and Read is False.
     function Line(const FileName: String; Number: Integer; Read: Boolean; out Text: String): Boolean;
     property Reads: Integer read FReads; // files read from the disk (for tests)
     property Bytes: Int64 read FBytes;
@@ -110,7 +111,7 @@ type
     procedure Clear; override;
     procedure Delete(Index: Integer); override;
     procedure Insert(Index: Integer; const S: String); override;
-    function Row(Index: Integer; Read: Boolean; out Text: String): Boolean;
+    function Row(Index: Integer; Detail: TRowDetail; out Text: String): Boolean;
   end;
 
 function SetWindowSubclass(Wnd: HWND; Proc: TSubclassProc; Id: UINT_PTR; Data: DWORD_PTR): BOOL; stdcall; external 'comctl32.dll' index 410;
@@ -190,11 +191,11 @@ begin
   Text := '';
   I := Find(FileName);
   if I < 0 then begin
+    if not Read then Exit(False);
     Open := nil;
     if Assigned(FOpenLines) then Open := FOpenLines(FileName);
     if Assigned(Open) then Keep(FileName, Open)
     else begin
-      if not Read then Exit(False);
       Inc(FReads);
       Lines := TStringList.Create;
       try if FileExists(FileName) then Lines.LoadFromFile(FileName) except Lines.Clear end;
@@ -225,9 +226,9 @@ end;
 function TResultRows.GetCount: Integer;
 begin Result := FMade + FAdded.Count end;
 
-function TResultRows.Row(Index: Integer; Read: Boolean; out Text: String): Boolean;
+function TResultRows.Row(Index: Integer; Detail: TRowDetail; out Text: String): Boolean;
 begin
-  if Index < FMade then Exit(FSource(Index, Read, Text));
+  if Index < FMade then Exit(FSource(Index, Detail, Text));
   Text := FAdded[Index - FMade];
   Result := True;
 end;
@@ -235,7 +236,7 @@ end;
 function TResultRows.Get(Index: Integer): String;
 begin
   if (Index < 0) or (Index >= Count) then Error('No row %d', Index);
-  Row(Index, True, Result);
+  Row(Index, rdAll, Result);
 end;
 
 procedure TResultRows.CheckAdded(Index: Integer);
@@ -442,14 +443,15 @@ begin
 end;
 
 procedure TResultList.LMDrawListItem(var Message: TLMDrawListItem);
-var Text: String; Wide: UnicodeString; T: QWord; Ink, Paper: TColor; Full: Boolean;
+var Text: String; Wide: UnicodeString; T: QWord; Ink, Paper: TColor; Full: Boolean; Detail: TRowDetail;
 begin
   with Message.DrawListItemStruct^ do begin
     Text := '';
     if ItemID < UINT(RowCount) then begin
       T := GetTickCount64;
       if T - FDrawn > 100 then FSpent := 0;
-      Full := TResultRows(FRows).Row(ItemID, FSpent < ReadTime, Text);
+      if FSpent < ReadTime then Detail := rdAll else Detail := rdKnown;
+      Full := TResultRows(FRows).Row(ItemID, Detail, Text);
       FDrawn := GetTickCount64;
       Inc(FSpent, FDrawn - T);
       // Posted, not queued with the application: it also comes while a scroll bar is dragged.
@@ -479,7 +481,7 @@ var I: Integer; Text: String;
 begin
   for I := 1 to RowCount do begin
     Result := (After + I) mod RowCount;
-    TResultRows(FRows).Row(Result, False, Text);
+    TResultRows(FRows).Row(Result, rdStart, Text);
     if AnsiStrLIComp(PChar(Text), PChar(Start), Length(Start)) = 0 then Exit;
   end;
   Result := -1;

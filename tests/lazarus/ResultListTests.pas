@@ -13,7 +13,7 @@ procedure TestResultLists(const Dir: String; Check: TResultCheck);
 
 implementation
 
-uses Windows, SysUtils, Classes, Math, Forms, Controls, StdCtrls, ExtCtrls, Graphics, Menus, StrUtils, FpcFiles, LspClient, LspSession,
+uses Windows, SysUtils, Classes, Math, Forms, Controls, StdCtrls, ExtCtrls, Graphics, Menus, StrUtils, LCLType, FpcFiles, LspClient, LspSession,
   FolderSearch, LclMain, LclEditor, LclLanguage, LclResultList;
 
 type
@@ -70,6 +70,7 @@ var
   Sources: TSourceLines;
 
   Before: PtrUInt;
+  Key: TUTF8Char;
 
   procedure Expect(OK: Boolean; const Name: String); begin Check(OK, 'result list: ' + Name) end;
   function Name(I: Integer): String; begin Result := Dir + Format('many\file%.4d.cpp', [I]) end;
@@ -219,7 +220,13 @@ begin
       T := Cpu;
       Pump;
       Expect(Cpu - T < 1000, 'and is shown at once');
-      S := MainForm.Editor.FileName;
+      Key := 'z';
+      T := Cpu;
+      List.UTF8KeyPress(Key);
+      Expect((Cpu - T < 2000) and (List.ItemIndex = Row div 2), Format('a letter no row starts with (%d ms)', [Cpu - T]));
+      Key := 't';
+      List.UTF8KeyPress(Key);
+      Expect(List.ItemIndex = 0, 'a letter leads to the next row that starts with it');
       Follow(Row);
       Expect(MainForm.Statusbar.SimpleText = 'The file no longer exists: ' + Places[Row - 1].FileName, 'its last place is reached');
     end;
