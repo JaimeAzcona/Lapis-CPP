@@ -28,6 +28,8 @@ param(
     [string]$Python = 'python', [string]$Node = '', [string]$Pyright = ''
 )
 $ErrorActionPreference = 'Stop'
+if ($Node) { $Node = (Resolve-Path -LiteralPath $Node).ProviderPath }
+if ($Pyright) { $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath }
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 
 # Windows PowerShell drops inner quotes and turns error output into exceptions.
@@ -159,7 +161,7 @@ try {
     # A failed run does not keep the others from their turn. It is reported at the end.
     $failed = @()
     if ($Memory -and !$Report) {
-        $cases = '8m-locations','32m-wide','63m-wide','8m-locations-graph','32m-wide-graph','63m-wide-graph',
+        $cases = '8m-locations','32m-wide','most-wide','8m-locations-graph','32m-wide-graph','most-wide-graph',
             '32m-locations','63m-locations','65m-wide','32m-locations-graph'
         if ($Scenarios) { $cases = $Scenarios.Split(',') }
         foreach ($case in $cases) {

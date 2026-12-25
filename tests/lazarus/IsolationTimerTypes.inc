@@ -13,6 +13,9 @@
     Samples: Integer;
     DialogMs: Double;
     Worst, Since: Int64; // Since: when the longest wait began
+    // When the graph began to work for this attempt, 0: not yet. The caller sets both.
+    // Late is the longest wait that ended after that. Graph work caused none of the others.
+    Work, Late: Int64;
     Busy: QWord; // processor cycles the UI thread used during it
     UI: THandle;
     constructor Create(Suspended: Boolean);

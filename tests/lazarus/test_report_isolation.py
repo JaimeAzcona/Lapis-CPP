@@ -551,6 +551,30 @@ class Evidence(unittest.TestCase):
              "insufficient overlap")])
         self.refuse(base, meta, lines, log, at["stream-free"], [({15: "ok"}, "bad stream")])
 
+    def test_stream_of_clangd(self):
+        """Hardly any request falls into its short time. Such an attempt counts, and is told."""
+        base, meta, lines, log = synthetic(self.root, "live-c-0", scenarios="stream")
+        at = next(i for i, s in enumerate(lines) if s.split(",")[7] == "5" and s.split(",")[14] == "1")
+        row = lines[at].split(",")
+        row[17] = "0"
+        save(base, meta, [*lines[:at], ",".join(row), *lines[at + 1:]], log)
+        sample = self.load(base)[("stream", "diagnostics"), "on"]
+        self.assertEqual((len(sample.latency), sample.between), (40, 39))
+
+    def test_edit_before(self):
+        """The command itself changes the text, so only there the broker may drop the reply."""
+        base, meta, lines, log = synthetic(self.root, "live-c-0", scenarios="commands")
+        for op, fine in (("edit-now", True), ("other-root", False)):
+            at = next(i for i, s in enumerate(lines) if f",{op},5," in s and s.split(",")[14] == "1")
+            row = lines[at].split(",")
+            row[16] = "stale"
+            save(base, meta, [*lines[:at], ",".join(row), *lines[at + 1:]], log)
+            if fine:
+                self.load(base)
+            else:
+                with self.assertRaisesRegex(ValueError, "bad delivery"):
+                    self.load(base)
+
     def test_warmups(self):
         base, meta, lines, log = synthetic(self.root, "live-py-0", scenarios="stream")
         row = lines[0].split(",")
@@ -617,8 +641,8 @@ class Evidence(unittest.TestCase):
         self.assertIn("| 200.0 | 250.0 | 0.80 |", text)
         self.assertIn("| 8m-locations | 8.0 | 1.0 | kept |", text)
         self.assertIn("takes 24.5 MiB at the peak", run("32m-wide-graph", graph=24.5)[1][0])
-        self.assertIn("leaves 25.0", run("63m-wide-graph", left=25)[1][0])
-        self.assertEqual(run("63m-wide-graph", left=24, graph=24)[1], [])
+        self.assertIn("leaves 25.0", run("most-wide-graph", left=25)[1][0])
+        self.assertEqual(run("most-wide-graph", left=24, graph=24)[1], [])
         self.assertIn("20.1 ms without a sample", run("65m-wide", gap=20.1)[1][0])
         self.assertIn("from within the measured process", run("65m-wide", sampler="inside")[0][0])
         next(self.root.glob("63m-locations-*.log")).unlink()

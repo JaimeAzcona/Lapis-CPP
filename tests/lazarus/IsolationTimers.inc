@@ -51,6 +51,7 @@ begin
   Samples := 0;
   DialogMs := 0;
   Worst := 0;
+  Late := 0; // Work stays: it may have begun before the command
   Busy := 0;
   Since := 0;
   // Issue a probe now too. An operation shorter than one sampling period
@@ -79,6 +80,7 @@ begin
   end;
   if (Began = 0) or (Began > Stop) then Exit;
   Inc(Samples);
+  if (Work <> 0) and (Stop > Work) and (Stop - Began > Late) then Late := Stop - Began;
   if Stop - Began > Worst then begin
     Since := Began;
     Worst := Stop - Began;

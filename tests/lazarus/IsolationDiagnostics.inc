@@ -24,7 +24,10 @@ end;
 
 procedure TBench.Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
 begin
-  if Outcome = goAnswered then Inc(StreamDone)
+  if Outcome = goAnswered then begin
+    Inc(StreamDone);
+    if (StreamChanged <> 0) and (TurnMs = 0) then TurnMs := Ms(Counter - StreamChanged);
+  end
   else if not (Outcome in [goPreempted, goStale, goCancelled]) then begin
     Inc(StreamBad);
     if Reply <> nil then WriteLn('stream outcome ', Ord(Outcome), ' ', Reply.Error)
@@ -38,7 +41,10 @@ begin
   StreamFrom := Broker.Stats.Started;
   StreamDone := 0;
   StreamBad := 0;
+  StreamChanged := 0;
+  TurnMs := 0;
   Broker.Limits := Limits;
+  Stall.Work := Counter;
   Broker.BeginBatch(MaxInt);
   Streaming := True;
   T := GetTickCount64 + 10000;
@@ -84,7 +90,11 @@ begin
     Now := Counter;
     if (Changed = 0) and (Session(MainFile).DocumentVersion(MainFile) > Version) then begin
       Changed := Now;
-      {$IFNDEF CONTROL}StreamAt := Broker.Stats.Started;{$ENDIF}
+      {$IFNDEF CONTROL}
+      StreamAt := Broker.Stats.Started;
+      StreamChanged := Now;
+      TurnMs := 0;
+      {$ENDIF}
     end;
     if Seen then Break;
     {$IFNDEF CONTROL}
@@ -111,6 +121,9 @@ begin
   if Streaming then begin
     StreamSent := Broker.Stats.Started - StreamAt;
     StreamAll := Broker.Stats.Started - StreamFrom;
+    // How long the graph waits after a change. Not part of the time.
+    while (TurnMs = 0) and (Ms(Counter - Changed) < DiagnosticLimit) do Spin;
+    if TurnMs = 0 then TurnMs := DiagnosticLimit;
     StopStream;
   end;
   {$ENDIF}

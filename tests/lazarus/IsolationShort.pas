@@ -113,6 +113,12 @@ begin
   Result := R.Indexed and (R.Items = TinyCallers) and (R.Files = 10) and (R.Bytes <= 100000);
 end;
 
+function UseQuery(const F: TLiveFixture; Attempt: Integer): String;
+begin Result := '{"query":"use"}' end;
+
+function SymbolsOk(const R: TReplyFacts): Boolean;
+begin Result := FindScenario('symbols')^.Check(R) end;
+
 procedure AddLive;
 var S: TLiveScenario;
 begin
@@ -139,6 +145,13 @@ begin
   S.Kinds := 'cpp,c';
   S.Name := 'sized-incoming'; S.Method := 'callHierarchy/incomingCalls';
   S.Params := ItemOnly; S.ItemAt := TinyHub; S.Place := 'from.uri'; S.Check := TinyOk; S.Prepare := WriteTiny;
+  AddScenario(S);
+  // The rest of the editor's commands, see TBench.Live, beside a symbol search.
+  S := Default(TLiveScenario);
+  S.OnlyNamed := True;
+  S.Kinds := 'cpp,c,py';
+  S.Name := 'commands'; S.Method := 'workspace/symbol';
+  S.Params := UseQuery; S.Place := 'location.uri'; S.Check := SymbolsOk;
   AddScenario(S);
 end;
 

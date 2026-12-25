@@ -3,7 +3,7 @@
 procedure TBench.Row(const Scenario, Op: String; Took: Double; KeyStart: Int64);
 var S: String; {$IFNDEF CONTROL}Stage: TLspStage;{$ENDIF}
 begin
-  if (Op <> 'rename') and (Op <> 'diagnostics') then ThinkMs := 0;
+  if (Op <> 'rename') and (Op <> 'diagnostics') and (Op <> 'edit-now') then ThinkMs := 0;
   Inc(RowCount);
   S := Format('%s,%s,%d,%d,%s,%s,%s,%d,%d,%d,%.6f,%.6f,%d,%.6f,%d',
     [RunId, Variant, Round, RowCount, Target, Scenario, Op, PairNo, KeyNo, Phase,
@@ -20,6 +20,11 @@ begin
   {$ENDIF}
     S := S + ',,,,,,,';
   S := S + Format(',%.6f,%.6f,%.6f', [(Stall.Since - T0) * 1000.0 / Frequency, Stall.Busy / PerMs, ThinkMs]);
+  // When graph work began, the longest wait that ended later, when the longest wait
+  // ended, whether nothing of an earlier attempt was under way, the first answer of a stream.
+  if Stall.Work = 0 then S := S + ',' else S := S + Format(',%.6f', [(Stall.Work - T0) * 1000.0 / Frequency]);
+  S := S + Format(',%.6f,%.6f,%d,', [Stall.Late * 1000.0 / Frequency, (Stall.Since + Stall.Worst - T0) * 1000.0 / Frequency, Ord(Clean)]);
+  if (Roots = 1) and (Samples[1].Wire = 'stream') then S := S + Format('%.6f', [TurnMs]);
   WriteLn(Csv, S);
   Flush(Csv);
   Need(PressureValid, 'unexpected graph outcome, see row ' + IntToStr(RowCount));

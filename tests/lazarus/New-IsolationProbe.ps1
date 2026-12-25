@@ -23,6 +23,8 @@ function Read-Unit([string]$name) { [IO.File]::ReadAllText("$source/$name").Repl
 
 $unit = Read-Unit 'LspClient.pas'
 Replace-Anchor 'implementation' 'implementation uses IsolationPressure;'
+# Both builds count the servers they start.
+Replace-Anchor "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF});" "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF}); WireStarted(Exe);"
 if ($Control) {
     # M7 has no Quiet accessor. Count outstanding writes including one inside WriteFile.
     Replace-Anchor 'fQueue: TLspOutbox;' 'fQueue: TLspOutbox; ProbeClient: TLspClient;'

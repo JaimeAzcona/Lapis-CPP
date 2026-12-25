@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// The request that a command sends.
+function WireOp(const Op: String): String;
+begin
+  if (Op = 'edit-now') or (Op = 'other-root') then Result := 'definition'
+  else if Op = 'code-action' then Result := 'codeAction'
+  else Result := Op;
+end;
+
 procedure TBench.StartPressure(const Scenario, Op, Kind: String; Index, Both: Boolean);
 var I: Integer; Path: String;
 begin
   Roots := 0;
+  Stall.Work := 0;
+  Clean := not Owed;
+  {$IFNDEF CONTROL}Clean := Clean and (Broker.InFlight + Broker.Waiting = 0) and (Broker.Stored.Stored = 0);{$ENDIF}
   KeyPress := StartsStr('type-', Op);
   if not EndsStr('off', Scenario) then Roots := 1 + Ord(Both);
   for I := 1 to 2 do begin
@@ -10,6 +21,7 @@ begin
     Samples[I].Scenario := Scenario;
     Samples[I].Kind := Kind;
     Samples[I].Loose := Op = 'diagnostics';
+    Samples[I].Edited := Op = 'edit-now';
     Samples[I].Indexed := Index;
     Samples[I].Limit := Limit;
     if I > Roots then begin
@@ -19,12 +31,15 @@ begin
     end;
     Samples[I].Delivery := 'missing';
     if I = 1 then Path := MainFile else Path := SecondFile;
-    WireArm(I, TSessionAccess(Session(Path)).Client, Op);
+    WireArm(I, TSessionAccess(Session(Path)).Client, WireOp(Op));
   end;
+  // The command goes to the other server. Its slot only takes the time.
+  if (Roots = 1) and (Op = 'other-root') then WireArm(2, TSessionAccess(Session(SecondFile)).Client, WireOp(Op));
+  Current := Op;
 end;
 
 procedure TBench.FinishPressure;
-var I: Integer;
+var I: Integer; Other: TPressureSample;
 begin
   {$IFNDEF CONTROL}
   if StreamAll > 0 then begin
@@ -47,6 +62,11 @@ begin
   Idle;
   for I := 1 to Roots do begin
     WireFinish(I, Samples[I]);
+    if Current = 'other-root' then begin
+      Other := Default(TPressureSample);
+      WireFinish(2, Other);
+      Samples[I].Foreground := Other.Foreground;
+    end else if Current = 'back' then Samples[I].Foreground := T0; // asks no server
     if Samples[I].Loose then begin
       Samples[I].Foreground := Appeared;
       // The diagnostic was faster than the request. No pressure, so once more.
@@ -65,7 +85,7 @@ function TBench.PressureValid: Boolean;
 begin
   Result := Samples[1].Valid and Samples[2].Valid and
     ((Roots = 0) or KeyPress or (Samples[1].Foreground > 0)) and
-    (KeyPress or Samples[1].Loose or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
+    (KeyPress or Samples[1].Loose or Samples[1].Edited or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
 end;
 
 function TBench.PressureOverlap(KeyStart: Int64): Boolean;

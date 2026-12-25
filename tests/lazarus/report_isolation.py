@@ -42,13 +42,15 @@ MANY, STARTS = 400, 8
 MANY_TRIES = 16  # tries for one counted attempt. The bench gives up at 32
 CONTROL = "789d3fd42bfc70ac84bda1b60e3cabbe1b90f649"
 WAIT = 50  # ms
-MEMORY = ("8m-locations", "32m-wide", "63m-wide", "32m-locations")  # each also with -graph
+MEMORY = ("8m-locations", "32m-wide", "most-wide", "32m-locations")  # each also with -graph
 MEMORY_ALONE = ("63m-locations", "65m-wide")
 DIALOGS = {"dialog-peer": (10, 140), "dialog-live-cpp-0": (10, 140)}
 MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in M8_ARCHITECTURE.md
 
 # Printed in every report, so that nothing is left out silently.
 NOT_COVERED = (
+    "Diagnostics of clangd at the pace of the product mostly come before the graph's next request. "
+    "The rows of the single methods have a request under way in each attempt, the row stream does not.",
     "Files changed by other programs: neither their correctness under graph load nor their cost.",
     "The refusal of a request by a text count and its visible gap: it exists only in the harness, no product code can be tested.",
     "The budgets of 64 and 128 MiB for larger workspaces. Only the smallest one, 24 MiB, is measured.",
@@ -175,7 +177,9 @@ def check_response(lane, target, op, active, fields, foreground):
     if active and target in STREAMS:
         # Requests sent before the diagnostic (size), answered, failed, sent in all.
         require(wire == delivery == "stream" and sent > 0 and sent >= size >= 0 and files == 0 < foreground, "bad stream")
-        return size > 0
+        # Pyright puts its diagnostics off with each request. clangd does not, and at the
+        # pace of the product hardly any request falls into its short time.
+        return size > 0 or lane != "live-py-0"
     if not active:
         require(fields == ["off", "off"] + ["0"] * 6, "unexpected graph activity")
         return False
@@ -184,12 +188,12 @@ def check_response(lane, target, op, active, fields, foreground):
         return False
     require(0 < sent and 0 < first <= last and size > 0 and foreground > 0, "missing wire data")
     if wire == "cancelled":
-        require(lane != "peer" and (delivery == "preempted" or loose and delivery == "stale")
+        require(lane != "peer" and (delivery == "preempted" or (loose or op == "edit-now") and delivery == "stale")
                 and items == files == 0, "unexpected cancellation")
         return False
     require(wire == "ok" and items > 0, f"bad graph response {wire}")
     require(delivery in ("answered", "capped", "preempted")
-            or ((keys or loose) and delivery == "stale")
+            or ((keys or loose or op == "edit-now") and delivery == "stale")
             or (target == "16m-over-cap" and delivery == "oversized"), "bad delivery")
     if lane == "peer":
         expected = 262144
@@ -234,6 +238,7 @@ class Stats:
     turns: list = field(default_factory=list)  # stream: ms from the change to the graph's first answer
     pairs: list = field(default_factory=list)  # a wait over 50 ms: (graph off, graph on)
     halves: bool = False
+    between: int = 0  # stream: attempts with a request between the change and the diagnostic
 
     def record(self, row, lane, key, pressure, variant="candidate"):
         """Returns whether a wait over 50 ms counts here. Warm-ups return None."""
@@ -244,7 +249,7 @@ class Stats:
         since, _ = number(row[40], signed=True), number(row[41])
         waited = number(row[42])
         loose, typing = key[1] == "diagnostics", key[1].startswith("type-")
-        require(key[1] == "rename" or (0 < waited < latency if loose else waited == 0), "waiting time")
+        require(key[1] in ("rename", "edit-now") or (0 < waited < latency if loose else waited == 0), "waiting time")
         require(not loose or latency <= LOST, "diagnostic timing")
         foreground = int(row[21])
         a = check_response(lane, key[0], key[1], pressure, row[15:21] + row[22:24], foreground)
@@ -263,6 +268,8 @@ class Stats:
         self.longest = max(self.longest, stall)
         self.apart += stall > WAIT >= wait
         self.worst = max(self.worst, wait, latency if typing else 0)
+        if pressure and key[0] in STREAMS:
+            self.between += int(row[17]) > 0
         if row[47]:
             require(pressure and key[0] in STREAMS, "unexpected turn")
             self.turns.append(number(row[47]))
@@ -513,7 +520,7 @@ def combine(parts):
             getattr(total, name).extend(getattr(part, name))
         for name in ("worst", "longest", "warmest", "warmwait", "halves"):
             setattr(total, name, max(getattr(total, name), getattr(part, name)))
-        for name in ("warmups", "skipped", "cancellations", "lost", "apart"):
+        for name in ("warmups", "skipped", "cancellations", "lost", "apart", "between"):
             setattr(total, name, getattr(total, name) + getattr(part, name))
         total.phases.update(part.phases)
         total.deliveries.update(part.deliveries)
@@ -605,6 +612,7 @@ def print_row(lane, case, groups, verdict, numbers):
         label += f" ({on.tries():.0f} tries for each counted attempt, the bench gives up at 32)"
     if on.turns:
         turns = sorted(on.turns)
+        label += f" (a request came between the change and the diagnostic in {on.between} of {len(turns)})"
         late = sum(t >= LOST for t in turns)
         label += f" (the graph's first answer {turns[len(turns) // 2]:.0f} ms after a change, at most {turns[-1]:.0f}" + \
             (f", none in {late} cases)" if late else ")")

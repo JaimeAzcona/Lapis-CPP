@@ -64,6 +64,30 @@ begin
     Stamp := 182;
     S.Finish;
     Check((S.Samples = 1) and (S.Worst = 20), 'first probe covers command start');
+    Check(S.Late = 0, 'no graph work');
+    S.Sent := 190;
+    Stamp := 200;
+    S.Work := 0;
+    S.Arm;
+    S.Observe(260, 520, True); // 70, before the graph
+    S.Work := 260;
+    S.Sent := 261;
+    S.Observe(281, 562, True); // 20, after its begin
+    Stamp := 285;
+    S.Finish;
+    Check((S.Worst = 70) and (S.Late = 20), 'only the wait that ended after the begin of graph work');
+    S.Sent := 290;
+    Stamp := 291;
+    S.Work := 295;
+    S.Arm;
+    S.Observe(330, 660, True);
+    Check((S.Worst = 40) and (S.Late = 40), 'a wait that lasts over the begin of graph work');
+    S.Work := 100;
+    Stamp := 340;
+    S.Arm;
+    S.Sent := 341;
+    S.Observe(371, 742, True);
+    Check((S.Worst = 31) and (S.Late = 31), 'graph work that began before the command');
   finally S.Free end;
-  WriteLn('6 stall sampler checks passed');
+  WriteLn('10 stall sampler checks passed');
 end.
