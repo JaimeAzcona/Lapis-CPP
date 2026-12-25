@@ -737,6 +737,7 @@ begin
   Path := ExtractFilePath(ParamStr(0)) + UTF8String('probe café😀.cpp');
   Uri := PathToUri(Path);
   Check((UriToPath(Uri) = Path) and (Pos('%F0%9F%98%80', Uri) > 0), 'UTF-8 file URI ' + Uri);
+  Check(UriToPath('file:///C:/a%zz%2') = 'C:\a%zz%2', 'a badly encoded file URI is taken literally');
   Prefix := UTF8String('int main(){ /* é中😀 */ return ');
   Check(TryLspOffset(Prefix, Length(Prefix) + 1, Expected), 'expected LSP position');
   Client := TLspClient.Create;

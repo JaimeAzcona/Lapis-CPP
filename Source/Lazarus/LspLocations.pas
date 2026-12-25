@@ -55,7 +55,7 @@ var LspLocationTrees: Boolean = False;
 
 implementation
 
-uses jsonparser, Generics.Collections, Generics.Defaults, LspClient;
+uses jsonparser, Generics.Collections, Generics.Defaults, FpcJsonAccess, LspClient;
 
 const
   MostNames = 32; // members of one object. They are compared with each other
@@ -232,8 +232,7 @@ begin
   try
     if not (Data is TJSONNumber) then Odd;
     if not Needed then Exit;
-    // One that is no integer at all raises on the UI thread, but maybe not on this one.
-    if (Data is TJSONFloatNumber) and not (Abs(Data.AsFloat) < 2E9) then Odd;
+    if not FitsInteger(Data) then Odd;
     Value := Data.AsInteger;
   finally Data.Free end;
 end;

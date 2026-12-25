@@ -666,8 +666,9 @@ begin
     if First > 0 then Size := Number;
   end;
   FResync := (Size < 0) or (Size > High(Integer));
-  if Size > High(Integer) then TooLong
-  else if (Size < 0) and (Strict or Seen) then Malformed;
+  // A length that cannot be read may belong to a reply, so somebody must be told.
+  if (Size > High(Integer)) or ((Size < 0) and Seen) then TooLong
+  else if (Size < 0) and Strict then Malformed;
   if FResync then Exit;
   FNeed := Size;
   FHave := 0;

@@ -29,7 +29,20 @@ type
     procedure AddElement(Child: TJSONData);
   end;
 
+const JsonIntegerLimit = 1000000000;
+
+// Whether AsInteger can be used. Others would raise, there or where a reader adds one
+// or subtracts two of them, and the command that waits for the reply gets no answer.
+function FitsInteger(V: TJSONData): Boolean;
+
 implementation
+
+function FitsInteger(V: TJSONData): Boolean;
+begin
+  if V is TJSONFloatNumber then Result := Abs(V.AsFloat) <= JsonIntegerLimit
+  else if V is TJSONQWordNumber then Result := V.AsQWord <= JsonIntegerLimit
+  else Result := (V is TJSONNumber) and (V.AsInt64 >= -JsonIntegerLimit) and (V.AsInt64 <= JsonIntegerLimit);
+end;
 
 function TDataAccess.TryGetValue<T>(const Path: String; out Value: T): Boolean;
 var
@@ -40,7 +53,7 @@ begin
   if not Result then Exit;
   if (TypeInfo(T) = TypeInfo(String)) and (V is TJSONString) then
     PString(@Value)^ := V.AsString
-  else if (TypeInfo(T) = TypeInfo(Integer)) and (V is TJSONNumber) then
+  else if (TypeInfo(T) = TypeInfo(Integer)) and FitsInteger(V) then
     PInteger(@Value)^ := V.AsInteger
   else if (TypeInfo(T) = TypeInfo(Boolean)) and (V is TJSONBoolean) then
     PBoolean(@Value)^ := V.AsBoolean

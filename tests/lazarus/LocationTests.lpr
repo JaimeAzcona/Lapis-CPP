@@ -115,13 +115,12 @@ end;
 function Number(Most: Integer): String;
 begin
   Result := IntToStr(Random(Most));
-  if Rare(60) then Result := Pick(['1.0', '1e1', '20E-1', '-0', '-5', '1.5', '2.5', '0.1e1', '2147483646', '100000000', '4294967296',
-    '9999999999', '-3.0', '0.0', '1e-5']);
+  if Rare(60) then Result := Pick(['1.0', '1e1', '20E-1', '-0', '-5', '1.5', '2.5', '0.1e1', '100000000',
+    '-3.0', '0.0', '1e-5']);
   if Rare(500) then begin
-    // Strings and other values make the element unusable, the rest fails somewhere,
-    // the lowest number in the comparison when it is compiled with overflow checks.
+    // They make the element unusable. The large ones once raised in the callback.
     Usual := False;
-    Result := Pick(['null', '"3"', 'true', '[1]', '{}', '-2147483648', '1e300', '1e400', '2147483647', '99999999999999999999', '-99999999999999999999']);
+    Result := Pick(['null', '"3"', 'true', '[1]', '{}', '-2147483648', '4294967296', '9999999999', '1e300', '1e400', '2147483646', '2147483647', '99999999999999999999', '-99999999999999999999']);
   end;
 end;
 
@@ -135,7 +134,7 @@ begin
   if Rare(100) then Result := '';
   if Rare(100) then Result := Result + Pick(['%', '%4', '%41', '%00', '%2F', '%5c', '+', '?q#f']);
   if Rare(900) then begin
-    Usual := False; // no number: raises in the callback
+    Usual := False; // no number, so it stands for itself
     Result := Result + Pick(['%zz', '% 1x', '%-1']);
   end;
   Result := Text(Result);
@@ -321,7 +320,10 @@ begin
       Old[I] := Play(Bodies[I]);
       if Pos('error= count', Old[I]) = 0 then Inc(Errors)
       else if Pos('|', Old[I]) > 0 then Inc(Places);
-      if Pos(' raised ', Old[I]) > 0 then Inc(Raised);
+      if Pos(' raised ', Old[I]) > 0 then begin
+        Inc(Raised);
+        if Raised <= 3 then Say(Copy(Bodies[I], 1, 1500) + #10 + Copy(Old[I], 1, 300));
+      end;
       if Pos('calls=0', Old[I]) > 0 then Inc(Silent);
     end;
     Close;
@@ -336,6 +338,7 @@ begin
     Close;
     Must(Wrong = 0, Format('%d %s replies: both ways give the same (%d read directly, %d gave locations, %d no list, %d of these no call, %d raised)',
       [Count, Sets[Kind], Direct, Places, Errors, Silent, Raised]));
+    Must(Raised = 0, 'no reply raises an exception');
     if Kind = 0 then Must((Missed = 0) and (Direct > Count div 2), Format('%d ordinary replies needed the parser', [Missed]));
   end;
 end;
@@ -343,6 +346,7 @@ end;
 { Fixed cases }
 
 procedure Known;
+var Last: String;
 const Loc = '{"uri":"file:///C:/x.cpp","range":{"start":{"line":1,"character":2},"end":{"line":3,"character":4}}}';
   procedure Same(const What, Body: String; Direct: Boolean);
   var Old, New_, S: String; Tree: TJSONObject;
@@ -357,6 +361,7 @@ const Loc = '{"uri":"file:///C:/x.cpp","range":{"start":{"line":1,"character":2}
     LspLocationTrees := False;
     Close;
     New_ := Play(Body);
+    Last := New_;
     if not Must(Old = New_, What + ': the same both ways') then Say(Old + #10 + New_);
   end;
 var I: Integer; S: String; Ids: TLspLocationIds;
@@ -371,7 +376,10 @@ begin
   Same('nested 300 deep', '{"id":@,"x":' + StringOfChar('[', 300) + StringOfChar(']', 300) + ',"result":[' + Loc + ']}', False);
   Same('nested 600 deep', '{"id":@,"x":' + StringOfChar('[', 600) + StringOfChar(']', 600) + ',"result":[' + Loc + ']}', False);
   Same('cut off', '{"id":@,"result":[' + Loc, False);
-  Same('a bad percent sign', '{"id":@,"result":[' + StringReplace(Loc, 'x.cpp', '%zz', []) + ']}', False);
+  Same('a bad percent sign', '{"id":@,"result":[' + StringReplace(Loc, 'x.cpp', '%zz', []) + ']}', True);
+  Must((Pos('calls=1', Last) = 1) and (Pos('%zz', Last) > 0), 'and the command still gets its list ' + Last);
+  Same('a line that is no integer', '{"id":@,"result":[' + Loc + ',' + StringReplace(Loc, ':1,', ':1e300,', []) + ',' + StringReplace(Loc, ':1,', ':4294967297,', []) + ']}', False);
+  Must(Pos('calls=1', Last) = 1, 'and the command still gets its list ' + Last);
   S := '';
   for I := 1 to 40 do S := S + ',"m' + IntToStr(I) + '":0';
   Same('an element with 41 members', '{"id":@,"result":[{"uri":"file:///C:/x"' + S + '},' + Loc + ']}', False);

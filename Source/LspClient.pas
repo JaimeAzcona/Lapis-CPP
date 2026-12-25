@@ -468,7 +468,11 @@ begin
   N := 0;
   I := 1;
   while I <= Length(S) do begin
-    if (S[I] = '%') and (I + 2 <= Length(S)) then begin
+    if (S[I] = '%') and (I + 2 <= Length(S))
+      {$IFDEF FPC}
+      // Anything else stands for itself. An exception here would leave a command without an answer.
+      and (S[I + 1] in ['0'..'9', 'A'..'F', 'a'..'f']) and (S[I + 2] in ['0'..'9', 'A'..'F', 'a'..'f'])
+      {$ENDIF} then begin
       Bytes[N] := StrToInt('$' + Copy(S, I + 1, 2));
       Inc(N);
       Inc(I, 3);
