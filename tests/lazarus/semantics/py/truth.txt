@@ -1,0 +1,168 @@
+# Written by hand from the rules of Python, never from the output of a server.
+# The words are explained in c/truth.txt. More of them here:
+#
+#   class <label>                     a class, at its name
+#
+# <from> is the innermost def around the code, so a lambda belongs to the def
+# around it, and class bodies, default values and decorators to nobody. Calling a
+# class is a call to the class. A name bound at run time can always be bound
+# anew, so "call" here means: with the bindings written in these files.
+# outside.<name> is a function of the library.
+
+class p.Alpha
+class p.Beta
+class p.Child
+class m.Body
+fn p.hub
+fn p.other
+fn p.Alpha.init
+fn p.Alpha.run
+fn p.Alpha.size
+fn p.Alpha.fixed
+fn p.Alpha.make
+fn p.Beta.run
+fn p.Child.run
+fn p.Child.helper
+fn p.wrap
+fn p.wrapper
+fn p.decorated
+fn i.deep
+fn i.hub
+fn m.plain
+fn m.exports
+fn m.classes
+fn m.parameter
+fn m.untyped
+fn m.statics
+fn m.use_decorated
+fn m.outer
+fn m.nested
+fn m.shadow
+fn m.passed
+fn m.call_it
+fn m.dynamic
+fn m.strings
+fn m.again
+fn m.again.last
+fn m.use_again
+fn m.either.first
+fn m.either.second
+fn m.use_either
+fn m.use_renamed
+fn m.Body.method
+fn m.no_calls
+fn x.replacement
+fn x.use_patched
+
+call p.other > p.hub @ p1
+other m.renamed
+
+call p.Alpha.size > p.hub @ p8
+call p.Child.run > outside.super @ p9
+call p.Child.run > p.Alpha.run @ p3
+# self may be of a class derived from Child, so what runs is settled later.
+use  p.Child.run > p.Child.helper @ p4
+use  p.Child.helper > p.Child.run @ p5
+call - > p.wrap @ p7
+call m.plain > p.hub @ m1
+call m.plain > p.hub @ m2
+call m.plain > p.hub @ m3
+call m.plain > i.hub @ m4
+call m.exports > i.deep @ m5
+call m.exports > i.deep @ m6
+call m.classes > p.Alpha @ m7
+call m.classes > p.Beta @ m8
+call m.classes > p.Child @ m9
+call m.classes > p.Alpha.run @ m10
+call m.classes > p.Beta.run @ m11
+call m.classes > p.Child.run @ m12
+# Reading a property calls its function.
+call m.classes > p.Alpha.size @ m13
+use  m.parameter > p.Alpha.run @ m14
+use  m.parameter > p.Alpha.size @ m15
+call m.statics > p.Alpha.fixed @ m17
+call m.statics > p.Alpha.make @ m18
+call m.statics > p.Alpha.run @ m19
+# The name stands for what wrap returned, so the body of decorated is not called here.
+use  m.use_decorated > p.decorated @ m20
+call m.nested > p.hub @ m21
+call m.outer > p.hub @ m22
+call m.outer > m.nested @ m23
+call m.passed > m.call_it @ m26
+use  m.passed > p.hub @ m27
+call m.dynamic > outside.getattr @ m40
+call m.dynamic > outside.getattr @ m42
+call m.dynamic > outside.globals @ m43
+call m.use_again > m.again.last @ m29
+call - > p.hub @ m30
+use  - > p.hub @ m32
+call m.use_renamed > p.hub @ m33
+call - > p.hub @ m34
+call - > p.hub @ m35
+call - > m.plain @ m36
+# The attribute was replaced, so the name of the module's function no longer reaches it.
+use  x.use_patched > p.other @ x1
+
+open p.Alpha.make @ p2 : the class it is called on
+open p.wrapper @ p6 : a parameter
+open m.untyped @ m16 : a parameter without a type
+open m.outer @ m24 : a lambda in a variable
+open m.shadow @ m25 : a parameter
+open m.call_it @ m28 : a parameter
+open m.dynamic @ m41 : a name in a string
+open m.use_either @ m31 : two definitions, a condition chooses
+
+silent m.classes > p.Alpha.init : creating the object
+silent m.use_decorated > p.wrapper : through the decorator
+silent m.dynamic > p.hub : a name in a string
+silent m.dynamic > m.plain : a name in a string
+silent x.use_patched > x.replacement : through the replaced attribute
+
+not m.plain > i.hub @ m1 : the same name in another module
+not m.plain > p.hub @ m4 : the same name in another module
+not m.classes > p.Beta.run @ m10 : the same name in another class
+not m.classes > p.Alpha.run @ m11 : the same name in another class
+not m.classes > p.Alpha.run @ m12 : overridden
+not m.parameter > p.Beta.run @ m14 : the same name in another class
+not m.parameter > p.Child.run @ m14 : may run, but nothing here names it
+not m.untyped > p.Alpha.run @ m16 : any class may come
+not m.untyped > p.Beta.run @ m16 : any class may come
+not p.Child.run > p.Beta.run @ p3 : the same name in another class
+not m.shadow > p.hub @ m25 : a parameter of the same name
+not m.shadow > p.hub @ n1 : Beta has no such attribute
+not m.dynamic > p.hub @ n2 : in a string
+not m.strings > p.hub @ n3 : in a comment
+not m.strings > p.hub @ n4 : in a string
+not m.outer > p.hub @ m21 : the nested function calls it
+not m.nested > p.hub @ m22 : the function around it calls it
+not m.use_again > m.again @ m29 : bound anew before
+not m.use_either > m.either.first @ m31 : a condition chooses
+not m.use_either > m.either.second @ m31 : a condition chooses
+not m.call_it > p.hub @ m28 : only one of the callers passes it
+not m.Body.method > p.hub @ m35 : a default value is computed with the class
+not p.wrap > p.decorated @ p6 : the decorator is given it, not this place
+not m.use_again > p.hub @ m29 : another name
+
+gap outline * missing m.again m.either.first : of functions of the same name only the last is there
+
+gap prepare * missing m.again m.either.first : the last function of the same name is given
+gap prepare * twice m.again.last m.either.second : the last function of the same name is given
+
+gap definition * extra m.use_again > m.again @ m29 : all functions of the same name are given
+gap definition * extra m.use_either > m.either.first @ m31 : all functions of the same name are given
+gap definition * extra m.use_either > m.either.second @ m31 : all functions of the same name are given
+gap definition * extra m.use_renamed > m.renamed @ m33 : the variable, not the function in it
+gap definition * missing m33 : the variable, not the function in it
+gap definition * twice m40 m42 : one target for each overload in the library
+
+gap outgoing * extra m.use_again > m.again @ m29 : all functions of the same name are given
+gap outgoing * extra m.use_either > m.either.first @ m31 : all functions of the same name are given
+gap outgoing * extra m.use_either > m.either.second @ m31 : all functions of the same name are given
+gap outgoing * extra m.Body.method > p.hub @ m35 : a default value counts for the function that has it
+gap outgoing * extra m.outer > p.hub @ m21 : calls in a nested function count for the one around it too
+gap outgoing * kind p4 p5 m14 m15 m20 x1 : the function the name is declared with, whatever runs
+gap outgoing * missing m33 : nothing is reported for a call through a variable
+gap outgoing * twice m40 m42 : one target for each overload in the library
+
+gap proof * missing m29 : the definition has two targets
+gap proof * missing p9 m40 m42 m43 : a file outside the project, which nobody watches

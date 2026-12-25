@@ -3,8 +3,9 @@
 # writes only below third_party/out/<Out>. Exit code 0 means that every check passed.
 #   powershell -File tests/lazarus/test-methods.ps1 [-Only scan,size] [-NoBuild] [-BuildOnly]
 # Parts: scan, checkers, size, python, native, discovery, callers, header, pace,
-# live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
-param([string[]]$Only = @(), [string]$Out = 'methods', [string]$Clangd, [string]$PythonTools, [string]$Scenarios = 'tests\lazarus', [int]$Seconds = 1200,
+# semantics-c, semantics-cpp, semantics-py (relations against the hand-written truths in
+# tests/lazarus/semantics, about ten minutes together), live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
+param([string[]]$Only = @(), [string]$Out = 'methods', [string]$Clangd, [string]$PythonTools, [string]$Scenarios = 'tests\lazarus', [int]$Seconds = 3000,
     [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent

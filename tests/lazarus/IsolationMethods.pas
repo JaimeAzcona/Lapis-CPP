@@ -78,6 +78,7 @@ type
     FBroker: TGraphBroker;
     FBuffers: TDictionary<String, String>;
     FNames: TStringList; // open files, as given
+    FStamps: TDictionary<String, String>;
     FAnswer: TAnswer;
     FArrived, FSized: Boolean;
     procedure Setup(Session: TLspSession);
@@ -92,6 +93,7 @@ type
     Uncapped: Boolean;   // calibration only: incoming calls without a size check
     Stop: Boolean;       // nothing more is sent. What was sent is let finish, never cancelled.
     Asked: Integer;      // requests that reached a server
+    Revision: Integer;   // grows with every file opened, edited or closed
     QuietMs, BatchMs: Integer;
     OnAnswer: procedure(const Method: String) of object;
     constructor Create(const ARoot: String);
@@ -102,6 +104,10 @@ type
     procedure Edit(const Path, Text: String);
     function IsOpen(const Path: String): Boolean;
     function TextOf(const Path: String): String; // the open buffer, else the disk
+    // No server is told when a closed file changes, so it may go on answering from
+    // the old text. NoteDisk comes before the first Open.
+    procedure NoteDisk(const Files: TArray<String>);
+    function SameOnDisk(const Path: String): Boolean;
     function Unsaved: TArray<TScanBuffer>;
     // An unsaved header of clangd's language, or ''. While there is one, answers may
     // agree and still describe the saved text, so they confirm nothing.
@@ -144,7 +150,7 @@ type
 type
   { Discovery from one symbol }
 
-  TGapKind = (gpCallersNotSearched, gpOtherNames, gpModuleLevel, gpTooManyCallers, gpFileNotRead, gpFileUnexplained,
+  TGapKind = (gpCallersNotSearched, gpOtherNames, gpModuleLevel, gpIndirect, gpTooManyCallers, gpFileNotRead, gpFileUnexplained,
     gpNoAnswer, gpNotAgreed, gpUnsavedHeader, gpRequestLimit, gpStopped);
   TGap = record Kind: TGapKind; Path, Detail: String end;
 
@@ -188,11 +194,14 @@ type
     procedure SizedCallers(const Sources: TArray<String>; const Bound: TSizeBound);
     // Must be the last step: says what was not looked for.
     procedure Finish;
+    // What may be said. An empty list never becomes "no callers" or "no calls".
+    function CallersText: String;
+    function CallsText: String;
   end;
 
 const
   GapName: array[TGapKind] of String = ('callers not searched', 'callers by other names not searched',
-    'calls outside functions not reported', 'too many callers', 'file not read', 'name in the file not explained',
+    'calls outside functions not reported', 'calls through values not reported', 'too many callers', 'file not read', 'name in the file not explained',
     'no answer', 'definition does not agree', 'unsaved header', 'request limit', 'stopped');
   VerdictName: array[TVerdict] of String = ('right', 'incomplete', 'wrong', 'no answer');
   OutcomeText: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized',
@@ -215,7 +224,7 @@ implementation
 uses Forms, StrUtils, FpcJsonAccess, FpcFiles, LspClient, EditorPositions, ClangdSupport, PyrightSupport
   {$IFNDEF NO_LIVE_SCENARIOS}, IsolationShort{$ENDIF};
 
-const FunctionKinds = [6, 9, 12]; // method, constructor, function
+const FunctionKinds = [6, 7, 9, 12]; // method, property of Python, constructor, function
 
 { Places and replies }
 
@@ -540,6 +549,7 @@ begin
   Root := ARoot;
   FBuffers := TDictionary<String, String>.Create;
   FNames := TStringList.Create;
+  FStamps := TDictionary<String, String>.Create;
   FManager := TLspManager.Create(Setup);
   Closed.Bytes := 10000; // the review saw 23 ms for 10 KB and 69 ms for 50 KB
   Closed.IdleMs := 2000;
@@ -553,6 +563,7 @@ begin
   FManager.Free;
   FBuffers.Free;
   FNames.Free;
+  FStamps.Free;
 end;
 
 procedure TMethodRunner.Renew;
@@ -593,6 +604,7 @@ end;
 function TMethodRunner.Open(const Path: String): TLspSession;
 var Kind: TLspSessionClass; T: QWord;
 begin
+  Inc(Revision);
   FBuffers.AddOrSetValue(LowerCase(ExpandFileName(Path)), TFile.ReadAllText(Path));
   if FNames.IndexOf(Path) < 0 then FNames.Add(Path);
   if TPyright.LanguageId(Path) <> '' then Kind := TPyright else Kind := TClangd;
@@ -605,6 +617,7 @@ end;
 
 procedure TMethodRunner.Close(const Path: String);
 begin
+  Inc(Revision);
   FManager.Close(Path);
   FBuffers.Remove(LowerCase(ExpandFileName(Path)));
   FNames.Delete(FNames.IndexOf(Path));
@@ -612,6 +625,7 @@ end;
 
 procedure TMethodRunner.Edit(const Path, Text: String);
 begin
+  Inc(Revision);
   FBuffers.AddOrSetValue(LowerCase(ExpandFileName(Path)), Text);
   FManager.Find(Path).DocumentChanged(Path);
 end;
@@ -624,6 +638,27 @@ end;
 function TMethodRunner.TextOf(const Path: String): String;
 begin
   if not Read(Path, Result) then Result := TFile.ReadAllText(Path);
+end;
+
+function DiskStamp(const Path: String): String;
+var F: TSearchRec;
+begin
+  Result := '';
+  if FindFirst(Path, faAnyFile, F) = 0 then
+    Result := Format('%d %d %d', [F.Size, F.FindData.ftLastWriteTime.dwHighDateTime, F.FindData.ftLastWriteTime.dwLowDateTime]);
+  SysUtils.FindClose(F);
+end;
+
+procedure TMethodRunner.NoteDisk(const Files: TArray<String>);
+var Path: String;
+begin
+  for Path in Files do FStamps.AddOrSetValue(LowerCase(ExpandFileName(Path)), DiskStamp(Path));
+end;
+
+function TMethodRunner.SameOnDisk(const Path: String): Boolean;
+var Stamp: String;
+begin
+  Result := FStamps.TryGetValue(LowerCase(ExpandFileName(Path)), Stamp) and (Stamp <> '') and (Stamp = DiskStamp(Path));
 end;
 
 function TMethodRunner.Unsaved: TArray<TScanBuffer>;
@@ -1028,6 +1063,7 @@ begin
     Exit;
   end;
   FocusName := F.Name;
+  Gap(gpIndirect, '', '');
   if not Outgoing(FPath, F, Focus, List) then Exit;
   for Callee in List do
     for Site in Callee.Sites do
@@ -1089,6 +1125,8 @@ begin
     Exit;
   end;
   FCallersDone := True;
+  Gap(gpOtherNames, '', 'macros, pointers, inactive code, files that no command names');
+  if not FRunner.Index then Gap(gpFileNotRead, '', 'without the index only open files were searched');
   if Check.Why <> '' then Gap(gpFileUnexplained, '', Check.Why);
   for Item in ReadItems(A) do
     for Site in Item.Sites do begin
@@ -1101,6 +1139,29 @@ begin
       Callers.Add(Call); // one answer only, so nothing to agree with
     end;
   if FRunner.UnsavedHeader <> '' then Gap(gpUnsavedHeader, FRunner.UnsavedHeader, '');
+end;
+
+function GapList(Gaps: TList<TGap>; const Skip: TGapKind): String;
+var K: TGapKind; G: TGap; Detail: String;
+begin
+  Result := '';
+  for K := Low(TGapKind) to High(TGapKind) do begin
+    Detail := '';
+    for G in Gaps do if G.Kind = K then begin Detail := GapName[K]; if G.Detail <> '' then Detail := Detail + ' (' + G.Detail + ')'; Break end;
+    if (Detail <> '') and (K <> Skip) then Result := Result + IfThen(Result <> '', ', ') + Detail;
+  end;
+end;
+
+function TDiscovery.CallersText: String;
+begin
+  if Callers.Count = 0 then Result := 'Callers not known: ' else Result := Format('%d callers, incomplete: ', [Callers.Count]);
+  Result := Result + GapList(Gaps, gpIndirect);
+end;
+
+function TDiscovery.CallsText: String;
+begin
+  if Calls.Count = 0 then Result := 'Calls not known: ' else Result := Format('%d calls, incomplete: ', [Calls.Count]);
+  Result := Result + GapList(Gaps, gpCallersNotSearched);
 end;
 
 procedure TDiscovery.Finish;
