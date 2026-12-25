@@ -13,7 +13,13 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ### For the next session
 
-1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) was suspended at step 5 by the operator on 2026-12-24. **Development comes first now**, on five branches from `m8-wip`: `m83a-memory` (`w1-framing`), `m83a-transport` (`w2-lifecycle`), `m83a-ticks` (`w3-broker`), `m83a-lists` (`w4-editor`), `m83a-semantics` (`w5-verify`). Each has a `WIP-NOTES.md`, to be deleted before the merge. The full campaign then runs from step 1 on the final code.
+1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) was suspended at step 5 by the operator on 2026-12-24. **Development comes first now.** State of the five branches on 2026-12-24, 21:50:
+   - Merged: `m83a-lists` (pushed), `m83a-ticks` (`bdc37c4`), `m83a-memory` (`7f5a140`), `m83a-semantics` (`759c98e`).
+   - Open: `m83a-transport` (`w2-lifecycle`). Its worker still tests. Review and merge it, delete `WIP-NOTES.md` before.
+   - **Do not push before this is explained:** the whole editor suite hung in 2 of 3 runs since the memory merge, with no failed check. Once in the rename dialog of the tests (a race of the test, fixed in `3b56506`), once before "the Python peer is ready" of the language guards, not explained. `third_party/out/integration8/hunt.sh` repeats the suite and writes the stacks of all threads when it hangs.
+   - Then fix: a reply with a wrongly encoded path (`%zz`) raises in `UriToPath`, and the command gets neither a result nor an error.
+   - Run `tests/lazarus/test-all.sh <folder>` after each merge. Record the results in the [remediation page](M8_3A_REMEDIATION.md), which knows only the results list so far.
+   - Last: the campaign from step 1 on the final code with `tests/lazarus/qualify-isolation.ps1`. The script is untested beyond `-List`: try the preparation, an interruption and `-From` once.
 2. Judge it with `measure-isolation.ps1 -Report`. Repeat rows near a limit with 8 rounds of 50 attempts in a new folder.
 3. Fix what failed, keep every failed measurement, and measure the fix again.
 4. Have the result reviewed independently, then ask the operator about the gate.
