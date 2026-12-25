@@ -117,6 +117,7 @@ begin
   end else Result := DiagnosticLimit;
   Appeared := T0 + System.Round(Result * Frequency / 1000);
   ThinkMs := Ms(Changed - T0);
+  SentAt := Changed;
   {$IFNDEF CONTROL}
   StreamAll := 0;
   if Streaming then begin

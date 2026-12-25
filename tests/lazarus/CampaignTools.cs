@@ -43,6 +43,8 @@ public static class LapisCampaign {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool QueryInformationJobObject(IntPtr job, int kind, out Accounting value, int size, IntPtr length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int kind, IntPtr value, int size, IntPtr length);
     [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong time);
@@ -55,6 +57,7 @@ public static class LapisCampaign {
     // not part of the step, in percent, and processes that it had left running.
     public static double Load, OtherLoad;
     public static int Left;
+    public static string LeftNames = "";
 
     // Runs a command without a window. Its output goes to a file. Everything it starts
     // belongs to a job that ends with it, or with this process if that is killed.
@@ -90,7 +93,15 @@ public static class LapisCampaign {
                 GetSystemTimes(out idle2, out kernel2, out user2);
                 Accounting used;
                 if (!QueryInformationJobObject(job, 1, out used, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw new Win32Exception();
+                // Some still end by themselves. The load is taken before that.
+                for (int i = 0; i < 50 && used.Active > 0; i++) {
+                    System.Threading.Thread.Sleep(100);
+                    Accounting now;
+                    if (!QueryInformationJobObject(job, 1, out now, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw new Win32Exception();
+                    used.Active = now.Active;
+                }
                 Left = (int)used.Active;
+                LeftNames = Left > 0 ? Names(job) : "";
                 // The time of the kernel contains the idle time.
                 double all = kernel2 - kernel + user2 - user, busy = all - (idle2 - idle);
                 Load = all > 0 ? Math.Round(100 * busy / all, 1) : 0;
@@ -98,6 +109,23 @@ public static class LapisCampaign {
                 return code;
             }
         } finally { CloseHandle(job); }
+    }
+
+    static string Names(IntPtr job) {
+        const int most = 256;
+        IntPtr list = Marshal.AllocHGlobal(8 + most * IntPtr.Size);
+        try {
+            // Two numbers, how many there are and how many follow, then the processes.
+            if (!QueryInformationJobObject(job, 3, list, 8 + most * IntPtr.Size, IntPtr.Zero)) return "unknown";
+            var names = new StringBuilder();
+            for (int i = 0; i < Marshal.ReadInt32(list, 4); i++) {
+                int pid = (int)Marshal.ReadIntPtr(list, 8 + i * IntPtr.Size);
+                string name;
+                try { name = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch (Exception) { name = "ended"; }
+                names.Append(i > 0 ? ", " : "").Append(name).Append(' ').Append(pid);
+            }
+            return names.ToString();
+        } finally { Marshal.FreeHGlobal(list); }
     }
 
     // SHA-256 of one file. Of several files or folders: of their names and contents.

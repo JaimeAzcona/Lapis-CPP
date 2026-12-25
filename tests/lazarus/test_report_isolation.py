@@ -135,21 +135,23 @@ def dialog_run(root, lane, variant, n, slow, serial):
                 bench="", manifest="", server="", servername="clangd" if "live" in lane else f"peer-{variant}")
     lines = []
     for i in range(1, 144):
-        took = 51 if 3 < i <= 3 + slow else 30 + i / 100
+        took = 51 if 3 < i <= 3 + slow else 30 + i / 100 + serial / 100000
         lines.append(",".join(map(str, [uid, variant, n, i, "rename-dialog", "off", "rename", i, 0, 0,
                                         took + 9, 1, 2, took, 0, *([0] * 27), 0, "", 0, 1, 1, ""])))
     save(base, meta, lines, ["EXPERIMENT rename-dialog", f"rows {len(lines)}", "DONE"])
     return base
 
 
-def memory_run(root, case, serial, graph=8, left=1, gap=6, sampler="outside"):
+def memory_run(root, case, serial, graph=8, left=1, gap=6, sampler="outside", peak_store=None, outcome="7 use(s) of area", rejected=0,
+               size=8, variant="candidate"):
     m, uid, on = 1048576, f"{serial:032x}", case.endswith("-graph")
     peak, after, stored = 240 + graph * on, 60 + left * on, 16 * m * on
     log = [f"memory case={case} before={40 * m} peak={peak * m} after={after * m} ws_before={50 * m} ws_peak={250 * m} "
-           f"samples=100 gap_ms={gap:.3f} sampler={sampler} large_most=1 stored={stored} stored_at_peak={stored} stored_peak={stored}",
-           "stages received=1", f"load inbox_text={8 * m} inbox_cost={250 * m} frame={8 * m} skipped=0 rejected=0",
-           "outcome 7 use(s) of area", f"process private_peak={peak * m} working_set_peak={250 * m}", "DONE"]
-    meta = dict(run=uid, set=case, variant="candidate", round=1, status="complete", program="candidate", bench="", manifest="",
+           f"samples=100 gap_ms={gap:.3f} sampler={sampler} bytes={size * m} large_most=1 stored={stored} "
+           f"stored_at_peak={stored if peak_store is None else peak_store * m} stored_peak={stored}",
+           "stages received=1", f"load inbox_text={8 * m} inbox_cost={250 * m} frame={8 * m} skipped=0 rejected={rejected}",
+           f"outcome {outcome}", f"process private_peak={peak * m} working_set_peak={250 * m}", "DONE"]
+    meta = dict(run=uid, set=case, variant=variant, round=1, status="complete", program="candidate", bench="", manifest="",
                 servername="peer-candidate", server="")
     save(root / f"{case}-candidate-r1-{uid}", meta, None, log)
 
@@ -190,14 +192,14 @@ def campaign(root, slow=None):
         benches[name] = digest(root / "bench" / f"{name}.exe")
     trees = dict(source_tree="s", tests_tree="t", scripts_tree="c")
     program = lambda path, value: dict(path=path, version="1", hash=value)
+    write_json(root / "plan.json", dict(
+        others_most=10, lanes={lane: dict(rounds=r, attempts=a, first=r) for lane, (r, a) in gate.ENOUGH.items()},
+        steps=[dict(name=name) for name in STEPS]))
     write_json(root / "manifest.json", dict(
-        commit="abc", **trees, m7_commit=gate.CONTROL, m7_tree="m", windows="Windows", processor="CPU", power="mains",
+        plan=digest(root / "plan.json"), commit="abc", **trees, m7_commit=gate.CONTROL, m7_tree="m", windows="Windows", processor="CPU", power="mains",
         fpc="3.2.2", python="3", hidden_desktop="h", benches=benches,
         servers=dict(clangd=program(EXE, "CC"), node=program(NODE, "NN"), pyright=program("p.js", "PP")),
         regressions=dict(result="ALL PASSED", trees=["s", "t", "c"])))
-    write_json(root / "plan.json", dict(
-        lanes={lane: dict(rounds=r, attempts=a, first=r) for lane, (r, a) in gate.ENOUGH.items()},
-        steps=[dict(name=name) for name in STEPS]))
     sign(root)
 
 
@@ -221,7 +223,8 @@ def sign(root):
     records = []
     for i, name in enumerate(["preparation", *STEPS[:-1]]):
         records.append(dict(event="begin", step=i, name=name))
-        records.append(dict(event="end", step=i, name=name, exit=0, valid=True, files=files[name], load_mean=i))
+        records.append(dict(event="end", step=i, name=name, exit=0, valid=True, files=files[name], load_mean=i,
+                            load_others=1.5, left_running=0, left_names="", others=[]))
     (root / "steps.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
 
 
@@ -271,14 +274,15 @@ class Whole(unittest.TestCase):
         self.assertNotIn("not eligible", text)
         self.assertNotIn("FAIL", text)
 
-    def slow_method(self, extra, expected, words):
-        """Another round 1 to 3 of one lane, in which one command waits for the graph."""
+    def slow_method(self, extra, expected, words, where="live-cpp-0", case=("outline", "definition"), arm="on", change=None):
+        """Another campaign, in which one command waits, normally for the graph."""
         def slowed(directory, name, *rest):
             lane, variant, n, stats, ticks = load(directory, name, *rest)
-            if lane == "live-cpp-0":
-                case = ("outline", "definition"), "on"
-                if case in stats:
-                    stats[case].latency = [v + extra for v in stats[case].latency]
+            if lane == where and (case, arm) in stats:
+                sample = stats[case, arm]
+                sample.latency = [v + extra for v in sample.latency]
+                if change:
+                    change(sample, n)
             return lane, variant, n, stats, ticks
         load = gate.load_run
         with mock.patch.object(gate, "load_run", slowed):
@@ -286,6 +290,20 @@ class Whole(unittest.TestCase):
         self.assertEqual(code, expected, text[-3000:])
         for word in words:
             self.assertIn(word, text)
+        return text
+
+    def test_delayed_peer(self):
+        """Shown by the handoff, asked for by the contract: over a limit it needs a ruling."""
+        need = "RULING NEEDED peer delay40 hover: "
+        text = self.slow_method(40, 4, [need + "over limit. p95 M7/off/on 10.0/10.0/50.0 ms, increase 40.0 where 20.0 is allowed",
+                                        "shown only, never judged, needs a ruling: over limit", "Result 4"], "peer", ("delay40", "hover"))
+        self.assertTrue(text.split("## Verdict")[1].strip().startswith(need))
+        self.slow_method(0, 4, [need + "stall."], "peer", ("delay40", "hover"), change=lambda s, n: setattr(s, "worst", 900))
+
+    def test_waits_in_warmups(self):
+        words = "outline definition (2 wait(s) over 50 ms in warm-ups that no control had)"
+        self.slow_method(0, 3, [words], change=lambda s, n: setattr(s, "cold", (0, 0, 2, 0)[n]))
+        self.slow_method(0, 0, [], arm="off", change=lambda s, n: setattr(s, "cold", 1))
 
     def test_method_not_eligible(self):
         self.slow_method(60, 3, ["| live-cpp-0 | textDocument/documentSymbol | not eligible | outline definition (over limit) |",
@@ -293,14 +311,14 @@ class Whole(unittest.TestCase):
                                  "| live-cpp-1 | textDocument/documentSymbol | eligible | - |",
                                  "**This does not open the gate.** The contract requires a review"])
 
-    def without_overlap(self, expected, words, change=None, others=None, not_words=()):
-        """Hardly any attempt of one clangd lane met a request."""
+    def without_overlap(self, expected, words, change=None, others=None, where="live-cpp-1", tries=12):
+        """Hardly any attempt of one live lane met a request."""
         def fewer(directory, name, *rest):
             lane, variant, n, stats, ticks = load(directory, name, *rest)
             case = ("stream", "diagnostics"), "on"
-            if lane == "live-cpp-1" and case in stats:
+            if lane == where and case in stats:
                 sample = stats[case]
-                sample.others, sample.latency = sample.latency[2:] * 12, sample.latency[:2]
+                sample.others, sample.latency = sample.latency[2:] * tries, sample.latency[:2]
                 if change:
                     change(sample)
             if others and lane == "live-cpp-0" and (others, "on") in stats:
@@ -329,10 +347,15 @@ class Whole(unittest.TestCase):
             with self.subTest(word=word):
                 self.without_overlap(3, [need, f"not eligible | stream diagnostics ({word})"], change)
         self.without_overlap(3, [need, "Result 3"], others=("outline", "definition"))
+        self.without_overlap(4, ["RULING NEEDED live-py-0 stream diagnostics: no overlap, not evidence: a request came between in 6 of 348",
+                                 "The product sends Pyright no request between"], where="live-py-0", tries=3)
 
     def test_near_the_limit(self):
-        self.slow_method(17, 1, ["| live-cpp-0 | textDocument/documentSymbol | undecided | outline definition (within 5 ms of the limit) |",
+        self.slow_method(17, 1, ["| live-cpp-0 | textDocument/documentSymbol | undecided | outline definition (undecided within 5 ms of the limit: over limit) |",
                                  "-Repeat live-cpp-0"])
+        # The limit between M7 and graph off is near, but the graph fails clearly.
+        text = self.slow_method(18, 1, ["-Repeat live-cpp-0"], arm="off")
+        self.assertIn("textDocument/documentSymbol | undecided | outline definition (undecided within 5 ms of the limit: slower than M7", text)
 
     def test_steps(self):
         self.assertEqual(self.problems(), "")
@@ -348,11 +371,19 @@ class Whole(unittest.TestCase):
                             ("\n".join(lines + lines[-1:]), "a step ended twice"),
                             ("\n".join(lines[:2] + lines[4:6] + lines[2:4] + lines[6:]), "out of order"),
                             (with_end(name="memory"), "is not that of the plan"),
+                            (with_end(load_others=10.1), "other work took 10.1% of the machine during step 2 ticks, more than 10"),
+                            (with_end(load_others=None), "steps.jsonl"),
+                            (with_end(left_running=1, left_names="clangd 7"), "step 2 ticks left 1 process(es) running: clangd 7"),
+                            (with_end(others=["fpc 8"]), "other work beside step 2 ticks: fpc 8"),
                             (None, "steps.jsonl")):
             with self.subTest(words=words):
                 path.write_text("\n".join(lines))
                 self.change(path, text)
                 self.assertIn(words, self.problems())
+        for code, words in ((4, ""), (3, ""), (2, "report failed with exit code 2")):  # an earlier report
+            end = dict(event="end", step=5, name="report", exit=code, valid=True, files={}, load_others=50, left_running=0, others=[])
+            path.write_text("\n".join([*lines, json.dumps(end)]))
+            self.assertEqual(self.problems(), words and "step 5 " + words)
         path.write_text("\n".join(lines) + '\n{"event": "beg')  # power was lost
         self.assertEqual(self.problems(), "")
         path.write_text("\n".join(lines))
@@ -373,6 +404,7 @@ class Whole(unittest.TestCase):
                                    (("regressions", "result"), "1 FAILED", "regressions: 1 FAILED"),
                                    (("regressions", "trees"), ["s", "x", "c"], "another state"),
                                    (("benches", "m7"), "00", "not the one of the manifest"),
+                                   (("plan",), "00", "plan.json is not the plan of the manifest"),
                                    (("servers", "node", "version"), "", "no node"), (("windows",), "", "no windows")):
             with self.subTest(keys=keys):
                 self.change_json("manifest.json", *keys, value=value)
@@ -382,10 +414,44 @@ class Whole(unittest.TestCase):
                                  ("live-c-0", "first", 2)):
             with self.subTest(lane=lane):
                 self.change_json("plan.json", "lanes", lane, key, value=value)
+                self.assertIn("plan.json is not the plan of the manifest", self.problems())
+                self.change_json("manifest.json", "plan", value=digest(self.root / "plan.json"))
                 self.assertIn(f"the plan has too little of {lane}", self.problems())
                 self.doCleanups()
+        self.change_json("plan.json", "others_most", value=11)
+        self.change_json("manifest.json", "plan", value=digest(self.root / "plan.json"))
+        self.assertIn("the plan allows too much other work", self.problems())
+        self.doCleanups()
         self.change(self.root / "manifest.json", None)
         self.assertIn("manifest.json", self.problems())
+
+    def test_extended_plan(self):
+        """More rounds may be added to the plan that the manifest knows, nothing else."""
+        first = self.root / "plan-first.json"
+        first.write_bytes((self.root / "plan.json").read_bytes())
+        self.addCleanup(first.unlink)
+        origin = gate.read_manifest(self.root)
+        more = json.loads(first.read_text())
+        more["steps"].append(dict(name="report-2"))
+        more["lanes"]["live-c-0"]["rounds"] = 10
+
+        def read(*keys, value=None):
+            text = json.loads(json.dumps(more))
+            part = text
+            for key in keys[:-1]:
+                part = part[key]
+            if keys:
+                part[keys[-1]] = value
+            self.change(self.root / "plan.json", json.dumps(text))
+            return gate.read_plan(self.root, self.root / "plan.json", origin)
+        self.assertEqual(read()["lanes"]["live-c-0"]["rounds"], 10)
+        for keys, value in ((("lanes", "live-c-0", "first"), 10), (("lanes", "peer", "attempts"), 41), (("lanes", "peer", "rounds"), 9),
+                            (("others_most",), 9), (("steps", 0, "name"), "other")):
+            with self.subTest(keys=keys), self.assertRaisesRegex(ValueError, "changed, not extended"):
+                read(*keys, value=value)
+        first.write_text(json.dumps(more))
+        with self.assertRaisesRegex(ValueError, "plan-first.json is not the plan"):
+            read()
 
     def test_origin_of_a_run(self):
         origin = gate.read_manifest(self.root)
@@ -398,6 +464,23 @@ class Whole(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, words):
                     gate.load_run(path, PLAN, set(), set(), origin)
                 self.doCleanups()
+        # Everything is genuine, but it does not belong to this run.
+        for name, changes in (("live-py-0-m7-r1-*", dict(program="candidate", bench=origin["benches"]["candidate"])),
+                              ("live-py-0-candidate-r1-*", dict(program="m7", bench=origin["benches"]["m7"])),
+                              ("live-py-0-candidate-r1-*", dict(program="candidate-steps", bench=origin["benches"]["candidate-steps"])),
+                              ("peer-candidate-r1-*", dict(servername="clangd", server="CC")),
+                              ("live-py-0-candidate-r1-*", dict(servername="clangd", server="CC")),
+                              ("peer-candidate-r1-*", dict(servername="peer-m7", server=origin["benches"]["m7"]))):
+            run = next(self.root.glob(name + ".json"))
+            with self.subTest(changes=changes):
+                for key, value in changes.items():
+                    self.change_json(run.name, key, value=value)
+                with self.assertRaisesRegex(ValueError, "was made by"):
+                    gate.load_run(run, PLAN, set(), set(), origin)
+                self.doCleanups()
+        steps = next((self.root / "steps").glob("*.json"))
+        self.change_json("steps/" + steps.name, "program", value="candidate")
+        self.assertIn("was made by", "".join(gate.ticks(self.root / "steps", origin)[0]))
         origin["paths"]["pyright"] = "c:\\other\\node.exe"
         with self.assertRaisesRegex(ValueError, "another server was started"):
             gate.load_run(path, PLAN, set(), set(), origin)
@@ -595,6 +678,14 @@ class Evidence(unittest.TestCase):
             ({17: "0", 22: "0"}, "inconsistent pressure"), ({17: "0", 22: "0", 14: "0"}, "insufficient overlap"),
             ({22: "0"}, "inconsistent pressure"), ({22: "0", 14: "0"}, "insufficient overlap"),
             ({22: lines[at["stream"]].split(",")[23]}, "inconsistent pressure")])
+        # The whole answer was there before the change, which was sent 4 ms before the end.
+        row = lines[at["outline"]].split(",")
+        changed = int(row[21]) - 40000
+        before = {20: str(changed - 9000), 22: str(changed - 5000)}
+        self.refuse(base, meta, lines, log, at["outline"], [
+            ({**before, 23: str(changed)}, "inconsistent pressure"),
+            ({**before, 23: str(changed), 14: "0"}, "insufficient overlap"),
+            ({**before, 23: str(changed + 1), 14: "0"}, "inconsistent pressure")])
         self.refuse(base, meta, lines, log, at["outline"], [
             ({14: "0"}, "inconsistent pressure"), ({42: "11"}, "waiting time"), ({15: "unsent"}, "unsent request"),
             # A request that was withdrawn loads the server with nothing.
@@ -606,7 +697,7 @@ class Evidence(unittest.TestCase):
 
     def test_stream_of_clangd(self):
         """An attempt without a request in between never counts. The bench may give up only
-        after all its tries, and with Pyright never."""
+        after all its tries."""
         def without(lane, hit, tries):
             base, meta, lines, log = synthetic(self.root, lane, scenarios="stream")
             pairs, made = [[s.split(",") for s in lines[i:i + 2]] for i in range(0, len(lines), 2)], []
@@ -621,7 +712,9 @@ class Evidence(unittest.TestCase):
             return self.load(base)[("stream", "diagnostics"), "on"]
         sample = without("live-c-0", 7, 480)
         self.assertEqual((len(sample.latency), len(sample.others)), (7, 473))
-        for lane, hit, tries, words in (("live-c-0", 39, 479, "insufficient overlap"), ("live-py-0", 39, 1280, "insufficient overlap"),
+        self.assertEqual(len(without("live-py-0", 0, 120).others), 120)
+        for lane, hit, tries, words in (("live-c-0", 39, 479, "insufficient overlap"), ("live-py-0", 39, 119, "insufficient overlap"),
+                                        ("live-py-0", 39, 121, "duplicate or missing"),
                                         ("live-c-0", 39, 481, "duplicate or missing"), ("live-c-0", 40, 41, "after qualifying quota")):
             with self.subTest(lane=lane, tries=tries), self.assertRaisesRegex(ValueError, words):
                 without(lane, hit, tries)
@@ -690,6 +783,14 @@ class Evidence(unittest.TestCase):
         save(base, meta, [",".join(row), *lines[1:]], log)
         stats = self.load(base)[("stream", "diagnostics"), "on" if row[5] == "stream" else "off"]
         self.assertEqual((stats.warmups, stats.warmest, stats.lost, len(stats.latency)), (3, 10000, 1, 40))
+        at = next(i for i, s in enumerate(lines) if s.split(",")[5] == "stream")
+        for ended, cold in (("72", 1), ("200", 0)):  # when the graph's work began
+            row = lines[at].split(",")
+            row[11], row[40], row[45] = "70", "2", "72"
+            row[43], row[44] = ("71", "70") if cold else (ended, "0")
+            save(base, meta, [*lines[:at], ",".join(row), *lines[at + 1:]], log)
+            sample = self.load(base)[("stream", "diagnostics"), "on"]
+            self.assertEqual((sample.cold, sample.worst < 50, len(sample.latency)), (cold, True, 40))
 
     def test_named_scenarios(self):
         base, meta, lines, log = synthetic(self.root, "live-c-0", scenarios="definition,commands")
@@ -723,6 +824,14 @@ class Evidence(unittest.TestCase):
         (problems, failed), text = printed(gate.dialogs, self.root)
         self.assertEqual((problems, failed), ([], []))
         self.assertIn("| m7 | 10 | 1400 |", text)
+        # The same openings under another round.
+        old, new = (next(self.root.glob(f"dialog-peer-candidate-r{n}-*.json")) for n in (1, 2))
+        a, b = (json.loads(p.read_text()) for p in (old, new))
+        kept = new.with_suffix(".csv").read_text().splitlines()
+        copied = old.with_suffix(".csv").read_text().replace(f"{a['run']},candidate,1,", f"{b['run']},candidate,2,").splitlines()
+        save(new.with_suffix(""), b, copied, new.with_suffix(".log").read_text().splitlines())
+        self.assertIn("replayed CSV", printed(gate.dialogs, self.root)[0][0][0])
+        save(new.with_suffix(""), b, kept, new.with_suffix(".log").read_text().splitlines())
         last.with_suffix(".json").unlink()
         last.with_suffix(".csv").unlink()
         last.with_suffix(".log").unlink()
@@ -751,6 +860,14 @@ class Evidence(unittest.TestCase):
         self.assertIn("takes 24.5 MiB at the peak", run("32m-wide-graph", graph=24.5)[1][0])
         self.assertIn("leaves 25.0", run("most-wide-graph", left=25)[1][0])
         self.assertEqual(run("most-wide-graph", left=24, graph=24)[1], [])
+        for name, more, words in (("8m-locations-graph", dict(peak_store=8), "16.0 MiB of graph replies stored and 8.0 at the peak, not 16"),
+                                  ("8m-locations-graph", dict(peak_store=0), "and 0.0 at the peak"),
+                                  ("8m-locations", dict(peak_store=8), "8.0 at the peak, not 0"),
+                                  ("32m-wide-graph", dict(outcome="too large"), "32m-wide: the editor's reply ended differently"),
+                                  ("32m-wide-graph", dict(rejected=1), "ended differently"), ("32m-wide-graph", dict(size=7), "ended differently"),
+                                  ("65m-wide", dict(variant="m7"), "was made by")):
+            with self.subTest(more=more):
+                self.assertIn(words, run(name, **more)[0][0])
         self.assertIn("20.1 ms without a sample", run("65m-wide", gap=20.1)[1][0])
         self.assertIn("from within the measured process", run("65m-wide", sampler="inside")[0][0])
         next(self.root.glob("63m-locations-*.log")).unlink()
@@ -772,8 +889,9 @@ class Rules(unittest.TestCase):
         self.assertFalse(self.verdict(fine, fine, fine))
         self.assertEqual(self.verdict(fine, fine, self.sample(36)).label(), "over limit")
         near = self.verdict(fine, fine, self.sample(26))
-        self.assertEqual((near.method, near.near), ([], True))
-        self.assertTrue(self.verdict(fine, fine, self.sample(34)).near)
+        self.assertEqual((near.method, near.near, near.open("method"), near.open("shared")), ([], {gate.OVER}, True, False))
+        above = self.verdict(fine, fine, self.sample(34))
+        self.assertEqual((above.method, above.near, above.clear("method"), above.open("method")), (["over limit"], {gate.OVER}, [], True))
         many = self.sample(n=400)
         self.assertFalse(self.verdict(many, many, self.sample(29, 400), rounds=10))
         self.assertTrue(self.verdict(many, many, self.sample(29, 400), rounds=7).near)
@@ -799,8 +917,8 @@ class Rules(unittest.TestCase):
             verdict = self.verdict(fine, fine, sample, lane="live-c-1", case=case)
             self.assertTrue(verdict.ruling and verdict and not verdict.weak + verdict.method + verdict.shared)
         self.assertFalse(self.verdict(fine, fine, self.sample(n=100), lane="live-c-1", case=case))
-        # With Pyright, in any other row, and for the controls it is missing evidence.
-        self.assertEqual(self.verdict(fine, fine, half, case=case).weak, ["too few"])
+        self.assertTrue(self.verdict(fine, fine, none, case=case).ruling)  # Pyright
+        # In any other row, and for the controls it is missing evidence.
         self.assertEqual(self.verdict(fine, fine, half, lane="live-c-1", case=("outline", "diagnostics")).weak, ["too few"])
         self.assertEqual(self.verdict(fine, self.sample(n=99), half, lane="live-c-1", case=case).weak, ["too few"])
 
@@ -816,6 +934,10 @@ class Rules(unittest.TestCase):
         fine = self.sample()
         self.assertEqual(self.verdict(fine, fine, self.sample(others=[90.0] * 10)).label(), "over limit with all tries")
         self.assertFalse(self.verdict(fine, fine, self.sample(others=[12.0] * 10)))
+        near = self.verdict(fine, fine, self.sample(others=[28.0] * 10))
+        self.assertEqual((near.method, near.near), ([], {gate.OVER_ALL}))
+        both = self.verdict(fine, fine, self.sample(28, others=[90.0] * 10))
+        self.assertEqual((both.clear("method"), both.near, both.open("method")), ([gate.OVER_ALL], {gate.OVER}, False))
 
     def test_lost_diagnostics_fail(self):
         fine, lost = self.sample(), self.sample(lost=1)
@@ -849,6 +971,45 @@ class Rules(unittest.TestCase):
         early[2] = [self.sample(60.0, 40)] * 3 + [self.sample(10.0, 400)] * 7  # diluted
         self.assertEqual(gate.decide("live-c-0", ("outline", "hover"), (10, 40, 3), early)[0].method,
                          ["over limit in the first 3 rounds"])
+
+    def test_near_hides_nothing(self):
+        """Each limit is judged for itself: a clear failure stays, a near one is repeated."""
+        case, n = ("outline", "hover"), 400
+        def after(m7, off, on, **more):
+            arms = [[self.sample(v, 40) for _ in range(3)] + [self.sample(10.0, n) for _ in range(7)] for v in (m7, off, on)]
+            for sample in arms[2][:3]:
+                vars(sample).update(more)
+            first = gate.judge("live-c-0", case, 3, [gate.combine(parts[:3]) for parts in arms])[0]
+            return first, gate.decide("live-c-0", case, (10, 40, 3), arms)[0]
+        # Graph off is near its limit, the graph clearly over it.
+        first, last = after(10.0, 28.0, 80.0)
+        self.assertEqual((first.clear("method"), first.near, first.open("shared"), first.open("method")), ([gate.OVER], {gate.SLOW}, True, False))
+        self.assertEqual((last.method, last.shared), (["over limit in the first 3 rounds"], []))
+        # The other way round: graph off fails, the graph is near.
+        first, last = after(10.0, 80.0, 28.0)
+        self.assertEqual((first.clear("shared"), first.near, first.open("method")), ([gate.SLOW], {gate.OVER}, True))
+        self.assertEqual((last.method, last.shared), ([], [f"{gate.SLOW} in the first 3 rounds"]))
+        # All tries, a stall and a lost diagnostic beside a limit that is near.
+        first, last = after(10.0, 28.0, 10.0, others=[90.0] * 30)
+        self.assertEqual((first.clear("method"), last.method), ([gate.OVER_ALL], ["over limit with all tries in the first 3 rounds"]))
+        for more, word in ((dict(worst=51), "stall"), (dict(lost=1), "lost diagnostics")):
+            self.assertEqual(after(10.0, 28.0, 28.0, **more)[1].method, [word])
+        # What was near is decided by all rounds together.
+        first, last = after(10.0, 10.0, 32.0)
+        self.assertEqual((first.clear("method"), first.open("method"), bool(last)), ([], True, False))
+        # A failure that was clear at first is not made undecided by later rounds near the limit.
+        arms = [[self.sample(v, 40) for v in (10.0, 10.0, 10.0, 10.0)] for _ in range(2)] + [[self.sample(v, 40) for v in (60.0, 60.0, 60.0, 31.0)]]
+        self.assertFalse(gate.decide("live-c-0", case, (4, 40, 3), arms)[0].open("method"))
+        arms[2][3] = self.sample(31.0, 4000)
+        verdict = gate.decide("live-c-0", case, (4, 40, 3), arms)[0]
+        self.assertEqual((verdict.clear("method"), verdict.open("method")), (["over limit"], False))
+
+    def test_warmups_need_a_match(self):
+        """In the same round, and one control is enough."""
+        def waits(m7, off, on):
+            return gate.cold_waits([[self.sample(cold=c) for c in part] for part in (m7, off, on)])
+        self.assertEqual([waits([0, 0], [0, 0], [0, 1]), waits([0, 1], [0, 0], [0, 1]), waits([1, 0], [0, 0], [0, 1]),
+                          waits([0, 0], [1, 1], [1, 1]), waits([1, 1], [1, 1], [3, 1])], [1, 0, 1, 0, 2])
 
     def test_statistics(self):
         self.assertEqual(gate.p95(range(1, 101)), 95)

@@ -64,7 +64,7 @@ type
     Current: String; // the command of this attempt
     Clean: Boolean; // nothing of an earlier attempt was under way when it began
     TurnMs: Double; // from a change to the first answer of the stream
-    Appeared: Int64; // when the diagnostic was drawn
+    Appeared, SentAt: Int64; // when the diagnostic was drawn, and its change was sent
     {$IFNDEF CONTROL}
     // The product's limits and those of the bench. A stream of short requests.
     Default_, Harsh: TGraphLimits;

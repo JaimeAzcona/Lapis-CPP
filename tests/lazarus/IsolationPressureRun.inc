@@ -71,6 +71,7 @@ begin
     end else if Current = 'back' then Samples[I].Foreground := T0; // asks no server
     if Samples[I].Loose then begin
       Samples[I].Foreground := Appeared;
+      Samples[I].Changed := SentAt;
       // The diagnostic was faster than the request. No pressure, so once more.
       if (Samples[I].Written = 0) and (Samples[I].Wire = 'missing') then begin
         Samples[I].Wire := 'unsent';

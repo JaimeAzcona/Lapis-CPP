@@ -618,10 +618,11 @@ begin
     Quota := Attempts;
     if Target = 'stream-free' then Quota := Min(5, Attempts);
     // clangd often has the diagnostic ready before the product's pause after the input
-    // ends. Those attempts count for nothing. If too many are like that, the report asks
+    // ends, and before the one of Pyright the product sends nothing at all, for up to
+    // 3 s. Those attempts count for nothing. If too many are like that, the report asks
     // the operator for a ruling, so it is no failure of this run.
     Most := 32;
-    if (Target = 'stream') and (Kind <> 'py') then Most := 12;
+    if Target = 'stream' then if Kind = 'py' then Most := 3 else Most := 12;
     Counts[4] := Default(TSpread);
     N := 0;
     repeat
@@ -645,8 +646,7 @@ begin
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);
       end;
     until (Counts[4].Count >= Quota) or (N >= Most * Quota + 3);
-    if (Most = 32) and (Target = 'stream') then CheckSpread(Counts[4], 'diagnostics', N - 3, Quota, False)
-    else WriteLn('overlap ', Target, ' ', Counts[4].Count, ' of ', Quota, ' in ', N - 3, ' tries');
+    WriteLn('overlap ', Target, ' ', Counts[4].Count, ' of ', Quota, ' in ', N - 3, ' tries');
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);

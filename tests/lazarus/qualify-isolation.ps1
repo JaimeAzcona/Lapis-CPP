@@ -3,7 +3,7 @@
 # recorded and the next one runs. The last step is the report, whose exit code is
 # that of the campaign: 0 everything passed, 3 complete but some graph methods are
 # not eligible, 4 no row failed but one needs a ruling of the operator, 1 anything
-# else. No code opens the gate.
+# else. No code opens the gate. For a campaign that has ended it judges again.
 #
 #   qualify-isolation.ps1 -OutputDir <new folder> -Node <node.exe> -Pyright <langserver.index.js>
 #   qualify-isolation.ps1 -OutputDir <same folder> -Continue    goes on where it stopped
@@ -13,7 +13,9 @@
 #   ... -Trial    a few attempts of everything. Shows that it runs, never passes.
 #
 # Needs mains power and a machine that never sleeps by itself. It changes no setting.
-# Going on needs the same Source, tests and scripts, programs and servers.
+# Source, tests, scripts, programs and servers must stay the same all the time. That is
+# checked before and after each step. A step does not count and runs again if the
+# machine slept, lost its power supply or did too much other work beside it.
 param(
     [string]$OutputDir = '',
     [string]$Node = '', [string]$Pyright = '',
@@ -25,6 +27,7 @@ $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $control = '789d3fd42bfc70ac84bda1b60e3cabbe1b90f649'
 $Repeats = @($Repeat.Split(',') | Where-Object { $_ })
 $most = 10  # rounds of a lane
+$othersMost = 10  # % of the machine that other work may take on average during a step
 
 # --- The plan ---
 $lanes = [ordered]@{
@@ -73,7 +76,7 @@ function New-Plan {
     $steps += New-Step 'report' @('-Report')
     $table = [ordered]@{ peer = [ordered]@{ rounds = $rounds.peer; attempts = $attempts; first = $rounds.peer } }
     foreach ($lane in $lanes.Keys) { $table[$lane] = [ordered]@{ rounds = $rounds.live; attempts = $attempts; first = $rounds.live } }
-    [pscustomobject]@{ planned = (Get-Date -Format s); lanes = [pscustomobject]$table; steps = $steps }
+    [pscustomobject]@{ planned = (Get-Date -Format s); others_most = $othersMost; lanes = [pscustomobject]$table; steps = $steps }
 }
 if ($List) {
     $i = 0
@@ -118,7 +121,7 @@ function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm S
 function Get-Evidence {
     foreach ($file in Get-ChildItem -LiteralPath $OutputDir -Recurse -File) {
         $name = $file.FullName.Substring($OutputDir.Length + 1).Replace('\', '/')
-        if ($name -notmatch '^(aside/|steps\.jsonl$|plan\.json$|manifest\.json$|progress\.txt$|logs/m7\.zip$)' -and $name -notmatch '(^|/)cfg-') { $name }
+        if ($name -notmatch '^(aside/|steps\.jsonl$|plan\.json$|plan-first\.json$|manifest\.json$|progress\.txt$|logs/m7\.zip$)' -and $name -notmatch '(^|/)cfg-') { $name }
     }
 }
 function Get-Known {
@@ -207,11 +210,13 @@ function New-Manifest([string]$Regressions) {
             node = [ordered]@{ path = $Node; version = Get-Version $Node '--version'; hash = Get-Hash $Node }
             pyright = [ordered]@{ path = $Pyright; version = $about; hash = [LapisCampaign]::Hash([string[]]@($package, $Node)) }
         }
+        plan = Get-Hash "$OutputDir\plan.json"
         regressions = [ordered]@{ result = $Regressions; trees = $trees }
     }
 }
 # Nothing that the measured programs come from may have changed.
 function Test-Manifest($Manifest) {
+    if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
     $now = (Get-Trees) -join ' '; $then = $Manifest.source_tree, $Manifest.tests_tree, $Manifest.scripts_tree -join ' '
     if ($now -ne $then) { throw 'Source, tests or scripts changed. Begin again in a new folder.' }
     foreach ($name in $benches.Keys) {
@@ -251,14 +256,24 @@ function Invoke-Preparation {
 }
 # One step from its begin to its record. Returns the exit code, or nothing if the time does not count.
 function Invoke-Step([int]$Number, $Step) {
-    $begun = Get-Date; $slept = [LapisCampaign]::Slept(); $mains = [LapisCampaign]::OnMains(); $others = @(Get-Others)
+    # The step before may have just ended, or somebody works beside the campaign.
+    $wait = [Diagnostics.Stopwatch]::StartNew(); $others = @(Get-Others)
+    while ($others -and $wait.Elapsed.TotalSeconds -lt $patience) { Start-Sleep -Seconds 5; $others = @(Get-Others) }
+    if ($others) { throw "Other work is running: $($others -join ', '). Go on with -Continue when it has ended" }
+    if ($Number) { Test-Manifest $manifest }
+    $begun = Get-Date; $slept = [LapisCampaign]::Slept(); $mains = [LapisCampaign]::OnMains()
     Add-Record @{ event = 'begin'; more = [ordered]@{ step = $Number; name = $Step.name; others = $others } }
     $load = $null; $other = $null
     if ($Number) {
         $code = Invoke-Runner ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
         $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
     } else { Invoke-Preparation; $code = 0 }
-    $why = Get-Disturbance $begun $slept $mains
+    $why = Get-Disturbance $begun $slept $mains; $others = @(Get-Others)
+    if ($Number -and !$why) {
+        if ($others) { $why = "other work ran beside it: $($others -join ', ')" }
+        elseif ($Step.name -notlike 'report*' -and $other -gt $plan.others_most) { $why = "other work took $other% of the machine" }
+        else { try { Test-Manifest $manifest } catch { $why = "$_" } }
+    }
     # The preparation measures nothing that sleep could spoil.
     $valid = !$why -or !$Number
     $known = Get-Known; $files = [ordered]@{}
@@ -266,7 +281,7 @@ function Invoke-Step([int]$Number, $Step) {
     $seconds = [int]((Get-Date) - $begun).TotalSeconds
     Add-Record @{ event = 'end'; more = [ordered]@{
         step = $Number; name = $Step.name; exit = $code; valid = $valid; why = "$why"; seconds = $seconds
-        load_mean = $load; load_others = $other; left_running = [LapisCampaign]::Left; others = @(Get-Others); files = $files } }
+        load_mean = $load; load_others = $other; left_running = [LapisCampaign]::Left; left_names = [LapisCampaign]::LeftNames; others = $others; files = $files } }
     Say "step $Number $($Step.name) exit $code, $seconds s, load $load%, of others $other%$(if ($why) { ", $why" })" | Out-Host
     if ($valid) { $code }
 }
@@ -283,6 +298,7 @@ try {
     if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
     $m7 = "$root\third_party\out\m7-control"
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
+    $patience = 600  # seconds
     $records = @(Get-Records)
     $done = @($records | Where-Object { $_.event -eq 'end' -and $_.valid } | ForEach-Object step)
     if ($done -contains 0) {
@@ -295,8 +311,13 @@ try {
                 if ($plan.lanes.$lane.rounds -ge $most) { throw "$lane has all $most rounds already" }
             }
         } elseif ($next -gt $plan.steps.Count) {
-            "All $($plan.steps.Count) steps have ended. See the last report in $OutputDir"
-            exit [int]@($records | Where-Object { $_.event -eq 'end' -and $_.valid })[-1].exit
+            # Its files may have changed since then, so an old result says nothing.
+            "All $($plan.steps.Count) steps have ended. Judging again what is in $OutputDir"
+            Test-Manifest ([IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json)
+            $code = Invoke-Runner @('-Report') "$logs\again-$(Get-Date -Format yyyyMMdd-HHmmss).log"
+            Add-Record @{ event = 'judged'; more = [ordered]@{ exit = $code } }
+            "Result $code, see the newest report there"
+            exit $code
         } elseif (!$Continue) {
             "$OutputDir holds a campaign. Step $next of $($plan.steps.Count), $($plan.steps[$next - 1].name), is next. Go on with -Continue."
             exit 2
@@ -314,6 +335,8 @@ try {
         $Node = $manifest.servers.node.path; $Pyright = $manifest.servers.pyright.path
         if ($Repeats) {
             $steps = @($plan.steps)
+            # The manifest names the plan of the beginning, so that one stays.
+            if (!(Test-Path -LiteralPath "$OutputDir\plan-first.json")) { Copy-Item -LiteralPath "$OutputDir\plan.json" "$OutputDir\plan-first.json" }
             Add-Record @{ event = 'extended'; more = [ordered]@{ lanes = ($Repeats -join ', ') } }
             foreach ($lane in $Repeats) {
                 foreach ($r in ($plan.lanes.$lane.rounds + 1)..$most) {
@@ -343,6 +366,7 @@ try {
         Write-Through "$OutputDir\plan.json" (ConvertTo-Json $plan -Depth 6) $false
         Say "begun at $(git rev-parse HEAD), $($plan.steps.Count) steps"
         $null = Invoke-Step 0 ([pscustomobject]@{ name = 'preparation'; arguments = @() })
+        $manifest = [IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json
         $next = 1
     }
 

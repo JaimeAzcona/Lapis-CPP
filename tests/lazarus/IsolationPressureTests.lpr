@@ -65,6 +65,11 @@ begin
   Check(S.Overlap(14) and not S.Overlap(15) and not S.Overlap(10), 'the bounds of a real server are strict');
   S.Loose := True;
   Check(S.Overlap(25), 'a diagnostic may come later');
+  S.Changed := 29;
+  Check(S.Overlap(35), 'the end of the answer came after the change');
+  S.Changed := 30;
+  Check(not S.Overlap(35), 'the whole answer was there before the change');
+  S.Changed := 0;
   S.Wire := 'cancelled';
   Check(not S.Overlap(25), 'a withdrawn request loads nothing');
   S := Replay(Good, 20);

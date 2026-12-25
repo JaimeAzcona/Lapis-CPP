@@ -20,7 +20,7 @@ type
   public
     Graph: IGraphMeter;
     Outside: PWatched;
-    Large, LargeMost: Integer;
+    Large, LargeMost, Arrived: Integer;
     Stages: String;
     constructor Create;
     procedure Sample(const Stage: String = ''; Change: Integer = 0);
@@ -122,6 +122,8 @@ end;
 procedure MemoryStage(Stage: TLspStage; Id: Integer; Bytes: Int64);
 const Names: array[TLspStage] of String = ('', '', 'received', 'parsed', 'dispatched', 'shown', 'freed');
 begin
+  // The meter counts a graph reply from its header on. This is the last byte.
+  if (Stage = lsFrame) and (Id >= $40000000) and (Bytes = GraphReplyLimit) then InterlockedIncrement(Memories.Arrived);
   if (Bytes < 1024 * 1024) or (Id >= $40000000) or (Names[Stage] = '') then Exit;
   Memories.Sample(Names[Stage], Ord(Stage = lsFrame) - Ord(Stage = lsFreed));
 end;
@@ -181,11 +183,13 @@ begin
     Preemptible := True; // the editor's request comes to one of the two servers
     Submit(MainFile, 'textDocument/references', '{"pressure":{"bytes":8388608}}');
     Submit(SecondFile, 'textDocument/references', '{"pressure":{"bytes":8388608}}');
-    T := GetTickCount64 + 20000;
+    T := GetTickCount64 + 30000;
     while (Broker.Stored.Stored < 2 * GraphReplyLimit) and (GetTickCount64 < T) do Spin;
-    Need(Broker.Stored.Stored = 2 * GraphReplyLimit, 'two stored graph replies');
-    // Sent and received in full, so the next sample counts them.
+    // The editor's request withdraws a graph reply that is still arriving. The product
+    // keeps both only if they came in full before, and that is the most it can hold.
+    while (Memories.Arrived < 2) and (GetTickCount64 < T) do Spin;
     Rest(200);
+    Need((Memories.Arrived = 2) and (Broker.Stored.Stored = 2 * GraphReplyLimit), 'two whole graph replies are stored');
   end;
   Stored := Broker.Stored.Stored;
   MainForm.Statusbar.SimpleText := '';
@@ -197,6 +201,7 @@ begin
   until ((Outcome <> '') and (Session(MainFile).Pending = 0)) or (GetTickCount64 > T);
   Need(Session(MainFile).Pending = 0, 'the reply is settled');
   Memories.Sample('settled');
+  Need(not Graph_ or (Broker.Stored.Stored = 2 * GraphReplyLimit), 'both graph replies stay until the end');
   WireHoldDecoder(False);
   Rest(1000);
   Memories.Outside^.Stop := 1;

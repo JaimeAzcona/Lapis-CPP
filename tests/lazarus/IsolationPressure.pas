@@ -18,6 +18,7 @@ type
     Loose: Boolean;
     Edited: Boolean; // the command itself changes the text, so the broker may drop the reply
     Ticket, Written, Foreground, First, Last: Int64;
+    Changed: Int64; // when the change was sent whose diagnostic is awaited
     Bytes, Items, Files, Seen, ErrorCode: Integer;
     function Valid: Boolean;
     function Overlap(KeyStart: Int64): Boolean;
@@ -413,7 +414,8 @@ begin
   // A request must have been written after the change and before the diagnostic arrived.
   if Wire = 'stream' then Exit(Valid and (Bytes > 0) and (First > 0) and (First < Last));
   Result := (Wire = 'ok') and Valid and (Written < KeyStart);
-  if Loose then Exit;
+  // An answer that was complete before the change delays no diagnostic.
+  if Loose then Exit(Result and (Last > Changed));
   // The load of the peer is the arrival of its reply. A real server is free again
   // when its answer begins to arrive.
   if Kind = 'peer' then Result := Result and (KeyStart < Last)
