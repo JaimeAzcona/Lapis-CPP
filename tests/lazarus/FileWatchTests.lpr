@@ -83,22 +83,25 @@ end;
 function IsPy(const Name: String): Boolean;
 begin Result := SameText(ExtractFileExt(Name), '.py') end;
 
-// What the watch reports within Limit ms, such as "a.py+ b.py~ c.py-! sub/-", or MANY.
+// What the watch reports within Limit ms, such as "a.py+ b.py~ c.py-!". Also DIR if
+// folders came or went with files in them, SETUP, or MANY.
 function Reported(Limit: Integer = 5000): String;
 const Sign: array[TLspFileEvent] of Char = ('+', '~', '-');
-var Changes: TLspFileChanges; C: TLspFileChange; Many: Boolean; T: QWord; L: TStringList;
+var Changes: TLspFileChanges; C: TLspFileChange; News: TLspNews; Facts: IInterface; T: QWord; L: TStringList;
 begin
   Result := '';
   T := GetTickCount64 + Limit;
-  while not Watch.Take(Changes, Many) do begin
+  while not Watch.Take(Changes, News, Facts) do begin
     if GetTickCount64 > T then Exit;
     Sleep(5);
   end;
-  if Many then Exit('MANY ' + IntToStr(Length(Changes)));
+  if lnMany in News then Exit('MANY ' + IntToStr(Length(Changes)));
   L := TStringList.Create;
   try
-    for C in Changes do L.Add(StringReplace(Copy(C.Path, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]) + Copy('/', 1, Ord(C.Folder)) + Sign[C.Event] + Copy('!', 1, Ord(C.Brief)));
+    for C in Changes do L.Add(StringReplace(Copy(C.Path, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]) + Sign[C.Event] + Copy('!', 1, Ord(C.Brief)));
     L.Sort;
+    if lnFolders in News then L.Add('DIR');
+    if lnSetup in News then L.Add('SETUP');
     Result := StringReplace(Trim(L.Text), LineEnding, ' ', [rfReplaceAll]);
   finally L.Free end;
 end;
@@ -108,6 +111,15 @@ var Got: String;
 begin
   if Wanted = '' then Got := Reported(4 * LspWatchQuiet) else Got := Reported;
   Check(Got = Wanted, What + ' [' + Got + ']');
+end;
+
+// A new folder with a new file: whether the file was there when the folder was looked at
+// depends on the moment.
+procedure ExpectIn(const Wanted, What: String);
+var Got: String;
+begin
+  Got := Reported;
+  Check((Got = Wanted) or (Got = Wanted + ' DIR'), What + ' [' + Got + ']');
 end;
 
 // What is a folder, and what is not. Plain: Windows does not say.
@@ -124,16 +136,16 @@ begin
   Watch := TLspFileWatch.Create(Work, IsPy);
   Sleep(300);
   Move(Outside + '\pack', Work + '\pack');
-  Expect('pack/+', 'a folder moved in');
+  Expect('DIR', 'a folder moved in');
   Move(Work + '\pack', Outside + '\pack');
-  Expect('pack/-', 'and out');
+  Expect('DIR', 'and out');
   if not Plain then begin
     Move(Outside + '\lib-1.2', Work + '\lib-1.2');
-    Expect('lib-1.2/+', 'a folder with a dot in its name moved in');
+    Expect('DIR', 'a folder with a dot in its name moved in');
     Move(Work + '\lib-1.2', Work + '\lib-1.3');
-    Expect('lib-1.2/- lib-1.3/+', 'renamed');
+    Expect('DIR', 'renamed');
     Move(Work + '\lib-1.3', Outside + '\lib-1.2');
-    Expect('lib-1.3/-', 'and out');
+    Expect('DIR', 'and out');
     Store(Work + '\4913', 'x');
     SysUtils.DeleteFile(Work + '\4913');
     Expect('', 'a file without an extension that came and went is no folder');
@@ -145,10 +157,10 @@ begin
     Expect('', 'nor is a folder named like a Python file one');
   end;
   Store(Work + '\sub\a.py', '1');
-  Expect('sub/+ sub/a.py+', 'a new folder with a file');
+  ExpectIn('sub/a.py+', 'a new folder with a file');
   SysUtils.DeleteFile(Work + '\sub\a.py');
   RemoveDir(Work + '\sub');
-  Expect('sub/- sub/a.py-', 'and both deleted');
+  Expect('sub/a.py-', 'and both deleted');
   Watch.Stop;
   LspWatchPlain := False;
 end;
@@ -159,6 +171,182 @@ begin
   SetLength(S, 1024);
   SetLength(S, GetShortPathNameW(PWideChar(UTF8Decode(Path)), PWideChar(S), 1024));
   Result := UTF8Encode(S);
+end;
+
+procedure Stopped;
+var T: QWord;
+begin
+  Watch.Stop;
+  Watch := nil;
+  T := GetTickCount64 + 3000;
+  while (ActiveLspWatches > 0) and (GetTickCount64 < T) do Sleep(5);
+end;
+
+// Folders without files that matter cause nothing.
+procedure TestBare;
+var I: Integer; First: Int64;
+begin
+  WriteLn('== bare');
+  LspWatchQuiet := 200;
+  Empty(Work);
+  Empty(Outside);
+  for I := 1 to 5 do Store(Work + '\obj' + IntToStr(I) + '\x.o', 'x');
+  Store(Work + '\text\readme.txt', 'x');
+  Store(Work + '\pack\part\a.py', 'x');
+  Store(Work + '\pack\b.o', 'x');
+  ForceDirectories(Outside);
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  First := LspMutations;
+  ForceDirectories(Work + '\new\inner');
+  Sleep(60);
+  Check(not Watch.Unsettled, 'an empty folder holds nothing up');
+  RemoveDir(Work + '\new\inner');
+  RemoveDir(Work + '\new');
+  for I := 1 to 300 do Store(Work + '\build\d' + IntToStr(I) + '\x.o', 'x');
+  Expect('', '300 folders with an object file each');
+  for I := 1 to 5 do begin
+    Empty(Work + '\obj' + IntToStr(I));
+    Expect('', 'a folder deleted with its object file');
+  end;
+  Move(Work + '\text', Outside + '\text');
+  Expect('', 'a folder without such files moved away');
+  Empty(Work + '\build');
+  Expect('', 'all deleted at once');
+  Check(LspMutations = First, 'and graph results stay');
+  SysUtils.DeleteFile(Work + '\pack\b.o');
+  Move(Work + '\pack', Outside + '\pack');
+  Expect('DIR', 'a folder that lost a file and was moved away with others');
+  Move(Outside + '\pack', Work + '\pack');
+  Expect('DIR', 'and back');
+  Empty(Work + '\pack');
+  Expect('pack/part/a.py-', 'deleted, its files are named');
+  for I := 1 to 300 do begin
+    Store(Outside + '\m' + IntToStr(I) + '\a.py', 'x');
+    Move(Outside + '\m' + IntToStr(I), Work + '\m' + IntToStr(I));
+  end;
+  Expect('DIR', '300 folders with files are one report, and not more than can be named');
+  Store(Outside + '\cm\CMakeFiles\id.py', 'x');
+  Move(Outside + '\cm', Work + '\cm');
+  Expect('', 'files of tools in a new folder do not count either');
+  // The name of a folder goes to a file.
+  Store(Outside + '\swap.py\x.txt', 'x');
+  Move(Outside + '\swap.py', Work + '\swap.py');
+  Expect('', 'a folder named as a file');
+  Empty(Work + '\swap.py');
+  Store(Work + '\swap.py', 'x');
+  Expect('swap.py+', 'that becomes one');
+  SysUtils.DeleteFile(Work + '\swap.py');
+  Store(Work + '\swap.py\x.txt', 'x');
+  Expect('swap.py-', 'and the other way round');
+  Stopped;
+  // Windows collects what the thread does not take.
+  Empty(Work);
+  ForceDirectories(Work);
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  SuspendThread(Watch.Handle);
+  for I := 1 to 1000 do Store(Work + '\.git\objects\f' + IntToStr(I), 'x');
+  ResumeThread(Watch.Handle);
+  Expect('', '1,000 files of Git while the watch was late');
+  Stopped;
+end;
+
+var Refused, Opened: Integer; Blocked: Boolean;
+
+procedure Refuse(Folder: THandle);
+begin
+  if Folder = 0 then Exit;
+  Inc(Refused);
+  if Blocked then CancelIoEx(Folder, nil);
+end;
+
+procedure Block(Folder: THandle);
+begin
+  if Folder <> 0 then begin
+    Inc(Opened);
+    Exit;
+  end;
+  while Blocked do Sleep(5);
+end;
+
+function NoThread(Security: Pointer; Stack: SizeUInt; Run: TThreadFunc; P: Pointer; Flags: DWORD; var Id: TThreadID): TThreadID;
+begin Result := 0 end;
+
+procedure TestRefusal;
+var N, I: Integer; Changes: TLspFileChanges; News: TLspNews; Facts: IInterface; T: QWord; Old, Bad: TThreadManager; W: TLspFileWatch;
+begin
+  WriteLn('== refusal');
+  LspWatchQuiet := 100;
+  LspWatchRetry := 200;
+  Empty(Work);
+  ForceDirectories(Work);
+  Blocked := True;
+  Refused := 0;
+  LspWatchProbe := Refuse;
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  N := 0;
+  T := GetTickCount64 + 3000;
+  while GetTickCount64 < T do begin
+    if Watch.Take(Changes, News, Facts) then Inc(N);
+    Sleep(5);
+  end;
+  Check((N = 0) and (Refused >= 5), Format('%d refused questions, %d reports', [Refused, N]));
+  Check(not Watch.Unsettled, 'nobody waits for such a folder for ever');
+  Blocked := False;
+  Expect('MANY 0', 'if it can be watched after all, anything may have changed');
+  Expect('', 'which is told once');
+  Store(Work + '\a.py', 'x');
+  Expect('a.py+', 'and it is watched');
+  Blocked := True;
+  Store(Work + '\a.py', 'xx');
+  for I := 1 to 3 do Reported(500);
+  Check(Refused < 40, 'refused again');
+  N := 0;
+  for I := 1 to 200 do begin
+    if Watch.Take(Changes, News, Facts) then Inc(N);
+    Sleep(5);
+  end;
+  Check(N = 0, 'which is not told either');
+  LspWatchProbe := nil;
+  Blocked := False;
+  Stopped;
+
+  // Another folder takes the place of the watched one.
+  LspWatchRetry := 1500;
+  Store(Work + '\a.py', '1');
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  Move(Work, Outside + '\former');
+  Store(Work + '\a.py', '2');
+  Expect('MANY 0', 'another folder of the name');
+  Store(Work + '\a.py', '333');
+  Sleep(60);
+  Check(Watch.Unsettled, 'and it is watched at once');
+  Expect('a.py~', 'the change is told');
+  Move(Work, Outside + '\former2');
+  Sleep(2000);
+  while Reported(500) <> '' do;
+  Check(Watch.Unsettled, 'without a folder nothing is certain');
+  ForceDirectories(Work);
+  Stopped;
+  LspWatchRetry := 5000;
+
+  // Without a thread there is no watch, and nothing is left.
+  N := ActiveLspWatches;
+  GetThreadManager(Old);
+  Bad := Old;
+  Bad.BeginThread := NoThread;
+  SetThreadManager(Bad);
+  W := nil;
+  try
+    try
+      W := TLspFileWatch.Create(Work, IsPy);
+    except
+      on E: Exception do Check(Pos('hread', E.ClassName + E.Message) > 0, 'Windows gives no thread [' + E.ClassName + ' ' + E.Message + ']');
+    end;
+  finally SetThreadManager(Old) end;
+  Check((W = nil) and (ActiveLspWatches = N), Format('no watch is counted, %d', [ActiveLspWatches - N]));
 end;
 
 var Explosive: Boolean;
@@ -227,7 +415,7 @@ begin
   Expect(Short + '/x.py~', 'and a changed one');
   CreateDirectoryW(PWideChar(UTF8Decode('\\?\' + Deep + '\sub')), nil);
   Put(Deep + '\sub\y.py', '1');
-  Expect(Short + '/sub/+ ' + Short + '/sub/y.py+', 'and a folder there');
+  ExpectIn(Short + '/sub/y.py+', 'and a folder there');
   DeleteFileW(PWideChar(UTF8Decode('\\?\' + Deep + '\x.py')));
   Expect(Short + '/x.py-', 'and a deleted one');
   Short := ShortForm(Work + '\a long folder name\a long file name.py');
@@ -244,7 +432,7 @@ begin
 end;
 
 procedure TestWatch;
-var I, Reports: Integer; T, Start, Longest: QWord; Changes: TLspFileChanges; Many: Boolean; First: Int64; Late: String;
+var I, Reports: Integer; T, Start, Longest: QWord; Changes: TLspFileChanges; News: TLspNews; Facts: IInterface; First: Int64; Late: String;
 begin
   WriteLn('== watch');
   LspWatchQuiet := 200;
@@ -288,7 +476,7 @@ begin
   Store(Outside + '\pack2\x.py', '1');
   Move(Outside + '\pack2', Work + '\pack2');
   Move(Work + '\pack2', Outside + '\pack2');
-  Expect('', 'a folder that came and went is not');
+  Expect('DIR', 'and so is a folder');
   First := LspMutations;
   Store(Work + '\main.o', '1');
   Store(Work + '\program', '1');
@@ -305,9 +493,9 @@ begin
   Move(Outside + '\plain', Work + '\plain');
   Expect('', 'nor is one without such files');
   Move(Outside + '\pack', Work + '\pack');
-  Expect('pack/+', 'a folder moved in with files');
+  Expect('DIR', 'a folder moved in with files');
   Move(Work + '\pack', Outside + '\pack');
-  Expect('pack/-', 'a folder moved out');
+  Expect('DIR', 'a folder moved out');
 
   // Another case is another name to an import.
   Store(Work + '\case.py', '1');
@@ -343,7 +531,7 @@ begin
   repeat
     Store(Work + '\old.py', IntToStr(GetTickCount64));
     Sleep(20);
-    if Watch.Take(Changes, Many) then begin
+    if Watch.Take(Changes, News, Facts) then begin
       Inc(Reports);
       if T = 0 then T := GetTickCount64 - Start;
     end;
@@ -406,12 +594,12 @@ begin
     Store(Work + '\flood\f' + IntToStr(I) + '.py', '1');
     if I mod 10 = 0 then begin
       T := GetTickCount64;
-      Watch.Take(Changes, Many);
+      Watch.Take(Changes, News, Facts);
       if GetTickCount64 - T > Longest then Longest := GetTickCount64 - T;
-      if Many then Break;
+      if lnMany in News then Break;
     end;
   end;
-  if not Many then Late := Reported(8000) else Late := 'MANY 0';
+  if not (lnMany in News) then Late := Reported(8000) else Late := 'MANY 0';
   Check(Late = 'MANY 0', '3,000 new files are one report without a list [' + Late + ']');
   Check(Longest <= 50, Format('taking a report does not wait, at most %d ms', [Longest]));
   Reported(3000);
@@ -445,7 +633,7 @@ begin
   Late := Reported;
   Check((Late = 'b.py-') or (Late = 'MANY 0'), 'if it goes, so do its files [' + Late + ']');
   while Reported(4 * LspWatchRetry) <> '' do;
-  Check(not Watch.Unsettled, 'and nothing stays on its way');
+  Check(Watch.Unsettled, 'and as nothing is watched, nobody can rely on it');
   Watch.Stop;
   Work := ExtractFileDir(Work);
 
@@ -894,15 +1082,49 @@ begin
   finally H.Free end;
 end;
 
+// The folder is opened late. Between, a file changes that the server has read.
+procedure TestLate;
+const Saved = 'textDocument/didSave';
+var H: THost; S: TLspSession; Main: String; N: Integer;
+begin
+  WriteLn('== late');
+  Empty(Work);
+  Main := Work + '\main.cpp';
+  Store(Work + '\part.h', 'int none;'#10);
+  Store(Main, '#include "part.h"'#10'int main() { return none; }'#10);
+  Blocked := True;
+  Opened := 0;
+  LspWatchProbe := Block;
+  H := THost.Create;
+  try
+    S := H.Open(Main, Work, TClangd);
+    PumpUntilReady(H, S, 3000);
+    N := Sent(Saved);
+    Check((S.State = csReady) and not S.Synchronized, 'the server is there first, and nobody relies on it');
+    Store(Work + '\part.h', 'int other;'#10);
+    Pump(H, 1000);
+    Check(Sent(Saved) = N, 'nothing is told while nobody watches');
+    Blocked := False;
+    Check(Await(H, S, Main, 'undeclared', 10000), 'what changed until then is told');
+    Pump(H, 2000);
+    Check((Sent(Saved) = N + 1) and S.Synchronized, Format('once, %d', [Sent(Saved) - N]));
+  finally
+    Blocked := False;
+    H.Free;
+    LspWatchProbe := nil;
+  end;
+end;
+
 // Which folders Pyright watches with this configuration, relative to Work.
 procedure TestScope;
 const Section = '[tool.pyright]'#10;
 
   procedure Expect(const Name, Text, Wanted: String);
-  var Scope: TPyrightScope; Root, Got: String;
+  var Scope: TPyrightScope; Facts: IInterface; Files: TLspFileStamps; Root, Got: String;
   begin
     if Name <> '' then Store(Work + '\' + Name, Text);
-    Scope := PyrightScope(Work + '\app');
+    Facts := PyrightScope(Work + '\app', nil, Files);
+    Scope := Facts as TPyrightScope;
     Got := '';
     for Root in Scope.Roots do Got := Trim(Got + ' ' + StringReplace(Copy(Root, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]));
     if Scope.Roots = nil then Got := 'unknown';
@@ -927,7 +1149,14 @@ begin
   Expect('app\pyproject.toml', Section + 'include = ["s\u0072c"]'#10, 'unknown');
   Expect('app\pyproject.toml', Section + 'include = """src"""'#10, 'unknown');
   Expect('app\pyproject.toml', Section + 'include = ["src"', 'unknown');
-  Expect('app\pyproject.toml', Section + 'extends = "base.toml"'#10, 'unknown');
+  Expect('app\pyproject.toml', Section + 'extends = "base.toml"'#10, 'app/');
+  Store(Work + '\base\one.toml', Section + 'include = ["lib"]'#10'extends = ''two.json'''#10);
+  Store(Work + '\base\two.json', '{"include": ["far"], "extends": "../app/pyproject.toml"}');
+  Expect('app\pyproject.toml', Section + 'extends = "../base/one.toml" # x'#10, 'base/lib/');
+  Expect('app\pyproject.toml', Section + 'extends = "../base/two.json"'#10, 'base/far/');
+  Expect('app\pyproject.toml', Section + 'extends = "../base/two.json"'#10'include = ["src"]'#10, 'app/src/');
+  Expect('app\pyproject.toml', Section + 'extends = ["../base/two.json"]'#10, 'unknown');
+  Store(Work + '\app\pyproject.toml', '');
   Expect('app\pyrightconfig.json', '{}', 'app/');
   Expect('app\pyrightconfig.json', '{ // all'#10' "exclude": ["old"], /* "include": ["x"] */'#10' "strict": ["."],'#10'}', 'app/');
   Expect('app\pyrightconfig.json', '{"incl\u0075de": ["src/**", "./tests", "."]}', 'app/src/ app/tests/ app/');
@@ -935,7 +1164,10 @@ begin
   Expect('app\pyrightconfig.json', '{"include": "src"}', 'unknown');
   Expect('app\pyrightconfig.json', '{"include": ["src", 1]}', 'unknown');
   Expect('app\pyrightconfig.json', '{"include": ["C:/src"]}', 'unknown');
-  Expect('app\pyrightconfig.json', '{"extends": "base.json"}', 'unknown');
+  Expect('app\pyrightconfig.json', '{"extends": "none.json"}', 'app/');
+  Expect('app\pyrightconfig.json', '{"extends": "pyrightconfig.json", "include": ["src"]}', 'app/src/');
+  Expect('app\pyrightconfig.json', '{"extends": "../base/two.json"}', 'base/far/');
+  Expect('app\pyrightconfig.json', '{"extends": 1}', 'unknown');
   Expect('app\pyrightconfig.json', '{"include": ["src"', 'unknown');
   Expect('app\pyrightconfig.json', '', 'unknown');
 end;
@@ -970,7 +1202,7 @@ begin
   finally L.Free end;
 end;
 
-type TCostly = (coNothing, coNotChanged, coAll); // what makes Python start: all but a changed file in src
+type TCostly = (coNothing, coNotChanged); // what makes Python start: all but a changed file in src
 
 // Opened is the file in the editor. It uses part from the folder src and helper from
 // the project itself.
@@ -992,7 +1224,7 @@ var H: THost; S: TLspSession; Main, Home: String; I: Integer;
     Now := Runs - Before;
     if Wanted = '' then Right := Right and (Messages(S, Main) = '') else Right := Right and (Pos(Wanted, Messages(S, Main)) > 0);
     Check(Right, What + ' [' + Messages(S, Main) + ']');
-    Check((Now = 0) or (Costly >= coNotChanged) and (not Plain or (Costly = coAll)) and (Now <= 6), Format('  Python was started %d times', [Now]));
+    Check((Now = 0) or (Costly = coNotChanged) and not Plain and (Now <= 6), Format('  Python was started %d times', [Now]));
   end;
 
 begin
@@ -1036,6 +1268,92 @@ begin
     for I := 1 to 400 do Store(Home + '\many\f' + IntToStr(I) + '.py', 'x = 1'#10);
     Step('a new file among 400', '');
   finally H.Free end;
+end;
+
+// Configuration files that are not in the project, and what a change costs if only they
+// can tell Pyright.
+procedure TestSetup;
+const
+  Wrong = '"int" is not assignable to "str"';
+  Text = 'def size() -> %s:'#10'    return %s'#10;
+var H: THost; S: TLspSession; Home, Main: String; I, Before: Integer; T: QWord;
+
+  procedure Open_;
+  var I: Integer;
+  begin
+    H := THost.Create;
+    S := H.Open(Main, Home, TPyright);
+    PumpUntilReady(H, S, 3000);
+    for I := 1 to 100 do if Runs < 3 then Pump(H, 100);
+  end;
+
+  procedure Step(const What, Wanted: String);
+  begin
+    Before := Runs;
+    Check(Await(H, S, Main, Wanted, 9000), What + ' [' + Messages(S, Main) + ']');
+    Pump(H, 3000);
+    Check(Runs - Before <= 3, Format('  Python was started %d times', [Runs - Before]));
+  end;
+
+begin
+  WriteLn('== setup');
+  Empty(Work);
+  Empty(Outside);
+  LspWatchRetry := 1000;
+  Home := Work + '\app';
+  Main := Home + '\main.py';
+  ForceDirectories(Outside + '\python');
+  if not CopyFileW(PWideChar(UTF8Decode(ParamStr(0))), PWideChar(UTF8Decode(Outside + '\python\python.exe')), False) then RaiseLastOSError;
+  Store(Home + '\pyproject.toml', '[project]'#10'name = "x"'#10);
+  Store(Main, 'text: str = 1'#10);
+  Open_;
+  try
+    Check(Await(H, S, Main, 'is not assignable', 10000), 'without a configuration');
+    Store(Work + '\pyrightconfig.json', '{"typeCheckingMode": "off"}');
+    Step('a new one above the project', '');
+    Store(Work + '\pyrightconfig.json', '{"typeCheckingMode": "basic"}');
+    Step('is changed', 'is not assignable');
+    Store(Work + '\base\two.json', '{"typeCheckingMode": "off"}');
+    Store(Work + '\base\one.json', '{"extends": "two.json"}');
+    Store(Home + '\pyrightconfig.json', '{"extends": "../base/one.json"}');
+    Step('one in the project, which extends others', '');
+    Store(Work + '\base\two.json', '{"typeCheckingMode": "basic"}');
+    Step('the last of them is changed', 'is not assignable');
+    Store(Work + '\base\two.json', '{"typeCheckingMode": "off"}');
+    Step('and changed back', '');
+    SysUtils.DeleteFile(Home + '\pyrightconfig.json');
+    Step('the one in the project is deleted', 'is not assignable');
+    Before := Runs;
+    Pump(H, 3000);
+    Check(Runs = Before, 'and then Python rests');
+  finally H.Free end;
+
+  // Nothing is left that Pyright would listen to: the only file it includes may be excluded.
+  SysUtils.DeleteFile(Work + '\pyrightconfig.json');
+  Store(Home + '\pyrightconfig.json', '{"include": ["src"], "exclude": ["src/old"]}');
+  Store(Home + '\src\part.py', 'x = 1'#10);
+  Store(Home + '\helper.py', Format(Text, ['str', '"1"']));
+  Store(Main, 'from helper import size'#10'text: str = size()'#10);
+  PyrightConfigRest := 6000;
+  Open_;
+  try
+    Check(Messages(S, Main) = '', 'all is right [' + Messages(S, Main) + ']');
+    Before := Runs;
+    T := GetTickCount64;
+    for I := 1 to 5 do begin
+      Store(Home + '\helper.py', Format(Text, ['str', '"' + IntToStr(I) + '"']));
+      Pump(H, 1000);
+    end;
+    Store(Home + '\helper.py', Format(Text, ['int', '1']));
+    Check(Await(H, S, Main, Wrong, 15000), Format('the last of six changes is not lost, after %d ms', [GetTickCount64 - T]));
+    Pump(H, 1500);
+    Check(Runs - Before <= 6, Format('for %d starts of Python', [Runs - Before]));
+    Check(S.Synchronized, 'and all is told');
+  finally
+    H.Free;
+    PyrightConfigRest := 10000;
+    LspWatchRetry := 5000;
+  end;
 end;
 
 type
@@ -1113,6 +1431,9 @@ begin
       TestFolders(True);
       LspWatchQuiet := 500;
     end;
+    if Chosen('bare') then TestBare;
+    if Chosen('refusal') then TestRefusal;
+    LspWatchQuiet := 500;
     if Chosen('failure') then begin
       TestFailure;
       TestUnwatched;
@@ -1123,19 +1444,22 @@ begin
       LspWatchQuiet := 500;
     end;
     if Chosen('clangd') then TestClangd;
+    if Chosen('late') then TestLate;
     SysUtils.DeleteFile(LogName);
     Foreign := 0;
     if Chosen('pyright') then TestPyright;
     if Chosen('graph') then TestGraph;
     if Chosen('scope') then TestScope;
+    if Chosen('setup') then TestSetup;
     if Chosen('costs') then begin
       TestCosts('no configuration', '', '', 'main.py', coNothing);
       TestCosts('a configuration that excludes', 'app\pyrightconfig.json', '{"exclude": ["old"]}', 'main.py', coNothing);
       TestCosts('one that includes src, with an open file in it', 'app\pyrightconfig.json', '{"include": ["src"]}', 'src\main.py', coNothing);
       TestCosts('the same in pyproject.toml', 'app\pyproject.toml', '[tool.pyright]'#10'include = ["src"]'#10, 'src\main.py', coNothing);
-      TestCosts('one that includes src, with an open file outside', 'app\pyrightconfig.json', '{"include": ["src"]}', 'main.py', coNotChanged);
-      TestCosts('the same from the folder above', 'pyrightconfig.json', '{"include": ["app/src"]}', 'main.py', coNotChanged);
-      TestCosts('one that extends another', 'app\pyrightconfig.json', '{"extends": "base.json"}', 'main.py', coAll);
+      TestCosts('one that includes src, with an open file outside', 'app\pyrightconfig.json', '{"include": ["src"]}', 'main.py', coNothing);
+      TestCosts('the same from the folder above', 'pyrightconfig.json', '{"include": ["app/src"]}', 'main.py', coNothing);
+      TestCosts('one that also excludes', 'app\pyrightconfig.json', '{"include": ["src"], "exclude": ["src/old"]}', 'main.py', coNotChanged);
+      TestCosts('one that extends another', 'app\pyrightconfig.json', '{"extends": "base.json"}', 'main.py', coNothing);
       Empty(Outside);
     end;
     T := GetTickCount64 + 3000;

@@ -256,27 +256,27 @@ type
   TToldPyright = class(TPyright)
   {$IFNDEF CONTROL}
   protected
-    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
+    procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); override;
   {$ENDIF}
   end;
 
   TToldClangd = class(TClangd)
   {$IFNDEF CONTROL}
   protected
-    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
+    procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); override;
   {$ENDIF}
   end;
 
 var Bench: TBench;
 
 {$IFNDEF CONTROL}
-procedure TToldPyright.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+procedure TToldPyright.TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface);
 begin
   Bench.WasTold;
   inherited;
 end;
 
-procedure TToldClangd.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+procedure TToldClangd.TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface);
 begin
   Bench.WasTold;
   inherited;

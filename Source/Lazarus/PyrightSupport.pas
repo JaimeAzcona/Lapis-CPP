@@ -6,18 +6,20 @@ uses SysUtils, Classes, fpjson, LspFileWatch, LspSession;
 
 type
   // Which part of a project Pyright watches. It drops messages about other files.
-  TPyrightScope = record
-    Config: String; // the configuration file it uses, '' without one
+  TPyrightScope = class(TInterfacedObject)
     Roots: TArray<String>; // with a trailing backslash. None: not known
+    Whole: Boolean; // all files in Roots are included
+    All: String; // one of Roots that has files, if Whole. '' if there is none for sure
+    // The configuration and what it extends, also those looked for and those of before:
+    // Pyright listens to the files it has read.
+    Files: TLspFileStamps;
     function Has(const Path: String): Boolean;
   end;
 
   TPyright = class(TLspSession)
   private
     FScript, FProblem, FWarning: String;
-    FScope: TPyrightScope;
-    FStamps: array[0..2] of Int64; // of the configuration files, when FScope was read
-    function ConfigChanged: Boolean;
+    FTold: QWord; // when that was, for want of something cheaper
     function Setting(const Section, ScopeUri: String): TJSONData;
     function PythonPath: String;
   protected
@@ -25,7 +27,8 @@ type
     function Arguments: String; override;
     function RestartHint: String; override;
     class function WatchedFiles: TLspFileFilter; override;
-    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
+    class function Survey: TLspSurvey; override;
+    procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); override;
   public
     ScriptPath, Interpreter: String;
     constructor Create; override;
@@ -39,8 +42,13 @@ type
     property Warning: String read FWarning;
   end;
 
-// Of the project in Root. Reads small files only.
-function PyrightScope(const Root: String): TPyrightScope;
+var
+  // Pyright starts Python three times to read its configuration again. If that is the only
+  // way to tell it of a change, it happens at most once in this time.
+  PyrightConfigRest: Cardinal = 10000;
+
+// A TPyrightScope of the project in Root. Reads small files only.
+function PyrightScope(const Root: String; const Before: IInterface; out Files: TLspFileStamps): IInterface;
 
 implementation
 uses LclPythonFold, StrUtils, jsonscanner, jsonparser, PythonEnvironment, LspClient, LspDocuments;
@@ -58,7 +66,6 @@ constructor TPyright.Create;
 begin
   inherited;
   OnSetting := Setting;
-  FStamps[0] := -1; // not read yet
 end;
 
 class function TPyright.LanguageId(const FileName: String): String;
@@ -126,65 +133,84 @@ begin
   end;
 end;
 
+type
+  // What matters here of one configuration file.
+  TSetup = record
+    Known: Boolean; // False for anything unusual
+    Mine: Boolean; // of a pyproject.toml: it mentions Pyright
+    Includes, Excludes: Boolean; // it has such an entry
+    Include: TArray<String>;
+    Extends: String;
+  end;
+
 // The folder before the first wildcard. False if it cannot be told.
-function AddRoot(var Roots: TArray<String>; const Folder, Entry: String): Boolean;
+function AddRoot(var Roots: TArray<String>; const Folder, Entry: String; var Whole: Boolean): Boolean;
 var Part, Path: String;
 begin
   if (Entry = '') or (Entry[1] in ['/', '\', '~']) or (Pos(':', Entry) > 0) or (Pos('$', Entry) > 0) then Exit(False);
   Path := Folder;
   for Part in Entry.Split(['/', '\']) do begin
-    if (Pos('*', Part) > 0) or (Pos('?', Part) > 0) then Break;
+    if (Pos('*', Part) > 0) or (Pos('?', Part) > 0) then begin
+      Whole := False;
+      Break;
+    end;
     if Part <> '' then Path := Path + '\' + Part;
   end;
   Roots := Roots + [IncludeTrailingPathDelimiter(ExpandFileName(Path))];
   Result := True;
 end;
 
-// Each function returns False if the roots cannot be told, and none for the default.
-function JsonRoots(const Folder, Text: String; out Roots: TArray<String>): Boolean;
+procedure ReadJson(const Text: String; var S: TSetup);
 var Parser: TJSONParser; Data, Value: TJSONData; I: Integer;
 begin
-  Roots := nil;
-  Result := False;
   Data := nil;
   try
     try
       Parser := TJSONParser.Create(Text, [joUTF8, joComments, joIgnoreTrailingComma]);
       try Data := Parser.Parse finally Parser.Free end;
-      if (Data = nil) or (Data.JSONType <> jtObject) or (TJSONObject(Data).IndexOfName('extends') >= 0) then Exit;
+      if (Data = nil) or (Data.JSONType <> jtObject) then Exit;
+      S.Excludes := TJSONObject(Data).IndexOfName('exclude') >= 0;
+      Value := TJSONObject(Data).Find('extends');
+      if Value <> nil then
+        if Value.JSONType = jtString then S.Extends := Value.AsString else Exit;
       Value := TJSONObject(Data).Find('include');
-      if Value = nil then Exit(True);
-      if Value.JSONType <> jtArray then Exit;
-      for I := 0 to Value.Count - 1 do
-        if (Value.Items[I].JSONType <> jtString) or not AddRoot(Roots, Folder, Value.Items[I].AsString) then Exit;
-      Result := True;
+      if Value <> nil then begin
+        if Value.JSONType <> jtArray then Exit;
+        S.Includes := True;
+        for I := 0 to Value.Count - 1 do
+          if Value.Items[I].JSONType = jtString then S.Include := S.Include + [Value.Items[I].AsString] else Exit;
+      end;
+      S.Known := True;
     finally Data.Free end;
   except
-    on E: Exception do Result := False; // no JSON, or not yet
+    on E: Exception do ; // no JSON, or not yet
   end;
 end;
 
-// The strings of an array that begins at At. False for anything unusual.
-function TomlStrings(const Folder, Text: String; At: Integer; var Roots: TArray<String>): Boolean;
-var Quote: Char; From: Integer;
+// The string at At, or the strings of an array there. False for anything unusual.
+function TomlStrings(const Text: String; At: Integer; List: Boolean; out Strings: TArray<String>): Boolean;
+var Quote: Char; From: Integer; Open: Boolean;
 begin
   Result := False;
-  while (At <= Length(Text)) and (Text[At] in [' ', #9]) do Inc(At);
-  if (At > Length(Text)) or (Text[At] <> '[') then Exit;
-  Inc(At);
+  Strings := nil;
+  Open := False;
   while At <= Length(Text) do begin
     case Text[At] of
-      ' ', #9, #10, #13, ',': ;
-      '#': while (At < Length(Text)) and (Text[At] <> #10) do Inc(At);
-      ']': Exit(True);
+      ' ', #9: ;
+      '[': if List and not Open then Open := True else Exit;
+      ',', #10, #13: if not Open then Exit;
+      '#': if Open then while (At < Length(Text)) and (Text[At] <> #10) do Inc(At) else Exit;
+      ']': Exit(Open);
       '"', '''': begin
+        if List <> Open then Exit;
         Quote := Text[At];
         From := At + 1;
         repeat
           Inc(At);
           if (At > Length(Text)) or (Text[At] in [#10, #13]) or (Quote = '"') and (Text[At] = '\') then Exit;
         until Text[At] = Quote;
-        if not AddRoot(Roots, Folder, Copy(Text, From, At - From)) then Exit;
+        Strings := Strings + [Copy(Text, From, At - From)];
+        if not List then Exit(Copy(Text, At + 1, 1) <> Quote);
       end;
     else Exit;
     end;
@@ -192,17 +218,15 @@ begin
   end;
 end;
 
-// Looks only for the table of Pyright. Mine: whether there is one.
-function TomlRoots(const Folder, Text: String; out Roots: TArray<String>; out Mine: Boolean): Boolean;
-var At, Stop, Equal: Integer; Line, Table, Name: String;
+// Looks only for the table of Pyright.
+procedure ReadToml(const Text: String; var S: TSetup);
+var At, Stop, Equal: Integer; Line, Table, Name: String; Strings: TArray<String>;
   function Plain(const Name: String): String;
   begin
     Result := StringReplace(StringReplace(StringReplace(StringReplace(Name, ' ', '', [rfReplaceAll]), #9, '', [rfReplaceAll]),
       '"', '', [rfReplaceAll]), '''', '', [rfReplaceAll]);
   end;
 begin
-  Roots := nil;
-  Mine := False;
   Table := '';
   At := 1;
   while At <= Length(Text) do begin
@@ -212,127 +236,171 @@ begin
     if (Line <> '') and (Line[1] = '[') then begin
       if Pos('#', Line) > 0 then Line := Trim(Copy(Line, 1, Pos('#', Line) - 1));
       if Line[Length(Line)] = ']' then Table := Plain(StringReplace(StringReplace(Line, '[', '', [rfReplaceAll]), ']', '', [rfReplaceAll])) + '.';
-      if StartsStr('tool.pyright.', Table) then Mine := True;
+      if StartsStr('tool.pyright.', Table) then S.Mine := True;
     end else begin
       Equal := Pos('=', Line);
       if (Equal > 1) and (Line[1] <> '#') then begin
         Name := Table + Plain(Copy(Line, 1, Equal - 1));
-        if StartsStr('tool.pyright.', Name) then Mine := True;
-        if Name = 'tool.pyright.include' then begin
-          if not TomlStrings(Folder, Text, PosEx('=', Text, At) + 1, Roots) then Exit(False);
-        end else if (Name = 'tool.pyright.extends') or (Name = 'tool.pyright') or (Name = 'tool') then begin
-          Mine := True;
-          Exit(False);
+        if StartsStr('tool.pyright.', Name) or (Name = 'tool.pyright') or (Name = 'tool') then S.Mine := True;
+        if (Name = 'tool.pyright') or (Name = 'tool') then Exit;
+        if Name = 'tool.pyright.exclude' then S.Excludes := True;
+        if (Name = 'tool.pyright.include') or (Name = 'tool.pyright.extends') then begin
+          if not TomlStrings(Text, PosEx('=', Text, At) + 1, EndsStr('.include', Name), Strings) then Exit;
+          if EndsStr('.extends', Name) then S.Extends := Strings[0]
+          else begin
+            S.Includes := True;
+            S.Include := Strings;
+          end;
         end;
       end;
     end;
     At := Stop + 1;
   end;
-  Result := True;
+  S.Known := True;
 end;
 
-function Above(const Folder, Name: String): String;
-var Up, Last: String;
+function IsSource(const Name: String): Boolean;
 begin
-  Up := Folder;
-  repeat
-    Last := Up;
-    if FileExists(IncludeTrailingPathDelimiter(Up) + Name) then Exit(IncludeTrailingPathDelimiter(Up) + Name);
-    Up := ExtractFileDir(Up);
-  until (Up = '') or (Up = Last);
-  Result := '';
+  Result := MatchText(ExtractFileExt(Name), ['.py', '.pyi']);
 end;
 
 // As Pyright chooses: pyrightconfig.json in Root, else pyproject.toml there. If that one
-// does not mention Pyright, the next file in the folders above.
-function PyrightScope(const Root: String): TPyrightScope;
-var Text, Folder, Base, Next: String; Mine, Known: Boolean;
+// does not mention Pyright, the next file in the folders above. Of a chain of extends the
+// nearest include counts.
+function PyrightScope(const Root: String; const Before: IInterface; out Files: TLspFileStamps): IInterface;
+var Scope: TPyrightScope; Text, Base, Folder, Name, Part: String; S: TSetup; Known, Included, First, More, Any: Boolean; Budget, Left: Integer; Old: TLspFileStamp;
+
+  // Remembers it, also if it is not there. Its stamp is from before it is read.
+  function Found(const Path: String): Boolean;
+  var File_: TLspFileStamp;
+  begin
+    File_.Path := Path;
+    File_.Stamp := LspFileStamp(Path);
+    Scope.Files := Scope.Files + [File_];
+    Result := File_.Stamp <> 0;
+  end;
+
+  function Above(Folder, Name: String; out Path: String): Boolean;
+  var Up: String;
+  begin
+    repeat
+      Up := ExtractFileDir(Folder);
+      if (Up = '') or (Up = Folder) then Exit(False);
+      Folder := Up;
+      Path := IncludeTrailingPathDelimiter(Folder) + Name;
+    until Found(Path);
+    Result := True;
+  end;
+
+  function Listed(const Path: String): Boolean;
+  var File_: TLspFileStamp;
+  begin
+    Result := False;
+    for File_ in Scope.Files do Result := Result or SameFileName(File_.Path, Path);
+  end;
+
 begin
   Base := ExcludeTrailingPathDelimiter(ExpandFileName(Root));
-  Result.Roots := nil;
-  Result.Config := Base + '\' + ConfigFiles[0];
-  if not FileExists(Result.Config) then Result.Config := Base + '\' + ConfigFiles[1];
-  if not FileExists(Result.Config) then Result.Config := '';
+  Scope := TPyrightScope.Create;
+  Result := Scope;
+  Name := Base + '\' + ConfigFiles[0];
+  More := Found(Name);
+  if not More then begin
+    Name := Base + '\' + ConfigFiles[1];
+    More := Found(Name);
+  end;
   Known := True;
-  while Result.Config <> '' do begin
-    Folder := ExcludeTrailingPathDelimiter(ExtractFileDir(Result.Config));
-    if not TextOf(Result.Config, Text) then Known := False
-    else if EndsText('.json', Result.Config) then Known := JsonRoots(Folder, Text, Result.Roots)
+  Scope.Whole := True;
+  Included := False;
+  First := True;
+  Left := 20;
+  while More do begin
+    Dec(Left);
+    S := Default(TSetup);
+    if (Left > 0) and TextOf(Name, Text) then
+      if EndsText('.toml', Name) then ReadToml(Text, S) else ReadJson(Text, S);
+    Folder := ExcludeTrailingPathDelimiter(ExtractFileDir(Name));
+    More := False;
+    if First and EndsText('.toml', Name) and S.Known and not S.Mine then
+      More := Above(Folder, ConfigFiles[0], Name) or Above(Folder, ConfigFiles[1], Name)
     else begin
-      Known := TomlRoots(Folder, Text, Result.Roots, Mine);
-      if not Mine then begin
-        Next := '';
-        if ExtractFileDir(Folder) <> Folder then begin
-          Next := Above(ExtractFileDir(Folder), ConfigFiles[0]);
-          if Next = '' then Next := Above(ExtractFileDir(Folder), ConfigFiles[1]);
-        end;
-        if Next <> '' then begin
-          Result.Config := Next;
-          Continue;
-        end;
+      First := False;
+      Known := S.Known;
+      if S.Excludes then Scope.Whole := False;
+      if Known and S.Includes and not Included then begin
+        Included := True;
+        for Part in S.Include do Known := Known and AddRoot(Scope.Roots, Folder, Part, Scope.Whole);
       end;
+      if Known and (S.Extends <> '') then
+        if (Pos('$', S.Extends) > 0) or (S.Extends[1] in ['/', '\', '~']) or (Pos(':', S.Extends) > 0) and (ExtractFileDrive(S.Extends) = '') then Known := False
+        else begin
+          Name := StringReplace(S.Extends, '/', '\', [rfReplaceAll]);
+          if ExtractFileDrive(Name) = '' then Name := Folder + '\' + Name;
+          Name := ExpandFileName(Name);
+          More := not Listed(Name) and Found(Name); // Pyright ends a circle as well
+        end;
     end;
-    Break;
   end;
-  if not Known then Result.Roots := nil
-  else if Result.Roots = nil then Result.Roots := [Base + '\'];
+  if not Known then Scope.Roots := nil
+  else if Scope.Roots = nil then Scope.Roots := [Base + '\'];
+  Any := False;
+  for Old in Scope.Files do Any := Any or (Old.Stamp <> 0);
+  if not Any then Scope.All := Base
+  else if Scope.Whole then
+    for Part in Scope.Roots do begin
+      Budget := LspLookNames;
+      if (Scope.All = '') and LspHasFiles(ExcludeTrailingPathDelimiter(Part), IsSource, Budget) then
+        Scope.All := ExcludeTrailingPathDelimiter(Part);
+    end;
+  if Before <> nil then
+    for Old in (Before as TPyrightScope).Files do if not Listed(Old.Path) then Found(Old.Path);
+  Files := Scope.Files;
 end;
 
-// True if a configuration file is another one than at the last call.
-function TPyright.ConfigChanged: Boolean;
-var I: Integer; Name: String; Now: Int64;
+class function TPyright.Survey: TLspSurvey;
 begin
-  Result := False;
-  if WorkspaceRoot = '' then Exit;
-  for I := 0 to High(FStamps) do begin
-    if I < Length(ConfigFiles) then Name := IncludeTrailingPathDelimiter(WorkspaceRoot) + ConfigFiles[I] else Name := FScope.Config;
-    if Name = '' then Now := 0 else Now := LspFileStamp(Name);
-    Result := Result or (Now <> FStamps[I]);
-    FStamps[I] := Now;
-  end;
-  if not Result then Exit;
-  FScope := PyrightScope(WorkspaceRoot);
-  if FScope.Config = '' then FStamps[2] := 0 else FStamps[2] := LspFileStamp(FScope.Config);
+  Result := PyrightScope;
 end;
 
-// Pyright compares the text of a changed file itself and reads only that one again.
-// It ignores many folders, but never an open file that is new, so that one stands for
-// "anything may have changed". That needs a file in the part of the project that the
-// configuration includes. Without one Pyright has to read the configuration again,
-// which also starts Python three times. None of these messages needs a capability or
-// a registration.
-procedure TPyright.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
-var List: TJSONArray; C: TLspFileChange; Any, Config: Boolean; Old, Name, Told: String;
+// Pyright compares the text of a changed file itself and reads only that one again. If one
+// that it includes came or went, it looks at everything. For any other change something new stands for "anything may have changed": an included folder in
+// which it knows files, or an open file, which it never ignores. Without either it has
+// to read the configuration again. None of these messages needs a capability or a
+// registration.
+procedure TPyright.TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface);
+var List: TJSONArray; C: TLspFileChange; Any, Config: Boolean; Name: String; Scope: TPyrightScope; F: TLspFileStamp;
   procedure Add(const Path: String; Event: TLspFileEvent);
   begin
     List.Add(TJSONObject.Create(['uri', PathToUri(Path), 'type', Ord(Event)]));
   end;
 begin
-  Old := FScope.Config;
-  Config := ConfigChanged;
-  Any := Many;
+  if Facts = nil then begin
+    News := [lnMany]; // not read yet
+    Exit;
+  end;
+  Scope := Facts as TPyrightScope;
+  Config := lnSetup in News;
+  Any := News <> [];
+  News := [];
   List := TJSONArray.Create;
   for C in Changes do begin
-    if not C.Folder then Add(C.Path, C.Event);
+    Add(C.Path, C.Event);
     // It has read a file that came and went, or it does not care.
-    if C.Folder or (C.Event <> feChanged) and not C.Brief or not FScope.Has(C.Path) then Any := True;
+    if not Scope.Has(C.Path) or not Scope.Whole and (C.Event <> feChanged) and not C.Brief then Any := True;
   end;
   if Any and not Config then begin
     Name := AnyOpen;
-    if FScope.Has(WorkspaceRoot) then Add(WorkspaceRoot, feCreated);
-    if (Name <> '') and FScope.Has(Name) and FileExists(Name) then Add(Name, feCreated)
-    else Config := (Name <> '') or not FScope.Has(WorkspaceRoot);
-  end;
-  if Config then begin
-    Told := '|';
-    for Name in TArray<String>.Create(IncludeTrailingPathDelimiter(WorkspaceRoot) + ConfigFiles[0],
-      IncludeTrailingPathDelimiter(WorkspaceRoot) + ConfigFiles[1], FScope.Config, Old) do begin
-      if (Name = '') or ContainsText(Told, '|' + Name + '|') then Continue;
-      Told := Told + Name + '|';
-      if FileExists(Name) then Add(Name, feChanged) else if Name = Old then Add(Name, feDeleted);
+    if Scope.All <> '' then Add(Scope.All, feCreated)
+    else if (Name <> '') and Scope.Has(Name) and FileExists(Name) then Add(Name, feCreated)
+    else if (FTold <> 0) and (GetTickCount64 - FTold < PyrightConfigRest) then News := [lnMany] // later
+    else begin
+      Config := True;
+      FTold := GetTickCount64;
     end;
   end;
-  Client.Notify('workspace/didChangeWatchedFiles', TJSONObject.Create(['changes', List]));
+  if Config then
+    for F in Scope.Files do if F.Stamp <> 0 then Add(F.Path, feChanged) else Add(F.Path, feDeleted);
+  if List.Count > 0 then Client.Notify('workspace/didChangeWatchedFiles', TJSONObject.Create(['changes', List])) else List.Free;
 end;
 
 function TPyright.RestartHint: String;
@@ -361,7 +429,6 @@ var Base, Dir: String; Paths: TStringList;
     if (Target = '') and FileExists(FileName) then Target := ExpandFileName(FileName);
   end;
 begin
-  ConfigChanged; // a server that starts reads it now
   FProblem := '';
   FWarning := '';
   Result := ServerPath;

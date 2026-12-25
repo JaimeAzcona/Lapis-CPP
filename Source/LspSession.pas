@@ -122,7 +122,7 @@ type
     fTouched: TDictionary<String, Boolean>; // files edited or saved since this server started
     fWatch: TLspFileWatch;
     fSaved: TDictionary<String, Int64>; // what the editor wrote, by LspFileStamp
-    fMissed: Boolean; // changes on disk that the server could not be told yet
+    fMissed: TLspNews; // what the server could not be told yet
     fWatchAgain: QWord; // when to try once more to watch the files, 0 if there is no need
     fEpoch, fReplyEpoch: Integer;
     fReplyTouched: Boolean;
@@ -174,8 +174,10 @@ type
     function WantsProgress: Boolean; virtual;
     // The files whose changes on disk matter to this server; nil if none do.
     class function WatchedFiles: TLspFileFilter; virtual;
-    // Tells the server what other programs changed. Many: anything may have changed.
-    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); virtual;
+    // What else of the disk counts for it, read on the thread of the watch; nil if nothing.
+    class function Survey: TLspSurvey; virtual;
+    // Tells the server what other programs changed. What stays in News is told later.
+    procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); virtual;
     procedure RefreshDocuments;
     function AnyOpen: String;
     procedure Progress(const Token: String; Value: TJSONValue); virtual;
@@ -470,7 +472,7 @@ end;
 function TLspSession.Synchronized: Boolean;
 begin
   // Nor does it know the files while a change on disk is on its way to it.
-  Result := (fLease <> 0) and not fMissed and not (Assigned(fWatch) and fWatch.Unsettled) and fDocuments.Synchronized;
+  Result := (fLease <> 0) and (fMissed = []) and not (Assigned(fWatch) and fWatch.Unsettled) and fDocuments.Synchronized;
 end;
 
 function TLspSession.Quiet: Boolean;
@@ -598,8 +600,14 @@ begin
   Result := nil;
 end;
 
-procedure TLspSession.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+class function TLspSession.Survey: TLspSurvey;
 begin
+  Result := nil;
+end;
+
+procedure TLspSession.TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface);
+begin
+  News := [];
 end;
 
 procedure TLspSession.RefreshDocuments;
@@ -616,7 +624,7 @@ procedure TLspSession.WatchFiles;
 begin
   try
     if not Assigned(fWatch) and not LspWatchOff and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
-      fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles());
+      fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles(), Survey());
   except
     // No thread or no handle. The server works without it, and TakeFileChanges tries again.
     on E: Exception do fWatchAgain := GetTickCount64 + LspWatchRetry;
@@ -624,17 +632,17 @@ begin
 end;
 
 function TLspSession.TakeFileChanges: Boolean;
-var Changes: TLspFileChanges; C: TLspFileChange; Many: Boolean; I, N: Integer; Stamp: Int64;
+var Changes: TLspFileChanges; C: TLspFileChange; News: TLspNews; Facts: IInterface; I, N: Integer; Stamp: Int64;
 begin
   Result := False;
   if (fWatchAgain <> 0) and (GetTickCount64 >= fWatchAgain) then begin
     fWatchAgain := 0;
     WatchFiles;
-    fMissed := Assigned(fWatch); // nobody has looked until now
+    if Assigned(fWatch) then fMissed := [lnMany, lnSetup]; // nobody has looked until now
   end;
   if not Assigned(fWatch) then Exit;
   N := 0;
-  if fWatch.Take(Changes, Many) then begin
+  if fWatch.Take(Changes, News, Facts) then begin
     for I := 0 to High(Changes) do begin
       C := Changes[I];
       // Of a file that is not open any more the server may have read something else meanwhile.
@@ -650,20 +658,16 @@ begin
       Inc(N);
     end;
     SetLength(Changes, N);
-    if Many then fSaved.Clear;
-    Result := Result or Many;
-  end else begin
-    Changes := nil;
-    Many := False;
+    if lnMany in News then fSaved.Clear;
+    Result := Result or (News <> []);
   end;
-  if (fState <> csReady) or not Assigned(fClient) then begin
-    fMissed := False; // a server that starts reads the files as they are
-    Exit;
-  end;
-  if not fMissed and not Many and (N = 0) then Exit;
-  Many := Many or fMissed;
-  fMissed := fClient.Congested;
-  if not fMissed then TellChanges(Changes, Many);
+  // A server that starts reads the files as they are.
+  if (fState <> csReady) or not Assigned(fClient) then Exit;
+  fMissed := fMissed + News;
+  if (fMissed = []) and (N = 0) then Exit;
+  // Without a watch it could miss the next change right after it was told of this one.
+  if fWatch.Opening or fClient.Congested then Include(fMissed, lnMany)
+  else TellChanges(Changes, fMissed, Facts);
 end;
 
 function TLspSession.ReferencesNote(Count: Integer): String;
@@ -873,6 +877,9 @@ begin
   fReadySince := RecoveryClock;
   Inc(LeaseCount);
   fLease := LeaseCount;
+  // What changes from here on is reported, if somebody watches already.
+  fMissed := [];
+  if Assigned(fWatch) and fWatch.Opening then fMissed := [lnMany, lnSetup];
   Busy(nil); // the client has been watching since the first request
   {$ENDIF}
   fDocuments.Connect(fClient{$IFDEF FPC}, fSync{$ENDIF});
