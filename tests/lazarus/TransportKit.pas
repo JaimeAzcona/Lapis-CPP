@@ -170,6 +170,7 @@ function Permit(Session: TLspSession; const Method: String): Boolean;
 procedure KeepLogs;
 procedure ClearLogs;
 function ServerLogs: TArray<String>;
+function ServerLog(Pid: DWORD): String;
 function CountIn(const Part, Text: String): Integer;
 
 implementation
@@ -750,6 +751,22 @@ begin
       Result := Result + [StringReplace(Text, #0, '', [rfReplaceAll])];
     end;
   finally Names.Free end;
+end;
+
+function ServerLog(Pid: DWORD): String;
+var F: TSearchRec; S: TFileStream; Name: String;
+begin
+  Result := '';
+  Name := '';
+  if FindFirst(LogDir + '*-' + IntToStr(Pid) + '.log', faAnyFile, F) = 0 then
+    repeat if F.Name > Name then Name := F.Name until FindNext(F) <> 0; // an ID can come back
+  SysUtils.FindClose(F);
+  if Name = '' then Exit;
+  S := TFileStream.Create(LogDir + Name, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, S.Size);
+    if Result <> '' then S.ReadBuffer(Result[1], Length(Result));
+  finally S.Free end;
 end;
 
 function CountIn(const Part, Text: String): Integer;

@@ -259,6 +259,12 @@ begin
     Must(Call.Answered('mine'), 'a server that prints a line ending in LF still answers');
     if Call.Freed = 0 then W.Client.Cancel(Call.Id);
     Keep(W.Works, 'and goes on working');
+    Call := W.Ask('t/mute');
+    W.Write('Content-Length: x'#13#10#13#10 + Format('{"jsonrpc":"2.0","id":%d,"result":"mine"}', [Call.Id]));
+    Await(Ended, 5000);
+    Observe(Call.Failed, 'a reply whose length cannot be read ends its request');
+    if Call.Freed = 0 then W.Client.Cancel(Call.Id);
+    Keep(W.Works, 'and the next one arrives');
   finally W.Free end;
 end;
 

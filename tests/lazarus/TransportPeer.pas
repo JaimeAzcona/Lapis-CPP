@@ -248,7 +248,10 @@ var
   var Garble: String; N: Integer;
   begin
     if G.Get('delay', 0) > 0 then Sleep(G.Get('delay', 0));
-    if G.Get('mute', False) then Exit;
+    if G.Get('mute', False) then begin
+      Note('mute #' + IntToStr(Id));
+      Exit;
+    end;
     if G.Find('crash') <> nil then begin
       WriteAll('Content-Length: ' + IntToStr(G.Get('total', 200)) + #13#10#13#10'{"jsonrpc":"2.0","id":' + IntToStr(Id) + ',"result":["');
       Fill(G.Get('crash', 0));

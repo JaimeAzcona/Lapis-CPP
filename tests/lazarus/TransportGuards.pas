@@ -12,6 +12,9 @@ procedure TestBusy;
 procedure TestLarge;
 procedure TestLeave;
 procedure TestHeld;
+procedure TestEnded;
+procedure TestFlood;
+procedure TestExact;
 
 implementation
 
@@ -401,6 +404,268 @@ begin
   finally
     H.Free;
     G.Free;
+  end;
+end;
+
+{ Answers that nobody will send }
+
+procedure TestEnded;
+const Mute = 98;
+var H: THost; S: TPeerSession; G: TGuard; Id: Integer; Lease: Int64; Pid: DWORD; T: QWord; Said: String;
+  function Gone: Boolean; begin Result := not ProcessRuns(Pid) end;
+  function Ended: Boolean; begin Result := H.Ended.ContainsKey(Id) end;
+  function Told: Boolean; begin Result := S.Stalled and (S.NotReadyReason(Files + 'a.cpp') <> '') and (S.StatusText(Files + 'a.cpp') <> '') end;
+  function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
+  function Dropped: Boolean; begin H.Broker.Tick; Result := S.SideOwed = 0 end;
+  procedure Again;
+  begin
+    H.Ended.Clear;
+    Id := G.Ask(S, kDefinition);
+    Keep((Id <> 0) and Await(Ended, 5000) and (H.Ended[Id] = loSuccess), 'then commands work');
+  end;
+begin
+  LspStallNotice := 400;
+  LspStallLimit := 1500;
+  H := THost.Create;
+  G := TGuard.Create;
+  G.Host := H;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    S.OnFinished := G.Finished;
+    H.Open('b.cpp', 'int b;');
+    H.Settle;
+
+    // The server has read the request. Its child only holds the pipes.
+    Lease := S.Lease;
+    Pid := S.Pid;
+    H.Edit('b.cpp', 'typed and not saved: é中');
+    H.Settle;
+    S.Tell('t/spawn', '{"ms":30000}');
+    Id := 0;
+    S.FindDefinitions(Files + 'a.cpp', Mute, 1, False, G.Defined, @Id);
+    S.Tell('exit');
+    Keep((Id <> 0) and Await(Gone, 5000) and not Ended, 'a server ends with code 0 and owes an answer, its child has the pipes');
+    T := GetTickCount64;
+    Must(Await(Told, 3000), 'the user is told');
+    Said := S.StatusText(Files + 'a.cpp') + '" and "' + S.NotReadyReason(Files + 'a.cpp');
+    Say('"' + Said + '"');
+    Must(Await(Ended, 6000) and (H.Ended[Id] = loDisconnected) and (H.Twice = 0) and (G.Count[kDefinition] = 0), 'the request ends once');
+    Say(Format('after %d ms, the limit is %d', [GetTickCount64 - T, LspStallLimit]));
+    Must(Await(Recovered, 8000), 'and the server is replaced');
+    if not Recovered then Exit;
+    Keep(H.Settle and (S.Text('a.cpp') = 'int a;') and (S.Text('b.cpp') = 'typed and not saved: é中'), 'the new one has both texts');
+    Again;
+
+    Lease := S.Lease;
+    // Nothing has ended. The server has read the request and does nothing at all.
+    H.Ended.Clear;
+    Id := 0;
+    S.FindDefinitions(Files + 'a.cpp', Mute, 1, False, G.Defined, @Id);
+    Must(Await(Ended, 6000) and (H.Ended[Id] = loError) and (G.Failure <> '') and (H.Twice = 0), 'an answer that never comes from an idle server is an error');
+    Say('"' + G.Failure + '"');
+    Keep((S.Lease = Lease) and (S.State = csReady), 'the server stays');
+    if not Ended then S.Cancel(Id);
+    Again;
+    H.Broker.BeginBatch(1);
+    H.Submit('{"mute":true}');
+    T := GetTickCount64 + 5000;
+    while (S.SideOwed = 0) and (GetTickCount64 < T) do H.Tick;
+    Keep(S.SideOwed = 1, 'the server owes a graph reply');
+    Must(Await(Dropped, 6000), 'which it does not owe for ever');
+    Keep((S.Lease = Lease) and (S.State = csReady), 'and stays');
+
+    // The child is the server and needs long for its answer.
+    Lease := S.Lease;
+    Pid := S.Pid;
+    S.Tell('t/launch');
+    Keep(Await(Gone, 5000), 'a launcher ends');
+    S.Tell('t/busy', Format('{"ms":%d}', [3 * LspStallLimit]));
+    H.Ended.Clear;
+    T := GetTickCount64;
+    Id := G.Ask(S, kDefinition);
+    Await(Ended, 6 * LspStallLimit);
+    T := GetTickCount64 - T;
+    Keep(Ended and (H.Ended[Id] = loSuccess) and (S.Lease = Lease) and (T > 2 * LspStallLimit),
+      Format('the server that it started answers after %d ms and is not replaced', [T]));
+  finally
+    H.Free;
+    G.Free;
+  end;
+end;
+
+{ Whose reply was lost? }
+
+type
+  TLane = class(TPlainLane, ILspSideLoss)
+    Losses: Integer;
+    procedure Lost(Id: Integer);
+  end;
+
+procedure TLane.Lost(Id: Integer); begin Inc(Losses) end;
+
+procedure TestExact;
+const
+  Nobody = '{"jsonrpc":"2.0","result":[1,,]}';
+  Strange: array[0..6] of String = (
+    '{"jsonrpc":"2.0","id":900000,"result":"x"}', '{"jsonrpc":"2.0","id":0,"result":"x"}', '{"jsonrpc":"2.0","id":0,"result":[1,,]}',
+    '{"jsonrpc":"2.0","result":[1,,],"id":0}', '{"jsonrpc":"2.0","id":-3,"result":"x"}', '{"jsonrpc":"2.0","id":1200000000,"result":"x"}',
+    '{"jsonrpc":"2.0","id":99999999999,"result":"x"}');
+var W: TWire; A, B, C: TCall; S: String; Lane: TLane; Hold: ILspSideLane; T: QWord; Door: THandle;
+  function EndedA: Boolean; begin Result := A.Freed > 0 end;
+  function EndedB: Boolean; begin Result := B.Freed > 0 end;
+  function EndedC: Boolean; begin Result := C.Freed > 0 end;
+  function Received: Boolean; begin Result := Lane.Received = 1 end;
+  procedure Answer(Call: TCall);
+  begin
+    W.Write(Framed(Format('{"jsonrpc":"2.0","id":%d,"result":"mine"}', [Call.Id])));
+  end;
+begin
+  W := TWire.Create;
+  Lane := TLane.Create;
+  Hold := Lane;
+  try
+    W.Works;
+    for S in Strange do begin
+      A := W.Ask('t/mute');
+      W.Write(Framed(S));
+      Must(Await(EndedA, 4000) and A.Failed, 'ends the only request with an error: ' + S);
+      if not EndedA then W.Client.Cancel(A.Id);
+      Keep(W.Works and (W.Client.PendingCount = 0) and (W.Exits = 0), 'and the connection goes on');
+    end;
+
+    // One of two is lost, and the server works long for the other.
+    A := W.Ask('t/mute');
+    B := W.Ask('t/mute');
+    W.Write(Framed(Nobody));
+    W.Tell('t/busy', '{"ms":2500}');
+    Answer(B);
+    Await(EndedB, 6000);
+    Must(B.Answered('mine'), 'an answer that comes late, from a working server, still counts');
+    T := GetTickCount64;
+    Must(Await(EndedA, 4000) and A.Failed and (GetTickCount64 - T < 500), 'then only one request is left, and it ends at once');
+
+    // The number is wrong, but nothing was lost.
+    A := W.Ask('t/mute');
+    W.Write(Framed(Strange[0]));
+    W.Tell('t/busy', '{"ms":2500}');
+    Answer(A);
+    Await(EndedA, 6000);
+    Keep(A.Answered('mine'), 'a strange reply does not end a request that the server works for');
+
+    // The user had cancelled the request whose reply is lost.
+    A := W.Ask('t/mute');
+    B := W.Ask('t/mute');
+    W.Client.Cancel(A.Id);
+    W.Write(Framed(Nobody));
+    W.Tell('t/deaf', '{"ms":400}');
+    Answer(B);
+    Await(EndedB, 6000);
+    Must(B.Answered('mine'), 'the lost reply can be that of a cancelled request');
+
+    // The third request and the second of the graph are still queued here.
+    W.Works;
+    W.Client.SideLane := Hold;
+    Door := CreateEvent(nil, True, False, PChar('Local\transport-exact-' + IntToStr(GetCurrentProcessId)));
+    A := W.Ask('t/mute');
+    W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
+    PumpFor(200);
+    W.Tell('t/deaf', '{"ms":500}');
+    W.Write(Framed(Nobody));
+    W.Tell('t/gate', Format('{"name":"Local\\transport-exact-%d"}', [GetCurrentProcessId]));
+    W.Tell('t/pad', '{"x":"' + StringOfChar('x', 2 * MiB) + '"}');
+    C := W.Ask('t/sync');
+    W.Client.SideRequest('g', '{"pressure":{"total":300}}');
+    Keep(Await(EndedA, 5000) and A.Failed and (Lane.Losses >= 1), 'a reply is lost while the server reads nothing');
+    PumpFor(300);
+    Must((C.Freed = 0) and (Lane.Losses = 1), Format('what was still queued goes on (%d, %d)', [C.Freed, Lane.Losses]));
+    SetEvent(Door);
+    Must(Await(EndedC, 5000) and C.Answered('synced'), 'and is answered');
+    Must(Await(Received, 5000), 'for the graph as well');
+    CloseHandle(Door);
+    Keep(W.Works and (W.Client.PendingCount = 0) and (W.Client.SideOwed = 0) and (W.Exits = 0), 'nothing stays open');
+  finally
+    W.Free;
+    Hold := nil;
+  end;
+end;
+
+{ A process that never stops writing }
+
+type
+  TSlowReader = class
+    procedure Note(const Method: String);
+  end;
+
+// As a small message with diagnostics takes, and longer than writing one.
+procedure TSlowReader.Note(const Method: String);
+var Now, Till, Rate: Int64;
+begin
+  QueryPerformanceFrequency(Rate);
+  QueryPerformanceCounter(Till);
+  Inc(Till, Rate div 5000);
+  repeat QueryPerformanceCounter(Now) until Now >= Till;
+end;
+
+procedure TestFlood;
+const Limit = 1500; Writers = 3; Life = 6000;
+var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest, Sum: QWord; Answers: Integer; Full: Boolean;
+  function Arrived: Boolean; begin Result := W.Notes >= 900 end;
+  function Done: Boolean; begin Result := C.Freed > 0 end;
+begin
+  Slow := TSlowReader.Create;
+  W := TWire.Create;
+  try
+    W.OnNote := Slow.Note;
+    for I := 1 to Writers do W.Tell('t/spawn', Format('{"ms":%d,"chatty":true}', [Life]));
+    Longest := 0;
+    Answers := 0;
+    T := GetTickCount64;
+    repeat
+      Took := GetTickCount64;
+      TransportKit.Pump;
+      Took := GetTickCount64 - Took;
+      if Took > Longest then Longest := Took;
+    until GetTickCount64 - T >= Life div 2;
+    Must(Longest < Limit, Format('the UI thread gets to its other work, longest wait %d ms', [Longest]));
+    Keep(W.Notes > 1000, Format('while messages arrive, %d', [W.Notes]));
+    for I := 1 to 3 do begin
+      C := W.Ask('t/sync');
+      Await(Done, 5000);
+      if C.Answered('synced') then Inc(Answers);
+    end;
+    Keep(Answers = 3, 'and requests are answered');
+  finally
+    W.Free;
+    W := nil;
+  end;
+  // A burst that is over must not hold back what comes later.
+  W := TWire.Create;
+  try
+    W.OnNote := Slow.Note;
+    Sum := 0;
+    Full := True;
+    for I := 1 to 5 do begin
+      W.Notes := 0;
+      W.Tell('t/burst', '{"count":900,"text":"{\"method\":\"n#\",\"params\":[]}"}');
+      Await(Arrived, 5000);
+      PumpFor(60);
+      T := GetTickCount64;
+      C := W.Ask('t/sync');
+      Await(Done, 5000);
+      T := GetTickCount64 - T;
+      Inc(Sum, T);
+      // The UI thread dispatches nothing now, and the reader goes on.
+      W.Tell('t/burst', '{"count":900,"text":"{\"method\":\"n#\",\"params\":[]}"}');
+      Sleep(400);
+      Full := Full and (W.Client.Load.InboxCount = 900);
+      W.Notes := 0;
+      Await(Arrived, 5000);
+    end;
+    Must(Sum <= 64, Format('after a burst the next answer comes at once, five took %d ms', [Sum]));
+    Keep(Full, 'and the reader takes all of the next burst');
+  finally
+    W.Free;
+    Slow.Free;
   end;
 end;
 

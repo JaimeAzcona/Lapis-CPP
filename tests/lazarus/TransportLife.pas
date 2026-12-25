@@ -150,9 +150,22 @@ begin
   Must(RunSelf('--transport-exit 9', 8000, Exited) and (Exited = 0), 'also if a launcher left its server on the pipes');
 end;
 
+// With TRANSPORT_STAGES, a file: when each part of the case was over, in ms.
+procedure Stage(const Name: String);
+var F: TextFile; Path: String;
+begin
+  Path := GetEnvironmentVariable('TRANSPORT_STAGES');
+  if Path = '' then Exit;
+  AssignFile(F, Path);
+  if FileExists(Path) then Append(F) else Rewrite(F);
+  WriteLn(F, GetTickCount64, ' ', Name);
+  CloseFile(F);
+end;
+
 procedure RunExitCase(Phase: Integer);
 var H: THost; S: TPeerSession;
 begin
+  Stage('begin');
   H := THost.Create;
   S := H.Open('a.cpp');
   if Phase = 9 then begin
@@ -162,9 +175,11 @@ begin
     S.Tell('t/spawn', '{"ms":20000,"chatty":' + LowerCase(BoolToStr(Phase > 6, True)) + '}');
     PumpFor(300);
   end;
+  Stage('pumped');
   S.Tell('t/big', '{"id":1,"total":' + IntToStr(24 * MiB) + '}');
   Sleep(Phase * 5);
   H.Free;
+  Stage('freed');
   // The IDE's window is gone now, and units are finalized.
 end;
 

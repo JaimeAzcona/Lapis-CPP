@@ -119,6 +119,9 @@ type
     fWorkspace: TLspWorkspace;
     fLease: Int64;
     fReferencesHere: Integer;
+    fTouched: TDictionary<String, Boolean>; // files edited or saved since this server started
+    fEpoch, fReplyEpoch: Integer;
+    fReplyTouched: Boolean;
     fGiveUp: TTimer; // runs while an abandoned request is still with the server
     fStalled, fWorking: Boolean; // as last shown
     fReplyError: String;
@@ -156,6 +159,18 @@ type
     function RestartHint: String; virtual;
     // Uses in the asked file itself, of the references result being delivered.
     property ReferencesHere: Integer read fReferencesHere;
+    // The asked file was edited or saved since the server started, so an index may
+    // still have an older text of it. Of the result being delivered, like the next.
+    property AskedFileChanged: Boolean read fReplyTouched;
+    // Learned was called since the result was asked for.
+    function LearnedSince: Boolean;
+    // The server now knows more than before, so an earlier request may have missed it.
+    procedure Learned;
+    // Before the server starts. True declares window.workDoneProgress.
+    function WantsProgress: Boolean; virtual;
+    procedure Progress(const Token: String; Value: TJSONValue); virtual;
+    // From the reply to initialize, '' if the server does not say.
+    procedure ServerVersion(const Version: String); virtual;
     {$ENDIF}
     function FindServer: String; virtual; abstract;
     function Arguments: String; virtual; abstract;
@@ -297,6 +312,7 @@ type
     FDocuments: TLspDocuments;
     FPath: String;
     FRevision, FWorkspaceRevision: Int64;
+    FEpoch: Integer;
     FSession: TLspSession;
     procedure Finish(Outcome: TLspOutcome);
     function Current(const Error: String): Boolean;
@@ -330,6 +346,7 @@ begin
   FPath := Path;
   FRevision := FDocuments.RevisionOf(Path);
   FWorkspaceRevision := FDocuments.Revision;
+  FEpoch := Session.fEpoch;
 end;
 
 procedure TLspReply.Finish(Outcome: TLspOutcome);
@@ -349,6 +366,8 @@ end;
 
 function TLspReply.Current(const Error: String): Boolean;
 begin
+  FSession.fReplyEpoch := FEpoch;
+  FSession.fReplyTouched := FSession.fTouched.ContainsKey(FDocuments.Key(FPath));
   Result := (FRevision <> 0) and (FDocuments.RevisionOf(FPath) = FRevision);
   if not Result or ((Assigned(Rename) or Assigned(Actions)) and (FWorkspaceRevision <> FDocuments.Revision)) then Finish(loStale)
   else if Error <> '' then begin
@@ -366,6 +385,7 @@ begin
   fTimer := TTimer.Create(nil);
   fTimer.Enabled := False;
   fTimer.OnTimer := Tick;
+  fTouched := TDictionary<String, Boolean>.Create;
   {$ENDIF}
   fDocuments := TLspDocuments.Create(Snapshot, PrepareOpen);
   fDiags := TDictionary<String, TLspDiagnostics>.Create;
@@ -375,7 +395,10 @@ end;
 destructor TLspSession.Destroy;
 begin
   Shutdown;
-  {$IFDEF FPC}fTimer.Free;{$ENDIF}
+  {$IFDEF FPC}
+  fTimer.Free;
+  fTouched.Free;
+  {$ENDIF}
   FreeAndNil(fDiags);
   FreeAndNil(fDocuments);
   inherited;
@@ -513,6 +536,8 @@ begin
       if not Assigned(fClient) or fClient.Failing then Result := ServerName + ' is being restarted.'
       else if fClient.Working then
         Result := TrimRight(ServerName + ' is busy and has not read your last changes yet. It goes on when it is done. ' + RestartHint)
+      else if fClient.Deserted then
+        Result := ServerName + ' has ended without an answer. It is restarted if nothing else comes.'
       else if fClient.Stalled then
         Result := ServerName + ' is not reading its input. It is restarted if this goes on.'
       else if fClient.Congested then
@@ -524,6 +549,29 @@ end;
 function TLspSession.RestartHint: String;
 begin
   Result := '';
+end;
+
+function TLspSession.LearnedSince: Boolean;
+begin
+  Result := fReplyEpoch <> fEpoch;
+end;
+
+procedure TLspSession.Learned;
+begin
+  Inc(fEpoch);
+end;
+
+function TLspSession.WantsProgress: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TLspSession.Progress(const Token: String; Value: TJSONValue);
+begin
+end;
+
+procedure TLspSession.ServerVersion(const Version: String);
+begin
 end;
 
 function TLspSession.ReferencesNote(Count: Integer): String;
@@ -548,6 +596,7 @@ begin
   if Root = '' then Root := ExtractFileDir(FileName);
   fWorkspace := TLspWorkspace.Create(Root);
   fWorkspace.OnSetting := OnSetting;
+  fWorkspace.Progress := WantsProgress;
   fLaunch := TLspLaunch.Create(fExe, Arguments);
   fState := csStarting;
   fDeadline := GetTickCount64 + 10000;
@@ -620,6 +669,7 @@ begin
   else begin
     fTimer.Enabled := False;
     fFeatures := ReadLspFeatures(Value);
+    ServerVersion(Value.GetValue<String>('serverInfo.version', ''));
     Initialized;
   end;
 end;
@@ -632,6 +682,7 @@ begin
   if Assigned(fTimer) then fTimer.Enabled := False;
   if Assigned(fDocuments) then fDocuments.Disconnect;
   if Assigned(fDiags) then fDiags.Clear;
+  if Assigned(fTouched) then fTouched.Clear;
   fFeatures := [];
   fClient := nil;
   fDropReason := loRetired;
@@ -769,6 +820,7 @@ begin
   // Whatever the graph asked for describes the text before this edit.
   {$IFDEF FPC}if fLease <> 0 then fClient.PreemptSide;{$ENDIF}
   K := Key(FileName);
+  {$IFDEF FPC}fTouched.AddOrSetValue(K, True);{$ENDIF}
   if fDiags.ContainsKey(K) then begin
     fDiags.Remove(K);
     Changed(FileName);
@@ -777,6 +829,7 @@ end;
 
 procedure TLspSession.DocumentSaved(const FileName: String);
 begin
+  {$IFDEF FPC}fTouched.AddOrSetValue(Key(FileName), True);{$ENDIF}
   if not fDocuments.Save(FileName) then DocumentOpened(FileName);
 end;
 
@@ -806,6 +859,13 @@ var
   List: TList<TLspDiagnostic>;
   L, C, I: integer;
 begin
+  {$IFDEF FPC}
+  if (Method = '$/progress') and (Params is TJSONObject) then begin
+    if TJSONObject(Params).Find('value') is TJSONObject then
+      Progress(Params.GetValue<String>('token', ''), TJSONObject(Params).Find('value'));
+    Exit;
+  end;
+  {$ENDIF}
   if Method <> 'textDocument/publishDiagnostics' then
     Exit;
   if not (Params is TJSONObject) or not (Params.TryGetValue<String>('uri', Uri)) then
@@ -1708,6 +1768,7 @@ begin
   if fState = csStopped then Exit(ServerName + ': ' + fLastError);
   if (fState = csNotFound) and (fExe <> '') then Exit(ServerName + ': not found ' + fExe);
   if Stalled and fClient.Working then Exit(ServerName + ': busy, input is waiting');
+  if Stalled and fClient.Deserted then Exit(ServerName + ': not responding, an answer is due');
   if Stalled then Exit(ServerName + ': not responding, input is waiting');
   {$ENDIF}
   case fState of

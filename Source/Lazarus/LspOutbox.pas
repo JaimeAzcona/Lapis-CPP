@@ -23,13 +23,15 @@ type
   // processor, so a graph frame does not wake the writer: a timer does, moments later.
   TLspOutbox = class
   private type
-    TFrame = record Id: Integer; Data: TBytes end;
+    TFrame = record Id: Integer; Order: Int64; Data: TBytes end;
   private
     FLock: TCriticalSection;
     FReady, FLater: THandle; // an editor frame, a graph frame
     FFrames: TQueue<TFrame>;
     FSide: TList<TFrame>;
     FBytes, FSideBytes, FWriting, FPeak, FSidePeak, FWritten: Int64;
+    FOrder, FTaken: Int64;
+    FSideTaken: Integer;
   public
     // The server process, if any. PopItem returns wrAbandoned once it has ended
     // and no frame is waiting. Set before the writer starts, then only by it.
@@ -44,6 +46,12 @@ type
     function Withdraw(Id: Integer): Boolean;
     function PopItem(out Data: TBytes; out Id: Integer): TWaitResult;
     procedure Clear;
+    // The last requests the writer has begun to write. No other can have been
+    // answered. Editor requests count by Order, because one can be sent after a
+    // later number; graph requests leave in the order of their IDs. Any thread.
+    procedure Taken(out Order: Int64; out SideId: Integer);
+    // Producer thread: of the last frame queued with an ID. Never used again.
+    property Order: Int64 read FOrder;
     // Writer: the pipe took this many more bytes. Written is their sum, so that
     // a frame of any size shows progress before it is complete.
     procedure Wrote(Bytes: Integer);
@@ -54,8 +62,9 @@ type
     // document is no sign of a slow server and must not block every command. A
     // second frame of its size counts, so at most one of them is let through.
     function Crowded: Boolean;
-    // Nothing queued, nothing being written.
-    function Idle: Boolean;
+    // Nothing queued, nothing being written. Without Wait also False if the writer
+    // has the lock at this moment.
+    function Idle(Wait: Boolean = True): Boolean;
     property Peak: Int64 read FPeak;
     property SidePeak: Int64 read FSidePeak;
   end;
@@ -86,7 +95,9 @@ end;
 procedure TLspOutbox.PushItem(const Data: TBytes; Id: Integer);
 var Item: TFrame;
 begin
+  if Id > 0 then Inc(FOrder);
   Item.Id := Id;
+  Item.Order := FOrder;
   Item.Data := Data;
   FLock.Enter;
   try
@@ -109,6 +120,7 @@ begin
       (FSideBytes + Length(Data) <= LspSideBacklog);
     if not Result then Exit;
     Item.Id := Id;
+    Item.Order := 0;
     Item.Data := Data;
     FSide.Add(Item);
     Inc(FSideBytes, Length(Data));
@@ -151,10 +163,12 @@ begin
       if FFrames.Count > 0 then begin
         Item := FFrames.Dequeue;
         Dec(FBytes, Length(Item.Data));
+        FTaken := Item.Order;
       end else if FSide.Count > 0 then begin
         Item := FSide[0];
         FSide.Delete(0);
         Dec(FSideBytes, Length(Item.Data));
+        FSideTaken := Item.Id;
       end;
       if Have then begin
         Data := Item.Data;
@@ -169,6 +183,15 @@ begin
       WAIT_OBJECT_0 + 2: Exit(wrAbandoned);
     end;
   until False;
+end;
+
+procedure TLspOutbox.Taken(out Order: Int64; out SideId: Integer);
+begin
+  FLock.Enter;
+  try
+    Order := FTaken;
+    SideId := FSideTaken;
+  finally FLock.Leave end;
 end;
 
 function TLspOutbox.Backlog: Int64;
@@ -203,9 +226,9 @@ begin
   finally FLock.Leave end;
 end;
 
-function TLspOutbox.Idle: Boolean;
+function TLspOutbox.Idle(Wait: Boolean): Boolean;
 begin
-  FLock.Enter;
+  if Wait then FLock.Enter else if not FLock.TryEnter then Exit(False);
   try Result := (FFrames.Count = 0) and (FSide.Count = 0) and (FWriting = 0) finally FLock.Leave end;
 end;
 
