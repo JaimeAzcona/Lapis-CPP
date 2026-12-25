@@ -3,13 +3,14 @@
 // through a JSON tree. Both go through a real session and its reader thread, and
 // everything the editor sees is compared. Shows no window. Run test-locations.ps1.
 //   LocationTests [replies] [seed]
+//   LocationTests --guard [seed]    only the guard before the parser
 //   LocationTests --heap    heap and process memory of large replies, both ways
 program LocationTests;
 
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}
 
 uses Interfaces, Windows, SysUtils, Classes, Forms, fpjson, jsonparser, LspClient, LspFrames, LspSession, LspLocations,
-  LspLifecycle, TransportPeer, TransportKit;
+  LspLifecycle, TransportPeer, TransportKit, FrameGuardTests;
 
 const Me = 'a.cpp'; // the document that asks
 
@@ -516,7 +517,10 @@ begin
   Application.Initialize;
   try
     if ParamStr(1) = '--heap' then Weigh
+    else if ParamStr(1) = '--guard' then RunFrameGuards(StrToIntDef(ParamStr(2), 1))
     else begin
+      // First: blocks that a reader thread frees late would spoil its measurements.
+      RunFrameGuards(StrToIntDef(ParamStr(2), 1));
       Known;
       Late;
       Crossed;
