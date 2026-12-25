@@ -340,6 +340,7 @@ const
   Names: array[0..1] of String = ('some', 'many');
 var H: THost; S: TLspSession; Q: TSearch; I, J, K: Integer; B: TStringBuilder; Base, Mark, First, Note: String; T: QWord; Told: Boolean; Flaky: TFlakyClangd; Lease: Int64;
   function Ready: Boolean; begin Result := S.State = csReady end;
+  function Indexed: Boolean; begin Result := (S as TClangd).IndexState = ixReady end;
   function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
   function Uses1(Name, Source: Integer): Integer;
   begin
@@ -404,7 +405,8 @@ begin
     Told := True;
     Complete;
     Must(Told, 'every list from before the index was complete says so');
-    PumpFor(1000);
+    // The shards of an earlier run can hold all uses before clangd has read the files.
+    Await(Indexed, 60000);
     Search(Q, Files + 'f0.cpp', 4, 8, 30000);
     Keep(S.ReferencesScope = '', 'then nothing is said: "' + S.ReferencesScope + '"');
     Search(Q, Files + 'f0.cpp', J, 8, 30000);

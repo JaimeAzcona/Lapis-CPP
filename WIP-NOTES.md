@@ -22,3 +22,7 @@ A stamp check when a result is accepted cannot prove anything: the client does n
 - A: call `LspFilesChanged` after own builds, CMake, tools and on return of focus. One line per place in LclMain. Cheap, but tells only that something may have changed, and what other programs write while the IDE has the focus is missed.
 - B: a thread with ReadDirectoryChangesW on each project root (as TPythonFolder has). Complete for the root, not for headers outside it. It gives names, so Pyright can be told as well.
 - Recommended: A now, for the graph only, B before the gate opens. Telling Pyright changes the editor's traffic and diagnostics, so that is a product decision.
+
+## Results at 1cbcf6c (m8-wip 36a1cac merged)
+`test-all.sh`: all suites passed but one check in transport. Trace: M7, graph off and graph on identical, 137 lines.
+Transport suite: three rounds, 39 tests each: 1, 1 and 0 failed. Both failures are the same check in `notes`, a fault of the test: cached shards gave all uses while clangd was still indexing, and the note said so correctly. The test now waits for `IndexState`. After that only `notes` was run again, 8 times.
