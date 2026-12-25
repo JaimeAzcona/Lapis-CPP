@@ -529,7 +529,9 @@ class Whole(unittest.TestCase):
                     gate.load_run(run, PLAN, set(), set(), origin)
                 self.doCleanups()
         steps = next((self.root / "steps").glob("*.json"))
-        self.change_json("steps/" + steps.name, "program", value="candidate")
+        for key, value in dict(program="candidate", servername="peer-candidate", bench=origin["benches"]["candidate"],
+                               server=origin["servers"]["peer-candidate"]).items():
+            self.change_json("steps/" + steps.name, key, value=value)
         self.assertIn("was made by", "".join(gate.ticks(self.root / "steps", origin)[0]))
         origin["paths"]["pyright"] = "c:\\other\\node.exe"
         with self.assertRaisesRegex(ValueError, "another server was started"):
