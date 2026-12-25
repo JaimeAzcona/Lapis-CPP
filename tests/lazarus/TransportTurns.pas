@@ -17,6 +17,7 @@ procedure TestVersion;
 procedure TestWake;
 procedure TestCrash;
 procedure TestSpoiled;
+procedure TestFreed;
 
 implementation
 
@@ -557,6 +558,108 @@ begin
     Hold := nil;
     SetMemoryManager(Whole);
   end;
+end;
+
+{ Freed }
+
+var
+  Watched: Pointer; // the tree of the message whose callback raises
+  WatchedGone: Boolean;
+
+function SpyFree(P: Pointer): PtrUInt;
+begin
+  if (P <> nil) and (P = Watched) then begin
+    Watched := nil;
+    WatchedGone := True;
+  end;
+  Result := Whole.FreeMem(P);
+end;
+
+function SpyFreeSize(P: Pointer; Size: PtrUInt): PtrUInt;
+begin
+  if (P <> nil) and (P = Watched) then begin
+    Watched := nil;
+    WatchedGone := True;
+  end;
+  Result := Whole.FreeMemSize(P, Size);
+end;
+
+type
+  TFreedSink = class(TSink)
+    Handled, Kept: Integer;
+    procedure Fails(const Method: String; Params: TJSONValue);
+    procedure Handle(Sender: TObject; E: Exception);
+    procedure Run;
+  end;
+
+procedure TFreedSink.Fails(const Method: String; Params: TJSONValue);
+begin
+  Inc(Notes);
+  if How = allPaint then InvalidateRect(Wnd, nil, False);
+  if Notes mod 100 <> 0 then Exit;
+  WatchedGone := False;
+  Watched := Pointer(Params);
+  raise Exception.Create('late');
+end;
+
+// The application's handler can open a dialog, and a large tree would stay as long.
+procedure TFreedSink.Handle(Sender: TObject; E: Exception);
+begin
+  Inc(Handled);
+  if not WatchedGone then Inc(Kept);
+  WatchedGone := False;
+end;
+
+procedure TFreedSink.Run;
+var M: TMsg; T: QWord;
+begin
+  T := GetTickCount64 + 20000;
+  while (GetTickCount64 < T) and (Replies = 0) do
+    try
+      CheckSynchronize;
+      if PeekMessage(M, 0, 0, 0, PM_REMOVE) then DispatchMessage(M) else MsgWaitForMultipleObjects(0, nil, False, 10, QS_ALLINPUT);
+    except on E: Exception do Handle(nil, E) end;
+end;
+
+procedure TestFreed;
+const Path: array[0..3] of String = ('the queue', 'the timer', 'the queue without a timer', 'the wake-up behind the timer');
+var S: TFreedSink; I, Late: Integer; Was: Cardinal; Spy: TMemoryManager; Right: Boolean;
+begin
+  OpenWindow;
+  Was := LspLateMs;
+  GetMemoryManager(Whole);
+  Spy := Whole;
+  Spy.FreeMem := SpyFree;
+  Spy.FreeMemSize := SpyFreeSize;
+  SetMemoryManager(Spy);
+  try
+    for I := 0 to High(Path) do begin
+      S := TFreedSink.Create;
+      try
+        S.Client.OnNotification := S.Fails;
+        Application.OnException := S.Handle;
+        if I in [1, 2] then S.How := allPaint;
+        if I = 2 then LspLateMs := 0;
+        S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', '{"method":"n#","params":[1,[2,3],"four"]}']));
+        S.Client.Request('t/sync', nil, S.Done);
+        S.Hold(Many + 1);
+        Always := I = 3;
+        if I > 0 then InvalidateRect(Wnd, nil, False);
+        S.Run;
+        Always := False;
+        LspLateMs := Was;
+        Late := S.Client.Load.Late;
+        // Nothing else paints or types here, so the queue delivers all in the first case.
+        if I in [1, 3] then Right := Late > 100 else Right := Late < 100;
+        Keep((S.Notes = Many) and (S.Handled = 9) and Right, Format('%s: %d exceptions, %d messages by the timer', [Path[I], S.Handled, Late]));
+        Keep(S.Kept = 0, Format('the message is freed before the exception is handled, %d times it was not', [S.Kept]));
+      finally
+        Always := False;
+        LspLateMs := Was;
+        S.Free;
+      end;
+    end;
+  finally SetMemoryManager(Whole) end;
 end;
 
 { Rests }
