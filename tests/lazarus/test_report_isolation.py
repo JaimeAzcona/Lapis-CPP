@@ -160,6 +160,10 @@ def files_runs(root, change=None):
     """As measure-files.ps1 leaves them. change(name, receipt, result) may alter one."""
     root.mkdir(exist_ok=True)
     serial = 0
+
+    def write(name, text):  # only what differs from the last time, the folder is large
+        if not (root / name).exists() or (root / name).read_text() != text:
+            (root / name).write_text(text)
     for kind in ("cpp", "py"):
         for scenario in gate.FILES:
             for i, condition in enumerate(gate.CONDITIONS):
@@ -173,10 +177,10 @@ def files_runs(root, change=None):
                                servers=dict(clangd="clangd version 1 (x)", node="v1", pyright="1"))
                 if change:
                     change(name, receipt, result)
-                write_json(root / f"{name}.json", result)
-                (root / f"{name}.writer.log").write_text(name)
-                write_json(root / f"{name}.manifest.json", dict(
-                    receipt, result=receipt.get("result") or digest(root / f"{name}.json"), writer=digest(root / f"{name}.writer.log")))
+                write(f"{name}.json", json.dumps(result))
+                write(f"{name}.writer.log", name)
+                write(f"{name}.manifest.json", json.dumps(dict(
+                    receipt, result=receipt.get("result") or digest(root / f"{name}.json"), writer=digest(root / f"{name}.writer.log"))))
 
 
 STEPS = ("memory", "ticks", "runs", "dialogs", "files-report", "report")
@@ -917,7 +921,7 @@ class Evidence(unittest.TestCase):
                 ("py-burst-m7-r1", dict(scenario="save"), "result of another run"), ("py-burst-m7-r1", dict(failures=1), "without an answer"),
                 ("py-burst-m7-r1", dict(hover=slow(30)[1:]), "fewer than 100"), ("py-burst-off-r1", dict(ticks=[]), "no graph ticks")):
             with self.subTest(name=name, more=more):
-                problem = run(name, **more)[0][0]
+                problem = run(name, **more)[0][0]  # the first is enough
                 self.assertIn(f"{name}: ", problem)
                 self.assertIn(words, problem)
         for name, more, words in (
@@ -1039,8 +1043,9 @@ class Rules(unittest.TestCase):
         self.assertFalse(self.verdict(fine, fine, self.sample(others=[12.0] * 10)))
         near = self.verdict(fine, fine, self.sample(others=[28.0] * 10))
         self.assertEqual((near.method, near.near), ([], {gate.OVER_ALL}))
-        both = self.verdict(fine, fine, self.sample(28, others=[90.0] * 10))
-        self.assertEqual((both.clear("method"), both.near, both.open("method")), ([gate.OVER_ALL], {gate.OVER}, False))
+        for counted in 28, 32:  # just below and just over the limit
+            both = self.verdict(fine, fine, self.sample(counted, others=[90.0] * 10))
+            self.assertEqual((both.clear("method"), both.near, both.open("method")), ([gate.OVER_ALL], {gate.OVER}, False))
 
     def test_lost_diagnostics_fail(self):
         fine, lost = self.sample(), self.sample(lost=1)

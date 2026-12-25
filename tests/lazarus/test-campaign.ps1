@@ -172,7 +172,7 @@ try {
     Check ($m.regressions.result -eq 'ALL PASSED' -and $m.servers.clangd.version -eq '1.2.3' -and $m.benches.m7 -and $m.benches.'candidate-steps') 'the manifest names programs and regressions'
     $log = Get-Content -LiteralPath (Get-Item "$place\one\logs\*-files-report.log").FullName -Raw
     Check ($log -match '12 results' -and $names[-2] -eq 'files-report' -and $m.benches.'files-candidate') 'changed files are measured and checked in steps of their own'
-    $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|manifest\.json|m7\.zip' })
+    $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|(?<!\.)manifest\.json|m7\.zip' })
     $noted = ($records | Where-Object event -eq 'end' | ForEach-Object { $_.files.PSObject.Properties } | Measure-Object).Count
     Check ($loose.Count -eq $noted) "every file belongs to a step ($($loose.Count) and $noted)"
     Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'kit here') 'the paths of the servers arrive whole'
