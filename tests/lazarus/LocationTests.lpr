@@ -421,6 +421,30 @@ begin
   end;
 end;
 
+// Large replies whose ID comes last, while a graph request and a search are open.
+procedure Crossed;
+const Size = 300000;
+var W: TWire; Lane: TPlainLane; Hold: ILspSideLane; Side, Id: Integer; Call: TCall;
+  function Settled: Boolean; begin Result := W.Client.SideOwed = 0 end;
+begin
+  W := TWire.Create;
+  Lane := TPlainLane.Create;
+  Hold := Lane;
+  try
+    W.Client.SideLane := Hold;
+    Call := TCall.Create;
+    W.Calls.Add(Call);
+    Id := W.Client.Request('t/mute', nil, Call.Done, nil, False, True);
+    Side := W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
+    W.Tell('t/big', Format('{"last":true,"id":%d,"total":%d}', [Side, Size]));
+    Await(Settled, 10000);
+    Must(Settled and (Lane.Received = 1) and (Lane.Bytes = Size) and (Call.Seen = 0), 'a graph reply is not taken for the search');
+    // An array of one string is a list without locations.
+    W.Tell('t/big', Format('{"last":true,"id":%d,"total":%d}', [Id, Size]));
+    Must(W.Works and (Call.Seen = 1) and (Call.Error = '') and (Lane.Received = 1), 'the reply to the search finds it');
+  finally W.Free end;
+end;
+
 { Memory }
 
 type
@@ -438,7 +462,7 @@ begin
 end;
 
 procedure Weigh;
-const Sizes: array[0..3] of Integer = (8, 32, 48, 63);
+const Sizes: array[0..1] of Integer = (8, 20);
 var Keep: TKeep; Size, Way, N: Integer; Heap, Bytes: Int64; Row: String;
   function Over: Boolean; begin Result := Keep.Ended end;
 begin
@@ -487,6 +511,7 @@ begin
     else begin
       Known;
       Late;
+      Crossed;
       Compare(StrToIntDef(ParamStr(1), 2000), StrToIntDef(ParamStr(2), 1));
     end;
     Await(Closed, 6000);

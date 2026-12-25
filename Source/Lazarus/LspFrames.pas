@@ -151,6 +151,9 @@ function ReadName(var P: PAnsiChar; Stop: PAnsiChar; out Name: ShortString): TJs
 function JsonDepth(P, Stop: PAnsiChar): Integer;
 // Nil if there is no memory. Zero bytes take none.
 function NewLspText(Size: Integer): ILspText;
+// Frees what other threads released of this thread's memory. The FPC heap leaves it
+// until this thread runs out of blocks, which can be never after a large tree.
+procedure CollectHeap;
 
 implementation
 
@@ -211,6 +214,18 @@ begin
   Text := NewSpace(Size);
   Result := Text;
   if (Text <> nil) and not Text.Reach(Size) then Result := nil;
+end;
+
+procedure CollectHeap;
+const Size = 500; Count = 1024; // more than one chunk of the heap has of this size
+var Blocks: array[0..Count - 1] of Pointer; I: Integer;
+begin
+  // The heap looks for released small blocks when it has no free one of a size,
+  // and for released large ones whenever it is asked for one.
+  for I := 0 to High(Blocks) do GetMem(Blocks[I], Size);
+  for I := 0 to High(Blocks) do FreeMem(Blocks[I]);
+  GetMem(Blocks[0], 4096);
+  FreeMem(Blocks[0]);
 end;
 
 procedure SkipBlank(var P: PAnsiChar; Stop: PAnsiChar);

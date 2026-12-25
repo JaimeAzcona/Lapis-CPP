@@ -613,6 +613,12 @@ begin
   Queue(Deliver);
 end;
 
+const
+  BulkyCost = 4 * 1024 * 1024;
+
+var
+  Released: LongInt; // messages of that cost that the UI thread has freed, all clients
+
 procedure TReaderThread.Deliver;
 var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
 begin
@@ -640,6 +646,7 @@ begin
       end;
     if Assigned(LspProbe) then LspProbe(lsHandled, Item.Id, Item.Bytes);
   finally Item.Value.Free end;
+  if Item.Cost >= BulkyCost then InterlockedIncrement(Released);
   if Assigned(LspProbe) then LspProbe(lsFreed, Item.Id, Item.Bytes);
 end;
 
@@ -949,8 +956,9 @@ var
   Chunk: array of Byte;
   Got: DWORD;
   Framer: TClientFramer;
-  Portion: Integer;
+  Portion, Collected: Integer;
 begin
+  Collected := Released;
   Portion := 0;
   SetLength(Chunk, 64 * 1024);
   Framer := TClientFramer.Create;
@@ -960,6 +968,10 @@ begin
       if not ReadFile(fHandle, Chunk[0], Length(Chunk), Got, nil) or (Got = 0) then
         Break; // pipe closed: the server exited
       InterlockedExchangeAdd64(fReceived, Got);
+      if Collected <> Released then begin
+        Collected := Released;
+        CollectHeap;
+      end;
       Framer.Feed(@Chunk[0], Got);
       // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
       // for a graph reply, so it comes in portions until an editor request needs
