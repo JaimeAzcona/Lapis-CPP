@@ -608,7 +608,7 @@ end;
 
 procedure TestFlood;
 const Limit = 250; Writers = 3; Life = 6000;
-var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest, Sum: QWord; Answers: Integer; Full: Boolean;
+var W: TWire; Slow: TSlowReader; C: TCall; I, Before, Most: Integer; T, Took, Longest, Sum: QWord; Answers: Integer; Full: Boolean;
   function Arrived: Boolean; begin Result := W.Notes >= 900 end;
   function Done: Boolean; begin Result := C.Freed > 0 end;
 begin
@@ -618,15 +618,20 @@ begin
     W.OnNote := Slow.Note;
     for I := 1 to Writers do W.Tell('t/spawn', Format('{"ms":%d,"chatty":true}', [Life]));
     Longest := 0;
+    Most := 0;
     Answers := 0;
     T := GetTickCount64;
     repeat
+      Before := W.Notes;
       Took := GetTickCount64;
       TransportKit.Pump;
       Took := GetTickCount64 - Took;
+      if W.Notes - Before > Most then Most := W.Notes - Before;
       if Took > Longest then Longest := Took;
     until GetTickCount64 - T >= Life div 2;
     Must(Longest < Limit, Format('the UI thread gets to its other work, longest wait %d ms', [Longest]));
+    // This does not depend on the load of the computer.
+    Must(Most < 900, Format('a call of the message loop ends, after %d messages at most', [Most]));
     Keep(W.Notes > 1000, Format('while messages arrive, %d', [W.Notes]));
     for I := 1 to 3 do begin
       C := W.Ask('t/sync');

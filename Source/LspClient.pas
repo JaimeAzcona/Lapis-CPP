@@ -587,6 +587,7 @@ type
     fTimed: Boolean;
     fTimer: PtrUInt; // UI thread, like all of these
     fRescue: THandle; // set as long as fTimer is
+    fTurnEnd: Int64; // of the last turn by the timer
     fSealed: Boolean; // the inbox takes no more, but is still delivered
     procedure Deliver;
     procedure DeliverNext;
@@ -829,6 +830,9 @@ procedure LateTimer(Wnd: HWND; Msg: UINT; Id: PtrUInt; Time: DWORD); stdcall;
 var Reader: TReaderThread; Failure: TLateFailure;
 begin
   InterlockedExchange(Asked[Id and High(Asked)], 0);
+  // Rescue may have posted this while the last turn went on. Another one so soon would
+  // leave no time for the rest, and Application.ProcessMessages would never return.
+  if LateTimers.TryGetValue(Id, Reader) and ((Clock - Reader.fTurnEnd) * 2000 < LspLateMs * ClockRate) then Exit;
   // Input and painting had their time: Windows sends this when there is neither, and
   // Rescue only after a while.
   NewTurn;
@@ -891,6 +895,7 @@ end;
 // It would go on by itself, but then it could be due again before every other timer.
 procedure TReaderThread.Restart;
 begin
+  fTurnEnd := Clock;
   if (LspLateMs <> 0) and (SetTimer(0, fTimer, LspLateMs, TIMERPROC(@LateTimer)) = fTimer) and
     ChangeTimerQueueTimer(0, fRescue, LspTurnWait, LspTurnWait) then Exit;
   StopTimer;
