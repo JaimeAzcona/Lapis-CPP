@@ -175,7 +175,7 @@ Definitions, symbols and other replies still use a tree. The limit of 512 MiB is
 | The note about missing references | Uses the real limit of the running clangd, and says when the index is still being built |
 | A wrongly encoded path, or a number out of range, in a reply | Raised an exception, and the command got no answer. The path is now taken literally, and a place with such a number is left out (`eead26c`) |
 
-**Still open there:** files that change on disk without the editor (I13) need a decision, see the [handoff](M8_3A_HANDOFF.md). Up to 1,024 waiting messages are still delivered in one go.
+**Still open there:** files that change on disk without the editor (I13) need a decision, see the [handoff](M8_3A_QUALIFICATION.md). Up to 1,024 waiting messages are still delivered in one go.
 
 **What the servers really report (merged with `759c98e`).** Tests with hand-written truth for C, C++ and Python are described in [their own page](M8_3A_SEMANTICS.md). No false edge passed the new check. It confirms that a place names a symbol, never that it calls it.
 
@@ -227,7 +227,7 @@ The failed check was a fault of the test: clangd had given all uses before it sa
 
 **The slow ticks are a defect to fix, not noise.** One of the two waited 12.72 ms in the call that reads the lane under its lock (`TGraphLane.Poll`). The other waited 13.2 ms elsewhere in `Collect`, neither at that lock nor in the hand-over. Both used less than 0.1 ms of processor time. The paired work of equal size never took more than 4.34 ms. The remark above that it points to Windows was wrong.
 
-**This campaign is superseded.** The code has changed since, so the qualification begins again at step 1, see the [handoff](M8_3A_HANDOFF.md). Its files are kept as they are.
+**This campaign is superseded.** The code has changed since, so the qualification begins again at step 1, see the [handoff](M8_3A_QUALIFICATION.md). Its files are kept as they are.
 
 **Restart of this campaign**, only with product and harness exactly as in `a72bc5b`: check out that commit, run `measure-isolation.ps1 -Build` with `-OutputDir third_party/out/m83/campaign2`, then `bash third_party/out/m83/campaign2.sh 5`. With any later product or harness, use a new folder and begin at step 1. Results of different builds are never put together.
 

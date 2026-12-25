@@ -4,7 +4,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ## State · 2026-12-24 · all branches merged, qualification to be run, gate closed
 
-**Start with the [handoff](M8_3A_HANDOFF.md).** It has the exact procedure for the qualification and the open decisions. The [remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) says what was changed and why.
+**Start with the [handoff](M8_3A_QUALIFICATION.md).** It has the exact procedure for the qualification and the open decisions. The [remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) says what was changed and why.
 
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
 - **Phase 1**, the transport and editor fixes, is on `m8-wip`. The operator approved its values provisionally, with [conditions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24).
@@ -13,8 +13,8 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ### For the next session
 
-1. Get the operator's [decisions](M8_3A_HANDOFF.md#decisions-for-the-operator).
-2. Run `tests/lazarus/test-all.sh final`, then the [campaign](M8_3A_HANDOFF.md#the-campaign) from step 1. The two earlier campaigns were made with older code and do not count.
+1. Get the operator's [decisions](M8_3A_QUALIFICATION.md#decisions-for-the-operator).
+2. Run `tests/lazarus/test-all.sh final`, then the [campaign](M8_3A_QUALIFICATION.md#the-campaign) from step 1. The two earlier campaigns were made with older code and do not count.
 3. Judge it, fix what failed, keep every failed measurement, and measure the fix again in a new folder.
 4. Have the result reviewed independently, then ask the operator about the gate.
 
