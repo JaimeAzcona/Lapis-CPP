@@ -52,9 +52,17 @@ type
     procedure ShowText(const Title, Text: String);
   end;
 
+  // A proposed upstream is local to the running push -u until Git confirms it.
+  TGitTracking = record
+    Upstream, Pending: String;
+    procedure Finish(ExitCode: DWORD; Cancelled: Boolean);
+  end;
+
   TGitRemoteForm = class(TForm)
   private
-    fRoot, fBranch, fUpstream: String;
+    fRoot, fBranch: String;
+    fTracking: TGitTracking;
+    fTrackingLabel: TLabel;
     fRemotes: TGitRemoteList;
     fLog: TGitDialogLog;
     fStatus: TGitDialogStatus;
@@ -70,7 +78,7 @@ type
     function S(V: integer): integer;
     procedure LoadRemotes;
     procedure UpdateButtons;
-    procedure RunNetwork(const Args, What: String);
+    procedure RunNetwork(const Args, What: String; const PublishAs: String = '');
     procedure FetchClick(Sender: TObject);
     procedure PullClick(Sender: TObject);
     procedure PushClick(Sender: TObject);
@@ -162,8 +170,8 @@ var
   OldNo, NewNo: integer;
   InHunk: boolean;
   Cols: integer; // marker columns: 1, or one per parent in a combined diff (diff --cc)
-  P: integer;
-  Parts: TArray<String>;
+  P, Count: integer;
+  Parts, Lines: TArray<String>;
   Prefix: String;
 
   function StartOf(const Range: String): integer;
@@ -179,11 +187,14 @@ var
 
 begin
   Result := nil;
+  Lines := AdjustLineBreaks(Text, tlbsLF).Split([#10]);
+  SetLength(Result, Length(Lines));
+  Count := 0;
   OldNo := 0;
   NewNo := 0;
   InHunk := False;
   Cols := 1;
-  for L in AdjustLineBreaks(Text, tlbsLF).Split([#10]) do begin
+  for L in Lines do begin
     D.Text := L;
     D.OldNo := 0;
     D.NewNo := 0;
@@ -202,7 +213,9 @@ begin
       OldNo := 0;
       NewNo := 0;
       for Prefix in Parts do
-        if StartsStr('-', Prefix) and (OldNo = 0) then
+        // The function heading after the closing @@ may itself contain + or - numbers.
+        if StartsStr('@@', Prefix) then Break
+        else if StartsStr('-', Prefix) and (OldNo = 0) then
           OldNo := StartOf(Prefix)
         else if StartsStr('+', Prefix) then
           NewNo := StartOf(Prefix);
@@ -235,7 +248,8 @@ begin
         Inc(NewNo);
       end;
     end;
-    Result := Result + [D];
+    Result[Count] := D;
+    Inc(Count);
   end;
   // no trailing empty line
   if (Length(Result) > 0) and (Result[High(Result)].Text = '') then
@@ -411,19 +425,25 @@ begin
     Result := What + ': done.'#10 + R.Output + R.Error;
 end;
 
+procedure TGitTracking.Finish(ExitCode: DWORD; Cancelled: Boolean);
+begin
+  if (Pending <> '') and (ExitCode = 0) and not Cancelled then
+    Upstream := Pending;
+  Pending := '';
+end;
+
 { TGitRemoteForm }
 
 constructor TGitRemoteForm.CreateFor(AOwner: TComponent; const Root, Branch, Upstream: String);
 var
   Top, Bar: TPanel;
   Col: TListColumn;
-  Lbl: TLabel;
   X: integer;
 begin
   inherited CreateNew(AOwner);
   fRoot := Root;
   fBranch := Branch;
-  fUpstream := Upstream;
+  fTracking.Upstream := Upstream;
   ActiveRemoteForm := Self;
   Caption := 'Remote - ' + Root;
   BorderStyle := bsSizeable;
@@ -442,19 +462,13 @@ begin
   Top.Height := S(210);
   Top.BevelOuter := bvNone;
 
-  Lbl := TLabel.Create(Self);
-  Lbl.Parent := Top;
-  Lbl.SetBounds(S(10), S(8), S(700), S(36));
-  Lbl.AutoSize := False;
-  Lbl.WordWrap := True;
-  Lbl.Anchors := [akLeft, akTop, akRight];
-  Lbl.ShowAccelChar := False;
-  if Upstream <> '' then
-    Lbl.Caption := 'Branch ' + Branch + ' tracks ' + Upstream + '. Pull only fast-forwards (it never ' +
-      'merges or overwrites your changes); push never forces.'
-  else
-    Lbl.Caption := 'Branch ' + Branch + ' tracks no remote branch yet: Push offers to publish it. ' +
-      'Pull only fast-forwards; push never forces.';
+  fTrackingLabel := TLabel.Create(Self);
+  fTrackingLabel.Parent := Top;
+  fTrackingLabel.SetBounds(S(10), S(8), S(700), S(36));
+  fTrackingLabel.AutoSize := False;
+  fTrackingLabel.WordWrap := True;
+  fTrackingLabel.Anchors := [akLeft, akTop, akRight];
+  fTrackingLabel.ShowAccelChar := False;
 
   fRemotes := TGitRemoteList.Create(Self);
   fRemotes.Parent := Top;
@@ -564,14 +578,21 @@ begin
   Busy := Assigned(fRun);
   Any := fRemotes.Items.Count > 0;
   fFetch.Enabled := not Busy and Any;
-  fPull.Enabled := not Busy and (fUpstream <> '');
+  if fTracking.Upstream <> '' then
+    fTrackingLabel.Caption := 'Branch ' + fBranch + ' tracks ' + fTracking.Upstream +
+      '. Pull only fast-forwards. Push never forces.'
+  else if (fBranch = '') or (fBranch = '(detached)') then
+    fTrackingLabel.Caption := 'Switch to a branch to pull or push.'
+  else
+    fTrackingLabel.Caption := 'Branch ' + fBranch + ' has no upstream. Push offers to publish it.';
+  fPull.Enabled := not Busy and (fTracking.Upstream <> '');
   fPush.Enabled := not Busy and Any and (fBranch <> '') and (fBranch <> '(detached)');
   fAdd.Enabled := not Busy;
   fRemove.Enabled := not Busy and Any;
   fStop.Enabled := Busy;
 end;
 
-procedure TGitRemoteForm.RunNetwork(const Args, What: String);
+procedure TGitRemoteForm.RunNetwork(const Args, What: String; const PublishAs: String);
 var
   {$IFNDEF FPC}Me: TGitRemoteForm;{$ENDIF}
   Exe: String;
@@ -583,6 +604,7 @@ begin
     Log('git.exe was not found on PATH.');
     Exit;
   end;
+  fTracking.Pending := PublishAs;
   {$IFDEF FPC}fWhat := What;{$ELSE}Me := Self;{$ENDIF}
   Log('> git ' + Args);
   fStatus.Caption := What + '...';
@@ -602,6 +624,7 @@ begin
       if ActiveRemoteForm <> Me then
         Exit;
       Me.fRun := nil;
+      Me.fTracking.Finish(ExitCode, Cancelled);
       Me.fChanged := True;
       if Cancelled then
         Me.fStatus.Caption := What + ': stopped.'
@@ -628,6 +651,7 @@ procedure TGitRemoteForm.NetworkDone(ExitCode: DWORD; Cancelled: Boolean);
 begin
   fRun := nil;
   if ActiveRemoteForm <> Self then Exit;
+  fTracking.Finish(ExitCode, Cancelled);
   fChanged := True;
   if Cancelled then fStatus.Caption := fWhat + ': stopped.'
   else if ExitCode = 0 then fStatus.Caption := fWhat + ': done.'
@@ -655,7 +679,7 @@ procedure TGitRemoteForm.PushClick(Sender: TObject);
 var
   Remote: String;
 begin
-  if fUpstream <> '' then
+  if fTracking.Upstream <> '' then
     RunNetwork('push', 'Push')
   else begin
     if fRemotes.ItemIndex < 0 then
@@ -665,8 +689,7 @@ begin
       [fBranch, Remote, fRemotes.Items[fRemotes.ItemIndex].SubItems[0], fBranch]), mtConfirmation, [mbYes, mbNo],
       0, mbYes) <> mrYes then
       Exit;
-    fUpstream := Remote + '/' + fBranch; // pull becomes possible once it is there
-    RunNetwork('push -u "' + Remote + '" "' + fBranch + '"', 'Push');
+    RunNetwork('push -u "' + Remote + '" "' + fBranch + '"', 'Push', Remote + '/' + fBranch);
   end;
 end;
 
@@ -716,8 +739,8 @@ begin
     Exit;
   R := RunGit(fRoot, 'remote remove "' + Name + '"');
   Log(GitResultText(R, 'Remove remote ' + Name));
-  if StartsText(Name + '/', fUpstream) and R.Ok and (R.ExitCode = 0) then
-    fUpstream := '';
+  if StartsStr(Name + '/', fTracking.Upstream) and R.Ok and (R.ExitCode = 0) then
+    fTracking.Upstream := '';
   fChanged := True;
   LoadRemotes;
   UpdateButtons;
@@ -736,6 +759,9 @@ begin
   CanClose := not Assigned(fRun);
   if not CanClose and (MessageDlg('git is still running. Stop it and close?', mtConfirmation, [mbYes, mbNo], 0,
     mbNo) = mrYes) then begin
+    // The modal confirmation pumps messages, including the completion callback.
+    CanClose := not Assigned(fRun);
+    if CanClose then Exit;
     fRun.Cancel;
     {$IFDEF FPC}
     fCloseAfter := True;

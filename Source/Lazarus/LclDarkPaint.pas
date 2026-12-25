@@ -429,14 +429,24 @@ var
   Focused, Dropped: Boolean;
   Index: LRESULT;
   Item: TDrawItemStruct;
+  Info: TComboInfo;
+  FocusWnd: HWND;
 begin
   GetClientRect(Wnd, R);
-  Focused := GetFocus = Wnd;
+  // An editable combo passes keyboard focus to its child edit.
+  FocusWnd := GetFocus;
+  Focused := (FocusWnd = Wnd) or IsChild(Wnd, FocusWnd);
   Dropped := SendMessage(Wnd, CB_GETDROPPEDSTATE, 0, 0) <> 0;
   Fill(DC, R, DarkColors.Paper);
   if Focused or Dropped then Frame(DC, R, DarkColors.Accent) else Frame(DC, R, DarkColors.Line);
-  B := R;
-  B.Left := B.Right - GetSystemMetrics(SM_CXVSCROLL);
+  // Match the actual drop button, including the control's current DPI.
+  Info.Size := SizeOf(Info);
+  if Assigned(ComboInfo) and ComboInfo(Wnd, Info) and not IsRectEmpty(Info.Button) then
+    B := Info.Button
+  else begin
+    B := R;
+    B.Left := B.Right - GetSystemMetrics(SM_CXVSCROLL);
+  end;
   if IsWindowEnabled(Wnd) then Chevron(DC, B, DarkColors.Ink, True) else Chevron(DC, B, DarkColors.Dim, True);
   if HasEdit(Wnd) then Exit; // the edit child paints the text
   T := R;
@@ -473,9 +483,17 @@ begin
 end;
 
 function ComboProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
-var PS: TPaintStruct; DC: HDC;
+var PS: TPaintStruct; DC: HDC; Saved: Integer;
 begin
   case Msg of
+    WM_PRINTCLIENT: begin
+      DC := HDC(WP);
+      Saved := SaveDC(DC);
+      try PaintCombo(Wnd, DC) finally
+        if Saved <> 0 then RestoreDC(DC, Saved);
+      end;
+      Exit(0);
+    end;
     WM_PAINT: begin
       DC := BeginPaint(Wnd, PS);
       try PaintCombo(Wnd, DC) finally EndPaint(Wnd, PS) end;
