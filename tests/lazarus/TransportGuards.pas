@@ -608,7 +608,8 @@ end;
 
 procedure TestFlood;
 const Limit = 1500; Writers = 3; Life = 6000;
-var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest: QWord; Answers: Integer;
+var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest, Sum: QWord; Answers: Integer; Full: Boolean;
+  function Arrived: Boolean; begin Result := W.Notes >= 900 end;
   function Done: Boolean; begin Result := C.Freed > 0 end;
 begin
   Slow := TSlowReader.Create;
@@ -633,6 +634,35 @@ begin
       if C.Answered('synced') then Inc(Answers);
     end;
     Keep(Answers = 3, 'and requests are answered');
+  finally
+    W.Free;
+    W := nil;
+  end;
+  // A burst that is over must not hold back what comes later.
+  W := TWire.Create;
+  try
+    W.OnNote := Slow.Note;
+    Sum := 0;
+    Full := True;
+    for I := 1 to 5 do begin
+      W.Notes := 0;
+      W.Tell('t/burst', '{"count":900,"text":"{\"method\":\"n#\",\"params\":[]}"}');
+      Await(Arrived, 5000);
+      PumpFor(60);
+      T := GetTickCount64;
+      C := W.Ask('t/sync');
+      Await(Done, 5000);
+      T := GetTickCount64 - T;
+      Inc(Sum, T);
+      // The UI thread dispatches nothing now, and the reader goes on.
+      W.Tell('t/burst', '{"count":900,"text":"{\"method\":\"n#\",\"params\":[]}"}');
+      Sleep(400);
+      Full := Full and (W.Client.Load.InboxCount = 900);
+      W.Notes := 0;
+      Await(Arrived, 5000);
+    end;
+    Must(Sum <= 64, Format('after a burst the next answer comes at once, five took %d ms', [Sum]));
+    Keep(Full, 'and the reader takes all of the next burst');
   finally
     W.Free;
     Slow.Free;

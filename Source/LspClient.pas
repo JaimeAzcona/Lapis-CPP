@@ -654,10 +654,12 @@ begin
   repeat
     fLock.Enter;
     try
-      Pause := GetTickCount64 - fRunStart;
+      Clear := fInbox.Count = 0;
+      // Two clock ticks with nothing to deliver are a break.
+      if Clear and (GetTickCount64 - fRunLast > 32) then fRun := 0;
+      Pause := fRunLast - fRunStart;
       if fClosed or (fRun < LspRunCount) or (Pause < LspRunTime) then Exit;
       Pause := LspRunPause + 2 * Pause div QWord(fRun);
-      Clear := fInbox.Count = 0;
       if Clear then fRun := 0 else fRoom.ResetEvent;
     finally fLock.Leave end;
     if not Clear then fRoom.WaitFor(INFINITE);
@@ -694,7 +696,7 @@ var
   Released: LongInt; // messages of that cost that the UI thread has freed, all clients
 
 procedure TReaderThread.Deliver;
-var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject; Now: QWord;
+var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
 begin
   Client := fClient;
   fLock.Enter;
@@ -704,14 +706,9 @@ begin
     Dec(fLoad.InboxCost, Item.Cost);
     fLoad.InboxCount := fInbox.Count;
     fRoom.SetEvent;
-    // Two clock ticks without a message are a break.
-    Now := GetTickCount64;
-    if (fRun = 0) or (Now - fRunLast > 32) then begin
-      fRun := 0;
-      fRunStart := Now;
-    end;
+    fRunLast := GetTickCount64;
+    if fRun = 0 then fRunStart := fRunLast;
     Inc(fRun);
-    fRunLast := Now;
   finally fLock.Leave end;
   // A callback may free the client and this thread.
   try
