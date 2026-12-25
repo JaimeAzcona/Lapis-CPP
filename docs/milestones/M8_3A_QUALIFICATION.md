@@ -43,6 +43,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 - **After an interruption**, run the same command with `-From <the step after the last line in progress.txt>`. What the interrupted step left is moved to `qualify1-logs\interrupted-…` and does not count. The script refuses to go on if the code changed.
 - `-List` shows the steps and runs nothing.
 
+**The script was tried** on 2026-12-24 in `third_party/out/m83/qualify-trial`: preparation, an interruption in step 3, the refusal of a step that was never begun, and going on. That folder is no evidence. The interrupted files are in `qualify-trial-logs`.
+
+**Short diagnostics on the merged code**, no evidence for the gate either (`diag-final`):
+
+- The memory report accepted all 10 cases. The longest time without a sample was 8.7 ms. The largest accepted reply, 63 MiB, added 69 MiB, or 77 with two graph replies stored.
+- The longest graph tick against the test peer was 1.24 ms.
+- With Pyright, the rows still collect overlapping attempts at the slower pace. The run was stopped after ten minutes.
+
 ## Judging it
 
 1. The verdict is `third_party\out\m83\qualify1\report.md`, with the reasons in `qualify1-logs\44-report.log`. The memory report is step 2, the dialogs step 43.
@@ -51,7 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 4. If something fails: keep it, find the cause, correct it, and begin again in a new folder.
 5. Then have the result reviewed by somebody who did not write the code, and ask the operator about the gate.
 
-**What may well fail.** The memory report rejected both earlier runs because the sampler paused for more than 20 ms (20.8 to 28.0). The rule is unchanged. The column that compares growth with the estimate says little for references now, because they no longer build a tree. In Pyright rows the graph sends fewer requests than before, so watch the number of overlapping attempts.
+**What may well fail.** The memory report rejected both earlier runs because the sampler paused for more than 20 ms (20.8 to 28.0). The rule is unchanged, and the trial stayed below it. The column that compares growth with the estimate says little for references now, because they no longer build a tree. In Pyright rows the graph sends fewer requests than before, so watch the number of overlapping attempts.
 
 ## Decisions for the operator
 

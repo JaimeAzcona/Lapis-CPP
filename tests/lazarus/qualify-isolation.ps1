@@ -20,6 +20,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $short = 'definition,prepare,outgoing'
+# The servers start in another folder, so their paths must be complete.
+if (!$List) {
+    foreach ($file in $Node,$Pyright) { if (!(Test-Path -LiteralPath $file)) { throw "Not found: $file" } }
+    $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
+}
 $py = @('-Node',$Node,'-Pyright',$Pyright)
 $steps = New-Object Collections.ArrayList
 function Add-Step([string]$Name, [object[]]$Arguments) { [void]$steps.Add(@{ Name = $Name; Arguments = $Arguments }) }
@@ -63,7 +68,6 @@ Push-Location $root
 try {
     $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir).TrimEnd('\')
     $m7 = "$root\third_party\out\m7-control"; $logs = "$OutputDir-logs"; $progress = "$logs\progress.txt"
-    foreach ($file in $Node,$Pyright) { if (!(Test-Path -LiteralPath $file)) { throw "Not found: $file" } }
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
     $commit = "$(git rev-parse HEAD)"
     # Later commits may touch documents only.
