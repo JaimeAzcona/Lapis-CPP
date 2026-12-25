@@ -62,8 +62,9 @@ type
     // document is no sign of a slow server and must not block every command. A
     // second frame of its size counts, so at most one of them is let through.
     function Crowded: Boolean;
-    // Nothing queued, nothing being written.
-    function Idle: Boolean;
+    // Nothing queued, nothing being written. Without Wait also False if the writer
+    // has the lock at this moment.
+    function Idle(Wait: Boolean = True): Boolean;
     property Peak: Int64 read FPeak;
     property SidePeak: Int64 read FSidePeak;
   end;
@@ -225,9 +226,9 @@ begin
   finally FLock.Leave end;
 end;
 
-function TLspOutbox.Idle: Boolean;
+function TLspOutbox.Idle(Wait: Boolean): Boolean;
 begin
-  FLock.Enter;
+  if Wait then FLock.Enter else if not FLock.TryEnter then Exit(False);
   try Result := (FFrames.Count = 0) and (FSide.Count = 0) and (FWriting = 0) finally FLock.Leave end;
 end;
 

@@ -13,6 +13,7 @@ procedure TestLarge;
 procedure TestLeave;
 procedure TestHeld;
 procedure TestEnded;
+procedure TestFlood;
 procedure TestExact;
 
 implementation
@@ -585,6 +586,56 @@ begin
   finally
     W.Free;
     Hold := nil;
+  end;
+end;
+
+{ A process that never stops writing }
+
+type
+  TSlowReader = class
+    procedure Note(const Method: String);
+  end;
+
+// As a small message with diagnostics takes, and longer than writing one.
+procedure TSlowReader.Note(const Method: String);
+var Now, Till, Rate: Int64;
+begin
+  QueryPerformanceFrequency(Rate);
+  QueryPerformanceCounter(Till);
+  Inc(Till, Rate div 5000);
+  repeat QueryPerformanceCounter(Now) until Now >= Till;
+end;
+
+procedure TestFlood;
+const Limit = 1500; Writers = 3; Life = 6000;
+var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest: QWord; Answers: Integer;
+  function Done: Boolean; begin Result := C.Freed > 0 end;
+begin
+  Slow := TSlowReader.Create;
+  W := TWire.Create;
+  try
+    W.OnNote := Slow.Note;
+    for I := 1 to Writers do W.Tell('t/spawn', Format('{"ms":%d,"chatty":true}', [Life]));
+    Longest := 0;
+    Answers := 0;
+    T := GetTickCount64;
+    repeat
+      Took := GetTickCount64;
+      TransportKit.Pump;
+      Took := GetTickCount64 - Took;
+      if Took > Longest then Longest := Took;
+    until GetTickCount64 - T >= Life div 2;
+    Must(Longest < Limit, Format('the UI thread gets to its other work, longest wait %d ms', [Longest]));
+    Keep(W.Notes > 1000, Format('while messages arrive, %d', [W.Notes]));
+    for I := 1 to 3 do begin
+      C := W.Ask('t/sync');
+      Await(Done, 5000);
+      if C.Answered('synced') then Inc(Answers);
+    end;
+    Keep(Answers = 3, 'and requests are answered');
+  finally
+    W.Free;
+    Slow.Free;
   end;
 end;
 

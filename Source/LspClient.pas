@@ -32,7 +32,7 @@ interface
 
 uses
   Windows, SysUtils, Classes,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, ExtCtrls, LspOutbox, LspFrames;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox, LspFrames;
   {$ELSE}System.JSON, System.SyncObjs, System.Generics.Collections;{$ENDIF}
 
 type
@@ -150,7 +150,7 @@ type
     fSuspectSide: Integer;
     fLosses: Integer; // of them, how many surely got no other reply
     fLossWhy: String;
-    fLossTimer: TTimer;
+    fLossTimer: PtrUInt; // of Windows, because this unit is used without a GUI too
     fLossTick, fLossAge, fLossQuiet: QWord; // ms since the first loss, and since the server did anything
     fLossHeard: Int64;
     fLossUse: TLspUse;
@@ -199,7 +199,8 @@ type
     // does anything at all.
     procedure ReplyLost(const UpTo: Int64; SideUpTo: Integer; Sure: Boolean; const Why: String);
     function Suspects: Integer;
-    procedure LossTick(Sender: TObject);
+    procedure LossTick;
+    procedure StopLossTimer;
     procedure ForgetLoss;
     procedure FailSuspects;
     procedure FailPending(const UpTo: Int64; SideUpTo: Integer; const Why: String);
@@ -273,6 +274,7 @@ type
     procedure HurrySide;
     // Too much waits for the server: hold back edits and refuse requests.
     function Congested: Boolean;
+    // Never waits. It can be False by chance, so ask again.
     function OutboxIdle: Boolean;
     // Input waits, and the server has taken none of it for LspStallNotice.
     function Stalled: Boolean;
@@ -318,6 +320,10 @@ const
   // Text of parsed messages that may wait for the UI thread, and their number.
   LspInboxBytes = 8 * 1024 * 1024;
   LspInboxCount = 1024;
+  // As many messages in at least so many ms without a break, and the reader pauses.
+  LspRunCount = 32;
+  LspRunTime = 100;
+  LspRunPause = 20;
   // Estimated memory of the same messages. Lists of small objects take 15 to 30
   // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
   LspInboxCost = 64 * 1024 * 1024;
@@ -539,7 +545,10 @@ type
     fLoad: TLspLoad;
     fClosed: Boolean;
     fReceived: Int64; // bytes read from the pipe
+    fRun: Integer; // messages delivered one right after the other
+    fRunStart, fRunLast: QWord;
     procedure Deliver;
+    procedure Breathe;
     procedure Post(const Item: TInboxItem);
     // Waits until the inbox can take a message. False if the connection is closing.
     function Admit(Bytes: Integer; Cost: Int64): Boolean;
@@ -627,8 +636,31 @@ begin
   until Result;
 end;
 
+// CheckSynchronize returns when nothing is queued any more, and each queued message
+// also wakes the message loop, before input and timers. A server that writes without
+// a break would keep the UI thread busy with that alone. So let it finish what it
+// has, and add nothing for longer than the last message and the wake-ups take.
+procedure TReaderThread.Breathe;
+var Pause: QWord; Clear: Boolean;
+begin
+  repeat
+    fLock.Enter;
+    try
+      Pause := GetTickCount64 - fRunStart;
+      if fClosed or (fRun < LspRunCount) or (Pause < LspRunTime) then Exit;
+      Pause := LspRunPause + 2 * Pause div QWord(fRun);
+      Clear := fInbox.Count = 0;
+      if Clear then fRun := 0 else fRoom.ResetEvent;
+    finally fLock.Leave end;
+    if not Clear then fRoom.WaitFor(INFINITE);
+  until Clear;
+  if Pause > LspRunTime then Pause := LspRunTime;
+  Sleep(Pause);
+end;
+
 procedure TReaderThread.Post(const Item: TInboxItem);
 begin
+  Breathe;
   // Only this thread adds messages, so the room cannot go again.
   if not Admit(Item.Bytes, Item.Cost) then begin
     Item.Value.Free;
@@ -648,7 +680,7 @@ begin
 end;
 
 procedure TReaderThread.Deliver;
-var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
+var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject; Now: QWord;
 begin
   Client := fClient;
   fLock.Enter;
@@ -658,6 +690,14 @@ begin
     Dec(fLoad.InboxCost, Item.Cost);
     fLoad.InboxCount := fInbox.Count;
     fRoom.SetEvent;
+    // Two clock ticks without a message are a break.
+    Now := GetTickCount64;
+    if (fRun = 0) or (Now - fRunLast > 32) then begin
+      fRun := 0;
+      fRunStart := Now;
+    end;
+    Inc(fRun);
+    fRunLast := Now;
   finally fLock.Leave end;
   // A callback may free the client and this thread.
   try
@@ -1245,7 +1285,7 @@ begin
   FreeAndNil(fReplyOwners);
   FreeAndNil(fOwed);
   FreeAndNil(fSent);
-  FreeAndNil(fLossTimer);
+  StopLossTimer;
   FreeAndNil(fSideLock);
   FreeAndNil(fHurry);
   {$ENDIF}
@@ -1824,8 +1864,9 @@ end;
 
 function TLspClient.SideOwed: Integer;
 begin
-  fSideLock.Enter;
-  try Result := fOwed.Count finally fSideLock.Leave end;
+  // One aligned number that changes once per request added or answered. The lock
+  // would only make the UI thread wait for the reader.
+  Result := fOwed.Count;
 end;
 
 function TLspClient.SideRequest(const Method, Params: String): Integer;
@@ -1902,7 +1943,7 @@ end;
 
 function TLspClient.OutboxIdle: Boolean;
 begin
-  Result := fOutQueue.Idle;
+  Result := fOutQueue.Idle(False);
 end;
 
 function TLspClient.PendingCount: Integer;
@@ -2155,6 +2196,11 @@ begin
   else Result := (Id > 0) and (Id < InterlockedExchangeAdd(fNextId, 0));
 end;
 
+function LossInterval: Cardinal;
+begin
+  Result := LspLossQuiet div 5 + 1;
+end;
+
 procedure TLspClient.Answered(Id: Integer);
 begin
   fSent.Remove(Id);
@@ -2170,6 +2216,23 @@ begin
   for Id in OwedIds do if Id <= fSuspectSide then Inc(Result);
 end;
 
+var
+  LossTimers: TDictionary<PtrUInt, TLspClient>; // UI thread
+
+procedure LossTimer(Wnd: HWND; Msg: UINT; Id: PtrUInt; Time: DWORD); stdcall;
+var Client: TLspClient;
+begin
+  if LossTimers.TryGetValue(Id, Client) then Client.LossTick;
+end;
+
+procedure TLspClient.StopLossTimer;
+begin
+  if fLossTimer = 0 then Exit;
+  KillTimer(0, fLossTimer);
+  LossTimers.Remove(fLossTimer);
+  fLossTimer := 0;
+end;
+
 procedure TLspClient.ReplyLost(const UpTo: Int64; SideUpTo: Integer; Sure: Boolean; const Why: String);
 begin
   if UpTo > fSuspectTo then fSuspectTo := UpTo;
@@ -2177,11 +2240,13 @@ begin
   if Sure then Inc(fLosses);
   fLossWhy := Why;
   if Suspects <= fLosses then FailSuspects
-  else if (fLossTimer = nil) or not fLossTimer.Enabled then begin
-    if fLossTimer = nil then fLossTimer := TTimer.Create(nil);
-    fLossTimer.Interval := LspLossQuiet div 5 + 1;
-    fLossTimer.OnTimer := LossTick;
-    fLossTimer.Enabled := True;
+  else if fLossTimer = 0 then begin
+    fLossTimer := SetTimer(0, 0, LossInterval, TIMERPROC(@LossTimer));
+    if fLossTimer = 0 then begin
+      FailSuspects; // an error too early is better than none
+      Exit;
+    end;
+    LossTimers.AddOrSetValue(fLossTimer, Self);
     fLossTick := GetTickCount64;
     fLossAge := 0;
     fLossQuiet := 0;
@@ -2190,27 +2255,27 @@ begin
   end;
 end;
 
-procedure TLspClient.LossTick(Sender: TObject);
+procedure TLspClient.LossTick;
 var Elapsed, Step: QWord; Heard: Int64; Alive: Boolean;
 begin
   // As in Poll: time in which this thread did not run proves nothing.
   Elapsed := GetTickCount64 - fLossTick;
   Inc(fLossTick, Elapsed);
   Step := Elapsed;
-  if Step > 2 * fLossTimer.Interval then Step := 2 * fLossTimer.Interval;
+  if Step > 2 * LossInterval then Step := 2 * LossInterval;
   Heard := Received;
   Alive := Worked(fLossUse, Elapsed) or (Heard <> fLossHeard) or (Load.InboxCount > 0);
   fLossHeard := Heard;
   Inc(fLossAge, Step);
   if Alive then fLossQuiet := 0 else Inc(fLossQuiet, Step);
   if (Suspects > fLosses) and (fLossQuiet < LspLossQuiet) and (fLossAge < LspStallLimit) then Exit;
-  fLossTimer.Enabled := False;
-  TThread.ForceQueue(fReader, FailSuspects); // may free this client and its timer
+  StopLossTimer;
+  TThread.ForceQueue(fReader, FailSuspects); // may free this client
 end;
 
 procedure TLspClient.ForgetLoss;
 begin
-  if fLossTimer <> nil then fLossTimer.Enabled := False;
+  StopLossTimer;
   fSuspectTo := 0;
   fSuspectSide := 0;
   fLosses := 0;
@@ -2298,9 +2363,11 @@ end;
 initialization
   LogLock := TCriticalSection.Create;
   LogFile := GetEnvironmentVariable('LAPIS_LSP_LOG');
+  {$IFDEF FPC}LossTimers := TDictionary<PtrUInt, TLspClient>.Create;{$ENDIF}
 
 finalization
   {$IFDEF FPC}
+  FreeAndNil(LossTimers);
   // A thread that did not end in time may still write to the log.
   if Connected = 0 then
   {$ENDIF}
