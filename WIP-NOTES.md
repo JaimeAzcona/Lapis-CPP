@@ -17,3 +17,9 @@
 - New read-only hooks: `TLspSession.NeedsPauses`, `TLspSession.Undiagnosed`, `TLspDocuments.Count`.
 - Tests: `IsolationTests pauses` (peer with `LAPIS_PEER_PAUSE`), `test-pyright-pauses.ps1` (real server).
 - `IsolationMethods.pas` (another owner) must set `RestMs` and `DiagnosticsMs` to 0 where it sets `StartsPerSecond`, else `MethodTests pace` fails: it shows the starvation that the broker now prevents.
+
+## Open
+
+- `TransportTests i5` ("the process ends when the program does", cases 7 and 8, a chatty grandchild) hangs now and then. Built from `67b3ee0`, before this branch, it hangs as well: 4 of 10 calls. No graph request takes part.
+- Locks that a tick still takes, in files of the transport worker: `TLspClient.SideOwed`, `TLspOutbox.Idle`, and those of a start (`SideRequest`).
+- `TLspDocuments.Synchronized` takes an enumerator from the heap. Only a tick that could start work gets there.
