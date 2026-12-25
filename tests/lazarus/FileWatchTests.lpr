@@ -339,6 +339,7 @@ begin
   if S is TPyright then begin
     S.ServerPath := GetEnvironmentVariable('LAPIS_ISO_NODE');
     TPyright(S).ScriptPath := GetEnvironmentVariable('LAPIS_ISO_PYRIGHT');
+    if FileExists(Outside + '\python\python.exe') then TPyright(S).Interpreter := Outside + '\python\python.exe';
   end else S.ServerPath := GetEnvironmentVariable('LAPIS_ISO_CLANGD');
 end;
 
@@ -695,6 +696,148 @@ begin
   finally H.Free end;
 end;
 
+// Which folders Pyright watches with this configuration, relative to Work.
+procedure TestScope;
+const Section = '[tool.pyright]'#10;
+
+  procedure Expect(const Name, Text, Wanted: String);
+  var Scope: TPyrightScope; Root, Got: String;
+  begin
+    if Name <> '' then Store(Work + '\' + Name, Text);
+    Scope := PyrightScope(Work + '\app');
+    Got := '';
+    for Root in Scope.Roots do Got := Trim(Got + ' ' + StringReplace(Copy(Root, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]));
+    if Scope.Roots = nil then Got := 'unknown';
+    Check(Got = Wanted, 'scope of ' + StringReplace(StringReplace(Name + ' ' + Text, #10, ' | ', [rfReplaceAll]), #13, '', [rfReplaceAll]) + ' [' + Got + ']');
+  end;
+
+begin
+  WriteLn('== scope');
+  Empty(Work);
+  ForceDirectories(Work + '\app');
+  Expect('', '', 'app/');
+  Expect('app\pyproject.toml', '[project]'#10'name = "x"'#10'dependencies = ["pyright>=1.1"]'#10'[tool.setuptools.packages.find]'#10'include = ["src"]'#10, 'app/');
+  // Pyright goes on above if this file does not mention it.
+  Expect('pyproject.toml', Section + 'include = ["app/src"]'#10, 'app/src/');
+  Expect('pyrightconfig.json', '{"include": ["app/lib"]}', 'app/lib/');
+  Expect('app\pyproject.toml', Section + 'typeCheckingMode = "off"'#10, 'app/');
+  Expect('app\pyproject.toml', Section + 'include = ["src", ''t/**/x'', "a/b*"] # all'#10, 'app/src/ app/t/ app/a/');
+  Expect('app\pyproject.toml', '  [ tool . "pyright" ] # x'#13#10'strict = ["y"]'#13#10' include = ['#13#10'  "src", # "no"'#13#10'  "../other",'#13#10' ]'#13#10, 'app/src/ other/');
+  Expect('app\pyproject.toml', '[tool]'#10'pyright.include = ["src"]'#10, 'app/src/');
+  Expect('app\pyproject.toml', '[tool]'#10'pyright = { include = ["src"] }'#10, 'unknown');
+  Expect('app\pyproject.toml', '[[tool.pyright.executionEnvironments]]'#10'root = "src"'#10, 'app/');
+  Expect('app\pyproject.toml', Section + 'include = ["s\u0072c"]'#10, 'unknown');
+  Expect('app\pyproject.toml', Section + 'include = """src"""'#10, 'unknown');
+  Expect('app\pyproject.toml', Section + 'include = ["src"', 'unknown');
+  Expect('app\pyproject.toml', Section + 'extends = "base.toml"'#10, 'unknown');
+  Expect('app\pyrightconfig.json', '{}', 'app/');
+  Expect('app\pyrightconfig.json', '{ // all'#10' "exclude": ["old"], /* "include": ["x"] */'#10' "strict": ["."],'#10'}', 'app/');
+  Expect('app\pyrightconfig.json', '{"incl\u0075de": ["src/**", "./tests", "."]}', 'app/src/ app/tests/ app/');
+  Expect('app\pyrightconfig.json', '{"include": []}', 'app/');
+  Expect('app\pyrightconfig.json', '{"include": "src"}', 'unknown');
+  Expect('app\pyrightconfig.json', '{"include": ["src", 1]}', 'unknown');
+  Expect('app\pyrightconfig.json', '{"include": ["C:/src"]}', 'unknown');
+  Expect('app\pyrightconfig.json', '{"extends": "base.json"}', 'unknown');
+  Expect('app\pyrightconfig.json', '{"include": ["src"', 'unknown');
+  Expect('app\pyrightconfig.json', '', 'unknown');
+end;
+
+{ What each change costs }
+
+// This program under the name python.exe, in the place of an interpreter.
+function PythonRuns: String;
+begin
+  Result := Outside + '\python\runs.txt';
+end;
+
+procedure ActAsPython;
+var F: TextFile; I: Integer; All: String;
+begin
+  AssignFile(F, ExtractFilePath(ParamStr(0)) + 'runs.txt');
+  if FileExists(ExtractFilePath(ParamStr(0)) + 'runs.txt') then Append(F) else Rewrite(F);
+  WriteLn(F, 'run');
+  CloseFile(F);
+  All := '';
+  for I := 1 to ParamCount do All := All + ' ' + ParamStr(I);
+  if Pos('version_info', All) > 0 then WriteLn('[3, 12, 0, "final", 0]') else WriteLn('{"path": [], "prefix": "C:/nowhere"}');
+end;
+
+function Runs: Integer;
+var L: TStringList;
+begin
+  L := TStringList.Create;
+  try
+    if FileExists(PythonRuns) then L.LoadFromFile(PythonRuns);
+    Result := L.Count;
+  finally L.Free end;
+end;
+
+type TCostly = (coNothing, coNotChanged, coAll); // what makes Python start: all but a changed file in src
+
+// Opened is the file in the editor. It uses part from the folder src and helper from
+// the project itself.
+procedure TestCosts(const Title, Name, Config, Opened: String; Costly: TCostly);
+const
+  Wrong = '"int" is not assignable to "str"';
+  Missing = 'could not be resolved';
+  ConfigAbove = 'pyrightconfig.json';
+  Good = 'def size() -> str:'#10'    return "1"'#10;
+  Bad = 'def size() -> int:'#10'    return 1'#10;
+var H: THost; S: TLspSession; Main, Home: String; I: Integer;
+
+  procedure Step(const What, Wanted: String; Plain: Boolean = False);
+  var Before, Now: Integer; Right: Boolean;
+  begin
+    Before := Runs;
+    Right := Await(H, S, Main, Wanted, 15000);
+    Pump(H, 1200); // for a Python that starts late
+    Now := Runs - Before;
+    Check(Right and (Messages(S, Main) = '') = (Right and (Wanted = '')), What + ' [' + Messages(S, Main) + ']');
+    Check((Now = 0) or (Costly >= coNotChanged) and (not Plain or (Costly = coAll)) and (Now <= 6), Format('  Python was started %d times', [Now]));
+  end;
+
+begin
+  WriteLn('== ', Title);
+  Empty(Work);
+  Empty(Outside);
+  Home := Work + '\app';
+  ForceDirectories(Outside + '\python');
+  if not CopyFileW(PWideChar(UTF8Decode(ParamStr(0))), PWideChar(UTF8Decode(Outside + '\python\python.exe')), False) then RaiseLastOSError;
+  if Name <> '' then Store(Work + '\' + Name, Config);
+  if Name = ConfigAbove then Store(Home + '\pyproject.toml', '[project]'#10'name = "x"'#10);
+  Store(Home + '\base.json', '{"include": ["src"]}');
+  Store(Home + '\src\part.py', Good);
+  Store(Home + '\helper.py', Good);
+  Main := Home + '\' + Opened;
+  Store(Main, 'from src.part import size as one'#10'from helper import size as two'#10'a: str = one()'#10'b: str = two()'#10);
+  H := THost.Create;
+  try
+    S := H.Open(Main, Home, TPyright);
+    Pump(H, 3500);
+    Check((S.State = csReady) and (Messages(S, Main) = '') and (Runs > 0), Format('ready after %d starts of Python [%s]', [Runs, Messages(S, Main)]));
+    // Included in every configuration here.
+    Store(Home + '\src\part.py', Bad);
+    Step('a changed file', Wrong, True);
+    SysUtils.DeleteFile(Home + '\src\part.py');
+    Step('a deleted one', Missing);
+    Store(Home + '\src\part.py', Good);
+    Step('a new one', '');
+    // Left out by some.
+    Store(Home + '\helper.py', Bad);
+    Step('a changed file next to them', Wrong);
+    SysUtils.DeleteFile(Home + '\helper.py');
+    Step('a deleted one', Missing);
+    Store(Outside + '\helper\__init__.py', Bad);
+    Move(Outside + '\helper', Home + '\helper');
+    Step('a package moved in', Wrong);
+    Move(Home + '\helper', Outside + '\helper');
+    Step('and out', Missing);
+    Store(Home + '\helper.py', Good);
+    for I := 1 to 400 do Store(Home + '\many\f' + IntToStr(I) + '.py', 'x = 1'#10);
+    Step('a new file among 400', '');
+  finally H.Free end;
+end;
+
 function Chosen(const Part: String): Boolean;
 begin
   Result := (ParamStr(2) = '') or AnsiMatchText(Part, ParamStr(2).Split([',']));
@@ -702,6 +845,10 @@ end;
 
 var T: QWord;
 begin
+  if SameText(ExtractFileName(ParamStr(0)), 'python.exe') then begin
+    ActAsPython;
+    Exit;
+  end;
   Application.Initialize;
   Work := ExpandFileName(ParamStr(1)) + '\project';
   Outside := ExpandFileName(ParamStr(1)) + '\outside';
@@ -727,6 +874,17 @@ begin
     Foreign := 0;
     if Chosen('pyright') then TestPyright;
     if Chosen('graph') then TestGraph;
+    if Chosen('scope') then TestScope;
+    if Chosen('costs') then begin
+      TestCosts('no configuration', '', '', 'main.py', coNothing);
+      TestCosts('a configuration that excludes', 'app\pyrightconfig.json', '{"exclude": ["old"]}', 'main.py', coNothing);
+      TestCosts('one that includes src, with an open file in it', 'app\pyrightconfig.json', '{"include": ["src"]}', 'src\main.py', coNothing);
+      TestCosts('the same in pyproject.toml', 'app\pyproject.toml', '[tool.pyright]'#10'include = ["src"]'#10, 'src\main.py', coNothing);
+      TestCosts('one that includes src, with an open file outside', 'app\pyrightconfig.json', '{"include": ["src"]}', 'main.py', coNotChanged);
+      TestCosts('the same from the folder above', 'pyrightconfig.json', '{"include": ["app/src"]}', 'main.py', coNotChanged);
+      TestCosts('one that extends another', 'app\pyrightconfig.json', '{"extends": "base.json"}', 'main.py', coAll);
+      Empty(Outside);
+    end;
     T := GetTickCount64 + 3000;
     while (ActiveLspWatches > 0) and (GetTickCount64 < T) do Sleep(5);
     Check(ActiveLspWatches = 0, 'closing the servers ends every watch');
