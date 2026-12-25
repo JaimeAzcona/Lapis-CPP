@@ -15,6 +15,7 @@ PEER = ("256k", "2m-4k-pieces", "8m", "8m-two-roots", "8m-string",
         "2m-nested-two-roots", "2m-utf8", "2m-delay10", "16m-over-cap",
         "burst-2m", "delay40", "type")
 TYPE = ("2m-drip", "8m-two-roots")
+EDIT_DELAY = 400  # ms, the timer in LspDocuments.pas
 VARIANTS = ("m7", "candidate")
 OPS = ("completion", "definition", "rename", "hover")
 LOST = 10000  # ms. A diagnostic that did not appear by then is a failure, not a discard
@@ -358,7 +359,10 @@ def judge(lane, case, rounds, groups):
     m7, off, on = groups
     a, b, c = (group.p95() for group in groups)
     low = min(a, b)
-    limit = 2 if case[1].startswith("type-") else max(20, .1 * low)
+    # The editor waits before it sends an edit. That time is the same in every
+    # build and must not widen the tenth that is allowed for the server.
+    base = low - EDIT_DELAY if case[1] == "diagnostics" else low
+    limit = 2 if case[1].startswith("type-") else max(20, .1 * base)
     increase = c - low
     n = min(len(group.latency) for group in groups)
     verdict = []
