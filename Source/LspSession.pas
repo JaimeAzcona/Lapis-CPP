@@ -491,6 +491,8 @@ begin
       if not Assigned(fClient) or fClient.Failing then Result := ServerName + ' is being restarted.'
       else if fClient.Working then
         Result := TrimRight(ServerName + ' is busy and has not read your last changes yet. It goes on when it is done. ' + RestartHint)
+      else if fClient.Deserted then
+        Result := ServerName + ' has ended without an answer. It is restarted if nothing else comes.'
       else if fClient.Stalled then
         Result := ServerName + ' is not reading its input. It is restarted if this goes on.'
       else if fClient.Congested then
@@ -1685,6 +1687,7 @@ begin
   if fState = csStopped then Exit(ServerName + ': ' + fLastError);
   if (fState = csNotFound) and (fExe <> '') then Exit(ServerName + ': not found ' + fExe);
   if Stalled and fClient.Working then Exit(ServerName + ': busy, input is waiting');
+  if Stalled and fClient.Deserted then Exit(ServerName + ': not responding, an answer is due');
   if Stalled then Exit(ServerName + ': not responding, input is waiting');
   {$ENDIF}
   case fState of
