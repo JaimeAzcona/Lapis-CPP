@@ -47,6 +47,7 @@ type
     Lags: array[0..4] of Double; // ms from the command to its request
     DialogLag, BeforeWait, DialogWait, LastWait, ThinkMs: Double;
     Accepted: Int64; // the dialog was told to close
+    Preemptible: Boolean; // the editor may displace a request made outside a row
     AskLate: Boolean; // the graph asks after the command has begun
     LateMethod, LateParams: String;
     Appeared: Int64; // when the diagnostic was drawn
@@ -186,6 +187,7 @@ begin
     if Reply <> nil then Samples[I].Seen := Reply.Seen;
     Exit;
   end;
+  if Preemptible and (Outcome in [goCapped, goPreempted]) then Exit;
   Need(Outcome = goAnswered, 'graph setup ' + Labels[Outcome]);
   if Reply <> nil then begin
     Items := Copy(Reply.Items);

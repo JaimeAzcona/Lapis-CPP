@@ -129,7 +129,8 @@ try {
         }
         "Foreground traces are identical: M7, graph off, graph on ($(@(Get-Content "$OutputDir/trace-m7.txt").Count) lines)"
     }
-    if ($Memory) {
+    # With -Report these two name what to report. The runs were made before.
+    if ($Memory -and !$Report) {
         $cases = '8m-locations','32m-wide','63m-wide','8m-locations-graph','32m-wide-graph','63m-wide-graph',
             '32m-locations','63m-locations','65m-wide','32m-locations-graph'
         if ($Scenarios) { $cases = $Scenarios.Split(',') }
@@ -141,7 +142,8 @@ try {
     $env:LAPIS_ISO_NODE = $Node; $env:LAPIS_ISO_PYRIGHT = $Pyright
     $sets = @()
     $kind = if ($Live) { "live-$Live-$([int][bool]$Index)" + $(if ($ProductLimit) { '-product' }) } else { 'peer' }
-    if ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
+    if ($Report -and ($Dialog -or $Memory)) { }
+    elseif ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
     elseif (!$Memory) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
     # The order alternates, so that drift during the day does not favour one side.
     $order = if ($Round % 2) { 'm7','candidate' } else { 'candidate','m7' }
@@ -182,7 +184,7 @@ try {
     }
     if ($Report) {
         $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } else { @() }
-        $also = if ($Scenarios) { @("--also",$Scenarios) } else { @() }
+        $also = if ($Scenarios -and !$Dialog -and !$Memory) { @("--also",$Scenarios) } else { @() }
         $code = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs,"$Rounds") + $kind + $also) "$runs/report.md"
         Get-Content "$runs/report.md"
         if ($code) { throw 'Isolation evidence rejected' }

@@ -123,6 +123,7 @@ begin
     // Their text waits for the decoder, the most the graph may store.
     WireHoldDecoder(True);
     Roots := 0;
+    Preemptible := True; // the editor's request comes to one of the two servers
     Submit(MainFile, 'textDocument/references', '{"pressure":{"bytes":8388608}}');
     Submit(SecondFile, 'textDocument/references', '{"pressure":{"bytes":8388608}}');
     T := GetTickCount64 + 20000;
