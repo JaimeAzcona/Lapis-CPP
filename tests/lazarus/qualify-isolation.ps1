@@ -285,11 +285,10 @@ function Invoke-Step([int]$Number, $Step) {
     $load = $null; $other = $null
     if ($Step.name -like 'files-*') {
         $code = Invoke-Files $Step.arguments "$logs\$Number-$($Step.name).log"
-        $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
     } elseif ($Number) {
         $code = Invoke-Runner ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
-        $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
     } else { Invoke-Preparation; $code = 0 }
+    if ($Number) { $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad }
     $why = Get-Disturbance $begun $slept $mains; $others = @(Get-Others)
     if ($Number -and !$why) {
         if ($others) { $why = "other work ran beside it: $($others -join ', ')" }
@@ -397,7 +396,8 @@ try {
     $code = 1
     for ($i = $next; $i -le $plan.steps.Count; $i++) {
         $step = $plan.steps[$i - 1]
-        if ($step.arguments -contains 'py') { $step.arguments += @('-Node',$Node,'-Pyright',$Pyright) }
+        # measure-files.ps1 has its own way to name them.
+        if ($step.arguments -contains 'py' -and $step.name -notlike 'files-*') { $step.arguments += @('-Node',$Node,'-Pyright',$Pyright) }
         do {
             $code = Invoke-Step $i $step
             if ($null -ne $code) { break }

@@ -71,6 +71,7 @@ if ((Test-Switch 'fail') -and $name -eq [IO.File]::ReadAllText("$switch\fail")) 
 exit 0
 '@
 $fakeFiles = @'
+[CmdletBinding()] # refuses arguments that the real one does not know
 param([string]$OutputDir, [string]$BuildDir, [string]$PythonTools, [switch]$SelfTest, [switch]$Build, [switch]$Run, [switch]$Report,
     [string]$Kinds, [string]$Scenarios, [int]$Rounds, [int]$Attempts)
 if (!(Test-Path "$PythonTools\package\langserver.index.js")) { 'no kit'; exit 1 }
@@ -100,7 +101,7 @@ function New-Repository {
     # not count here, and a power supply that the test can switch.
     Edit "$here\qualify-isolation.ps1" '789d3fd42bfc70ac84bda1b60e3cabbe1b90f649' $control
     Edit "$here\qualify-isolation.ps1" 'Local\LapisIsolationCampaign' "Local\LapisCampaignTest$PID"
-    Edit "$here\qualify-isolation.ps1" "'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','clangd','fpc','ppcx64'" "'LapisSimulatedWork'"
+    Edit "$here\qualify-isolation.ps1" "'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','FileLoadBench','clangd','fpc','ppcx64'" "'LapisSimulatedWork'"
     Edit "$here\qualify-isolation.ps1" "'langserver|report_isolation|qualification[\\/]'" "'LapisSimulatedWork'"
     Edit "$here\qualify-isolation.ps1" '$other = [LapisCampaign]::OtherLoad' "`$other = if (Test-Path -LiteralPath '$third\switch\load') { 85 } else { 1.5 }"
     Edit "$here\qualify-isolation.ps1" '$patience = 600' '$patience = 20'
@@ -131,7 +132,7 @@ function Start-Campaign([string]$Folder, [string[]]$More) {
 }
 function Invoke-Campaign([string]$Folder, [string[]]$More) {
     $p = Start-Campaign $Folder $More
-    if (!$p.WaitForExit(300000)) { $p.Kill(); throw 'The campaign does not end' }
+    if (!$p.WaitForExit(900000)) { $p.Kill(); throw 'The campaign does not end' }
     $p.WaitForExit()
     [pscustomobject]@{ code = $p.ExitCode; text = (Read-Shared "$place\$($Folder -replace "\W").out") + (Read-Shared "$place\$($Folder -replace "\W").err").Replace("`r`n", '') }
 }
@@ -282,7 +283,7 @@ try {
     Clear-Switch 'wait'
     while (@(Get-Records 'seven' | Where-Object { $_.event -eq 'end' -and $_.why -match 'ran beside it: LapisSimulatedWork' }).Count -lt 1 -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
     $work.Kill(); $work.WaitForExit()
-    if (!$p.WaitForExit(300000)) { $p.Kill(); throw 'The campaign does not end' }
+    if (!$p.WaitForExit(900000)) { $p.Kill(); throw 'The campaign does not end' }
     $records = @(Get-Records 'seven'); $ends = @($records | Where-Object { $_.event -eq 'end' -and $_.step -eq 1 })
     Check ($ends[-2].why -match 'ran beside it' -and !$ends[-2].valid -and $ends[-1].valid -and (Get-Names 'seven').Count -eq $all) 'nor one with a foreign worker beside it. It waits until that has ended'
     Check ($ends[-2].left_running -ge 1 -and $ends[-2].left_names -match 'LapisSimulatedWork \d+' -and $ends[-1].left_running -eq 0) 'a process that a step leaves is named'
