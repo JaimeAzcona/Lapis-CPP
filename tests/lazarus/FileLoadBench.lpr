@@ -90,21 +90,36 @@ var
   Next: Int64;
 
   procedure Put(const Path, Text: String);
+  var T: QWord;
   begin
-    TFile.WriteAllText(Path, Text);
+    T := GetTickCount64 + 5000;
+    repeat
+      try
+        TFile.WriteAllText(Path, Text);
+        Break;
+      except
+        on EStreamError do // a server is reading it
+          if GetTickCount64 > T then raise else Sleep(2);
+      end;
+    until False;
     Inc(Shared^.Files);
   end;
 
   // In one step, so that no server reads half of it.
   procedure PutPart;
-  var Path: String;
+  var Path: String; I: Integer;
   begin
     Inc(Part);
     Path := Folder + '\part' + Ending(Kind);
     Put(Path + '.new', PartText(Kind, 1 + Random(40), Odd(Part)));
     // The place is what the text begins with. Read back, so that both agree.
     Shared^.PartAt := High(Int64);
-    if not MoveFileExW(PWideChar(UTF8Decode(Path + '.new')), PWideChar(UTF8Decode(Path)), MOVEFILE_REPLACE_EXISTING) then RaiseLastOSError;
+    I := 0;
+    while not MoveFileExW(PWideChar(UTF8Decode(Path + '.new')), PWideChar(UTF8Decode(Path)), MOVEFILE_REPLACE_EXISTING) do begin
+      Inc(I);
+      if I > 1000 then RaiseLastOSError;
+      Sleep(2); // a server is reading it
+    end;
     Shared^.PartLine := Length(TFile.ReadAllText(Path)) - Length(TrimLeft(TFile.ReadAllText(Path)));
     Shared^.Wrong := Ord(Odd(Part));
     Shared^.PartAt := Counter;

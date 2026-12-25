@@ -637,7 +637,9 @@ begin
   if fWatch.Take(Changes, Many) then begin
     for I := 0 to High(Changes) do begin
       C := Changes[I];
-      if (C.Event <> feDeleted) and fSaved.TryGetValue(Key(C.Path), Stamp) and (Stamp = LspFileStamp(C.Path)) then begin
+      // Of a file that is not open any more the server may have read something else meanwhile.
+      if (C.Event <> feDeleted) and (fDocuments.VersionOf(C.Path) > 0) and fSaved.TryGetValue(Key(C.Path), Stamp) and
+        (Stamp = LspFileStamp(C.Path)) then begin
         // The editor wrote it. The server knows the text, but not that a new file is there.
         if C.Event = feChanged then Continue;
       end else begin

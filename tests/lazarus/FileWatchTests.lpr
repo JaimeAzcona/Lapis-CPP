@@ -38,9 +38,19 @@ begin
 end;
 
 procedure Store(const Path, Value: String);
+var T: QWord;
 begin
   ForceDirectories(ExtractFileDir(Path));
-  TFile.WriteAllText(Path, Value);
+  T := GetTickCount64 + 5000;
+  repeat
+    try
+      TFile.WriteAllText(Path, Value);
+      Break;
+    except
+      on EStreamError do // a server is reading it
+        if GetTickCount64 > T then raise else Sleep(2);
+    end;
+  until False;
 end;
 
 // As the editor saves: a temporary file takes the place of the old one.
@@ -174,7 +184,7 @@ begin
   Store(Outside + '\pack\boom.py', '1');
   Explosive := True;
   Watch := TLspFileWatch.Create(Work, Fragile);
-  Sleep(300);
+  Sleep(1000);
   Move(Outside + '\pack', Work + '\pack');
   Expect('MANY 0', 'after a failure anything may have changed');
   while Reported(1000) <> '' do;
@@ -583,6 +593,24 @@ begin
     CopyFileW(PWideChar(UTF8Decode(Outside + '\helper.bak')), PWideChar(UTF8Decode(Work + '\helper.py')), False);
     Change('and put back with its old time', '');
 
+    // The same within one report, and Pyright has read the file in between.
+    LspWatchQuiet := 8000;
+    LspWatchLongest := 16000;
+    S.DocumentOpened(Work + '\helper.py');
+    Replace(Work + '\helper.py', H.Text[LowerCase(Work + '\helper.py')]);
+    S.DocumentSaved(Work + '\helper.py');
+    Pump(H, 500);
+    S.DocumentClosed(Work + '\helper.py');
+    CopyFileW(PWideChar(UTF8Decode(Work + '\helper.py')), PWideChar(UTF8Decode(Outside + '\helper.bak')), False);
+    Store(Work + '\helper.py', 'def size() -> int:'#10'    return 1'#10);
+    TSessionAccess(S).Client.Notify(Told, TJSONObject.Create(['changes', TJSONArray.Create([
+      TJSONObject.Create(['uri', PathToUri(Work + '\helper.py'), 'type', 2])])]));
+    Check(Await(H, S, Main, '"int" is not assignable to "str"', 6000), 'a change that Pyright sees by itself');
+    CopyFileW(PWideChar(UTF8Decode(Outside + '\helper.bak')), PWideChar(UTF8Decode(Work + '\helper.py')), False);
+    Change('and that is undone before the report', '');
+    LspWatchQuiet := 500;
+    LspWatchLongest := 3000;
+
     SysUtils.DeleteFile(Work + '\helper.py');
     Change('a deleted module', 'could not be resolved');
     Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
@@ -657,6 +685,15 @@ begin
     Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
     Change('and a new one', '');
   finally H.Free end;
+end;
+
+// On a busy machine a server takes longer to start.
+procedure PumpUntilReady(H: THost; S: TLspSession; Ms: Integer);
+var T: QWord;
+begin
+  T := GetTickCount64 + 30000;
+  while (S.State <> csReady) and (GetTickCount64 < T) do Pump(H, 20);
+  Pump(H, Ms);
 end;
 
 type
@@ -743,7 +780,7 @@ begin
   try
     A.Broker := TGraphBroker.Create(H.Manager, AllowAll, False);
     S := H.Open(Main, Work, TPyright);
-    Pump(H, 4000);
+    PumpUntilReady(H, S, 4000);
     A.Submit(Main, 1, 12);
     Check(A.Wait(10000) and (Pos('goAnswered', A.Text) = 1) and (Pos('"line":0', A.Text) > 0), 'the function is in the first line [' + Copy(A.Text, 1, 60) + ']');
 
@@ -975,7 +1012,8 @@ begin
   H := THost.Create;
   try
     S := H.Open(Main, Home, TPyright);
-    Pump(H, 3500);
+    PumpUntilReady(H, S, 3000);
+    for I := 1 to 100 do if Runs < 3 then Pump(H, 100);
     Check((S.State = csReady) and (Messages(S, Main) = '') and (Runs > 0), Format('ready after %d starts of Python [%s]', [Runs, Messages(S, Main)]));
     // Included in every configuration here.
     Store(Home + '\src\part.py', Bad);
