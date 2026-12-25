@@ -616,7 +616,7 @@ begin
 end;
 
 procedure TestFlood;
-const Limit = 250; Writers = 3; Life = 6000;
+const Limit = 250; LongLimit = 1500; Writers = 3; Life = 6000;
 var W: TWire; Slow: TSlowReader; C: TCall; I, Before, Most: Integer; T, Took, Longest, Work, Busiest, Sum: QWord; Answers: Integer; Full: Boolean;
   function Arrived: Boolean; begin Result := W.Notes >= 900 end;
   function Done: Boolean; begin Result := C.Freed > 0 end;
@@ -642,8 +642,10 @@ begin
       Work := Worked - Work;
       if Work > Busiest then Busiest := Work;
     until GetTickCount64 - T >= Life div 2;
-    // The time itself shows the load of the computer as well.
-    Must(Busiest < Limit, Format('the UI thread gets to its other work after %d ms of work at most, longest wait %d ms', [Busiest, Longest]));
+    // Work does not show a thread that is blocked. The time does, but it shows the load
+    // of the computer as well, so its limit is wider.
+    Must(Longest < LongLimit, Format('the UI thread is not blocked, longest wait %d ms', [Longest]));
+    Must(Busiest < Limit, Format('and gets to its other work after %d ms of work at most', [Busiest]));
     Must(Most < 900, Format('a call of the message loop ends, after %d messages at most', [Most]));
     Keep(W.Notes > 1000, Format('while messages arrive, %d', [W.Notes]));
     for I := 1 to 3 do begin
