@@ -659,7 +659,13 @@ procedure TLanguageUI.EnterName(Data: PtrInt);
 var Form: TCustomForm; I: Integer;
 begin
   Form := Screen.ActiveCustomForm;
-  if not Assigned(Form) or (Form = MainForm) then Exit;
+  if not Assigned(Form) or (Form = MainForm) then begin
+    // On a busy machine this can come before the dialog, which then waited for ever.
+    if Data = 0 then Data := GetTickCount64 + 10000;
+    Sleep(1);
+    if GetTickCount64 < QWord(Data) then Application.QueueAsyncCall(EnterName, Data);
+    Exit;
+  end;
   for I := 0 to Form.ComponentCount - 1 do
     if Form.Components[I] is TEdit then begin
       Asked := (Form.Caption = 'Rename Symbol') and (TEdit(Form.Components[I]).Text = 'area');
@@ -3315,7 +3321,13 @@ procedure TPythonLive.EnterName(Data: PtrInt);
 var Form: TCustomForm; I: Integer;
 begin
   Form := Screen.ActiveCustomForm;
-  if not Assigned(Form) or (Form = MainForm) then Exit;
+  if not Assigned(Form) or (Form = MainForm) then begin
+    // On a busy machine this can come before the dialog, which then waited for ever.
+    if Data = 0 then Data := GetTickCount64 + 10000;
+    Sleep(1);
+    if GetTickCount64 < QWord(Data) then Application.QueueAsyncCall(EnterName, Data);
+    Exit;
+  end;
   for I := 0 to Form.ComponentCount - 1 do
     if Form.Components[I] is TEdit then begin
       Asked := (Form.Caption = 'Rename Symbol') and (TEdit(Form.Components[I]).Text = 'scale');
