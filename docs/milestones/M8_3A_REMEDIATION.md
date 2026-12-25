@@ -64,7 +64,7 @@ Not run: the comparison of the IDE with M7 (startup, memory, edit time) and any 
 - **Suspected, P2:** Pyright has one thread and may read nothing while it computes. If it computes for 120 s while an edit over 4 KB waits, a working server would be ended. To weigh before the stall limit is approved.
 - **I18, partly fixed:** if a server ends with code 0 while its child holds the pipes, small requests stay open without a message. Only a large edit starts the recovery.
 - **I2:** a reply with an ID that was never given out, or a malformed one with the ID 0, still ends nothing. A lost reply also ends requests that are still queued.
-- **I13:** files written by external tools, builds or CMake, and closed files that nothing watches, are not counted.
+- **I13:** files written by external tools, builds or CMake, and closed files that nothing watches, are not counted. *Fixed later, [see below](#files-that-other-programs-change-i13).*
 - **I8:** if a new clangd fails once at its start, the note about missing references appears from about 285 uses on (suspected).
 - **I11 and I3:** see workers 3 and 1 above.
 
@@ -175,7 +175,7 @@ Definitions, symbols and other replies still use a tree. The limit of 512 MiB is
 | The note about missing references | Uses the real limit of the running clangd, and says when the index is still being built |
 | A wrongly encoded path, or a number out of range, in a reply | Raised an exception, and the command got no answer. The path is now taken literally, and a place with such a number is left out (`eead26c`) |
 
-**Still open there:** files that change on disk without the editor (I13) need a decision, see the [handoff](M8_3A_QUALIFICATION.md). Up to 1,024 waiting messages are still delivered in one go.
+**Still open there:** up to 1,024 waiting messages are still delivered in one go.
 
 **What the servers really report (merged with `759c98e`).** Tests with hand-written truth for C, C++ and Python are described in [their own page](M8_3A_SEMANTICS.md). No false edge passed the new check. It confirms that a place names a symbol, never that it calls it.
 
@@ -244,6 +244,36 @@ The failed check was a fault of the test: clangd had given all uses before it sa
 | Fixture and matrix generators | 2 + 3 tests passed |
 
 The IDE builds, and `devcpp.exe` contains no graph broker (0 names, 3 for a control class). The only language-server method that `Source` gained since `9dd8b2f` is `workspace/executeCommand`, in a list of methods that Pyright must not have cancelled.
+
+## Files that other programs change (I13)
+
+Added on 2026-12-24 on the operator's order. Before, neither server heard of a file that Git, a build or another editor had changed. Pyright kept the old text of closed files, and clangd that of headers until the next edit or save.
+
+**How it works.** Each server session has one thread that waits for Windows to report changes below its root ([LspFileWatch.pas](../../Source/Lazarus/LspFileWatch.pas)). Nothing polls or walks through the project. The UI thread takes finished reports in the timer that already checks the open files once a second.
+
+| | |
+|---|---|
+| **Which files** | Python files and the two configuration files for Pyright, C and C++ files for clangd. Not `.git` and other folders with a dot, `__pycache__`, `node_modules`, `CMakeFiles` and virtual environments |
+| **When** | After 500 ms without a change, at the latest 3 s after the first one |
+| **How much** | At most 200 names. More, or a report that Windows lost, becomes one message that anything may have changed. It may wait 12 s |
+| **What counts** | What is there at the end. A replaced file has changed, one that came and went is nothing. The editor's own saves are not told again |
+| **Pyright gets** | One `workspace/didChangeWatchedFiles` per report |
+| **clangd gets** | One `textDocument/didSave` of an open file, because it ignores the other message. Only when a header changed. It then looks at the headers of all open files |
+| **Graph results** | Outdated as soon as Windows reports the first change. The revisions that rename checks are not touched |
+
+**What Pyright ignores.** It drops the message for most new folders. If its configuration names the folders to include, it also drops those for files outside them, even deleted ones. Tried with the real server: an open file reported as new makes it look at everything, and the configuration file reported as changed makes it notice files that came or went. Both are used where needed.
+
+**Tests:** `tests/lazarus/test-file-watch.ps1`, 59 checks with the real clangd and Pyright, part of `test-all.sh`. Limits are in the [handoff](M8_3A_QUALIFICATION.md#known-limits).
+
+| Check on `26bfcc2` | Result |
+|---|---|
+| `test-all.sh` | `ALL PASSED`: isolation 1,615, core 2,222 and 1,793, editor 620, documents 94, Spiderweb 179 and 13, language guards 35, Python 190, IDE views 39, locations 159, transport 184 must and 379 keep |
+| File watch | 59 passed, four times |
+| Traffic compared with M7 | Identical, 137 lines. The harness never asks for changed files |
+| Real program on a hidden desktop, a Python module and a header changed from outside | One message to each server 1.5 s later, and both corrected their diagnostics within 0.1 s |
+| Gate | 0 graph names in `devcpp.exe`, 3 for the control |
+
+The number of isolation checks varies between 1,615 and 1,618, because one test checks in a loop that ends by time. The Delphi view of the three shared units is unchanged. The cost of the watching was not measured.
 
 ## Practical notes
 

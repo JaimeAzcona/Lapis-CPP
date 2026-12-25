@@ -51,7 +51,7 @@ Outgoing calls and definition name the same wrong target in these cases. Agreeme
 | **A default value** such as `f(int v = g())` | Both servers name `f` as the caller | Undecided if the place is not clearly in the body |
 | An unsaved header | Known from the earlier work | Undecided |
 
-The product has the second case too: it does not tell the servers about files that change on disk (no `workspace/didChangeWatchedFiles` in `Source`).
+These tests do not tell the servers about changed files. The product does so since 2026-12-24, see [I13](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13). There the second case lasts only until the change is told, except for closed source files in clangd.
 
 ## The check for an edge
 

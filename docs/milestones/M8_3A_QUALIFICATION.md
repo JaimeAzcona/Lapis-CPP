@@ -66,13 +66,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 
 | Question | Recommendation |
 |---|---|
-| **Files changed on disk by other programs.** Neither server is told. Pyright then keeps the old text, and clangd reads it again only after an edit or a save. The editor has this today | Before the gate opens, watch the project folder and tell Pyright. That changes the editor's traffic, so it needs your word |
 | **New pauses for Pyright**, 400 ms and 3 s | Approve provisionally, like the other values |
 | **May a text count refuse a request?** Callers of very common names would show "too many callers, not searched" | Yes. It hides nothing, it says so |
 | **The 512 MiB estimate** also refuses references replies that would now fit, such as 32 MiB of short ones | Leave it. clangd is asked for at most 2,000 |
 
+**Decided on 2026-12-24:** the servers are told about files that other programs change (I13). It is built, see the [remediation page](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13).
+
 ## Known limits
 
+- **Files changed by other programs** reach the servers up to about 1.5 s after the last change, at most about 4 s during steady writing, and up to 13 s when more than 200 change at once. Not watched: headers and packages outside the project folder, virtual environments, and the folders below a drive or below the user's own folder if that is the project. clangd does not index a closed source file again.
+- While a project is open, Windows may refuse to rename a folder **above** it.
+- The campaign's harness does not ask for these changes, so it does not measure their cost. The comparison of the traffic does not contain them either.
 - Up to 1,024 waiting messages are delivered in one go. A slow receiver can hold the window that long.
 - A server that works or sends for ever is shown as busy and never restarted by itself.
 - The cause of one slow graph tick (13.26 ms) is probable, not proven.

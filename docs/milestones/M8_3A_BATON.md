@@ -9,6 +9,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
 - **Phase 1**, the transport and editor fixes, is on `m8-wip`. The operator approved its values provisionally, with [conditions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24).
 - **Phase 2**, the evidence repair, was taken over from the parallel team. Its commits and the finished harness are merged.
+- **I13** is fixed: the servers hear of files that other programs change. The operator ordered it on 2026-12-24.
 - The operator authorized the harness-only experiments (Phase 3) and performance measurements.
 
 ### For the next session
