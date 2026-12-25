@@ -570,6 +570,19 @@ begin
     Pump(H, 2000);
     Check(Sent(Told) = N, 'other files are not told at all');
 
+    // The editor wrote a file. Another program changes it and puts it back with its old time.
+    H.Text.AddOrSetValue(LowerCase(Work + '\helper.py'), TFile.ReadAllText(Work + '\helper.py'));
+    S.DocumentOpened(Work + '\helper.py');
+    Replace(Work + '\helper.py', H.Text[LowerCase(Work + '\helper.py')]);
+    S.DocumentSaved(Work + '\helper.py');
+    Pump(H, 1500);
+    S.DocumentClosed(Work + '\helper.py');
+    CopyFileW(PWideChar(UTF8Decode(Work + '\helper.py')), PWideChar(UTF8Decode(Outside + '\helper.bak')), False);
+    Store(Work + '\helper.py', 'def size() -> int:'#10'    return 1'#10);
+    Change('a saved file changed by another program', '"int" is not assignable to "str"');
+    CopyFileW(PWideChar(UTF8Decode(Outside + '\helper.bak')), PWideChar(UTF8Decode(Work + '\helper.py')), False);
+    Change('and put back with its old time', '');
+
     SysUtils.DeleteFile(Work + '\helper.py');
     Change('a deleted module', 'could not be resolved');
     Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
@@ -819,6 +832,14 @@ begin
     Check((Sent(Saved) = N + 2) and (Foreign = 1), Format('a save in the editor sends its own message only, %d', [Sent(Saved) - N]));
     Store(Work + '\part.h', '#pragma once'#10'int size();'#10);
     Check(Await(H, S, Main, '', 20000), 'and back again');
+
+    Store(Work + '\part.tcc', 'int size();'#10);
+    H.Text[LowerCase(Main)] := '#include "part.tcc"'#10'int main() { return size(); }'#10;
+    S.DocumentChanged(Main);
+    Check(Await(H, S, Main, '', 20000), 'a header for templates');
+    Pump(H, 2000);
+    Store(Work + '\part.tcc', 'int length();'#10);
+    Check(Await(H, S, Main, 'size', 20000), 'is read again as well');
 
     // As the Recycle Bin takes it, in one step.
     Store(Outside + '\part-1.2\deep.h', '#pragma once'#10'int depth();'#10);

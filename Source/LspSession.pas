@@ -640,11 +640,15 @@ begin
       if (C.Event <> feDeleted) and fSaved.TryGetValue(Key(C.Path), Stamp) and (Stamp = LspFileStamp(C.Path)) then begin
         // The editor wrote it. The server knows the text, but not that a new file is there.
         if C.Event = feChanged then Continue;
-      end else Result := True;
+      end else begin
+        Result := True;
+        fSaved.Remove(Key(C.Path)); // what the editor wrote may come back with its old time
+      end;
       Changes[N] := C;
       Inc(N);
     end;
     SetLength(Changes, N);
+    if Many then fSaved.Clear;
     Result := Result or Many;
   end else begin
     Changes := nil;
