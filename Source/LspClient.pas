@@ -32,7 +32,7 @@ interface
 
 uses
   Windows, SysUtils, Classes,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox, LspFrames;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox, LspFrames, LspLocations;
   {$ELSE}System.JSON, System.SyncObjs, System.Generics.Collections;{$ENDIF}
 
 type
@@ -141,6 +141,7 @@ type
     // Set when a callback of FailPending frees the client.
     fGone: PBoolean;
     fHandshake: Integer;
+    fPlaces: TLspLocationIds; // requests answered with a TLspLocationList
     {$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
@@ -217,8 +218,12 @@ type
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
     // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
+    {$IFDEF FPC}
+    // Places: OnResponse accepts a TLspLocationList in place of an array of
+    // locations. It still gets the array if the reply is unusual.
+    {$ENDIF}
     function Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False; Places: Boolean = False{$ENDIF}): Integer;
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     {$IFDEF FPC}
@@ -860,7 +865,9 @@ begin
   // The tree is built only when there is room for it.
   if not TReaderThread(fReader).Admit(Item.Bytes, Item.Cost) then Exit;
   try
-    Item.Value := TJSONObject.ParseJSONValue(Body);
+    if TReaderThread(fReader).fClient.fPlaces.Take(fId) then Item.Value := ReadLocationReply(Body, fId);
+    if Item.Value <> nil then Item.Cost := SmallCost + TLspLocationList(TJSONObject(Item.Value).Find('result')).Cost
+    else Item.Value := TJSONObject.ParseJSONValue(Body);
   except
     on E: Exception do begin
       LogMessage('invalid', E.Message);
@@ -1898,7 +1905,7 @@ end;
 {$ENDIF}
 
 function TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False; Places: Boolean = False{$ENDIF}): Integer;
 var
   Msg: TJSONObject;
   {$IFDEF FPC}Held: THeldRequest;{$ENDIF}
@@ -1921,6 +1928,7 @@ begin
     Msg.AddPair('params', Params);
   Inc(fNextId);
   {$IFDEF FPC}
+  if Places then fPlaces.Add(Result);
   if NoCancel and Assigned(OnResponse) then begin
     Held := THeldRequest.Create;
     Held.FClient := Self;
