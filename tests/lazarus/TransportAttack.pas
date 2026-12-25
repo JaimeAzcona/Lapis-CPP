@@ -611,6 +611,8 @@ end;
 { Random sequences }
 
 type
+  TOpenSession = class(TLspSession); // for the client
+
   TWild = class
     H: THost;
     Catch: TCatcher;
@@ -796,7 +798,54 @@ var W: TWild; I, N, Baseline: Integer; Ok: Boolean; Used, Left: Int64; Lost: Boo
     for K := 0 to 1 do
       Result := Result and (W.Sessions[K].State = csReady) and (W.Sessions[K].Pending = 0) and (W.Sessions[K].SideOwed = 0);
   end;
+  // What the servers still owe, and whether each of them really gave no answer.
+  function OnlyMuted(out Owed: Integer): Boolean;
+  var K, Id: Integer; Log: String;
+  begin
+    Result := True;
+    Owed := 0;
+    for K := 0 to 1 do begin
+      Log := #10 + ServerLog(W.Sessions[K].Pid);
+      for Id in TOpenSession(W.Sessions[K]).Client.OwedIds do begin
+        Inc(Owed);
+        if Pos(#10'mute #' + IntToStr(Id) + #10, Log) = 0 then begin
+          Result := False;
+          Say(Format('server %d owes #%d, which it did not leave unanswered', [K, Id]));
+        end;
+      end;
+    end;
+  end;
+  // A request that a server never answers stays owed until the server has done nothing
+  // for LspStallLimit. That time is made short here.
+  function Expires: Boolean;
+  var Limit: Cardinal; Owed: Integer;
+  begin
+    if not OnlyMuted(Owed) or (Owed = 0) then Exit(False);
+    Say(Format('owed: %d that the servers left unanswered', [Owed]));
+    Limit := LspStallLimit;
+    LspStallLimit := 1500;
+    try Result := Await(Settled, 15000) finally LspStallLimit := Limit end;
+  end;
+  procedure Mute;
+  var I: TGraphIntent; T: QWord; Ticket: Int64;
+  begin
+    I := Default(TGraphIntent);
+    I.Method := 'callHierarchy/outgoingCalls';
+    I.Path := Files + W.Names[0];
+    I.Params := '{"pressure":{"mute":true}}';
+    I.Receiver := W.Graph;
+    W.H.Broker.BeginBatch(1);
+    Ticket := W.H.Broker.Submit(I);
+    W.H.Tickets.AddOrSetValue(Ticket, 0);
+    T := GetTickCount64 + 10000;
+    while (W.Sessions[0].SideOwed = 0) and (GetTickCount64 < T) do W.Tick;
+    PumpFor(300); // it is with the server
+    W.H.Broker.CancelAll;
+    Keep((Ticket <> 0) and (W.H.Tickets[Ticket] = 1) and (W.Sessions[0].SideOwed = 1), Format('a cancelled request without an answer stays owed: ticket %d, outcomes %d, owed %d', [Ticket, W.H.Tickets[Ticket], W.Sessions[0].SideOwed]));
+    Must(Expires, 'until the server has done nothing for the time limit');
+  end;
 begin
+  KeepLogs;
   RecoverySpeed := 1000;
   CountHeap;
   Baseline := Threads;
@@ -808,13 +857,14 @@ begin
       Ok := W.Finish;
       Keep(Ok and (W.Extra = 0), Format('seed %d: %d requests, %d tickets, %d crashes, broker freed %d times: each has one outcome; open %d, extra %d',
         [I, W.Asked, W.Submitted, W.Crashes, W.Freed, W.Open.Count, W.Extra]));
-      Lost := not Await(Settled, 3000);
+      Lost := not Await(Settled, 3000) and not Expires;
       if not Ok or Lost then
         for N := 0 to 1 do with W.Sessions[N] do
           WriteLn(Format('       server %d: state %d, pending %d, owed %d, stored %d, "%s"',
             [N, Ord(State), Pending, SideOwed, W.H.Broker.Stored.Stored, NotReadyReason(Files + W.Names[N])]));
       Keep(Ok and not Lost and (W.H.Broker.Stored.Peak <= GraphReservation),
         Format('seed %d: both servers are ready, nothing is owed or reserved, peak %.1f MiB', [I, W.H.Broker.Stored.Peak / MiB]));
+      if (I = 1) and not Lost then Mute;
     finally W.Free end;
     Keep(Await(Closed, 8000), Format('seed %d: no server and no thread is left', [I]));
     TGraphBroker.ReapRetired;

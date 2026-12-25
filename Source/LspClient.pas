@@ -173,7 +173,6 @@ type
     procedure Settle(RequestId: Integer);
     procedure Unpend(RequestId: Integer);
     procedure DropLane;
-    function OwedIds: TArray<Integer>;
     // The highest ID up to this one that is still owed, 0 if there is none. Any thread.
     function LastOwed(UpTo: Integer): Integer;
     // A reply arrived that nobody can be matched with. Graph requests up to this
@@ -292,6 +291,7 @@ type
     function PendingCount: Integer;
     // Graph requests the server still owes a reply, cancelled ones included.
     function SideOwed: Integer;
+    function OwedIds: TArray<Integer>;
     function Load: TLspLoad;
     procedure BeforeDestruction; override;
     property SideLane: ILspSideLane read GetLane write SetLane;
