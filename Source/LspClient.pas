@@ -32,7 +32,7 @@ interface
 
 uses
   Windows, SysUtils, Classes,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox, LspFrames;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, SyncObjs, Generics.Collections, LspOutbox, LspFrames, LspLocations;
   {$ELSE}System.JSON, System.SyncObjs, System.Generics.Collections;{$ENDIF}
 
 type
@@ -141,6 +141,7 @@ type
     // Set when a callback of FailPending frees the client.
     fGone: PBoolean;
     fHandshake: Integer;
+    fPlaces: TLspLocationIds; // requests answered with a TLspLocationList
     {$ENDIF}
     fOnNotification: TLspNotificationEvent;
     fOnExit: TNotifyEvent;
@@ -217,8 +218,12 @@ type
     procedure Stop(TimeoutMs: Cardinal = 2000);
     procedure Notify(const Method: String; Params: TJSONValue); // takes ownership of Params
     // Takes Params and (FPC) Owner, even when offline. Zero means not sent.
+    {$IFDEF FPC}
+    // Places: OnResponse accepts a TLspLocationList in place of an array of
+    // locations. It still gets the array if the reply is unusual.
+    {$ENDIF}
     function Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False; Places: Boolean = False{$ENDIF}): Integer;
     // Removes the callback immediately, even if the server ignores cancellation.
     procedure Cancel(RequestId: Integer);
     {$IFDEF FPC}
@@ -473,7 +478,10 @@ type
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
     function Wanted: Boolean; override;
     function Keep: Boolean; override;
+    function Apart: Boolean; override;
     procedure Frame(var Body: String); override;
+    procedure ApartFrame(var Text: ILspText); override;
+    procedure Take(var Body: String; var Text: ILspText); // one of them
     procedure SideFrame(const Text: ILspText); override;
     procedure Skipped(Size: Integer); override;
     procedure Malformed; override;
@@ -605,6 +613,12 @@ begin
   Queue(Deliver);
 end;
 
+const
+  BulkyCost = 4 * 1024 * 1024;
+
+var
+  Released: LongInt; // messages of that cost that the UI thread has freed, all clients
+
 procedure TReaderThread.Deliver;
 var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
 begin
@@ -632,6 +646,7 @@ begin
       end;
     if Assigned(LspProbe) then LspProbe(lsHandled, Item.Id, Item.Bytes);
   finally Item.Value.Free end;
+  if Item.Cost >= BulkyCost then InterlockedIncrement(Released);
   if Assigned(LspProbe) then LspProbe(lsFreed, Item.Id, Item.Bytes);
 end;
 
@@ -835,10 +850,48 @@ begin
   TReaderThread(fReader).fClient.Settle(fId);
 end;
 
-procedure TClientFramer.Frame(var Body: String);
-var Item: TInboxItem; Size, Id: Integer; Kind: TParsed; Why: String;
+function TClientFramer.Apart: Boolean;
 begin
-  Size := Length(Body);
+  with TReaderThread(fReader).fClient do
+    if fKnown then Result := fPlaces.Has(fId) else Result := not fCall and fPlaces.Any;
+end;
+
+procedure TClientFramer.Frame(var Body: String);
+var None: ILspText;
+begin
+  Take(Body, None);
+end;
+
+procedure TClientFramer.ApartFrame(var Text: ILspText);
+var Body: String;
+begin
+  Body := '';
+  Take(Body, Text);
+end;
+
+procedure TClientFramer.Take(var Body: String; var Text: ILspText);
+var Item: TInboxItem; Size, Id: Integer; Kind: TParsed; Why: String; Start: PAnsiChar;
+
+  procedure Read;
+  begin
+    if TReaderThread(fReader).fClient.fPlaces.Take(fId) then Item.Value := ReadLocationReply(Start, Size, fId);
+    if Item.Value <> nil then Item.Cost := SmallCost + TLspLocationList(TJSONObject(Item.Value).Find('result')).Cost
+    else begin
+      if Text <> nil then SetString(Body, Start, Size);
+      Text := nil;
+      Item.Value := TJSONObject.ParseJSONValue(Body);
+    end;
+  end;
+
+begin
+  if Text <> nil then begin
+    Start := Text.Data;
+    Size := Text.Size;
+    if LogFile <> '' then SetString(Body, Start, Size);
+  end else begin
+    Start := PAnsiChar(Body);
+    Size := Length(Body);
+  end;
   if Assigned(LspProbe) then LspProbe(lsFrame, fId, Size);
   LogMessage('<-', Body);
   Why := '';
@@ -860,7 +913,7 @@ begin
   // The tree is built only when there is room for it.
   if not TReaderThread(fReader).Admit(Item.Bytes, Item.Cost) then Exit;
   try
-    Item.Value := TJSONObject.ParseJSONValue(Body);
+    Read;
   except
     on E: Exception do begin
       LogMessage('invalid', E.Message);
@@ -869,6 +922,7 @@ begin
     end;
   end;
   Body := '';
+  Text := nil;
   if Assigned(LspProbe) then LspProbe(lsParsed, fId, Size);
   Kind := Addressee(Item.Value, Id);
   if (Kind = paReply) and (Id >= LspSideIds) then begin
@@ -902,8 +956,9 @@ var
   Chunk: array of Byte;
   Got: DWORD;
   Framer: TClientFramer;
-  Portion: Integer;
+  Portion, Collected: Integer;
 begin
+  Collected := Released;
   Portion := 0;
   SetLength(Chunk, 64 * 1024);
   Framer := TClientFramer.Create;
@@ -913,6 +968,10 @@ begin
       if not ReadFile(fHandle, Chunk[0], Length(Chunk), Got, nil) or (Got = 0) then
         Break; // pipe closed: the server exited
       InterlockedExchangeAdd64(fReceived, Got);
+      if Collected <> Released then begin
+        Collected := Released;
+        CollectHeap;
+      end;
       Framer.Feed(@Chunk[0], Got);
       // Megabytes at full speed slow the UI thread down by several ms. Nobody waits
       // for a graph reply, so it comes in portions until an editor request needs
@@ -1898,7 +1957,7 @@ end;
 {$ENDIF}
 
 function TLspClient.Request(const Method: String; Params: TJSONValue; const OnResponse: TLspResponseProc
-      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False{$ENDIF}): Integer;
+      {$IFDEF FPC}; Owner: TObject = nil; NoCancel: Boolean = False; Places: Boolean = False{$ENDIF}): Integer;
 var
   Msg: TJSONObject;
   {$IFDEF FPC}Held: THeldRequest;{$ENDIF}
@@ -1921,6 +1980,7 @@ begin
     Msg.AddPair('params', Params);
   Inc(fNextId);
   {$IFDEF FPC}
+  if Places then fPlaces.Add(Result);
   if NoCancel and Assigned(OnResponse) then begin
     Held := THeldRequest.Create;
     Held.FClient := Self;
