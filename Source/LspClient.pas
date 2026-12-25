@@ -997,8 +997,9 @@ begin
     Refuse(Why, Size);
     Exit;
   end;
-  // Text in single quotes can hide any depth from the watch.
-  if Watch.Foreign then begin
+  // Single quotes, or a line break in a string of an incomplete message, can hide
+  // any depth from the watch.
+  if Watch.Unsure then begin
     Refuse(SInvalid, Size, False);
     Exit;
   end;

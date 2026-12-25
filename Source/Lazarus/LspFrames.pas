@@ -58,12 +58,19 @@ type
     // The parser also takes 'text' for a string and names without quotes, which
     // are no JSON and were misread here.
     Foreign: Boolean;
+    // A string with a line break as it is. If the text ends too early, or has a
+    // zero byte between two values, the parser goes back to the line after the
+    // break, reads what was a string here as arrays, and can do so once a line.
+    // It never gets there in a message that is Whole.
+    Broken: Boolean;
     IdText: ShortString; // as written, quotes included
     procedure Reset;
     procedure Read(P: PAnsiChar; Count: Integer);
     // One object with matching brackets, read to its end. Errors deeper inside
     // are not seen.
     function Whole: Boolean;
+    // The parser may find more in the text, or deeper brackets, than this did.
+    function Unsure: Boolean;
     function IdNumber(out Id: Int64): Boolean;
   end;
 
@@ -447,7 +454,10 @@ begin
         FEscaped := False;
         Inc(P);
       end;
-      while (P < Stop) and (P^ <> '"') and (P^ <> '\') do Inc(P);
+      while (P < Stop) and (P^ <> '"') and (P^ <> '\') do begin
+        if P^ in [#10, #13] then Broken := True;
+        Inc(P);
+      end;
       Inc(FRun, P - Start);
       if FTaking then Take(Start, P - Start);
       if P = Stop then Exit;
@@ -545,6 +555,11 @@ end;
 function TJsonWatch.Whole: Boolean;
 begin
   Result := (FStep = wsEnd) and not FQuoted;
+end;
+
+function TJsonWatch.Unsure: Boolean;
+begin
+  Result := Foreign or (Broken and not Whole);
 end;
 
 function TJsonWatch.IdNumber(out Id: Int64): Boolean;
