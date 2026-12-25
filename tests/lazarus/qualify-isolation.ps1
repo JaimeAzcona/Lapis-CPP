@@ -79,13 +79,14 @@ try {
             if (Test-Path $folder) { Move-Item -LiteralPath $folder "$folder-unprepared-$(Get-Date -Format yyyyMMdd-HHmmss)" }
         }
         New-Item -ItemType Directory $OutputDir,$logs | Out-Null
-        # Near the root, because some paths in it are long. Always written anew.
+        # Always written anew.
         if (Test-Path $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
         New-Item -ItemType Directory $m7 | Out-Null
         git archive --format=zip "--output=$logs\m7.zip" $M7Commit Source
         if ($LASTEXITCODE) { throw "Cannot read the control $M7Commit" }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [IO.Compression.ZipFile]::ExtractToDirectory("$logs\m7.zip", $m7)
+        # Two icons differ only in the case of their names. PowerShell and .NET stop there.
+        & "$env:SystemRoot\System32\tar.exe" -xf "$logs\m7.zip" -C $m7
+        if ($LASTEXITCODE) { throw 'Cannot unpack the control' }
         Add-Type -Path "$PSScriptRoot\HiddenDesktop.cs" -OutputAssembly "$logs\HiddenDesktop.exe" -OutputType ConsoleApplication
         foreach ($part in 'Build','SelfTest','Trace') {
             if (Invoke-Runner @("-$part") "$logs\0-$part.log") { throw "$part failed, see $logs\0-$part.log" }
