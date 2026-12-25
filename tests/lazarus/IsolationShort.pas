@@ -9,6 +9,10 @@ interface
 
 uses IsolationScenarios;
 
+// The rest of the editor's commands, see TBench.Live, beside a symbol search. That is
+// no short request, and Pyright's answer is longer than the limit. So only the bench has it.
+procedure AddCommands;
+
 implementation
 
 uses SysUtils, Classes, StrUtils, fpjson, FpcFiles, LspClient;
@@ -119,6 +123,17 @@ begin Result := '{"query":"use"}' end;
 function SymbolsOk(const R: TReplyFacts): Boolean;
 begin Result := FindScenario('symbols')^.Check(R) end;
 
+procedure AddCommands;
+var S: TLiveScenario;
+begin
+  S := Default(TLiveScenario);
+  S.OnlyNamed := True;
+  S.Kinds := 'cpp,c,py';
+  S.Name := 'commands'; S.Method := 'workspace/symbol';
+  S.Params := UseQuery; S.Place := 'location.uri'; S.Check := SymbolsOk;
+  AddScenario(S);
+end;
+
 procedure AddLive;
 var S: TLiveScenario;
 begin
@@ -145,13 +160,6 @@ begin
   S.Kinds := 'cpp,c';
   S.Name := 'sized-incoming'; S.Method := 'callHierarchy/incomingCalls';
   S.Params := ItemOnly; S.ItemAt := TinyHub; S.Place := 'from.uri'; S.Check := TinyOk; S.Prepare := WriteTiny;
-  AddScenario(S);
-  // The rest of the editor's commands, see TBench.Live, beside a symbol search.
-  S := Default(TLiveScenario);
-  S.OnlyNamed := True;
-  S.Kinds := 'cpp,c,py';
-  S.Name := 'commands'; S.Method := 'workspace/symbol';
-  S.Params := UseQuery; S.Place := 'location.uri'; S.Check := SymbolsOk;
   AddScenario(S);
 end;
 

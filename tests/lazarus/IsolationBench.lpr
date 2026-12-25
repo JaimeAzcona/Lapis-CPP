@@ -681,6 +681,7 @@ end;
 
 var I: Integer; T: QWord;
 begin
+  AddCommands;
   if Pos('--background-index', ParamStr(1)) = 1 then begin RunIsolationPeer; Halt(0) end;
   {$IFNDEF CONTROL}
   if ParamStr(1) = '--sample' then begin
