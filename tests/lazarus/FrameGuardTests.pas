@@ -12,7 +12,7 @@ procedure RunFrameGuards(Seed: Integer);
 
 implementation
 
-uses Windows, SysUtils, Classes, fpjson, jsonscanner, jsonparser, jsonreader, LspFrames, LspClient, TransportPeer, TransportKit;
+uses Windows, SysUtils, Classes, fpjson, jsonscanner, jsonparser, jsonreader, LspFrames, LspClient, LspLocations, TransportPeer, TransportKit;
 
 type
   // The parser of the product without a tree, so any depth can be looked at.
@@ -325,6 +325,24 @@ begin
   Report('locations');
 end;
 
+// Only a whole number names a request, however it is written.
+procedure Ids;
+
+  function Direct(const Id: String): Boolean;
+  var S: String; Tree: TJSONObject;
+  begin
+    S := '{"jsonrpc":"2.0","id":' + Id + ',"result":[]}';
+    Tree := ReadLocationReply(PAnsiChar(S), Length(S), 7);
+    Result := Tree <> nil;
+    Tree.Free;
+  end;
+
+begin
+  Must(Direct('7') and not Direct('8') and not Direct('-7') and not Direct('"7"'), 'the direct reader takes the ID it was given');
+  Must(not Direct('7.4') and not Direct('6.5') and not Direct('7.5') and not Direct('69999999999e-10'), 'a fraction is not the ID beside it');
+  Must(Direct('7.0') and Direct('7e0') and Direct('70e-1'), 'a whole number in another spelling is');
+end;
+
 // Through a real client.
 procedure Pipe;
 var W: TWire;
@@ -357,6 +375,7 @@ end;
 procedure RunFrameGuards(Seed: Integer);
 begin
   RandSeed := Seed;
+  Ids;
   Tricks;
   Fuzz(40000);
   Estimates;

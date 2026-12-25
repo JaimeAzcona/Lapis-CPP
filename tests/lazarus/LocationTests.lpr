@@ -519,11 +519,12 @@ begin
     if ParamStr(1) = '--heap' then Weigh
     else if ParamStr(1) = '--guard' then RunFrameGuards(StrToIntDef(ParamStr(2), 1))
     else begin
+      // First: blocks that a reader thread frees late would spoil its measurements.
+      RunFrameGuards(StrToIntDef(ParamStr(2), 1));
       Known;
       Late;
       Crossed;
       Compare(StrToIntDef(ParamStr(1), 2000), StrToIntDef(ParamStr(2), 1));
-      RunFrameGuards(StrToIntDef(ParamStr(2), 1));
     end;
     Await(Closed, 6000);
   except
