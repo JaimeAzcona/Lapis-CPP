@@ -1,5 +1,5 @@
 #!/bin/bash
-# All regressions of the Lazarus version, one after another, about 25 minutes. Run it
+# All regressions of the Lazarus version, one after another, about 45 minutes. Run it
 # with Git Bash from anywhere:  tests/lazarus/test-all.sh <name of an output folder>
 # Windows open on a hidden desktop only. Logs are in third_party/out/<name>.
 # Ends with exit code 1 if anything failed.
@@ -21,6 +21,9 @@ $PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 > $O/locations.log 2>&1; told 
 $PS tests/lazarus/test-file-watch.ps1 > $O/file-watch.log 2>&1; told file-watch $?
 $PS tests/lazarus/test-transport.ps1 -Out TransportTests > $O/transport.log 2>&1; told transport $?
 grep -a "^  FAIL" $O/transport.log
+$PS tests/lazarus/test-methods.ps1 > $O/methods.log 2>&1; told methods $?
+$PS tests/lazarus/test-pyright-pauses.ps1 > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
+$PS tests/lazarus/test-campaign.ps1 > $O/campaign.log 2>&1; told campaign $?
 # The gate is closed: the program must not contain the graph's requests. The other
 # name is a control, which shows that the search itself works.
 X=third_party/out/IDE/devcpp.exe

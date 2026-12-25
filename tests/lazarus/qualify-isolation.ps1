@@ -1,129 +1,368 @@
-# The full qualification campaign of the isolation gate, about 13 hours. Runs every
-# step alone, one after another, on a hidden desktop. It decides nothing itself:
-# a failed step is recorded and the next one runs. The last step is the verdict.
+# The full qualification campaign of the isolation gate. Runs every step alone, one
+# after another, on a hidden desktop. It decides nothing itself: a failed step is
+# recorded and the next one runs. The last step is the report, whose exit code is
+# that of the campaign: 0 everything passed, 3 complete but some graph methods are
+# not eligible, 1 anything else. Neither 0 nor 3 opens the gate.
 #
-#   qualify-isolation.ps1 -OutputDir <new folder>          prepares and runs all
-#   qualify-isolation.ps1 -OutputDir <same folder> -From 17  goes on at a step
-#   qualify-isolation.ps1 -OutputDir <folder> -List        shows the steps only
+#   qualify-isolation.ps1 -OutputDir <new folder> -Node <node.exe> -Pyright <langserver.index.js>
+#   qualify-isolation.ps1 -OutputDir <same folder> -Continue    goes on where it stopped
+#   qualify-isolation.ps1 -OutputDir <same folder> -Repeat live-cpp-0,live-py-0
+#       more rounds for lanes that the report calls undecided. All rounds count.
+#   qualify-isolation.ps1 -List                                 shows the steps only
+#   ... -Trial    a few attempts of everything. Shows that it runs, never passes.
 #
-# Rows near a limit need -Rounds 8 -Attempts 50 in a new folder (about 34 hours).
-# Results of two builds are never mixed: going on needs the same commit.
+# Needs mains power and a machine that never sleeps by itself. It changes no setting.
+# Going on needs the same Source, tests and scripts, programs and servers.
 param(
-    [Parameter(Mandatory)][string]$OutputDir,
-    [ValidateRange(1,200)][int]$From = 1,
-    [ValidateSet(3,8,9,10)][int]$Rounds = 3, [ValidateRange(1,2000)][int]$Attempts = 40,
-    # The commit of the finished milestone 7, the control.
-    [string]$M7Commit = '789d3fd',
-    [Parameter(Mandatory)][string]$Node, [Parameter(Mandatory)][string]$Pyright,
-    [switch]$List
+    [string]$OutputDir = '',
+    [string]$Node = '', [string]$Pyright = '',
+    [switch]$Continue, [string]$Repeat = '', [switch]$List, [switch]$Trial
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
-$short = 'definition,prepare,outgoing'
-# The servers start in another folder, so their paths must be complete.
-if (!$List) {
-    foreach ($file in $Node,$Pyright) { if (!(Test-Path -LiteralPath $file)) { throw "Not found: $file" } }
-    $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
-}
-$py = @('-Node',$Node,'-Pyright',$Pyright)
-$steps = New-Object Collections.ArrayList
-function Add-Step([string]$Name, [object[]]$Arguments) { [void]$steps.Add(@{ Name = $Name; Arguments = $Arguments }) }
-Add-Step 'memory' @('-Memory')
-Add-Step 'memory-report' @('-Memory','-Report')
-Add-Step 'ticks-build' @('-Build','-TickSteps')
-Add-Step 'ticks' @('-TickSteps','-Peer','-Only','candidate')
-foreach ($r in 1..$Rounds) {
-    $n = @('-Round',$r,'-Attempts',$Attempts)
-    Add-Step "peer-$r" (@('-Peer') + $n)
-    Add-Step "py-$r" (@('-Live','py') + $py + $n)
-    Add-Step "cpp-index-$r" (@('-Live','cpp','-Index') + $n)
-    Add-Step "py-methods-$r" (@('-Live','py') + $py + $n + @('-Scenarios',"$short,closed-outline"))
-    Add-Step "cpp-index-methods-$r" (@('-Live','cpp','-Index') + $n + @('-Scenarios',"$short,sized-incoming"))
-    Add-Step "cpp-$r" (@('-Live','cpp') + $n)
-    Add-Step "cpp-limit-$r" (@('-Live','cpp','-Index','-ProductLimit') + $n)
-    Add-Step "c-index-$r" (@('-Live','c','-Index') + $n)
-    Add-Step "c-$r" (@('-Live','c') + $n)
-    Add-Step "cpp-methods-$r" (@('-Live','cpp') + $n + @('-Scenarios',$short))
-    Add-Step "c-index-methods-$r" (@('-Live','c','-Index') + $n + @('-Scenarios',"$short,sized-incoming"))
-    Add-Step "c-methods-$r" (@('-Live','c') + $n + @('-Scenarios',$short))
-}
-Add-Step 'dialog-peer' @('-Dialog','-Peer','-Rounds',10,'-Attempts',140)
-Add-Step 'dialog-cpp' @('-Dialog','-Live','cpp','-Rounds',10,'-Attempts',140)
-Add-Step 'dialog-report' @('-Dialog','-Report','-Rounds',10)
-Add-Step 'report' @('-Report','-Rounds',$Rounds,'-Scenarios',"$short,closed-outline,sized-incoming")
-if ($List) { $i = 0; foreach ($s in $steps) { $i++; "$i $($s.Name) $($s.Arguments -join ' ')" }; return }
-if ($From -gt $steps.Count) { throw "There are only $($steps.Count) steps" }
+# The finished milestone 7, the control. report_isolation.py accepts no other.
+$control = '789d3fd42bfc70ac84bda1b60e3cabbe1b90f649'
+$Repeats = @($Repeat.Split(',') | Where-Object { $_ })
+$most = 10  # rounds of a lane
 
+# --- The plan ---
+$lanes = [ordered]@{
+    'live-py-0' = @('-Live','py'); 'live-cpp-1' = @('-Live','cpp','-Index'); 'live-cpp-0' = @('-Live','cpp')
+    'live-cpp-1-product' = @('-Live','cpp','-Index','-ProductLimit'); 'live-c-1' = @('-Live','c','-Index'); 'live-c-0' = @('-Live','c')
+}
+$short = 'definition,prepare,outgoing,commands'
+$named = @{
+    'live-py-0' = "$short,closed-outline"; 'live-cpp-1' = "$short,sized-incoming"; 'live-c-1' = "$short,sized-incoming"
+    'live-cpp-0' = $short; 'live-c-0' = $short
+}
+function New-Step([string]$Name, [object[]]$Arguments) { [pscustomobject]@{ name = $Name; arguments = [string[]]$Arguments } }
+function New-LiveStep([string]$Lane, [int]$Round, [int]$Attempts, [bool]$Methods) {
+    $list = $lanes[$Lane] + @('-Round',$Round,'-Attempts',$Attempts)
+    if ($Methods) { New-Step "$Lane-methods-$Round" ($list + @('-Scenarios',$named[$Lane])) } else { New-Step "$Lane-$Round" $list }
+}
+function New-Plan {
+    $rounds = @{ peer = 10; live = 3 }; $attempts = 40; $dialogs = @('-Rounds',10,'-Attempts',140)
+    if ($Trial) { $rounds = @{ peer = 1; live = 1 }; $attempts = 10; $dialogs = @('-Rounds',1,'-Attempts',10) }
+    $live = @(foreach ($r in 1..$rounds.live) {
+        New-LiveStep 'live-py-0' $r $attempts $false
+        New-LiveStep 'live-cpp-1' $r $attempts $false
+        New-LiveStep 'live-py-0' $r $attempts $true
+        New-LiveStep 'live-cpp-1' $r $attempts $true
+        New-LiveStep 'live-cpp-0' $r $attempts $false
+        New-LiveStep 'live-cpp-1-product' $r $attempts $false
+        New-LiveStep 'live-c-1' $r $attempts $false
+        New-LiveStep 'live-c-0' $r $attempts $false
+        New-LiveStep 'live-cpp-0' $r $attempts $true
+        New-LiveStep 'live-c-1' $r $attempts $true
+        New-LiveStep 'live-c-0' $r $attempts $true
+    })
+    $steps = @(New-Step 'memory' @('-Memory')) + @(New-Step 'ticks' @('-TickSteps','-Peer','-Only','candidate'))
+    # The rounds of the test peer are spread over the day.
+    $peer = 0
+    for ($i = 0; $i -lt $live.Count; $i++) {
+        if ($peer -lt $rounds.peer -and $i -ge [Math]::Round($peer * $live.Count / $rounds.peer)) {
+            $peer++
+            $steps += New-Step "peer-$peer" @('-Peer','-Round',$peer,'-Attempts',$attempts)
+        }
+        $steps += $live[$i]
+    }
+    $steps += New-Step 'dialog-peer' (@('-Dialog','-Peer') + $dialogs)
+    $steps += New-Step 'dialog-cpp' (@('-Dialog','-Live','cpp') + $dialogs)
+    # A step for files that other programs change belongs here, before the report.
+    $steps += New-Step 'report' @('-Report')
+    $table = [ordered]@{ peer = [ordered]@{ rounds = $rounds.peer; attempts = $attempts; first = $rounds.peer } }
+    foreach ($lane in $lanes.Keys) { $table[$lane] = [ordered]@{ rounds = $rounds.live; attempts = $attempts; first = $rounds.live } }
+    [pscustomobject]@{ planned = (Get-Date -Format s); lanes = [pscustomobject]$table; steps = $steps }
+}
+if ($List) {
+    $i = 0
+    "0 preparation: regressions, both benches, their own tests, traces"
+    foreach ($step in (New-Plan).steps) { $i++; "$i $($step.name) $($step.arguments -join ' ')" }
+    return
+}
+if (!$OutputDir) { throw 'Where to? Use -OutputDir' }
+$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir).TrimEnd('\')
+if ($OutputDir -match '[\[\]*?"]') { throw 'The folder must not contain any of [ ] * ? "' }
+
+# --- Files and records ---
+$logs = "$OutputDir\logs"; $record = "$OutputDir\steps.jsonl"; $tools = "$logs\HiddenDesktop.exe"
+$utf8 = New-Object Text.UTF8Encoding $false
+# Written through to the disk, because a loss of power is one reason for going on.
+function Write-Through([string]$Path, [string]$Text, [bool]$Append) {
+    $file = [IO.File]::Open($Path, $(if ($Append) { 'Append' } else { 'Create' }), 'Write', 'Read')
+    try { $bytes = $utf8.GetBytes($Text); $file.Write($bytes, 0, $bytes.Length); $file.Flush($true) } finally { $file.Close() }
+}
+function Say([string]$Text) {
+    $line = "$(Get-Date -Format s) $Text"
+    $line
+    Write-Through "$OutputDir\progress.txt" "$line`r`n" $true
+}
+function Add-Record([Collections.IDictionary]$Value) {
+    $all = [ordered]@{ event = $Value.event; time = (Get-Date -Format o) }
+    foreach ($key in $Value.more.Keys) { $all[$key] = $Value.more[$key] }
+    $line = ConvertTo-Json $all -Compress -Depth 4
+    # The end of a line that was cut off must not spoil this one.
+    if ((Test-Path -LiteralPath $record) -and ($old = [IO.File]::ReadAllText($record)) -and !$old.EndsWith("`n")) { $line = "`n$line" }
+    Write-Through $record "$line`n" $true
+}
+function Get-Records {
+    if (!(Test-Path -LiteralPath $record)) { return }
+    foreach ($line in [IO.File]::ReadAllLines($record)) {
+        if ($line) { try { ConvertFrom-Json $line } catch { } } # cut off
+    }
+}
+function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+# Everything measured. Not the records of the campaign itself and not the settings of
+# an editor that has ended.
+function Get-Evidence {
+    foreach ($file in Get-ChildItem -LiteralPath $OutputDir -Recurse -File) {
+        $name = $file.FullName.Substring($OutputDir.Length + 1).Replace('\', '/')
+        if ($name -notmatch '^(aside/|steps\.jsonl$|plan\.json$|manifest\.json$|progress\.txt$|logs/m7\.zip$)' -and $name -notmatch '(^|/)cfg-') { $name }
+    }
+}
+function Get-Known {
+    $known = New-Object 'Collections.Generic.HashSet[string]'
+    foreach ($r in Get-Records) {
+        if ($r.event -eq 'end' -and $r.valid) { foreach ($p in $r.files.PSObject.Properties) { [void]$known.Add($p.Name) } }
+    }
+    ,$known
+}
+# What a step left that does not count is kept beside the evidence, not in it.
+function Move-Aside([int]$Step, [string]$Why) {
+    $known = Get-Known; $folder = "aside/$Step-$(Get-Date -Format yyyyMMdd-HHmmss)"; $count = 0
+    foreach ($name in @(Get-Evidence)) {
+        if ($known.Contains($name)) { continue }
+        $target = "$OutputDir\$folder\$name".Replace('/', '\')
+        [void][IO.Directory]::CreateDirectory((Split-Path $target))
+        [IO.File]::Move("$OutputDir\$name".Replace('/', '\'), $target)
+        $count++
+    }
+    Add-Record @{ event = 'aside'; more = [ordered]@{ step = $Step; why = $Why; count = $count; folder = $folder } }
+}
+
+# --- The machine ---
+function Test-Power {
+    if (![LapisCampaign]::OnMains()) { throw 'The machine runs on battery' }
+    $after = [LapisCampaign]::SleepsAfter()
+    if ($after) { throw "The machine sleeps after $([int]($after / 60)) minutes on mains power. Set that to never for the campaign, it takes most of a day" }
+}
+$workers = 'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','clangd','fpc','ppcx64'
+function Get-Others {
+    foreach ($p in Get-Process $workers -ErrorAction SilentlyContinue) { "$($p.ProcessName) $($p.Id)" }
+    foreach ($p in Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='python.exe'") {
+        if ($p.CommandLine -match 'langserver|report_isolation|qualification[\\/]') { "$($p.Name) $($p.ProcessId)" }
+    }
+}
+# Why the time since then does not count, or nothing.
+function Get-Disturbance([DateTime]$Since, [long]$Slept, [bool]$Mains) {
+    if ([LapisCampaign]::Slept() - $Slept -gt 1000) { return 'the machine slept' }
+    $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 42,105,107,506,507; StartTime = $Since } -ErrorAction SilentlyContinue)
+    if ($found | Where-Object Id -ne 105) { return 'the machine slept' }
+    if ($found -or !$Mains -or ![LapisCampaign]::OnMains()) { return 'the power source changed' }
+}
+
+# --- Running ---
+function Join-Arguments([object[]]$All) { ($All | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) -join ' ' }
 function Invoke-Runner([object[]]$Arguments, [string]$Log) {
-    # A process of its own, so that one failure cannot end the campaign.
-    $all = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-isolation.ps1") + $Arguments +
-        @('-M7Source',"$m7\Source",'-Hidden',"$logs\HiddenDesktop.exe",'-OutputDir',$OutputDir)
-    $line = ($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) -join ' '
-    & cmd.exe /d /c "powershell.exe $line > `"$Log`" 2>&1"
-    $LASTEXITCODE
+    $all = @("$PSHOME\powershell.exe",'-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-isolation.ps1") + $Arguments +
+        @('-M7Source',"$m7\Source",'-Hidden',$tools,'-OutputDir',$OutputDir)
+    [LapisCampaign]::Run((Join-Arguments $all), $root, $Log)
 }
-function Get-Files { @(Get-ChildItem $OutputDir -Recurse -File | ForEach-Object { $_.FullName.Substring($OutputDir.Length + 1) }) }
+function Get-Version([string]$Exe, [string]$Flag) {
+    $text = @(& $Exe $Flag)
+    if ($LASTEXITCODE -or !$text) { throw "Cannot tell the version of $Exe" }
+    $line = "$($text[0])".Trim()
+    if ($line -match '\d+\.\d+[^\s]*') { $Matches[0] } else { $line }
+}
+$benches = [ordered]@{ m7 = 'IsolationGate-m7'; candidate = 'IsolationGate-candidate'; 'candidate-steps' = 'IsolationGateSteps-candidate' }
+function Get-Trees { foreach ($part in 'Source','tests','scripts') { "$(git rev-parse "HEAD:$part")" } }
 
+function New-Manifest([string]$Regressions) {
+    $trees = @(Get-Trees); $system = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $cpu = @(Get-CimInstance Win32_Processor)[0]; $hashes = [ordered]@{}
+    New-Item -ItemType Directory "$OutputDir\bench" | Out-Null
+    foreach ($name in $benches.Keys) {
+        # The programs run where the IDE finds its toolchains. These copies are the evidence.
+        Copy-Item -LiteralPath "$root\third_party\out\$($benches[$name])\IsolationBench.exe" "$OutputDir\bench\$name.exe"
+        $hashes[$name] = Get-Hash "$OutputDir\bench\$name.exe"
+    }
+    $clangd = "$root\third_party\toolchains\llvm-mingw\bin\clangd.exe"
+    $package = Split-Path $Pyright
+    $about = if (Test-Path -LiteralPath "$package\package.json") { ([IO.File]::ReadAllText("$package\package.json") | ConvertFrom-Json).version }
+    if (!$about) { throw "No version in $package\package.json" }
+    $python = (Get-Command python).Source
+    [pscustomobject][ordered]@{
+        commit = "$(git rev-parse HEAD)"; source_tree = $trees[0]; tests_tree = $trees[1]; scripts_tree = $trees[2]
+        m7_commit = $control; m7_tree = "$(git rev-parse "$($control):Source")"
+        windows = "Windows $($system.CurrentBuild).$($system.UBR)"
+        processor = "$($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) threads, $([Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)) GB"
+        power = "mains power, scheme $((& powercfg.exe /getactivescheme) -replace '^.*?:\s*' -join ' ')"
+        fpc = Get-Version "$root\third_party\lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe" '-iV'
+        python = Get-Version $python '--version'
+        hidden_desktop = Get-Hash $tools
+        benches = $hashes
+        servers = [ordered]@{
+            clangd = [ordered]@{ path = $clangd; version = Get-Version $clangd '--version'; hash = [LapisCampaign]::Hash([string[]]@($clangd)) }
+            node = [ordered]@{ path = $Node; version = Get-Version $Node '--version'; hash = Get-Hash $Node }
+            pyright = [ordered]@{ path = $Pyright; version = $about; hash = [LapisCampaign]::Hash([string[]]@($package, $Node)) }
+        }
+        regressions = [ordered]@{ result = $Regressions; trees = $trees }
+    }
+}
+# Nothing that the measured programs come from may have changed.
+function Test-Manifest($Manifest) {
+    $now = (Get-Trees) -join ' '; $then = $Manifest.source_tree, $Manifest.tests_tree, $Manifest.scripts_tree -join ' '
+    if ($now -ne $then) { throw 'Source, tests or scripts changed. Begin again in a new folder.' }
+    foreach ($name in $benches.Keys) {
+        foreach ($file in "$root\third_party\out\$($benches[$name])\IsolationBench.exe","$OutputDir\bench\$name.exe") {
+            if (!(Test-Path -LiteralPath $file) -or (Get-Hash $file) -ne $Manifest.benches.$name) { throw "Another program than at the start: $file" }
+        }
+    }
+    if ((Get-Hash $tools) -ne $Manifest.hidden_desktop) { throw "Another program than at the start: $tools" }
+    $s = $Manifest.servers
+    if ([LapisCampaign]::Hash([string[]]@($s.clangd.path)) -ne $s.clangd.hash -or
+        [LapisCampaign]::Hash([string[]]@((Split-Path $s.pyright.path), $s.node.path)) -ne $s.pyright.hash) { throw 'Another language server than at the start' }
+}
+function Invoke-Preparation {
+    # Always written anew.
+    if (Test-Path -LiteralPath $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
+    New-Item -ItemType Directory $m7 | Out-Null
+    git archive --format=zip "--output=$logs\m7.zip" $control Source
+    if ($LASTEXITCODE) { throw "Cannot read the control $control" }
+    # Two icons differ only in the case of their names. PowerShell and .NET stop there.
+    & "$env:SystemRoot\System32\tar.exe" -xf "$logs\m7.zip" -C $m7
+    if ($LASTEXITCODE) { throw 'Cannot unpack the control' }
+    Add-Type -Path "$PSScriptRoot\HiddenDesktop.cs" -OutputAssembly $tools -OutputType ConsoleApplication
+    # First, because it also builds the program and with it the shared palette.
+    $git = Split-Path (Get-Command git).Source
+    while ($git -and !(Test-Path -LiteralPath "$git\bin\bash.exe")) { $git = Split-Path $git }
+    if (!$git) { throw 'Git Bash is missing' } # that of Windows is another
+    $log = "$logs\0-regressions.log"
+    $code = [LapisCampaign]::Run("`"$git\bin\bash.exe`" tests/lazarus/test-all.sh campaign-regressions", $root, $log)
+    $last = "$(@(Get-Content -LiteralPath $log)[-1])"
+    if ($code -or $last -cne 'ALL PASSED') { throw "The regressions failed, see $log" }
+    foreach ($part in @('-Build'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
+        $name = ($part -join '').Trim('-')
+        if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
+    }
+    if (git status --porcelain -- Source tests scripts) { throw 'The preparation changed Source, tests or scripts' }
+    Write-Through "$OutputDir\manifest.json" (ConvertTo-Json (New-Manifest $last) -Depth 6) $false
+}
+# One step from its begin to its record. Returns the exit code, or nothing if the time does not count.
+function Invoke-Step([int]$Number, $Step) {
+    $begun = Get-Date; $slept = [LapisCampaign]::Slept(); $mains = [LapisCampaign]::OnMains(); $others = @(Get-Others)
+    Add-Record @{ event = 'begin'; more = [ordered]@{ step = $Number; name = $Step.name; others = $others } }
+    $load = $null; $other = $null
+    if ($Number) {
+        $code = Invoke-Runner ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
+        $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
+    } else { Invoke-Preparation; $code = 0 }
+    $why = Get-Disturbance $begun $slept $mains
+    # The preparation measures nothing that sleep could spoil.
+    $valid = !$why -or !$Number
+    $known = Get-Known; $files = [ordered]@{}
+    foreach ($name in Get-Evidence) { if (!$known.Contains($name)) { $files[$name] = Get-Hash "$OutputDir\$name".Replace('/', '\') } }
+    $seconds = [int]((Get-Date) - $begun).TotalSeconds
+    Add-Record @{ event = 'end'; more = [ordered]@{
+        step = $Number; name = $Step.name; exit = $code; valid = $valid; why = "$why"; seconds = $seconds
+        load_mean = $load; load_others = $other; left_running = [LapisCampaign]::Left; others = @(Get-Others); files = $files } }
+    Say "step $Number $($Step.name) exit $code, $seconds s, load $load%, of others $other%$(if ($why) { ", $why" })" | Out-Host
+    if ($valid) { $code }
+}
+
+$mutex = $null
 Push-Location $root
 try {
-    $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir).TrimEnd('\')
-    $m7 = "$root\third_party\out\m7-control"; $logs = "$OutputDir-logs"; $progress = "$logs\progress.txt"
+    # One campaign on this machine, and no other measurement beside it. The system
+    # gives the name free when this process ends, in whatever way.
+    $first = $false
+    $mutex = New-Object Threading.Mutex $true, 'Local\LapisIsolationCampaign', ([ref]$first)
+    if (!$first) { throw 'Another campaign or measurement is running' }
+    $env:LAPIS_CAMPAIGN = "$PID"
+    if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
+    $m7 = "$root\third_party\out\m7-control"
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
-    $commit = "$(git rev-parse HEAD)"
-    # Later commits may touch documents only.
-    $state = "$(git rev-parse HEAD:Source) $(git rev-parse HEAD:tests/lazarus) $Rounds $Attempts"
-    $busy = Get-Process IsolationBench,EditorTests,TransportTests,clangd,fpc,ppcx64 -ErrorAction SilentlyContinue
-    if ($busy) { throw "Other work is running: $(($busy | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ', ')" }
+    $records = @(Get-Records)
+    $done = @($records | Where-Object { $_.event -eq 'end' -and $_.valid } | ForEach-Object step)
+    if ($done -contains 0) {
+        $plan = [IO.File]::ReadAllText("$OutputDir\plan.json") | ConvertFrom-Json
+        $next = 1 + ($done | Measure-Object -Maximum).Maximum
+        if ($Repeats) {
+            if ($next -le $plan.steps.Count) { throw "Step $next is next. Finish the campaign first, with -Continue" }
+            foreach ($lane in $Repeats) {
+                if (!$lanes.Contains($lane)) { throw "There is no live lane $lane. They are $($lanes.Keys -join ', ')" }
+                if ($plan.lanes.$lane.rounds -ge $most) { throw "$lane has all $most rounds already" }
+            }
+        } elseif ($next -gt $plan.steps.Count) {
+            "All $($plan.steps.Count) steps have ended. See the last report in $OutputDir"
+            exit [int]@($records | Where-Object { $_.event -eq 'end' -and $_.valid })[-1].exit
+        } elseif (!$Continue) {
+            "$OutputDir holds a campaign. Step $next of $($plan.steps.Count), $($plan.steps[$next - 1].name), is next. Go on with -Continue."
+            exit 2
+        }
+    } elseif ($Continue -or $Repeats) { throw 'Nothing to go on with. Begin without -Continue.' }
 
-    if (!(Test-Path "$logs\state.txt")) {
-        if ($From -ne 1) { throw 'Nothing to go on with. Begin without -From.' }
-        if (Test-Path "$logs\files-before-1.txt") { throw 'Use a new output folder' }
-        # A preparation that did not end measured nothing. It is kept aside.
-        foreach ($folder in $OutputDir,$logs) {
-            if (Test-Path $folder) { Move-Item -LiteralPath $folder "$folder-unprepared-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+    Test-Power
+    $null = Get-WinEvent -LogName System -MaxEvents 1 # must be readable, see Get-Disturbance
+    $busy = @(Get-Others)
+    if ($busy) { throw "Other work is running: $($busy -join ', ')" }
+
+    if ($done -contains 0) {
+        $manifest = [IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json
+        Test-Manifest $manifest
+        $Node = $manifest.servers.node.path; $Pyright = $manifest.servers.pyright.path
+        if ($Repeats) {
+            $steps = @($plan.steps)
+            Add-Record @{ event = 'extended'; more = [ordered]@{ lanes = ($Repeats -join ', ') } }
+            foreach ($lane in $Repeats) {
+                foreach ($r in ($plan.lanes.$lane.rounds + 1)..$most) {
+                    $steps += New-LiveStep $lane $r $plan.lanes.$lane.attempts $false
+                    if ($named[$lane]) { $steps += New-LiveStep $lane $r $plan.lanes.$lane.attempts $true }
+                }
+                $plan.lanes.$lane.rounds = $most
+            }
+            $steps += New-Step "report-$(1 + @($steps | Where-Object name -like 'report*').Count)" @('-Report')
+            $plan.steps = $steps
+            Write-Through "$OutputDir\plan.json" (ConvertTo-Json $plan -Depth 6) $false
         }
-        New-Item -ItemType Directory $OutputDir,$logs | Out-Null
-        # Always written anew.
-        if (Test-Path $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
-        New-Item -ItemType Directory $m7 | Out-Null
-        git archive --format=zip "--output=$logs\m7.zip" $M7Commit Source
-        if ($LASTEXITCODE) { throw "Cannot read the control $M7Commit" }
-        # Two icons differ only in the case of their names. PowerShell and .NET stop there.
-        & "$env:SystemRoot\System32\tar.exe" -xf "$logs\m7.zip" -C $m7
-        if ($LASTEXITCODE) { throw 'Cannot unpack the control' }
-        Add-Type -Path "$PSScriptRoot\HiddenDesktop.cs" -OutputAssembly "$logs\HiddenDesktop.exe" -OutputType ConsoleApplication
-        foreach ($part in 'Build','SelfTest','Trace') {
-            if (Invoke-Runner @("-$part") "$logs\0-$part.log") { throw "$part failed, see $logs\0-$part.log" }
-        }
-        [IO.File]::WriteAllText("$logs\state.txt", $state)
-        "$(Get-Date -Format s) prepared at $commit, control $M7Commit" | Tee-Object $progress -Append
-    } elseif ([IO.File]::ReadAllText("$logs\state.txt") -ne $state) {
-        throw 'Source, tests, rounds or attempts changed. Begin again in a new folder.'
+        Say "going on at step $next"
+        $begun = @(Get-Records | Where-Object { $_.event -in 'begin','end','aside' })[-1]
+        if ($begun.event -eq 'begin') { Move-Aside $next 'it was cut off' } elseif ($begun.event -eq 'end' -and !$begun.valid) { Move-Aside $next $begun.why }
     } else {
-        # What an interrupted step left is kept beside the evidence, not in it.
-        $known = "$logs\files-before-$From.txt"
-        if (!(Test-Path $known)) { throw "Step $From was never begun. See $progress" }
-        $before = New-Object Collections.Generic.HashSet[string] (,[string[]][IO.File]::ReadAllLines($known))
-        $aside = "$logs\interrupted-$From-$(Get-Date -Format yyyyMMdd-HHmmss)"
-        foreach ($file in Get-Files) {
-            if ($before.Contains($file)) { continue }
-            $target = Join-Path $aside $file
-            New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
-            Move-Item -LiteralPath "$OutputDir\$file" $target
+        foreach ($file in $Node,$Pyright) { if (!$file -or !(Test-Path -LiteralPath $file)) { throw "Not found: $file. Use -Node and -Pyright" } }
+        # The servers start in another folder, so their paths must be complete.
+        $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
+        # A preparation that did not end measured nothing. It is kept beside the new one.
+        if (Test-Path -LiteralPath $OutputDir) {
+            if (!$records -and (Get-ChildItem -LiteralPath $OutputDir)) { throw 'The folder holds other files. Use a new one' }
+            if ($records) { Move-Item -LiteralPath $OutputDir "$OutputDir-unprepared-$(Get-Date -Format yyyyMMdd-HHmmss)" }
         }
-        "$(Get-Date -Format s) going on at step $From" | Tee-Object $progress -Append
+        New-Item -ItemType Directory -Force $logs | Out-Null
+        $plan = New-Plan
+        Write-Through "$OutputDir\plan.json" (ConvertTo-Json $plan -Depth 6) $false
+        Say "begun at $(git rev-parse HEAD), $($plan.steps.Count) steps"
+        $null = Invoke-Step 0 ([pscustomobject]@{ name = 'preparation'; arguments = @() })
+        $next = 1
     }
 
-    for ($i = $From; $i -le $steps.Count; $i++) {
-        $step = $steps[$i - 1]
-        [IO.File]::WriteAllLines("$logs\files-before-$i.txt", [string[]](Get-Files))
-        $load = [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        $code = Invoke-Runner $step.Arguments "$logs\$i-$($step.Name).log"
-        "$(Get-Date -Format s) step $i $($step.Name) exit $code, $([int]$watch.Elapsed.TotalSeconds) s, load before $load%" | Tee-Object $progress -Append
+    $code = 1
+    for ($i = $next; $i -le $plan.steps.Count; $i++) {
+        $step = $plan.steps[$i - 1]
+        if ($step.arguments -contains 'py') { $step.arguments += @('-Node',$Node,'-Pyright',$Pyright) }
+        do {
+            $code = Invoke-Step $i $step
+            if ($null -ne $code) { break }
+            $spoilt = @(Get-Records | Where-Object { $_.event -eq 'end' -and $_.step -eq $i })
+            Move-Aside $i $spoilt[-1].why
+            if ($spoilt.Count % 3 -eq 0) { throw "Step $i was disturbed three times. Go on with -Continue when the machine is left alone" }
+            Test-Power
+        } while ($true)
     }
-    "$(Get-Date -Format s) end" | Tee-Object $progress -Append
-    "Verdict: $OutputDir\report.md, reasons in $logs\$($steps.Count)-report.log"
-    if ($code) { exit 1 }
+    Say "end, result $code. Report and its reasons in $OutputDir"
+    exit $code
 }
-finally { Pop-Location }
+finally {
+    if ($mutex) { $mutex.Dispose() }
+    Remove-Item Env:LAPIS_CAMPAIGN -ErrorAction SilentlyContinue
+    Pop-Location
+}

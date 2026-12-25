@@ -1,0 +1,249 @@
+# Tests qualify-isolation.ps1 itself: order, records, failures, interruption, sleep,
+# battery and changed programs. The script is the real one, in a small repository of
+# its own whose steps only write files. Measures nothing, opens no window and writes
+# only below third_party/out. About three minutes. Exit code 0: everything passed.
+#   powershell -File tests/lazarus/test-campaign.ps1 [-Keep]
+param([switch]$Keep)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
+# The blank is part of the test.
+$place = "$root\third_party\out\campaign test\$(Get-Date -Format yyyyMMdd-HHmmss)-$PID"
+$repo = "$place\repo one"; $here = "$repo\tests\lazarus"; $third = "$repo\third_party"
+$utf8 = New-Object Text.UTF8Encoding $false
+$script:passed = 0; $script:failed = 0
+function Check([bool]$Ok, [string]$What) {
+    if ($Ok) { $script:passed++; "  pass $What" } else { $script:failed++; "  FAIL $What" }
+}
+function Save([string]$Path, [string]$Text) {
+    [void][IO.Directory]::CreateDirectory((Split-Path $Path))
+    [IO.File]::WriteAllText($Path, $Text, $utf8)
+}
+# Also while a campaign writes the file.
+function Read-Shared([string]$Path) {
+    $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try { (New-Object IO.StreamReader $file).ReadToEnd() } finally { $file.Close() }
+}
+function Edit([string]$Path, [string]$Old, [string]$New) {
+    $text = [IO.File]::ReadAllText($Path)
+    if (($text.Length - $text.Replace($Old, '').Length) -ne $Old.Length) { throw "Not once in ${Path}: $Old" }
+    Save $Path $text.Replace($Old, $New)
+}
+function Invoke-Git { & git -C $repo -c core.autocrlf=false -c user.name=test -c user.email=test@localhost @args; if ($LASTEXITCODE) { throw "git $args" } }
+
+# The steps of the simulation. Files in the folder switch steer them.
+$fake = @'
+$o = @{}; $flags = @()
+for ($i = 0; $i -lt $args.Count; $i++) {
+    if ($args[$i] -match '^-[A-Z]') {
+        $n = $args[$i].Substring(1)
+        if ($i + 1 -lt $args.Count -and "$($args[$i + 1])" -notmatch '^-[A-Z]') { $o[$n] = $args[++$i] } else { $flags += $n }
+    }
+}
+$root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
+$switch = "$root\third_party\switch"; $dir = $o.OutputDir
+function Test-Switch([string]$Name) { Test-Path -LiteralPath "$switch\$Name" }
+if ($flags -contains 'Build') {
+    foreach ($n in $(if ($flags -contains 'TickSteps') { 'IsolationGateSteps-candidate' } else { 'IsolationGate-m7','IsolationGate-candidate' })) {
+        New-Item -ItemType Directory -Force "$root\third_party\out\$n" | Out-Null
+        [IO.File]::WriteAllText("$root\third_party\out\$n\IsolationBench.exe", $n)
+    }
+    exit 0
+}
+if ($flags -contains 'SelfTest') { exit 0 }
+if ($flags -contains 'Trace') { 'm7','off','graph' | ForEach-Object { [IO.File]::WriteAllText("$dir\trace-$_.txt", 'same') }; exit 0 }
+if ($flags -contains 'Report') {
+    $n = @(Get-ChildItem -LiteralPath $dir -Filter 'report*.md').Count
+    [IO.File]::WriteAllText("$dir\report$(if ($n) { "-$($n + 1)" }).md", 'judged')
+    exit [int][IO.File]::ReadAllText("$switch\result")
+}
+$name = (@($flags + $o.Live + $o.Round | Where-Object { $_ }) -join '-') + $(if ($o.Scenarios) { '-methods' })
+$run = [guid]::NewGuid().ToString('N')
+[void][IO.Directory]::CreateDirectory("$dir\cfg-$run")
+[IO.File]::WriteAllText("$dir\cfg-$run\settings", 'x')
+[IO.File]::WriteAllText("$dir\$name-$run.csv", $run)
+"ran $name with $($o.Manifest) $($o.Node)"
+while (Test-Switch 'wait') { Start-Sleep -Milliseconds 100 }
+if (Test-Switch 'unplug') { [IO.File]::WriteAllText("$switch\battery", ''); Remove-Item "$switch\unplug" }
+[IO.File]::WriteAllText("$dir\$name-$run.json", 'done')
+if ((Test-Switch 'fail') -and $name -eq [IO.File]::ReadAllText("$switch\fail")) { exit 1 }
+exit 0
+'@
+function New-Repository {
+    foreach ($file in 'qualify-isolation.ps1','CampaignTools.cs','HiddenDesktop.cs') {
+        [void][IO.Directory]::CreateDirectory($here); Copy-Item "$PSScriptRoot\$file" "$here\$file"
+    }
+    Save "$here\measure-isolation.ps1" $fake
+    Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`necho ALL PASSED`n"
+    Save "$repo\scripts\build.ps1" '# nothing'
+    Save "$repo\Source\Main.pas" 'the control'
+    Save "$repo\.gitignore" "third_party/`n"
+    Invoke-Git init -q .
+    Invoke-Git add Source .gitignore
+    Invoke-Git commit -q -m control
+    $control = "$(Invoke-Git rev-parse HEAD)"
+    # The only changes to the script: names, so that a real campaign and real work do
+    # not count here, and a power supply that the test can switch.
+    Edit "$here\qualify-isolation.ps1" '789d3fd42bfc70ac84bda1b60e3cabbe1b90f649' $control
+    Edit "$here\qualify-isolation.ps1" 'Local\LapisIsolationCampaign' "Local\LapisCampaignTest$PID"
+    Edit "$here\qualify-isolation.ps1" "'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','clangd','fpc','ppcx64'" "'LapisSimulatedWork'"
+    Edit "$here\qualify-isolation.ps1" "'langserver|report_isolation|qualification[\\/]'" "'LapisSimulatedWork'"
+    Edit "$here\CampaignTools.cs" 'public static bool OnMains() {' "public static bool OnMains() { return !File.Exists(@`"$third\switch\battery`"); } static bool Real() {"
+    Edit "$here\CampaignTools.cs" 'public static uint SleepsAfter() {' "public static uint SleepsAfter() { return File.Exists(@`"$third\switch\sleeps`") ? 1800u : 0; } static uint RealSleep() {"
+    Save "$repo\Source\Main.pas" 'the candidate'
+    Invoke-Git add -A
+    Invoke-Git commit -q -m candidate
+    # Programs that tell a version.
+    [void][IO.Directory]::CreateDirectory("$third\switch"); Save "$third\switch\result" '0'
+    Add-Type -TypeDefinition 'static class P { static void Main() { System.Console.WriteLine("fake 1.2.3"); } }' -OutputAssembly "$place\fake.exe" -OutputType ConsoleApplication
+    foreach ($exe in 'lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe','toolchains\llvm-mingw\bin\clangd.exe','node here\node.exe') {
+        [void][IO.Directory]::CreateDirectory((Split-Path "$third\$exe")); Copy-Item "$place\fake.exe" "$third\$exe"
+    }
+    Save "$third\pyright here\package.json" '{"version":"1.1.1"}'
+    Save "$third\pyright here\langserver.index.js" '// nothing'
+    [void][IO.Directory]::CreateDirectory("$third\out")
+}
+$servers = @('-Node',"$third\node here\node.exe",'-Pyright',"$third\pyright here\langserver.index.js")
+function Start-Campaign([string]$Folder, [string[]]$More) {
+    $list = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$here\qualify-isolation.ps1",'-OutputDir',"$place\$Folder") + $More
+    $line = ($list | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
+    $p = Start-Process "$PSHOME\powershell.exe" $line -PassThru -NoNewWindow -RedirectStandardOutput "$place\$($Folder -replace "\W").out" -RedirectStandardError "$place\$($Folder -replace "\W").err"
+    $null = $p.Handle # Windows PowerShell 5.1 reports ExitCode only with a cached handle
+    $p
+}
+function Invoke-Campaign([string]$Folder, [string[]]$More) {
+    $p = Start-Campaign $Folder $More
+    if (!$p.WaitForExit(300000)) { $p.Kill(); throw 'The campaign does not end' }
+    $p.WaitForExit()
+    [pscustomobject]@{ code = $p.ExitCode; text = (Read-Shared "$place\$($Folder -replace "\W").out") + (Read-Shared "$place\$($Folder -replace "\W").err").Replace("`r`n", '') }
+}
+function Set-Switch([string]$Name, [string]$Text = '') { Save "$third\switch\$Name" $Text }
+function Clear-Switch([string]$Name) { Remove-Item -LiteralPath "$third\switch\$Name" -ErrorAction SilentlyContinue }
+function Get-Records([string]$Folder) {
+    foreach ($line in (Read-Shared "$place\$Folder\steps.jsonl").Split("`n")) { if ($line) { try { ConvertFrom-Json $line } catch { [pscustomobject]@{ event = 'torn' } } } }
+}
+# Every file with its content, without those of the campaign itself.
+function Get-State([string]$Folder) {
+    @(Get-ChildItem -LiteralPath "$place\$Folder" -Recurse -File | Where-Object FullName -notmatch '\\(aside|cfg-[^\\]*)\\|progress\.txt|steps\.jsonl' |
+        ForEach-Object { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)" })
+}
+function Test-Kept([string[]]$Before, [string[]]$After) { !@($Before | Where-Object { $After -notcontains $_ }) }
+function Wait-Step([string]$Folder, [int]$Step) {
+    # The step has written its first file.
+    $end = (Get-Date).AddSeconds(120)
+    while ((Get-Date) -lt $end) {
+        if ((Test-Path "$place\$Folder\steps.jsonl") -and (Test-Path "$place\$Folder\logs\$Step-*.log") -and
+            (Read-Shared (Get-Item "$place\$Folder\logs\$Step-*.log").FullName) -match 'ran ') { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Step $Step does not begin"
+}
+function Get-Names([string]$Folder) { @(Get-Records $Folder | Where-Object { $_.event -eq 'end' -and $_.valid } | ForEach-Object name) }
+
+New-Repository
+try {
+    $planned = @(Invoke-Campaign 'unused' @('-List')).text -split "`r?`n" | Where-Object { $_ }
+    Check ($planned.Count -eq 49 -and $planned[-1] -match '^48 report' -and @($planned -match ' peer-\d+ ').Count -eq 10 -and @($planned -match ' live-').Count -eq 33) 'the plan has 10 rounds of the peer and 3 of each live lane'
+
+    $r = Invoke-Campaign 'one' ($servers + '-Trial')
+    $names = Get-Names 'one'; $all = $names.Count
+    Check ($r.code -eq 0 -and $all -eq 18 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
+    $records = @(Get-Records 'one')
+    $m = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
+    Check ($m.regressions.result -eq 'ALL PASSED' -and $m.servers.clangd.version -eq '1.2.3' -and $m.benches.m7 -and $m.benches.'candidate-steps') 'the manifest names programs and regressions'
+    $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|manifest\.json|m7\.zip' })
+    $noted = ($records | Where-Object event -eq 'end' | ForEach-Object { $_.files.PSObject.Properties } | Measure-Object).Count
+    Check ($loose.Count -eq $noted) "every file belongs to a step ($($loose.Count) and $noted)"
+    Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'node here') 'the paths of the servers arrive whole'
+
+    $before = Get-State 'one'
+    $r = Invoke-Campaign 'one' $servers
+    Check ($r.code -eq 0 -and $r.text -match 'All 17 steps have ended' -and !(Compare-Object $before (Get-State 'one'))) 'starting a finished campaign again changes nothing'
+    $r = Invoke-Campaign 'one' @('-Repeat','peer')
+    Check ($r.code -eq 1 -and $r.text -match 'no live lane') 'only live lanes can be repeated'
+    Set-Switch 'result' '3'
+    $r = Invoke-Campaign 'one' @('-Repeat','live-cpp-0')
+    $names = Get-Names 'one'; $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
+    Check ($r.code -eq 3 -and $names.Count -eq $all + 19 -and $names[-1] -eq 'report-2' -and $names[-2] -eq 'live-cpp-0-methods-10') 'more rounds of one lane, and a result of 3'
+    Check ($plan.lanes.'live-cpp-0'.rounds -eq 10 -and $plan.lanes.'live-cpp-0'.first -eq 1 -and $plan.lanes.'live-c-0'.rounds -eq 1) 'the plan keeps the number of the first rounds'
+    Check (Test-Kept $before.Where({ $_ -notmatch 'plan\.json' }) (Get-State 'one')) 'the first rounds and their report stay'
+    Check ((Invoke-Campaign 'one' @('-Repeat','live-cpp-0')).text -match 'has all 10 rounds') 'no more than 10 rounds'
+
+    # A step that fails is evidence. A loss of power may cut off the last record.
+    Set-Switch 'fail' 'Peer-1'; Set-Switch 'wait'
+    $p = Start-Campaign 'two' ($servers + '-Trial')
+    Wait-Step 'two' 1
+    $second = Invoke-Campaign 'three' ($servers + '-Trial')
+    Check ($second.code -eq 1 -and $second.text -match 'Another campaign') 'no second campaign beside the first'
+    Clear-Switch 'wait'
+    while (@(Get-Records 'two' | Where-Object { $_.event -eq 'end' }).Count -lt 6) { Start-Sleep -Milliseconds 50 }
+    Set-Switch 'wait'
+    $step = @(Get-Records 'two')[-1]
+    if ($step.event -ne 'begin') { Start-Sleep 2; $step = @(Get-Records 'two')[-1] }
+    Wait-Step 'two' $step.step
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Where-Object Name -eq 'powershell.exe')
+    $p.Kill(); $p.WaitForExit()
+    Start-Sleep 1
+    Check ($children.Count -eq 1 -and !(Get-Process -Id $children[0].ProcessId -ErrorAction SilentlyContinue)) 'a step ends with its campaign'
+    Clear-Switch 'wait'
+    [IO.File]::AppendAllText("$place\two\steps.jsonl", '{"event":"en')
+    $before = Get-State 'two'
+    $r = Invoke-Campaign 'two' $servers
+    Check ($r.code -eq 2 -and $r.text -match "Step $($step.step) of 17" -and !(Compare-Object $before (Get-State 'two'))) 'without -Continue an interrupted campaign only tells its next step'
+    $r = Invoke-Campaign 'two' @('-Repeat','live-cpp-0')
+    Check ($r.code -eq 1 -and $r.text -match 'Finish the campaign first') 'no repeat before the end'
+    $r = Invoke-Campaign 'two' @('-Continue')
+    $records = @(Get-Records 'two'); $names = Get-Names 'two'
+    Check ($r.code -eq 3 -and $names.Count -eq $all -and @($names | Select-Object -Unique).Count -eq $all) 'going on runs the rest, each step once'
+    $aside = @($records | Where-Object event -eq 'aside')
+    Check ($aside.Count -eq 1 -and $aside[0].count -eq 2 -and @(Get-ChildItem "$place\two\aside" -Recurse -Filter '*.csv').Count -eq 1) 'only what the cut off step had left is set aside'
+    Check (@($records | Where-Object event -eq 'torn').Count -eq 1) 'a torn record harms no other'
+    $peer = @($records | Where-Object { $_.event -eq 'end' -and $_.name -eq 'peer-1' })
+    Check ($peer.Count -eq 1 -and $peer[0].exit -eq 1 -and $names[-1] -eq 'report') 'a failed step is recorded, not repeated, and the next ones run'
+    $kept = @($records | Where-Object { $_.event -eq 'end' -and $_.valid } | ForEach-Object { $_.files.PSObject.Properties } |
+        Where-Object { !(Test-Path -LiteralPath "$place\two\$($_.Name)") -or (Get-FileHash -LiteralPath "$place\two\$($_.Name)").Hash -ne $_.Value })
+    Check (!$kept) 'the files of all steps are unchanged at the end'
+    Clear-Switch 'fail'
+
+    # Power
+    Set-Switch 'battery'
+    $r = Invoke-Campaign 'four' ($servers + '-Trial')
+    Check ($r.code -eq 1 -and $r.text -match 'on battery' -and !(Test-Path "$place\four")) 'no start on battery'
+    Clear-Switch 'battery'; Set-Switch 'sleeps'
+    $r = Invoke-Campaign 'four' ($servers + '-Trial')
+    Check ($r.code -eq 1 -and $r.text -match 'sleeps after 30 minutes') 'no start on a machine that will sleep'
+    Clear-Switch 'sleeps'
+    Set-Switch 'regressions'
+    $r = Invoke-Campaign 'four' ($servers + '-Trial')
+    Check ($r.code -eq 1 -and $r.text -match 'regressions failed' -and !(Test-Path "$place\four\manifest.json")) 'no campaign without its regressions'
+    Clear-Switch 'regressions'; Set-Switch 'unplug'
+    $r = Invoke-Campaign 'four' ($servers + '-Trial')
+    $records = @(Get-Records 'four')
+    Check (@(Get-ChildItem $place -Directory -Filter 'four-unprepared-*').Count -eq 1) 'a preparation that failed is kept beside the new one'
+    Check ($r.code -eq 1 -and $r.text -match 'on battery' -and !$records[-2].valid -and $records[-2].why -match 'power source' -and $records[-1].event -eq 'aside') 'a step whose power source changed does not count'
+    Clear-Switch 'battery'
+    $r = Invoke-Campaign 'four' @('-Continue')
+    $spoilt = @(Get-Records 'four' | Where-Object { $_.event -eq 'end' -and $_.step -eq 1 })
+    Check ($r.code -eq 3 -and $spoilt.Count -eq 2 -and $spoilt[1].valid -and (Get-Names 'four').Count -eq $all) 'it runs again'
+
+    # Changed programs and sources
+    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe","$third\pyright here\package.json") {
+        $old = [IO.File]::ReadAllBytes($file)
+        [IO.File]::WriteAllBytes($file, $old + [byte]32)
+        $r = Invoke-Campaign 'four' @('-Repeat','live-c-0')
+        Check ($r.code -eq 1 -and $r.text -match 'Another') "no going on with another $(Split-Path -Leaf $file)"
+        [IO.File]::WriteAllBytes($file, $old)
+    }
+    Save "$repo\Source\Main.pas" 'changed'
+    Check ((Invoke-Campaign 'four' @('-Repeat','live-c-0')).text -match 'Commit or remove') 'no going on with changes'
+    Invoke-Git commit -q -a -m changed
+    Check ((Invoke-Campaign 'four' @('-Repeat','live-c-0')).text -match 'Begin again') 'no going on with other sources'
+
+    Check ((Invoke-Campaign 'five[1]' $servers).text -match 'must not contain') 'no folder that PowerShell takes for a pattern'
+    [void][IO.Directory]::CreateDirectory("$place\six"); Save "$place\six\mine.txt" 'mine'
+    Check ((Invoke-Campaign 'six' $servers).text -match 'other files' -and (Test-Path "$place\six\mine.txt")) 'no folder that holds something else'
+} finally {
+    # Never more than this run has made. It holds no links.
+    if (!$Keep -and !$script:failed) { Remove-Item -LiteralPath $place -Recurse -Force -ErrorAction SilentlyContinue } else { "Kept in $place" }
+}
+"$script:passed passed, $script:failed not passed"
+if ($script:failed) { exit 1 }

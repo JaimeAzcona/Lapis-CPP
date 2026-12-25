@@ -7,6 +7,8 @@
 #   -Dialog    opens the rename dialog without a graph, M7 and candidate in turns
 #   -Memory    the real memory of large editor replies beside the estimate
 #   -TickSteps with -Build, -Peer or -Live: times the steps of a graph tick
+# With -Report these name one part to report. Exit code 0: everything passed, 3: some
+# graph methods are not eligible, 1: anything else.
 # Everything runs on a hidden desktop. The matrix is in docs/milestones/M8_3A_HANDOFF.md.
 param(
     [string]$M7Source = 'third_party/out/m83/m7/Source',
@@ -19,7 +21,9 @@ param(
     [switch]$ProductLimit,
     [string]$Scenarios = '', [ValidateRange(1,10)][int]$Round = 1,
     [ValidateRange(1,2000)][int]$Attempts = 40, [ValidateRange(1,86400)][int]$Seconds = 7200,
-    [ValidateSet(3,8,9,10)][int]$Rounds = 3,
+    [ValidateRange(1,10)][int]$Rounds = 3,
+    # The manifest of a campaign. Each receipt then names it.
+    [string]$Manifest = '',
     [ValidateSet('','m7','candidate')][string]$Only = '',
     [string]$Python = 'python', [string]$Node = '', [string]$Pyright = ''
 )
@@ -43,6 +47,14 @@ function Invoke-Native([string]$Exe, [string[]]$List, [string]$Log) {
     Save-Text $Log ($output.Result + $errors.Result)
     $process.ExitCode
 }
+# A measurement beside a campaign would spoil both.
+$other = $null
+if (!$env:LAPIS_CAMPAIGN -and [Threading.Mutex]::TryOpenExisting('Local\LapisIsolationCampaign', [ref]$other)) {
+    $other.Dispose()
+    throw 'A campaign is running'
+}
+if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
+$result = 0
 
 Push-Location $root
 $path = $env:Path
@@ -61,6 +73,21 @@ try {
     New-Item -ItemType Directory -Force $runs | Out-Null
     $sdk = "$root/third_party/lazarus/sdk/{app}"; $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
     $tests = "$root/tests/lazarus"
+    $manifestHash = if ($Manifest) { (Get-FileHash -LiteralPath $Manifest).Hash } else { '' }
+    # What a receipt says about its origin.
+    function Get-Origin([string]$Name, [string]$Server) {
+        $program = "$Name$(if ($TickSteps) { '-steps' })"
+        $bench = "$buildRoot-$Name/IsolationBench.exe"
+        $files = switch ($Server) {
+            'clangd' { "$root/third_party/toolchains/llvm-mingw/bin/clangd.exe" }
+            'pyright' { (Split-Path $Pyright), $Node }
+            default { $bench }
+        }
+        [ordered]@{
+            program = $program; bench = (Get-FileHash $bench).Hash; manifest = $manifestHash
+            servername = $(if ($Server) { $Server } else { "peer-$program" }); server = [LapisCampaign]::Hash([string[]]@($files))
+        }
+    }
 
     if ($SelfTest) {
         $env:Path = "$bin;$sdk;$path"
@@ -117,9 +144,9 @@ try {
     }
     $env:LAPIS_PEER_LOG = ''
     if ($Trace) {
-        Invoke-Harness m7 "$OutputDir/trace-m7.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-m7.txt",'0')
-        Invoke-Harness candidate "$OutputDir/trace-off.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-off.txt",'0')
-        Invoke-Harness candidate "$OutputDir/trace-graph.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-graph.txt",'1')
+        Invoke-Harness m7 "$OutputDir/trace-m7.log" @('--trace','-c',"$OutputDir/cfg-trace","$OutputDir/trace-m7.txt",'0')
+        Invoke-Harness candidate "$OutputDir/trace-off.log" @('--trace','-c',"$OutputDir/cfg-trace","$OutputDir/trace-off.txt",'0')
+        Invoke-Harness candidate "$OutputDir/trace-graph.log" @('--trace','-c',"$OutputDir/cfg-trace","$OutputDir/trace-graph.txt",'1')
         $hashes = 'm7','off','graph' | ForEach-Object { (Get-FileHash "$OutputDir/trace-$_.txt").Hash }
         if (@($hashes | Select-Object -Unique).Count -ne 1) {
             foreach ($other in 'off','graph') {
@@ -129,26 +156,35 @@ try {
         }
         "Foreground traces are identical: M7, graph off, graph on ($(@(Get-Content "$OutputDir/trace-m7.txt").Count) lines)"
     }
-    # With -Report these two name what to report. The runs were made before.
+    # A failed run does not keep the others from their turn. It is reported at the end.
+    $failed = @()
     if ($Memory -and !$Report) {
         $cases = '8m-locations','32m-wide','63m-wide','8m-locations-graph','32m-wide-graph','63m-wide-graph',
             '32m-locations','63m-locations','65m-wide','32m-locations-graph'
         if ($Scenarios) { $cases = $Scenarios.Split(',') }
         foreach ($case in $cases) {
-            $run = [guid]::NewGuid().ToString('N')
-            Invoke-Harness candidate "$runs/$case-r$Round-$run.log" @('--memory','-c',"$runs/cfg-$run",$case)
+            $run = [guid]::NewGuid().ToString('N'); $base = "$runs/$case-candidate-r$Round-$run"
+            $record = [ordered]@{ run=$run; set=$case; variant='candidate'; round=$Round; status='started' } + (Get-Origin candidate '')
+            Save-Text "$base.json" ($record | ConvertTo-Json)
+            try {
+                Invoke-Harness candidate "$base.log" @('--memory','-c',"$runs/cfg-$run",$case)
+                $record.log = (Get-FileHash "$base.log").Hash
+                $record.status = 'complete'
+            } catch { $record.status = 'failed'; $record.error = "$_"; $failed += "$_"; "$_" }
+            Save-Text "$base.json" ($record | ConvertTo-Json)
         }
     }
     $env:LAPIS_ISO_NODE = $Node; $env:LAPIS_ISO_PYRIGHT = $Pyright
     $sets = @()
     $kind = if ($Live) { "live-$Live-$([int][bool]$Index)" + $(if ($ProductLimit) { '-product' }) } else { 'peer' }
-    if ($Report -and ($Dialog -or $Memory)) { }
+    if ($Report) { }
     elseif ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
     elseif (!$Memory) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
     # The order alternates, so that drift during the day does not favour one side.
     $order = if ($Round % 2) { 'm7','candidate' } else { 'candidate','m7' }
     # Dialogs alternate Rounds times within one call.
     $turns = if ($Dialog) { 1..$Rounds } else { @($Round) }
+    $position = 0
     foreach ($turn in $turns) {
         if ($Dialog) { $order = if ($turn % 2) { 'm7','candidate' } else { 'candidate','m7' } }
         foreach ($name in $order) {
@@ -161,8 +197,8 @@ try {
                 $base = "$runs/$set-$name-r$turn-$run"
                 $record = [ordered]@{
                     run=$run; set=$set; variant=$name; round=$turn; attempts=$Attempts
-                    seed=$seed; scenarios=$Scenarios; status='started'
-                }
+                    seed=$seed; scenarios=$Scenarios; position=++$position; begun=(Get-Date -Format s); status='started'
+                } + (Get-Origin $name $(if ($set -like '*peer') { '' } elseif ($Live -eq 'py') { 'pyright' } else { 'clangd' }))
                 Save-Text "$base.json" ($record | ConvertTo-Json)
                 $list = @('-c',"$runs/cfg-$run","$turn","$Attempts","$base.csv")
                 if ($set -like '*peer') { $list = @('--peer') + $list } else { $list = @('--live') + $list + @($Live,"$([int][bool]$Index)") }
@@ -175,22 +211,26 @@ try {
                 } catch {
                     $record.status = 'failed'
                     $record.error = "$_"
-                    throw
+                    $failed += "$_"
+                    "$_"
                 } finally {
                     Save-Text "$base.json" ($record | ConvertTo-Json)
                 }
             }
         }
     }
+    if ($failed) { throw "$($failed.Count) run(s) failed: $($failed -join ' | ')" }
     if ($Report) {
-        $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } else { @() }
-        $also = if ($Scenarios -and !$Dialog -and !$Memory) { @("--also",$Scenarios) } else { @() }
-        $code = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs,"$Rounds") + $kind + $also) "$runs/report.md"
-        Get-Content "$runs/report.md"
-        if ($code) { throw 'Isolation evidence rejected' }
+        $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } elseif ($TickSteps) { @('--ticks') } else { @() }
+        # An earlier report is evidence, too.
+        $file = "$runs/report.md"; $n = 1
+        while (Test-Path -LiteralPath $file) { $n++; $file = "$runs/report-$n.md" }
+        $result = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs) + $kind) $file
+        Get-Content $file
     }
 } finally {
     $env:Path = $path
     foreach ($name in 'RUN','SEED','REFLIMIT','NODE','PYRIGHT') { Remove-Item "Env:LAPIS_ISO_$name" -ErrorAction SilentlyContinue }
     Pop-Location
 }
+exit $result
