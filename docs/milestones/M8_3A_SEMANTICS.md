@@ -20,7 +20,7 @@ The first version of the check was wrong. An audit wrote sources made to deceive
 powershell -File tests/lazarus/test-methods.ps1 -Only truth,semantics-c,semantics-cpp,semantics-py,attack-c,attack-cpp,attack-py,spoiled
 ```
 
-It ends with code 1 on any difference. The compiler and the traced run are only for the tests. They are no method for the product.
+The complete run took more than an hour on a busy computer. It ends with code 1 on any difference. The compiler and the traced run are only for the tests. They are no method for the product.
 
 ## What each method gives
 
@@ -102,6 +102,7 @@ Text is used only to refuse an edge, to find where to ask next, and to say where
 | C++, made to deceive | 71 | 50 | 30 of 55 | 115,691 | **0** |
 | Python, made to deceive | 55 | 41 | 31 of 45 | 180,863 | **0** |
 
+- **The first version of the check on the same sources** let through 63, 52 and 48 true edges of the last three projects, and 1, 4 and 10 false ones. The new one loses 1, 2 and 7 true edges there, and 1 in the old Python project.
 - **Most of the false edges are combinations** of every caller, target and marked place in the project, and most of them fail at the first comparison. The number says little. What counts are the cases that were made to deceive.
 - **True edges that do not pass** are listed with their reasons in each `truth.txt`: calls made by macros, equal names in two programs, constructors, a `using` declaration beside the function, virtual methods that are overridden, repeated function names, names in strings, and library functions.
 - **Bad answers:** each method was also made to fail in each way a request can end, and each discovery was stopped after every number of requests. No false edge passed, and every lost result came with a new gap.
