@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Regression tests for the findings of the M8.3a review, written from the
-// review and the contract, without a look at the fixes. Shows no window.
+// review and the contract, without a look at the fixes. Shows no window: those that
+// some tests open are on a desktop of their own.
 //
 //   TransportTests [names]    runs all tests, or those named: i5 i12
 //   TransportTests --list
@@ -111,9 +112,13 @@ end;
 
 type TResult = record MustPassed, MustFailed, KeepPassed, KeepFailed, Skipped: Integer; Problem: String; Ms: QWord end;
 
+function CreateDesktopA(Name, Device: PChar; Mode: Pointer; Flags, Access: DWORD; Security: Pointer): THandle; stdcall; external 'user32.dll';
+
+var Desktop: THandle; // for the windows of the tests, never shown
+
 function RunChild(const Test: TTest): TResult;
 var Job, Print: THandle; Limits: TLimits; SI: TStartupInfoA; PI: TProcessInformation; SA: TSecurityAttributes;
-    Command, FileName, Line: String; Code: DWORD; Lines: TStringList; Text: TFileStream; Raw: String;
+    Command, FileName, Line, Place: String; Code: DWORD; Lines: TStringList; Text: TFileStream; Raw: String;
 begin
   Result := Default(TResult);
   Result.Ms := GetTickCount64;
@@ -133,6 +138,10 @@ begin
   SI.dwFlags := STARTF_USESTDHANDLES;
   SI.hStdOutput := Print;
   SI.hStdError := Print;
+  Place := Format('TransportTests-%d', [GetCurrentProcessId]);
+  if Desktop = 0 then Desktop := CreateDesktopA(PChar(Place), nil, nil, 0, GENERIC_ALL, nil);
+  if Desktop = 0 then RaiseLastOSError;
+  SI.lpDesktop := PChar(Place);
   Command := '"' + ParamStr(0) + '" --transport-test ' + Test.Name;
   UniqueString(Command);
   if not CreateProcessA(nil, PChar(Command), nil, nil, True, CREATE_NO_WINDOW or CREATE_SUSPENDED, nil, nil, SI, PI) then RaiseLastOSError;

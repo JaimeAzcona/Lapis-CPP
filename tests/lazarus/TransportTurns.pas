@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Delivery of waiting messages in turns, so that input, painting and timers are
 // not held up, and the order that this must not change. Counts messages, not time.
-// The window stands for the editor's. It is never shown to the user: run on a
-// hidden desktop, or it opens for a moment without taking the focus.
+// The window stands for the editor's. It opens on the hidden desktop of the tests.
 unit TransportTurns;
 
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}
