@@ -187,7 +187,7 @@ begin
     if Reply <> nil then Samples[I].Seen := Reply.Seen;
     Exit;
   end;
-  if Preemptible and (Outcome in [goCapped, goPreempted]) then Exit;
+  if Preemptible and (Outcome in [goCapped, goPreempted, goTimedOut]) then Exit;
   Need(Outcome = goAnswered, 'graph setup ' + Labels[Outcome]);
   if Reply <> nil then begin
     Items := Copy(Reply.Items);
