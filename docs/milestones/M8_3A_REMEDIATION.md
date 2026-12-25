@@ -163,6 +163,21 @@ Accepted consequences and gaps: a server that works or sends forever without rea
 
 **Second start** on 2026-12-24 from step 1, folders `campaign2` and `campaign2-logs`, progress in `campaign2-progress.txt`. The product is the same. Only the build for the tick steps changed: it now times the lock and the handing over as well. The first folder is kept.
 
+**Suspended on 2026-12-24 at 19:35 on the operator's order.** Development comes first, the 13 hours later. Product and harness were those of `a72bc5b`.
+
+| Step | State |
+|---|---|
+| 1 memory | Done, 10 cases |
+| 2 memory report | **Rejected**: two cases had 27.3 and 20.8 ms without a sample. All peaks are within 5% of the first start for accepted replies (686, 678, 358, 350, 231 and 223 MiB) |
+| 3 build for tick steps | Done |
+| 4 tick steps | Done. **Two of 626,592 ticks took over 8 ms** (13.26 and 12.77) |
+| 5 `peer-1` | **Interrupted.** M7 was complete, the candidate was not. Moved to `campaign2-interrupted-step5`, does not count |
+| 6 to 44 | Not run |
+
+**The slow ticks are a defect to fix, not noise.** One of the two waited 12.72 ms in the call that reads the lane under its lock (`TGraphLane.Poll`). The other waited 13.2 ms elsewhere in `Collect`, neither at that lock nor in the hand-over. Both used less than 0.1 ms of processor time. The paired work of equal size never took more than 4.34 ms. The remark above that it points to Windows was wrong.
+
+**Restart of this campaign**, only with product and harness exactly as in `a72bc5b`: check out that commit, run `measure-isolation.ps1 -Build` with `-OutputDir third_party/out/m83/campaign2`, then `bash third_party/out/m83/campaign2.sh 5`. With any later product or harness, use a new folder and begin at step 1. Results of different builds are never put together.
+
 **Checks on the merged branch.** One random transport test (seed 5) failed once, and again in 1 of 9 repeats. It was a race in the test: it read the number of owed replies at once, although a cancelled request stays owed until its late reply arrives. It now waits up to 3 s for the same conditions, and 12 of 12 repeats pass under load.
 
 | Suite on `342edde` | Result |

@@ -13,7 +13,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ### For the next session
 
-1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) runs for the second time, in `third_party/out/m83/campaign2`. If it was cut off, move the files of the unfinished step away and run `campaign2.sh <step>`. If the product or the harness changed, start again at step 1 in a new folder. Run nothing else meanwhile.
+1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) was suspended at step 5 by the operator on 2026-12-24. **Development comes first now**, on five branches from `m8-wip`: `m83a-memory` (`w1-framing`), `m83a-transport` (`w2-lifecycle`), `m83a-ticks` (`w3-broker`), `m83a-lists` (`w4-editor`), `m83a-semantics` (`w5-verify`). Each has a `WIP-NOTES.md`, to be deleted before the merge. The full campaign then runs from step 1 on the final code.
 2. Judge it with `measure-isolation.ps1 -Report`. Repeat rows near a limit with 8 rounds of 50 attempts in a new folder.
 3. Fix what failed, keep every failed measurement, and measure the fix again.
 4. Have the result reviewed independently, then ask the operator about the gate.
