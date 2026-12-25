@@ -1850,7 +1850,10 @@ begin
   // Work only stops this clock: it proves no progress, and a dead server may
   // still have timers.
   if (Done <> fSeen) or (Heard <> fHeard) then fStuck := 0
-  else if not Busy then Inc(fStuck, Step);
+  // A server that works and rests in turn is not stuck.
+  else if not Busy then Inc(fStuck, Step)
+  else if fStuck > Step then Dec(fStuck, Step)
+  else fStuck := 0;
   if Busy or (Heard <> fHeard) or (Done <> fSeen) then fRested := 0 else Inc(fRested, Step);
   fSeen := Done;
   fHeard := Heard;
