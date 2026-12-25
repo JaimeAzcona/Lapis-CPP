@@ -212,7 +212,7 @@ end;
 
 function HeaderName(const Name: String): Boolean;
 begin
-  Result := MatchText(ExtractFileExt(Name), ['.h','.hh','.hpp','.hxx','.h++','.inc','.inl','.ipp','.tpp','.txx','.def']);
+  Result := MatchText(ExtractFileExt(Name), ['.h','.hh','.hpp','.hxx','.h++','.inc','.inl','.ipp','.tpp','.tcc','.txx','.def']);
 end;
 
 function CppFile(const Name: String): Boolean;
