@@ -1,144 +1,196 @@
 # M8.3a isolation gate: the same harness on the unmodified M7 sources and on this tree.
-# -Build compiles both. -Peer runs the frozen matrix against the test peer, -Live
-# against clangd or Pyright, -Trace compares foreground event traces.
-# -Report joins the CSV files of all rounds and applies the frozen rules.
+# -SelfTest builds and runs the tests of the harness itself. -Build compiles both
+# benches. -Peer runs the matrix against the test peer, -Live against clangd or
+# Pyright, -Trace compares foreground event traces. -Report checks all rounds in
+# OutputDir and applies the frozen rules.
+# Separate from the gate, each in its own folder below OutputDir:
+#   -Dialog    opens the rename dialog without a graph, M7 and candidate in turns
+#   -Memory    the real memory of large editor replies beside the estimate
+#   -TickSteps with -Build, -Peer or -Live: times the steps of a graph tick
 # Everything runs on a hidden desktop. The matrix is in docs/milestones/M8_3A_HANDOFF.md.
 param(
     [string]$M7Source = 'third_party/out/m83/m7/Source',
     [string]$OutputDir = 'third_party/out/m83/gate',
-    [string]$Hidden = 'third_party/out/m82/hidden/HiddenDesktop.exe',
-    [switch]$Build, [switch]$Trace, [switch]$Peer, [switch]$Report,
+    [string]$Hidden = 'third_party/out/HiddenDesktop.exe',
+    [switch]$SelfTest, [switch]$Build, [switch]$TickSteps, [switch]$Trace, [switch]$Peer, [switch]$Report,
+    [switch]$Dialog, [switch]$Memory,
     [ValidateSet('','cpp','c','py')][string]$Live = '', [switch]$Index,
-    [string]$Scenarios = '', [int]$Round = 1, [int]$Attempts = 40, [int]$Seconds = 550,
+    # clangd with the reference limit of the product instead of complete lists.
+    [switch]$ProductLimit,
+    [string]$Scenarios = '', [ValidateRange(1,10)][int]$Round = 1,
+    [ValidateRange(1,2000)][int]$Attempts = 40, [ValidateRange(1,86400)][int]$Seconds = 7200,
+    [ValidateSet(3,8,9,10)][int]$Rounds = 3,
     [ValidateSet('','m7','candidate')][string]$Only = '',
-    [string]$Node = '', [string]$Pyright = ''
+    [string]$Python = 'python', [string]$Node = '', [string]$Pyright = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
+
+# Windows PowerShell drops inner quotes and turns error output into exceptions.
+# Free Pascal and Python want UTF-8 without a BOM.
+function Save-Text([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false)) }
+function Join-Arguments([string[]]$List) {
+    ($List | ForEach-Object { if ($_ -match '[\s"]' -or !$_) { '"' + $_.Replace('"', '\"') + '"' } else { $_ } }) -join ' '
+}
+function Invoke-Native([string]$Exe, [string[]]$List, [string]$Log) {
+    $info = New-Object Diagnostics.ProcessStartInfo $Exe, (Join-Arguments $List)
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.WorkingDirectory = $root
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $process = [Diagnostics.Process]::Start($info)
+    $output = $process.StandardOutput.ReadToEndAsync(); $errors = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    Save-Text $Log ($output.Result + $errors.Result)
+    $process.ExitCode
+}
+
 Push-Location $root
+$path = $env:Path
 try {
-    $trees = @{ m7 = $M7Source; candidate = 'Source' }
-    New-Item -ItemType Directory -Force $OutputDir | Out-Null
+    # .NET does not follow Push-Location, so all paths are complete.
+    $trees = @{ m7 = ''; candidate = (Resolve-Path 'Source').Path }
+    if (Test-Path $M7Source) { $trees.m7 = (Resolve-Path $M7Source).Path }
+    if (Test-Path $Hidden) { $Hidden = (Resolve-Path $Hidden).Path }
+    $OutputDir = (New-Item -ItemType Directory -Force $OutputDir).FullName
+    if ($Scenarios -and $Scenarios -cnotmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') { throw 'Invalid scenario list' }
+    # The IDE looks for its compilers in toolchains, two folders above its own.
+    $buildRoot = "$root/third_party/out/IsolationGate" + $(if ($TickSteps) { 'Steps' })
+    # Runs that are no evidence for the gate stay out of its folder.
+    $runs = $OutputDir
+    if ($TickSteps) { $runs = "$OutputDir/steps" } elseif ($Dialog) { $runs = "$OutputDir/dialog" } elseif ($Memory) { $runs = "$OutputDir/memory" }
+    New-Item -ItemType Directory -Force $runs | Out-Null
+    $sdk = "$root/third_party/lazarus/sdk/{app}"; $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
+    $tests = "$root/tests/lazarus"
+
+    if ($SelfTest) {
+        $env:Path = "$bin;$sdk;$path"
+        $out = (New-Item -ItemType Directory -Force "$OutputDir/selftest/units").Parent.FullName
+        foreach ($file in Get-ChildItem $tests -Filter 'Isolation*Tests.lpr' | Where-Object Name -ne 'IsolationTests.lpr') {
+            $name = $file.BaseName
+            $code = Invoke-Native "$bin/fpc.exe" @('-Mdelphi','-FcUTF8','-B','-gl','-vw-n-h-',"-Fu$tests","-Fu$root/Source/Lazarus","-Fu$root/Source","-Fi$tests","-FU$out/units","-FE$out",$file.FullName) "$out/build-$name.log"
+            if ($code) { Get-Content "$out/build-$name.log" | Select-Object -Last 10; throw "Cannot build $name" }
+            $code = Invoke-Native "$out/$name.exe" @() "$out/$name.log"
+            Get-Content "$out/$name.log" | Select-Object -Last 10
+            if ($code) { throw "$name failed" }
+        }
+        $code = Invoke-Native (Get-Command $Python).Source @('-I','-B',"$tests/test_report_isolation.py") "$out/report.log"
+        Get-Content "$out/report.log" | Select-Object -Last 10
+        if ($code) { throw 'test_report_isolation.py failed' }
+        $env:Path = $path
+    }
     if ($Build) {
-        $sdk = "$root/third_party/lazarus/sdk/{app}"; $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"; $old = $env:Path
-        $env:Path = "$bin;$sdk;$env:Path"
+        if (!$trees.m7) { throw "No M7 sources at $M7Source" }
+        $env:Path = "$bin;$sdk;$path"
         foreach ($name in 'm7','candidate') {
-            $out = "$root/third_party/out/Isolation-$name"; $tree = $trees[$name]
+            $out = "$buildRoot-$name"; $tree = $trees[$name]
             New-Item -ItemType Directory -Force "$out/units" | Out-Null
+            & "$PSScriptRoot/New-IsolationProbe.ps1" -Tree $tree -OutDir "$out/probe" -Control:($name -eq 'm7') -TickSteps:$TickSteps
+            # Resolve the shared palette inside the disposable build only.
+            $res = (Resolve-Path 'third_party/out/LapisPalette.res').Path
+            $palette = [IO.File]::ReadAllText("$tree/Lazarus/LclPalette.pas")
+            Save-Text "$out/probe/LclPalette.pas" $palette.Replace('../../third_party/out/LapisPalette.res', "'$res'")
             $packages = 'components/lazutils/lib','lcl/units','components/synedit/units','components/lazcontrols/lib','components/freetype/lib','components/datetimectrls/lib' |
                 ForEach-Object { "-Fu$sdk/$_/x86_64-win64"; "-Fu$sdk/$_/x86_64-win64/win32" }
-            $define = if ($name -eq 'm7') { '-dCONTROL' } else { '-dCANDIDATE' }
-            & "$bin/fpc.exe" -Mdelphi -FcUTF8 -B -gl -vw-n-h- $define "-Fu$tree" "-Fu$tree/Lazarus" "-Fi$tree" -Futests/lazarus $packages "-FU$out/units" "-FE$out" tests/lazarus/IsolationBench.lpr *> "$OutputDir/build-$name.log"
-            $code = $LASTEXITCODE
-            Select-String "$OutputDir/build-$name.log" -Pattern 'Error|Fatal|lines compiled' | ForEach-Object Line
+            $define = @(if ($name -eq 'm7') { '-dCONTROL' } else { '-dCANDIDATE'; if ($TickSteps) { '-dTICKSTEPS' } })
+            $list = @('-Mdelphi','-FcUTF8','-B','-gl','-vw-n-h-') + $define + @("-Fu$out/probe","-Fu$tree","-Fu$tree/Lazarus","-Fi$tree","-Fu$tests") +
+                $packages + @("-FU$out/units","-FE$out","$tests/IsolationBench.lpr")
+            $code = Invoke-Native "$bin/fpc.exe" $list "$out/build.log"
+            Select-String "$out/build.log" -Pattern 'Error|Fatal|lines compiled' | ForEach-Object Line
             if ($code) { throw "Cannot build the $name harness" }
         }
-        $env:Path = $old
+        $env:Path = $path
     }
-    function Invoke-Harness([string]$Name, [string]$Log, [string]$Arguments) {
-        $exe = (Resolve-Path "third_party/out/Isolation-$Name/IsolationBench.exe").Path
-        # A failed run must not leave the rows of an earlier one.
-        Remove-Item ($Log -replace "\.log$",".csv") -ErrorAction SilentlyContinue
-        # Nor its recovery files: the IDE would ask about them.
-        if ($Arguments -match '-c "([^"]+/cfg-[^"/]+)"') { Remove-Item $Matches[1] -Recurse -Force -ErrorAction SilentlyContinue }
+    function Invoke-Harness([string]$Name, [string]$Log, [string[]]$List) {
+        $exe = (Resolve-Path "$buildRoot-$Name/IsolationBench.exe").Path
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        & $Hidden $Seconds "`"$exe`" $Arguments" *> $Log
-        $text = Get-Content $Log
-        "$Name exit=$LASTEXITCODE s=$([int]$clock.Elapsed.TotalSeconds) $(($text | Where-Object { $_ -match '^(FAIL|rows|graph|slices|load|DONE)' }) -join ' | ')"
-        if ($text -notcontains 'DONE') { throw "The $Name harness failed, see $Log" }
+        $code = Invoke-Native $Hidden @("$Seconds", (Join-Arguments (@($exe) + $List))) $Log
+        $text = @(Get-Content $Log)
+        "$Name exit=$code s=$([int]$clock.Elapsed.TotalSeconds) $(($text | Where-Object { $_ -cmatch '^(FAIL|TIMEOUT|rows|graph started|load|memory|outcome|DONE)' }) -join ' | ')"
+        if ($code -ne 0 -or $text -cnotcontains 'DONE' -or ($text -cmatch '^(FAIL|TIMEOUT)')) { throw "The $Name harness failed, see $Log" }
     }
+    $env:LAPIS_ISO_REFLIMIT = '0'
+    if ($ProductLimit) {
+        if ($Live -and !$Scenarios) { $Scenarios = 'references,edit-references' }
+        $constant = [regex]::Matches([IO.File]::ReadAllText("$root/Source/ClangdSupport.pas"), 'ClangdReferenceLimit = (\d+);')
+        if ($constant.Count -ne 1) { throw 'Cannot find the reference limit of the product' }
+        $env:LAPIS_ISO_REFLIMIT = $constant[0].Groups[1].Value
+    }
+    $env:LAPIS_PEER_LOG = ''
     if ($Trace) {
-        $env:LAPIS_PEER_LOG = ''
-        Invoke-Harness m7 "$OutputDir/trace-m7.log" "--trace -c `"$OutputDir`" `"$OutputDir/trace-m7.txt`" 0"
-        Invoke-Harness candidate "$OutputDir/trace-off.log" "--trace -c `"$OutputDir`" `"$OutputDir/trace-off.txt`" 0"
-        Invoke-Harness candidate "$OutputDir/trace-graph.log" "--trace -c `"$OutputDir`" `"$OutputDir/trace-graph.txt`" 1"
+        Invoke-Harness m7 "$OutputDir/trace-m7.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-m7.txt",'0')
+        Invoke-Harness candidate "$OutputDir/trace-off.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-off.txt",'0')
+        Invoke-Harness candidate "$OutputDir/trace-graph.log" @('--trace','-c',$OutputDir,"$OutputDir/trace-graph.txt",'1')
         $hashes = 'm7','off','graph' | ForEach-Object { (Get-FileHash "$OutputDir/trace-$_.txt").Hash }
         if (@($hashes | Select-Object -Unique).Count -ne 1) {
-            Compare-Object (Get-Content "$OutputDir/trace-m7.txt") (Get-Content "$OutputDir/trace-graph.txt") | Select-Object -First 20 | Out-String
+            foreach ($other in 'off','graph') {
+                Compare-Object (Get-Content "$OutputDir/trace-m7.txt") (Get-Content "$OutputDir/trace-$other.txt") | Select-Object -First 20 | Out-String
+            }
             throw 'Foreground traces differ'
         }
         "Foreground traces are identical: M7, graph off, graph on ($(@(Get-Content "$OutputDir/trace-m7.txt").Count) lines)"
     }
+    # With -Report these two name what to report. The runs were made before.
+    if ($Memory -and !$Report) {
+        $cases = '8m-locations','32m-wide','63m-wide','8m-locations-graph','32m-wide-graph','63m-wide-graph',
+            '32m-locations','63m-locations','65m-wide','32m-locations-graph'
+        if ($Scenarios) { $cases = $Scenarios.Split(',') }
+        foreach ($case in $cases) {
+            $run = [guid]::NewGuid().ToString('N')
+            Invoke-Harness candidate "$runs/$case-r$Round-$run.log" @('--memory','-c',"$runs/cfg-$run",$case)
+        }
+    }
     $env:LAPIS_ISO_NODE = $Node; $env:LAPIS_ISO_PYRIGHT = $Pyright
+    $sets = @()
+    $kind = if ($Live) { "live-$Live-$([int][bool]$Index)" + $(if ($ProductLimit) { '-product' }) } else { 'peer' }
+    if ($Report -and ($Dialog -or $Memory)) { }
+    elseif ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
+    elseif (!$Memory) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
     # The order alternates, so that drift during the day does not favour one side.
     $order = if ($Round % 2) { 'm7','candidate' } else { 'candidate','m7' }
-    foreach ($name in $order) {
-        if ($Only -and $Only -ne $name) { continue }
-        if ($Peer) {
-            $id = "peer-$name-r$Round" + $(if ($Scenarios) { '-' + ($Scenarios -replace ',','_') })
-            Invoke-Harness $name "$OutputDir/$id.log" "--peer -c `"$OutputDir/cfg-$name`" $Round $Attempts `"$OutputDir/$id.csv`" $Scenarios"
-        }
-        if ($Live) {
-            $id = "live-$Live-$([int][bool]$Index)-$name-r$Round"
-            if ($Scenarios) { $id += '-' + ($Scenarios -replace ',','_') }
-            Invoke-Harness $name "$OutputDir/$id.log" "--live -c `"$OutputDir/cfg-$Live-$([int][bool]$Index)-$name`" $Round $Attempts `"$OutputDir/$id.csv`" $Live $([int][bool]$Index) $Scenarios"
+    # Dialogs alternate Rounds times within one call.
+    $turns = if ($Dialog) { 1..$Rounds } else { @($Round) }
+    foreach ($turn in $turns) {
+        if ($Dialog) { $order = if ($turn % 2) { 'm7','candidate' } else { 'candidate','m7' } }
+        foreach ($name in $order) {
+            if ($Only -and $Only -ne $name) { continue }
+            foreach ($set in $sets) {
+                $run = [guid]::NewGuid().ToString('N')
+                $env:LAPIS_ISO_RUN = $run
+                $seed = Get-Random -Minimum 1 -Maximum 2147483647
+                $env:LAPIS_ISO_SEED = "$seed"
+                $base = "$runs/$set-$name-r$turn-$run"
+                $record = [ordered]@{
+                    run=$run; set=$set; variant=$name; round=$turn; attempts=$Attempts
+                    seed=$seed; scenarios=$Scenarios; status='started'
+                }
+                Save-Text "$base.json" ($record | ConvertTo-Json)
+                $list = @('-c',"$runs/cfg-$run","$turn","$Attempts","$base.csv")
+                if ($set -like '*peer') { $list = @('--peer') + $list } else { $list = @('--live') + $list + @($Live,"$([int][bool]$Index)") }
+                if ($Scenarios) { $list += $Scenarios }
+                try {
+                    Invoke-Harness $name "$base.log" $list
+                    $record.csv = (Get-FileHash "$base.csv").Hash
+                    $record.log = (Get-FileHash "$base.log").Hash
+                    $record.status = 'complete'
+                } catch {
+                    $record.status = 'failed'
+                    $record.error = "$_"
+                    throw
+                } finally {
+                    Save-Text "$base.json" ($record | ConvertTo-Json)
+                }
+            }
         }
     }
     if ($Report) {
-        function P95($v) { $s = @($v | Sort-Object); $s[[Math]::Ceiling(0.95 * $s.Count) - 1] }
-        $culture = [Globalization.CultureInfo]::InvariantCulture
-        $failed = 0
-        foreach ($set in 'peer','live-cpp-0','live-cpp-1','live-c-0','live-c-1','live-py-0') {
-            $groups = @{}; $stalls = @{}; $long = @{}
-            foreach ($file in Get-ChildItem $OutputDir -Filter "$set-*.csv") {
-                foreach ($line in [IO.File]::ReadLines($file.FullName)) {
-                    $f = $line.Split(',')
-                    # An attempt without graph work under way is no evidence of anything.
-                    if (($f[2] -notmatch 'off$') -and $f[7] -ne '1') { continue }
-                    $key = "$($f[0])|$($f[2])|$($f[3])"
-                    if (!$groups[$key]) { $groups[$key] = [Collections.Generic.List[double]]::new() }
-                    $groups[$key].Add([double]::Parse($f[5], $culture))
-                    $stall = [double]::Parse($f[6], $culture)
-                    $stalls[$key] = [Math]::Max([double]$stalls[$key], $stall)
-                    if ($stall -gt 50) {
-                        if (!$long[$key]) { $long[$key] = 0, 0 }
-                        $long[$key][0]++
-                        # Begun before the command, while its name dialog was opening.
-                        if ($f[3] -notlike 'type*' -and [double]::Parse($f[-2], $culture) -lt 0) { $long[$key][1]++ }
-                    }
-                }
-            }
-            if (!$groups.Count) { ''; "### $set"; ''; 'No data'; $failed++; continue }
-            ''; "### $set"; ''
-            '| Scenario | Command | n | M7 p95 | Graph off p95 | Graph on p50 / p95 / max | Increase | Limit | Result | Longest stall M7 / off / on | Over 50 ms, in brackets begun before the command | M7 unprotected p95 (n) |'
-            '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |'
-            foreach ($key in ($groups.Keys | Where-Object { $_ -like 'candidate|*' } | Sort-Object)) {
-                $null, $scenario, $op = $key.Split('|')
-                $base = if ($scenario -like 'edit-*') { 'edit-off' } elseif ($scenario -like 'burst-*') { 'burst-off' } else { 'off' }
-                $m7 = $groups["m7|$base|$op"]; $off = $groups["candidate|$base|$op"]; $on = $groups[$key]
-                if (!$m7 -or !$off) { "| $scenario | $op | no control |"; $failed++; continue }
-                $a = P95 $m7; $b = P95 $off; $c = P95 $on; $sorted = @($on | Sort-Object)
-                $low = [Math]::Min($a, $b)
-                $limit = if ($op -like 'type*') { 2 } else { [Math]::Max(20, 0.1 * $low) }
-                $n = [Math]::Min([Math]::Min($m7.Count, $off.Count), $on.Count)
-                $verdict = if ($n -lt 100) { 'too few' } elseif (($op -like 'type*' -and $sorted[-1] -gt 50) -or $stalls[$key] -gt 50) { 'stall' } elseif ($c - $low -le $limit) { 'pass' } else { 'over' }
-                if ($scenario -eq 'delay40') { $verdict = "($verdict)" } elseif ($verdict -ne 'pass') { $failed++ }
-                $naive = $groups["m7|$scenario|$op"]
-                $before = if ($naive -and $scenario -notmatch 'off$') { '{0:n1} ({1})' -f (P95 $naive), $naive.Count } else { '' }
-                '| {0} | {1} | {2} | {3:n1} | {4:n1} | {5:n1} / {6:n1} / {7:n1} | {8:n1} | {9:n1} | {10} | {12:n0} / {13:n0} / {14:n0} | {15} | {11} |' -f $scenario, $op, $n, $a, $b,
-                    $sorted[[Math]::Ceiling(0.5 * $sorted.Count) - 1], $c, $sorted[-1], ($c - $low), $limit, $verdict, $before,
-                    $stalls["m7|$base|$op"], $stalls["candidate|$base|$op"], $stalls[$key],
-                    (("m7|$base|$op", "candidate|$base|$op", $key | ForEach-Object { if ($long[$_]) { '{0} ({1})' -f $long[$_] } else { '0' } }) -join ' / ')
-            }
-            # The graph's own work on the UI thread, beside a fixed slice of 0.1 ms that also runs in M7.
-            $sum = @{}
-            foreach ($file in Get-ChildItem $OutputDir -Filter "$set-*.log") {
-                $side = if ($file.Name -like "$set-m7-*") { 'M7' } else { 'candidate' }
-                foreach ($hit in Select-String $file.FullName -Pattern 'slices \S+ witness (\d+) over2=(\d+) over8=(\d+) longest=(\S+) ticks (\d+) over2=(\d+) over8=(\d+) longest=(\S+)') {
-                    $v = @($hit.Matches[0].Groups | Select-Object -Skip 1 | ForEach-Object { [double]::Parse($_.Value, $culture) })
-                    foreach ($part in @("fixed slice, $side", 0), @("graph ticks, $side", 4)) {
-                        if (!$v[$part[1]]) { continue }
-                        if (!$sum[$part[0]]) { $sum[$part[0]] = 0.0, 0.0, 0.0, 0.0 }
-                        $t = $sum[$part[0]]; $k = $part[1]
-                        $t[0] += $v[$k]; $t[1] += $v[$k + 1]; $t[2] += $v[$k + 2]; $t[3] = [Math]::Max($t[3], $v[$k + 3])
-                    }
-                }
-            }
-            ''
-            foreach ($name in $sum.Keys | Sort-Object) { '- {0}: {1:n0}, over 2 ms {2}, over 8 ms {3}, longest {4:n1} ms' -f (@($name) + $sum[$name]) }
-            if (!$sum['graph ticks, candidate']) { '- No graph ticks were timed'; $failed++ }
-            elseif ($sum['graph ticks, candidate'][2]) { '- The limit of 8 ms for a graph tick is exceeded'; $failed++ }
-        }
-        ''; "Rows not passing: $failed"
+        $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } else { @() }
+        $also = if ($Scenarios -and !$Dialog -and !$Memory) { @("--also",$Scenarios) } else { @() }
+        $code = Invoke-Native (Get-Command $Python).Source (@('-I','-B',"$tests/report_isolation.py",$runs,"$Rounds") + $kind + $also) "$runs/report.md"
+        Get-Content "$runs/report.md"
+        if ($code) { throw 'Isolation evidence rejected' }
     }
-} finally { Pop-Location }
+} finally {
+    $env:Path = $path
+    foreach ($name in 'RUN','SEED','REFLIMIT','NODE','PYRIGHT') { Remove-Item "Env:LAPIS_ISO_$name" -ErrorAction SilentlyContinue }
+    Pop-Location
+}

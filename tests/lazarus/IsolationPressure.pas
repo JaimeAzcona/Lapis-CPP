@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Harness only. Take the timestamps at the pipe, before framing, decoding or
+// UI dispatch. A discarded frame still has a server outcome. Decode the private
+// copy after timing has stopped, including replies the broker never receives.
+unit IsolationPressure;
+{$mode delphi}{$H+}
+
+interface
+uses Windows, SysUtils, Classes;
+
+type
+  TPressureSample = record
+    Scenario, Kind, Wire, Delivery: String;
+    Indexed: Boolean;
+    Limit: Integer; // clangd's --limit-references
+    // For diagnostics the request only has to be sent before they appear, and the
+    // text changes again while it may still be under way.
+    Loose: Boolean;
+    Ticket, Written, Foreground, First, Last: Int64;
+    Bytes, Items, Files, Seen, ErrorCode: Integer;
+    function Valid: Boolean;
+    function Overlap(KeyStart: Int64): Boolean;
+    function Fields(Primary: Boolean; KeyStart: Int64): String;
+  end;
+
+function WireClock: Int64;
+procedure WireArm(Slot: Integer; Client: Pointer; const Op: String);
+procedure WireQueued(Client: Pointer; Id: Integer; const Method: String; Side: Boolean);
+procedure WireWritten(Client: Pointer; Id: Integer; Stamp: Int64);
+procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
+function WireSent(Slot: Integer): Boolean;
+procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
+// The graph's decoder calls the first before each reply. The second makes it wait
+// there, so that the text of finished replies stays stored.
+procedure WireDecode;
+procedure WireHoldDecoder(Hold: Boolean);
+// The client calls this on the UI thread when it is about to send an editor request.
+procedure WireBefore(const Method: String);
+var OnBefore: procedure(const Method: String) of object = nil;
+
+implementation
+uses fpjson, jsonparser, StrUtils, IsolationScenarios;
+
+type
+  TChunk = record Last: Integer; Stamp: Int64 end;
+  TCapture = record
+    Client: Pointer;
+    Method: String;
+    GraphId, EditorId: Integer;
+    GraphAt, EditorAt: Int64;
+    Data: RawByteString;
+    Chunks: array of TChunk;
+    Used, Parts: Integer;
+    Failed: Boolean;
+    function AtByte(Position: Integer): Int64;
+    procedure Inspect(var Sample: TPressureSample);
+  end;
+
+var
+  Capture: array[1..2] of TCapture;
+  Guard: TRTLCriticalSection;
+  DecoderMayGo: THandle;
+  // The last good reply. Servers repeat them to the byte, and parsing 16 MiB
+  // again for each attempt would take most of the run.
+  Known: record Body, Scenario, Kind: String; Lead, Items, Files: Integer end;
+
+function WireClock: Int64;
+begin QueryPerformanceCounter(Result) end;
+
+procedure WireArm(Slot: Integer; Client: Pointer; const Op: String);
+begin
+  EnterCriticalSection(Guard);
+  try
+    with Capture[Slot] do begin
+      // Reuse capacity between trials. No JSON, IO or heap growth in a hook.
+      if Length(Data) = 0 then begin
+        SetLength(Data, 24 * 1024 * 1024);
+        SetLength(Chunks, 65536);
+      end;
+      Used := 0;
+      Parts := 0;
+      Failed := False;
+      GraphId := 0;
+      EditorId := 0;
+      GraphAt := 0;
+      EditorAt := 0;
+      Method := 'textDocument/' + Op;
+    end;
+    Capture[Slot].Client := Client;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure WireQueued(Client: Pointer; Id: Integer; const Method: String; Side: Boolean);
+var I: Integer;
+begin
+  EnterCriticalSection(Guard);
+  try
+    for I := 1 to 2 do if Capture[I].Client = Client then begin
+      if Side then begin
+        if Capture[I].GraphId <> 0 then Capture[I].Failed := True;
+        Capture[I].GraphId := Id;
+      end else if Capture[I].Method = Method then begin
+        if Capture[I].EditorId <> 0 then Capture[I].Failed := True;
+        Capture[I].EditorId := Id;
+      end;
+    end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure WireWritten(Client: Pointer; Id: Integer; Stamp: Int64);
+var I: Integer;
+begin
+  if Id <= 0 then Exit;
+  EnterCriticalSection(Guard);
+  try
+    for I := 1 to 2 do if Capture[I].Client = Client then begin
+      if Id = Capture[I].GraphId then Capture[I].GraphAt := Stamp;
+      if Id = Capture[I].EditorId then Capture[I].EditorAt := Stamp;
+    end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
+var I: Integer;
+begin
+  EnterCriticalSection(Guard);
+  try
+    for I := 1 to 2 do if Capture[I].Client = Client then begin
+      if (Count > Length(Capture[I].Data) - Capture[I].Used) or
+         (Capture[I].Parts >= Length(Capture[I].Chunks)) then begin
+        Capture[I].Failed := True;
+        Exit;
+      end;
+      Move(Data^, Capture[I].Data[Capture[I].Used + 1], Count);
+      Inc(Capture[I].Used, Count);
+      Capture[I].Chunks[Capture[I].Parts].Last := Capture[I].Used;
+      Capture[I].Chunks[Capture[I].Parts].Stamp := Stamp;
+      Inc(Capture[I].Parts);
+    end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+function WireSent(Slot: Integer): Boolean;
+begin
+  EnterCriticalSection(Guard);
+  try Result := Capture[Slot].GraphAt <> 0 finally LeaveCriticalSection(Guard) end;
+end;
+
+function TCapture.AtByte(Position: Integer): Int64;
+var I: Integer;
+begin
+  for I := 0 to Parts - 1 do if Position <= Chunks[I].Last then Exit(Chunks[I].Stamp);
+  Result := 0;
+end;
+
+procedure WireBefore(const Method: String);
+begin if Assigned(OnBefore) then OnBefore(Method) end;
+
+procedure WireDecode;
+begin WaitForSingleObject(DecoderMayGo, INFINITE) end;
+
+procedure WireHoldDecoder(Hold: Boolean);
+begin if Hold then ResetEvent(DecoderMayGo) else SetEvent(DecoderMayGo) end;
+
+function UriOf(Item: TJSONData; const Places: String): TJSONData;
+var Place: String;
+begin
+  Result := nil;
+  for Place in Places.Split(['|']) do
+    if Result = nil then Result := Item.FindPath(Place);
+end;
+
+procedure DecodeReply(Msg: TJSONObject; var S: TPressureSample);
+var A, V, U: TJSONData; I: Integer; Paths: TStringList; Live: PLiveScenario;
+begin
+  S.Wire := 'invalid';
+  if Msg.Get('jsonrpc','') <> '2.0' then Exit;
+  A := Msg.Find('result');
+  if Msg.Find('error') <> nil then begin
+    if A <> nil then Exit;
+    S.ErrorCode := Msg.GetPath('error.code').AsInteger;
+    if S.ErrorCode = -32800 then S.Wire := 'cancelled' else S.Wire := 'error';
+    Exit;
+  end;
+  Live := nil;
+  if S.Kind <> 'peer' then begin
+    Live := FindScenario(S.Scenario);
+    if Live = nil then Exit;
+  end;
+  // A single object counts as a list of one. Null is no answer.
+  if A is TJSONArray then S.Items := A.Count
+  else if (A is TJSONObject) and (Live <> nil) then S.Items := 1
+  else Exit;
+  Paths := TStringList.Create;
+  try
+    Paths.Sorted := True;
+    Paths.Duplicates := dupIgnore;
+    for I := 0 to S.Items - 1 do begin
+      if A is TJSONArray then V := A.Items[I] else V := A;
+      if not (V is TJSONObject) then Exit;
+      if Live <> nil then begin
+        if Assigned(Live^.ItemOk) and not Live^.ItemOk(TJSONObject(V)) then begin
+          WriteLn('graph item refused: ', Copy(V.AsJSON, 1, 1000));
+          Exit;
+        end;
+        if Live^.Place = '' then begin
+          Paths.Add('main');
+          Continue;
+        end;
+        U := UriOf(V, Live^.Place);
+      end else begin
+        U := V.FindPath('uri');
+        if (U = nil) and (V.FindPath('name') <> nil) then Continue;
+      end;
+      if (U = nil) or (U.JSONType <> jtString) or (U.AsString = '') then Exit;
+      Paths.Add(U.AsString);
+    end;
+    S.Files := Paths.Count;
+    S.Wire := 'ok';
+  finally Paths.Free end;
+end;
+
+procedure TCapture.Inspect(var Sample: TPressureSample);
+var P, H, N, Lead: Integer; Header, Line, Start: String; Msg: TJSONData;
+begin
+  Sample.Written := GraphAt;
+  Sample.Foreground := EditorAt;
+  Sample.Wire := 'missing';
+  if Failed then begin Sample.Wire := 'invalid'; Exit end;
+  Start := '{"jsonrpc":"2.0","id":' + IntToStr(GraphId) + ',';
+  Lead := Length(Start);
+  P := 1;
+  while P <= Used do begin
+    H := PosEx(#13#10#13#10, Data, P);
+    if (H = 0) or (H + 3 > Used) then Break;
+    Header := Copy(Data, P, H - P);
+    N := -1;
+    for Line in Header.Split([#13,#10]) do
+      if StartsText('Content-Length:', Line) then N := StrToIntDef(Trim(Copy(Line,16,MaxInt)), -1);
+    P := H + 4;
+    if N <= 0 then begin Sample.Wire := 'invalid'; Exit end;
+    if N > Used - P + 1 then Break;
+    if (N = Length(Known.Body)) and (Lead = Known.Lead) and (Known.Scenario = Sample.Scenario) and
+       (Known.Kind = Sample.Kind) and CompareMem(@Data[P], @Start[1], Lead) and
+       CompareMem(@Data[P + Lead], @Known.Body[Lead + 1], N - Lead) then begin
+      if Sample.Bytes <> 0 then begin Sample.Wire := 'invalid'; Exit end;
+      Sample.Bytes := N;
+      Sample.First := AtByte(P);
+      Sample.Last := AtByte(P + N - 1);
+      Sample.Items := Known.Items;
+      Sample.Files := Known.Files;
+      Sample.Wire := 'ok';
+      Inc(P, N);
+      Continue;
+    end;
+    Msg := GetJSON(Copy(Data, P, N), True);
+    try
+      if (Msg is TJSONObject) and (TJSONObject(Msg).Find('method') = nil) and
+        (TJSONObject(Msg).Get('id', -1) = GraphId) then begin
+        if Sample.Bytes <> 0 then begin Sample.Wire := 'invalid'; Exit end;
+        Sample.Bytes := N;
+        Sample.First := AtByte(P);
+        Sample.Last := AtByte(P + N - 1);
+        DecodeReply(TJSONObject(Msg), Sample);
+        if (Sample.Wire = 'ok') and (N > Lead) and CompareMem(@Data[P], @Start[1], Lead) then begin
+          Known.Body := Copy(Data, P, N);
+          Known.Scenario := Sample.Scenario;
+          Known.Kind := Sample.Kind;
+          Known.Lead := Lead;
+          Known.Items := Sample.Items;
+          Known.Files := Sample.Files;
+        end;
+      end;
+    finally Msg.Free end;
+    Inc(P, N);
+  end;
+end;
+
+procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
+begin
+  EnterCriticalSection(Guard);
+  try Capture[Slot].Client := nil finally LeaveCriticalSection(Guard) end;
+  try Capture[Slot].Inspect(Sample)
+  except on E: Exception do begin
+    Sample.Wire := 'invalid';
+    WriteLn('invalid graph frame: ', E.Message);
+  end end;
+end;
+
+function PeerSize(const Scenario: String): Integer;
+begin
+  if StartsStr('8m', Scenario) then Exit(8388608);
+  if Scenario = '16m-over-cap' then Exit(16777216);
+  if StartsStr('2m', Scenario) or (Scenario = 'burst-2m') then Exit(2097152);
+  if (Scenario = '256k') or (Scenario = 'delay40') then Exit(262144);
+  Result := 0;
+end;
+
+function TPressureSample.Valid: Boolean;
+var Facts: TReplyFacts; Live: PLiveScenario;
+begin
+  if Wire = 'off' then Exit(Delivery = 'off');
+  if Wire = 'stream' then Exit((Files = 0) and (Written > 0));
+  if Wire = 'unsent' then Exit(Loose and (Written = 0) and (Bytes = 0));
+  Result := False;
+  if (Written <= 0) or (First <= 0) or (Last < First) or (Bytes <= 0) then Exit;
+  if Wire = 'cancelled' then Exit(((Delivery = 'preempted') or Loose and (Delivery = 'stale')) and (Kind <> 'peer'));
+  if (Wire <> 'ok') or (Items = 0) then Exit;
+  if (Delivery = 'answered') or (Delivery = 'capped') then begin
+    if Seen <> Items then Exit;
+  end else if (Delivery <> 'preempted') and
+      not ((Delivery = 'oversized') and (Scenario = '16m-over-cap')) and
+      not ((Delivery = 'stale') and (Loose or (Kind = 'peer'))) then Exit;
+  if Kind = 'peer' then begin
+    if Bytes <> PeerSize(Scenario) then Exit;
+    if Scenario = '8m-string' then Exit((Items = 1) and (Files = 0));
+    if (Scenario = '2m-nested-two-roots') or (Scenario = '2m-utf8') then Exit((Items > 1000) and (Files = 0));
+    Exit((Items > 1000) and (Files = 97));
+  end;
+  Live := FindScenario(Scenario);
+  if Live = nil then Exit;
+  Facts.Kind := Kind;
+  Facts.Indexed := Indexed;
+  Facts.Limit := Limit;
+  Facts.Bytes := Bytes;
+  Facts.Items := Items;
+  Facts.Files := Files;
+  Result := Live^.Check(Facts);
+end;
+
+function TPressureSample.Overlap(KeyStart: Int64): Boolean;
+begin
+  if KeyStart = 0 then KeyStart := Foreground;
+  if Wire = 'stream' then Exit(Valid);
+  if Loose then Exit(Valid and (Written > 0) and (Written < KeyStart));
+  Result := (Wire = 'ok') and Valid and (Written < KeyStart) and (KeyStart < Last);
+end;
+
+function TPressureSample.Fields(Primary: Boolean; KeyStart: Int64): String;
+begin
+  Result := Format(',%s,%s,%d,%d,%d,%d',[Wire, Delivery, Bytes, Items, Files, Written]);
+  if Primary then begin
+    if KeyStart = 0 then KeyStart := Foreground;
+    Result := Result + ',' + IntToStr(KeyStart);
+  end;
+  Result := Result + Format(',%d,%d',[First, Last]);
+end;
+
+initialization
+  InitCriticalSection(Guard);
+  DecoderMayGo := CreateEvent(nil, True, True, nil);
+finalization
+  DoneCriticalSection(Guard);
+end.

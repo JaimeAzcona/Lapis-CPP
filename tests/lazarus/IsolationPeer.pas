@@ -18,7 +18,8 @@
 //   crash     exit half way through the reply
 // Cancellation is ignored on purpose. Late replies are the client's problem.
 // Notifications: lapis/burst {count, bytes, uri, version}, lapis/deaf {ms},
-// lapis/raw {text}. Requests: lapis/sync, lapis/huge {bytes}, lapis/deep {depth}.
+// lapis/raw {text}, lapis/references {bytes, shape}: answer the editor's next
+// references with that many bytes of 'locations' or, with long paths, 'wide'. Requests: lapis/sync, lapis/huge {bytes}, lapis/deep {depth}.
 // LAPIS_PEER_LOG names a folder for one log per process, LAPIS_PEER_SYNC
 // chooses the change mode (0, 1 or 2).
 unit IsolationPeer;
@@ -103,6 +104,12 @@ begin
           Item := '{"name":"n' + IntToStr(I) + '","data":' + StringOfChar('[', 60) + '{"k":null}' + StringOfChar(']', 60) + '}'
         else if Shape = 'utf8' then
           Item := '{"name":"é中😀\u00e9\ud83d\ude00\"' + IntToStr(I) + '","kind":12,"data":[true,1.5,null,"\\"]}'
+        else if Shape = 'locations' then
+          Item := '{"uri":"file:///c%3A/graph/file' + IntToStr(I mod 97) + '.cpp","range":{"start":{"line":' +
+            IntToStr(I) + ',"character":4},"end":{"line":' + IntToStr(I) + ',"character":9}}}'
+        else if Shape = 'wide' then
+          Item := '{"uri":"file:///c%3A/graph/' + StringOfChar('w', 420) + '/file' + IntToStr(I mod 97) + '.cpp","range":{"start":{"line":' +
+            IntToStr(I) + ',"character":4},"end":{"line":' + IntToStr(I) + ',"character":9}}}'
         else
           Item := '{"uri":"file:///c%3A/graph/file' + IntToStr(I mod 97) + '.cpp","range":{"start":{"line":' +
             IntToStr(I) + ',"character":4},"end":{"line":' + IntToStr(I) + ',"character":9}},"unknown":{"keep":' + IntToStr(I) + '}}';
@@ -208,6 +215,8 @@ var
   Method, Uri, Other, Text, Body, Row: String;
   Id, I, Version, Sync: Integer;
   Late: TLate;
+  ListBytes: Integer;
+  ListShape: String;
   Held: TList<TJSONObject>;
 
   function NextByte: Byte;
@@ -300,7 +309,10 @@ var
       Reply(TJSONArray.Create([TJSONObject.Create(['title', 'Fix it', 'kind', 'quickfix', 'edit',
         TJSONObject.Create(['changes', TJSONObject.Create([Uri, TJSONArray.Create([
           TJSONObject.Create(['range', Range(0, 4, 8), 'newText', 'size'])])])])])]))
-    else if Method = 'textDocument/references' then
+    else if (Method = 'textDocument/references') and (ListBytes > 0) then begin
+      Body := '{"jsonrpc":"2.0","id":' + IntToStr(Id);
+      SendText(Body + Tail(ListShape, ListBytes - Length(Body)));
+    end else if Method = 'textDocument/references' then
       Reply(TJSONArray.Create([TJSONObject.Create(['uri', Other, 'range', Range(0, 4, 8)])]))
     else if Method = 'lapis/sync' then Reply(TJSONString.Create('synced'))
     else if Method = 'lapis/huge' then begin
@@ -331,6 +343,7 @@ begin
   Bodies := TDictionary<String, String>.Create;
   SetLength(Buffer, 65536);
   Have := 0;
+  ListBytes := 0;
   Used := 0;
   Sync := StrToIntDef(SysUtils.GetEnvironmentVariable('LAPIS_PEER_SYNC'), 1);
   Log := nil;
@@ -394,7 +407,10 @@ begin
       else if Method = 'lapis/burst' then
         for I := 1 to P.Get('count', 1) do
           Publish(P.Get('uri', ''), Format('%.6d', [I]) + StringOfChar('d', P.Get('bytes', 0)), P.Get('version', 1))
-      else if Method = 'lapis/deaf' then Sleep(P.Get('ms', 0))
+      else if Method = 'lapis/references' then begin
+        ListBytes := P.Get('bytes', 0);
+        ListShape := P.Get('shape', 'locations');
+      end else if Method = 'lapis/deaf' then Sleep(P.Get('ms', 0))
       else if Method = 'lapis/raw' then begin
         Text := P.Get('text', '');
         OutLock.Enter;

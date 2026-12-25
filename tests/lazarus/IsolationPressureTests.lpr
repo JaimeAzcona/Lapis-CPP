@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+program IsolationPressureTests;
+{$mode delphi}{$H+}
+
+uses SysUtils, IsolationPressure;
+
+var Tests: Integer; Client, Other: Integer;
+
+procedure Check(Yes: Boolean; const Test: String);
+begin
+  Inc(Tests);
+  if not Yes then raise Exception.Create(Test);
+end;
+
+function Frame(const Body: String): String;
+begin
+  Result := 'Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10 + Body;
+end;
+
+function References(Files, Count: Integer): String;
+var I: Integer; Body: String;
+begin
+  Body := '{"jsonrpc":"2.0","id":100,"result":[';
+  for I := 0 to Count - 1 do begin
+    if I > 0 then Body := Body + ',';
+    Body := Body + '{"uri":"file:///src/unit' + IntToStr(I mod Files) + '.cpp","range":{}}';
+  end;
+  Result := Frame(Body + ']}');
+end;
+
+function Replay(const Payload: String; At: Int64): TPressureSample;
+var Head, Tail: String;
+begin
+  Result := Default(TPressureSample);
+  Result.Scenario := 'references';
+  Result.Kind := 'cpp';
+  Result.Indexed := True;
+  Result.Delivery := 'preempted';
+  WireArm(1, @Client, 'rename');
+  WireQueued(@Client, 100, 'textDocument/references', True);
+  WireWritten(@Client, 100, 10);
+  Check(WireSent(1), 'graph write witnessed');
+  // A different connection with the same ID is no evidence.
+  WireQueued(@Other, 100, 'textDocument/references', True);
+  WireRead(@Other, @Payload[1], Length(Payload), 11);
+  Head := Frame('{"jsonrpc":"2.0","method":"notification"}') + Copy(Payload,1,Length(Payload) div 2);
+  Tail := Copy(Payload,Length(Payload) div 2 + 1, MaxInt);
+  WireRead(@Client, @Head[1], 5, 12);
+  WireRead(@Client, @Head[6], Length(Head) - 5, 15);
+  WireQueued(@Client, 4, 'textDocument/hover', False);
+  WireWritten(@Client, 4, 18);
+  WireQueued(@Client, 5, 'textDocument/rename', False);
+  if At <> 0 then WireWritten(@Client, 5, At);
+  WireRead(@Client, @Tail[1], Length(Tail), 30);
+  WireFinish(1, Result);
+end;
+
+var S: TPressureSample; Good: String;
+begin
+  Good := References(42, 2601);
+  S := Replay(Good, 20);
+  Check(S.Valid and S.Overlap(0), 'preempted but complete success on wire');
+  Check((S.First = 15) and (S.Last = 30) and (S.Foreground = 20), 'matching frame and request only');
+  Check(S.Overlap(25) and not S.Overlap(30) and not S.Overlap(10), 'typing bounds are strict');
+  S.Delivery := 'capped';
+  Check(not S.Valid, 'wrong delivered item count');
+  S.Seen := 2601;
+  Check(S.Valid, 'capped delivery retained true item count');
+  S := Replay(Good, 35);
+  Check(S.Valid and not S.Overlap(0), 'rename issued after dialog and after last byte');
+  S := Replay(Good, 0);
+  Check(not S.Overlap(0), 'foreground never written');
+  S := Replay(References(1, 2601), 20);
+  Check(not S.Valid, 'wrong file count');
+  S := Replay(References(42, 1000), 20);
+  Check(not S.Valid, 'truncated references');
+  S := Replay(Frame('{"jsonrpc":"2.0","id":100,"error":{"code":-32800}}'), 20);
+  Check(S.Valid and not S.Overlap(0) and (S.Wire = 'cancelled'), 'server cancellation discarded');
+  S := Replay(Frame('{"jsonrpc":"2.0","id":100,"error":{"code":-32603}}'), 20);
+  Check(not S.Valid and (S.Wire = 'error') and (S.ErrorCode = -32603), 'server error fails');
+  S := Replay(Frame('{"jsonrpc":"2.0","id":101,"result":[]}'), 20);
+  Check(not S.Valid and (S.Wire = 'missing'), 'missing reply');
+  S := Replay(Good + Good, 20);
+  Check(not S.Valid, 'duplicate reply');
+  S := Replay(Copy(Good,1,Length(Good)-1), 20);
+  Check(not S.Valid, 'incomplete frame');
+  S := Replay(Frame('{"jsonrpc":"2.0","id":100,"result":[}'), 20);
+  Check(not S.Valid, 'invalid JSON');
+  WriteLn(Tests, ' pressure checks passed');
+end.
