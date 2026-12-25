@@ -52,11 +52,17 @@ MEMORY_ALONE = ("63m-locations", "65m-wide")
 DIALOGS = {"dialog-peer": (10, 140), "dialog-live-cpp-0": (10, 140)}
 OTHERS = 10  # % of the machine that other work may take on average during a step
 SLOW, OVER, OVER_ALL = "slower than M7 without the graph", "over limit", "over limit with all tries"
+FILES = ("quiet", "build", "save", "burst", "switch", "steady")
+FILES_ALIKE = ("quiet", "build")  # nothing to tell the servers, so all conditions have the same work
+FILE_OPS = ("completion", "hover", "definition", "diagnostics", "typing")
+TOLD, CONDITIONS = "m7-told", ("m7", "m7-told", "off", "candidate")
 MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in M8_ARCHITECTURE.md
 
 # Printed in every report, so that nothing is left out silently.
 NOT_COVERED = (
-    "Files changed by other programs: neither their correctness under graph load nor their cost.",
+    "Files changed by other programs, for the user: the measurement has sessions but no window. Its typing ends when the text "
+    "is taken, not when it is drawn, and what the main window does after a report of changed files is not in it.",
+    "Files changed by other programs, the order: each condition has one process, and the candidate always comes last.",
     "The refusal of a request by a text count and its visible gap: it exists only in the harness, no product code can be tested.",
     "The budgets of 64 and 128 MiB for larger workspaces. Only the smallest one, 24 MiB, is measured.",
     "Hover dismissal by the mouse, and code actions that change something, under graph load.",
@@ -754,10 +760,11 @@ def report(directory, plan=None):
     rulings = find_rulings(results)
     repeat = print_methods(results, problems, shared)
     for title, part in (("## Graph ticks, step by step", ticks), ("## Rename dialog without a graph", dialogs),
-                        ("## Memory of large replies", memory)):
-        folder = {ticks: "steps", dialogs: "dialog", memory: "memory"}[part]
+                        ("## Memory of large replies", memory), ("## Files changed by other programs", files)):
+        folder = {ticks: "steps", dialogs: "dialog", memory: "memory", files: "files"}[part]
         print(f"\n{title}\n")
-        weak, failed = part(directory / folder, origin)
+        weak, failed, *more = part(directory / folder, origin)
+        rulings += more[0] if more else []
         problems += [f"{folder}/{text}" for text in weak]
         shared += [f"{folder}: {text}" for text in failed]
     print_origin(origin, steps)
@@ -932,7 +939,7 @@ def read_manifest(directory):
     require(regressions["trees"] == [text["source_tree"], text["tests_tree"], text["scripts_tree"]], "regressions of another state")
     for name, value in text["benches"].items():
         require(digest_of(directory / "bench" / f"{name}.exe") == value.lower(), f"bench/{name}.exe is not the one of the manifest")
-    require(set(text["benches"]) == {"m7", "candidate", "candidate-steps"}, "benches")
+    require(set(text["benches"]) == {"m7", "candidate", "candidate-steps", "files-m7", "files-candidate"}, "benches")
     for name in ("clangd", "node", "pyright"):
         require(all(text["servers"][name][key] for key in ("path", "version", "hash")), f"no {name}")
     return {"text": text, "digest": hashlib.sha256(raw).hexdigest(),
@@ -1181,13 +1188,92 @@ def memory(directory, origin=None):
     return problems, failed
 
 
+def files_run(directory, name, origin, same):
+    """One run of measure-files.ps1: complete, unchanged, and of this campaign."""
+    receipt = json.loads((directory / f"{name}.manifest.json").read_text(encoding="utf-8-sig"))
+    require(receipt["run"] == name and receipt["status"] == "complete", "not complete")
+    require(receipt["changed"] is False, "built from files that are not in the commit")
+    for key, ext in (("result", "json"), ("writer", "writer.log")):
+        require(digest_of(directory / f"{name}.{ext}") == receipt[key].lower(), f"{ext} digest mismatch")
+    kind, scenario, condition = re.fullmatch("(cpp|py)-([a-z]+)-(.+)-r1", name).groups()
+    require(receipt["program"] == receipt["m7" if condition.startswith("m7") else "candidate"], "made by another program")
+    if origin:
+        text = origin["text"]
+        require(receipt["commit"] == text["commit"] and receipt["m7Commit"] == text["m7_commit"], "of another commit")
+        for key in ("m7", "candidate"):
+            require(receipt[key].lower() == origin["benches"][f"files-{key}"], "not a program of the manifest")
+        require(text["servers"]["clangd"]["version"] in receipt["servers"]["clangd"].split()
+                and receipt["servers"]["node"].lstrip("v") == text["servers"]["node"]["version"].lstrip("v")
+                and receipt["servers"]["pyright"] == text["servers"]["pyright"]["version"], "with other servers")
+    for key in ("commit", "m7Commit", "m7", "candidate", "runner", "servers", "windows", "processors"):
+        require(same.setdefault(key, receipt[key]) == receipt[key], f"another {key} than the other runs")
+    run = json.loads((directory / f"{name}.json").read_text(encoding="utf-8-sig"))
+    require((run["kind"], run["scenario"], run["condition"], run["round"]) == (kind, scenario, condition, 1), "the result of another run")
+    require(run["status"] == "complete" and run["failures"] == 0, "incomplete, or requests without an answer")
+    values = {key: [number(v) for v in run[key]] for key in (*FILE_OPS, "ticks", "stalls")}
+    require(all(len(values[op]) >= 100 for op in FILE_OPS), "fewer than 100 attempts")
+    require(same.setdefault(str(values), name) == name, "the same times as another run")
+    require(bool(values["ticks"]) or condition.startswith("m7"), "no graph ticks")
+    return values
+
+
+def files(directory, origin=None):
+    """What it costs when other programs change files. measure-files.ps1 checks the messages
+    and the diagnostics in a step of its own. Here its times are judged again by the rules
+    of the gate, so against every control that has the same work."""
+    problems, failed, rulings, same = [], [], [], {}
+    log = next(iter(sorted((directory.parent / "logs").glob("*-files-report.log"))), None)
+    lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines() if log else []
+    if "ACCEPTED" not in lines or any(line.startswith("REFUSED") for line in lines):
+        problems.append("measure-files.ps1 did not accept the results")
+    if directory.is_dir():
+        problems += [f"{p.name}: a run was repeated" for p in directory.glob("failed-*")]
+    table(("Run", "Operation", "p95 M7/M7 told/watch off/candidate", "Increase to M7 told/limit", "To the lowest of all", "Judged against", "Result"))
+    for kind in ("cpp", "py"):
+        for scenario in FILES:
+            row, runs = f"{kind} {scenario}", {}
+            for condition in CONDITIONS:
+                name = f"{kind}-{scenario}-{condition}-r1"
+                try:
+                    runs[condition] = files_run(directory, name, origin, same)
+                except ERRORS as error:
+                    problems.append(f"{name}: {error}")
+            if len(runs) < len(CONDITIONS):
+                continue
+            for op in FILE_OPS:
+                times = {c: p95(runs[c][op]) for c in CONDITIONS}
+                lowest = min(times[c] for c in CONDITIONS[:3])
+                # Servers that are told have more to do. The editor itself has not.
+                every = scenario in FILES_ALIKE or op == "typing"
+                low = lowest if every else times[TOLD]
+                limit = 2 if op == "typing" else max(20, .1 * (low - EDIT_DELAY if op == "diagnostics" else low))
+                increase, result = times["candidate"] - low, "pass"
+                if increase > limit:
+                    result = OVER
+                    failed.append(f"{row} {op}: {increase:.1f} ms slower at p95, at most {limit:.1f}")
+                elif op != "typing" and limit - increase <= NEAR:
+                    result = f"within {NEAR} ms of the limit"
+                    rulings.append(f"files {row} {op}: {increase:.1f} ms slower where {limit:.1f} is allowed. One process of each condition "
+                                   f"and {len(runs['candidate'][op])} attempts do not decide a row within {NEAR} ms of its limit.")
+                print(f"| {row} | {op} | {'/'.join(f'{times[c]:.1f}' for c in CONDITIONS)} | {times['candidate'] - times[TOLD]:.1f}/{limit:.1f} | "
+                      f"{times['candidate'] - lowest:.1f} | {'all three' if every else 'M7 told'} | {result} |")
+            for condition in ("off", "candidate"):
+                for key, most, what in (("ticks", 8, "a graph tick"), ("stalls", WAIT, "a wait")):
+                    longest = max(runs[condition][key], default=0)
+                    if longest > most:
+                        failed.append(f"{row} {condition}: {what} of {longest:.1f} ms, at most {most}")
+    return problems, failed, rulings
+
+
 def part_report(part, directory):
     origin = None
     if (directory.parent / "manifest.json").exists():
         origin = read_manifest(directory.parent)
-    problems, failed = part(directory, origin)
+    problems, failed, *rulings = part(directory, origin)
     for text in problems + failed:
         print(f"FAIL {text}")
+    for text in rulings[0] if rulings else []:
+        print(f"RULING NEEDED {text}")
     return int(bool(problems or failed))
 
 
@@ -1197,7 +1283,8 @@ if __name__ == "__main__":
     parser.add_argument("--plan", type=Path, help="default: plan.json in the folder")
     parser.add_argument("--dialog", action="store_true", help="only openings of the rename dialog, folder dialog")
     parser.add_argument("--memory", action="store_true", help="only memory of large replies, folder memory")
+    parser.add_argument("--files", action="store_true", help="only files changed by other programs, folder files")
     parser.add_argument("--ticks", action="store_true", help="only graph ticks step by step, folder steps")
     args = parser.parse_args()
-    only = dialogs if args.dialog else memory if args.memory else ticks if args.ticks else None
+    only = dialogs if args.dialog else memory if args.memory else files if args.files else ticks if args.ticks else None
     raise SystemExit(part_report(only, args.directory) if only else report(args.directory, args.plan))

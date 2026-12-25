@@ -25,7 +25,7 @@ State on 2026-12-24, after the development round. **The isolation gate is closed
 
 ## The campaign
 
-48 steps and a preparation, on a hidden desktop, roughly 21 to 24 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. Up to 4 hours of it are the diagnostics at the pace of the product with clangd, see below. In PowerShell, from the worktree:
+61 steps and a preparation, on a hidden desktop, roughly 27 to 32 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. Up to 4 hours of it are the diagnostics at the pace of the product with clangd, see below, and 6 to 8 hours the files that other programs change. In PowerShell, from the worktree:
 
 ```powershell
 $kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5ddbfb478ca7428cd076c4f34a\Tools\Python"
@@ -41,7 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 - **A step does not count** if the machine slept or changed its power source, if other work took more than 10% of the processor time of the machine, or if a build, a test or a language server ran beside it. It runs again by itself, at most three times. A process that a step itself leaves running fails the campaign.
 - `-List` shows the steps and runs nothing. `-Trial` runs a few attempts of everything and can never pass.
 
-A step for files that other programs change is still missing. Its place is marked in `New-Plan`, before the report.
+**Files that other programs change** are measured by a script of their own, `measure-files.ps1`: 12 steps, one for each language and scenario, with four runs each, and a step in which it checks them. Without its `ACCEPTED` the result is 1. The report of the campaign judges its times again: typing, and everything in `quiet` and `build`, against the lowest of all three controls. In the other scenarios servers that are told of changes have more to do, so there only the M7 that is told counts. A row within 5 ms of its limit needs a ruling, because there is only one run of each condition.
 
 ## Judging it
 
@@ -52,7 +52,7 @@ The last step is the report. Its exit code is that of the campaign. **No code op
 | 0 | Everything passed |
 | 3 | The evidence is complete and all shared parts passed, but the table of methods names some that are not eligible for a server. The [contract](M8_CONTRACT_TESTS.md#isolation-gate) then requires a review of the architecture |
 | 4 | No row failed, but the operator has to rule on at least one. They stand at the top of the verdict |
-| 1 | Anything else: missing or invalid evidence, a failed shared part, or a row that is not decided |
+| 1 | Anything else: missing or invalid evidence, a failed shared part such as the changed files, or a row that is not decided |
 
 1. **The limits are fixed.** p95 at most 20 ms or 10% slower than both controls, whichever is more. For diagnostics the 10% leave out the editor's own wait of 400 ms. Typing at most 2 ms, a graph tick 8 ms, no wait over 50 ms, at least 100 overlapping attempts per row. The same p95 limit holds for all attempts, also those that met no graph request.
 2. **Shared parts:** the test peer, the graph ticks, the memory, the dialogs, the preparation, and every row in which the candidate is worse than M7 already without the graph.
@@ -94,7 +94,7 @@ All made on 2026-12-25, recorded in the [architecture](M8_ARCHITECTURE.md#m83a-o
 
 - **Files changed by other programs** reach the servers up to about 1.5 s after the last change, at most about 4 s during steady writing, and up to 13 s when more than 200 change at once. Not watched: headers and packages outside the project folder, virtual environments, and the folders below a drive or below the user's own folder if that is the project. clangd does not index a closed source file again.
 - While a project is open, Windows may refuse to rename a folder **above** it.
-- The campaign does not make such changes yet, so it does not measure their cost. The comparison of the traffic does not contain them either.
+- The campaign measures the cost of such changes for the sessions, not for the main window. Typing there ends when the text is taken, not when it is drawn. The comparison of the traffic does not contain such changes.
 - Up to 1,024 waiting messages are delivered in one go. A slow receiver can hold the window that long.
 - A server that works or sends for ever is shown as busy and never restarted by itself.
 - The cause of one slow graph tick (13.26 ms) is probable, not proven.

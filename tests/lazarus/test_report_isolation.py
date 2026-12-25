@@ -156,7 +156,30 @@ def memory_run(root, case, serial, graph=8, left=1, gap=6, sampler="outside", pe
     save(root / f"{case}-candidate-r1-{uid}", meta, None, log)
 
 
-STEPS = ("memory", "ticks", "runs", "dialogs", "report")
+def files_runs(root, change=None):
+    """As measure-files.ps1 leaves them. change(name, receipt, result) may alter one."""
+    root.mkdir(exist_ok=True)
+    serial = 0
+    for kind in ("cpp", "py"):
+        for scenario in gate.FILES:
+            for i, condition in enumerate(gate.CONDITIONS):
+                name = f"{kind}-{scenario}-{condition}-r1"
+                serial += 1
+                result = dict(kind=kind, scenario=scenario, condition=condition, round=1, status="complete", failures=0,
+                              ticks=[] if condition.startswith("m7") else [.1] * 9, stalls=[9],
+                              **{op: [30 + i / 10 + serial / 100000] * 100 for op in gate.FILE_OPS})
+                receipt = dict(run=name, commit="abc", changed=False, m7Commit=gate.CONTROL, m7="f1", candidate="f2", runner="r",
+                               program="f1" if condition.startswith("m7") else "f2", windows="w", processors=1, status="complete",
+                               servers=dict(clangd="clangd version 1 (x)", node="v1", pyright="1"))
+                if change:
+                    change(name, receipt, result)
+                write_json(root / f"{name}.json", result)
+                (root / f"{name}.writer.log").write_text(name)
+                write_json(root / f"{name}.manifest.json", dict(
+                    receipt, result=receipt.get("result") or digest(root / f"{name}.json"), writer=digest(root / f"{name}.writer.log")))
+
+
+STEPS = ("memory", "ticks", "runs", "dialogs", "files-report", "report")
 
 
 def campaign(root, slow=None):
@@ -187,9 +210,14 @@ def campaign(root, slow=None):
         (root / f"trace-{name}.log").write_text("DONE\n")
     (root / "aside" / "left.csv").write_text("of a step that was cut off")
     benches = {}
-    for name in ("m7", "candidate", "candidate-steps"):
+    for name in ("m7", "candidate", "candidate-steps", "files-m7", "files-candidate"):
         (root / "bench" / f"{name}.exe").write_text(name)
         benches[name] = digest(root / "bench" / f"{name}.exe")
+    def genuine(name, receipt, result):
+        receipt.update(m7=benches["files-m7"], candidate=benches["files-candidate"])
+        receipt["program"] = receipt["m7" if "-m7" in name else "candidate"]
+    files_runs(root / "files", genuine)
+    (root / "logs" / "60-files-report.log").write_text("| table |\nACCEPTED\n")
     trees = dict(source_tree="s", tests_tree="t", scripts_tree="c")
     program = lambda path, value: dict(path=path, version="1", hash=value)
     write_json(root / "plan.json", dict(
@@ -210,10 +238,10 @@ def sign(root):
     servers = {"clangd": "CC", "pyright": "PP", **{f"peer-{k}": v for k, v in text["benches"].items()}}
     for path in root.rglob("*.json"):
         meta = json.loads(path.read_text())
-        if "run" in meta:
+        if "servername" in meta:
             meta.update(manifest=manifest, bench=text["benches"][meta["program"]], server=servers[meta["servername"]])
             write_json(path, meta)
-    where = {"memory": "memory", "steps": "ticks", "dialog": "dialogs"}
+    where = {"memory": "memory", "steps": "ticks", "dialog": "dialogs", "files": "files-report", "logs": "files-report"}
     files = {name: {} for name in ("preparation", *STEPS)}
     for path in root.rglob("*"):
         name = path.relative_to(root).as_posix()
@@ -300,6 +328,24 @@ class Whole(unittest.TestCase):
         self.assertTrue(text.split("## Verdict")[1].strip().startswith(need))
         self.slow_method(0, 4, [need + "stall."], "peer", ("delay40", "hover"), change=lambda s, n: setattr(s, "worst", 900))
 
+    def test_changed_files_belong_to_the_verdict(self):
+        log = self.root / "logs" / "60-files-report.log"
+        lines = (self.root / "steps.jsonl").read_text()
+        for text in ("REFUSED cpp-save-r1: a message was lost\nREFUSED\n", None):
+            self.change(log, text)
+            code, out = printed(gate.report, self.root)
+            self.assertEqual(code, 1)
+            self.assertIn("FAIL files/measure-files.ps1 did not accept the results", out)
+            self.doCleanups()
+        self.assertEqual((self.root / "steps.jsonl").read_text(), lines)
+        slow = mock.patch.object(gate, "files", lambda *_: ([], ["cpp save hover: 30 ms slower"], []))
+        near = mock.patch.object(gate, "files", lambda *_: ([], [], ["files cpp save hover: near"]))
+        for patch, expected, words in ((slow, 1, "FAIL files: cpp save hover: 30 ms slower"), (near, 4, "RULING NEEDED files cpp save hover: near")):
+            with patch:
+                code, out = printed(gate.report, self.root)
+            self.assertEqual(code, expected)
+            self.assertIn(words, out.split("## Verdict")[1])
+
     def test_waits_in_warmups(self):
         words = "outline definition (2 wait(s) over 50 ms in warm-ups that no control had)"
         self.slow_method(0, 3, [words], change=lambda s, n: setattr(s, "cold", (0, 0, 2, 0)[n]))
@@ -381,9 +427,9 @@ class Whole(unittest.TestCase):
                 self.change(path, text)
                 self.assertIn(words, self.problems())
         for code, words in ((4, ""), (3, ""), (2, "report failed with exit code 2")):  # an earlier report
-            end = dict(event="end", step=5, name="report", exit=code, valid=True, files={}, load_others=50, left_running=0, others=[])
+            end = dict(event="end", step=6, name="report", exit=code, valid=True, files={}, load_others=50, left_running=0, others=[])
             path.write_text("\n".join([*lines, json.dumps(end)]))
-            self.assertEqual(self.problems(), words and "step 5 " + words)
+            self.assertEqual(self.problems(), words and "step 6 " + words)
         path.write_text("\n".join(lines) + '\n{"event": "beg')  # power was lost
         self.assertEqual(self.problems(), "")
         path.write_text("\n".join(lines))
@@ -842,6 +888,63 @@ class Evidence(unittest.TestCase):
         self.assertIn("1 of 1400 openings over 50 ms, longest 51.0", failed[0])
         self.assertIn("-0.64 points", text)
         self.assertAlmostEqual(gate.chance(4, 1400, 10, 1400), 0.0896, places=3)
+
+    def test_changed_files(self):
+        folder = self.root / "files"
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / "9-files-report.log").write_text("ACCEPTED\n")
+        origin = dict(text=dict(commit="abc", m7_commit=gate.CONTROL, servers={n: dict(version="1") for n in ("clangd", "node", "pyright")}),
+                      benches={"files-m7": "f1", "files-candidate": "f2"})
+
+        def run(name=None, receipt=None, **result):
+            def change(where, r, values):
+                if where == name:
+                    r.update(receipt or {})
+                    values.update(result)
+            files_runs(folder, change)
+            return printed(gate.files, folder, origin)[0]
+        self.assertEqual(run(), ([], [], []))
+        slow = lambda value: [value] * 100
+        for name, more, words in (
+                ("cpp-save-candidate-r1", dict(receipt=dict(status="failed")), "not complete"),
+                ("cpp-save-candidate-r1", dict(receipt=dict(changed=True)), "not in the commit"),
+                ("cpp-save-candidate-r1", dict(receipt=dict(commit="x")), "another commit"),
+                ("cpp-save-candidate-r1", dict(receipt=dict(program="f1")), "another program"),
+                ("cpp-save-off-r1", dict(receipt=dict(program="f3", candidate="f3")), "not a program of the manifest"),
+                ("cpp-save-m7-r1", dict(receipt=dict(result="00")), "json digest"),
+                ("cpp-save-m7-r1", dict(receipt=dict(runner="z")), "another runner than"),
+                ("cpp-save-m7-r1", dict(receipt=dict(servers=dict(clangd="clangd version 2", node="v1", pyright="1"))), "other servers"),
+                ("py-burst-m7-r1", dict(scenario="save"), "result of another run"), ("py-burst-m7-r1", dict(failures=1), "without an answer"),
+                ("py-burst-m7-r1", dict(hover=slow(30)[1:]), "fewer than 100"), ("py-burst-off-r1", dict(ticks=[]), "no graph ticks")):
+            with self.subTest(name=name, more=more):
+                problem = run(name, **more)[0][0]
+                self.assertIn(f"{name}: ", problem)
+                self.assertIn(words, problem)
+        for name, more, words in (
+                ("cpp-save-candidate-r1", dict(hover=slow(51)), "cpp save hover: 20.9 ms slower at p95, at most 20.0"),
+                ("cpp-save-candidate-r1", dict(typing=slow(32.2)), "cpp save typing: 2.2 ms"),  # M7 not told is the lowest
+                ("cpp-quiet-m7-r1", dict(hover=slow(5)), "cpp quiet hover: 25.3"),
+                ("cpp-build-off-r1", dict(hover=slow(5)), "cpp build hover: 25.3"),
+                ("cpp-save-m7-told-r1", dict(hover=slow(5)), "cpp save hover: 25.3"),
+                ("py-steady-candidate-r1", dict(ticks=[8.1]), "py steady candidate: a graph tick of 8.1 ms"),
+                ("py-steady-off-r1", dict(stalls=[50.1]), "py steady off: a wait of 50.1 ms")):
+            with self.subTest(name=name, more=more):
+                problems, failed, rulings = run(name, **more)
+                self.assertEqual((problems, rulings, len(failed)), ([], [], 1))
+                self.assertIn(words, failed[0])
+        self.assertEqual(run("cpp-save-m7-r1", hover=slow(5)), ([], [], []))  # not told, so it has less to do
+        problems, failed, rulings = run("cpp-save-candidate-r1", hover=slow(47))
+        self.assertEqual((problems, failed, len(rulings)), ([], [], 1))
+        self.assertIn("files cpp save hover: 16.9 ms slower where 20.0 is allowed", rulings[0])
+        run()
+        (folder / "failed-1-cpp-save-m7-r1").mkdir()
+        copied = json.loads((folder / "cpp-save-m7-r1.manifest.json").read_text())
+        text = (folder / "cpp-save-off-r1.json").read_text().replace('"off"', '"m7"')
+        (folder / "cpp-save-m7-r1.json").write_text(text)
+        write_json(folder / "cpp-save-m7-r1.manifest.json", dict(copied, result=digest(folder / "cpp-save-m7-r1.json")))
+        problems = "\n".join(printed(gate.files, folder, origin)[0][0])
+        self.assertIn("a run was repeated", problems)
+        self.assertIn("cpp-save-off-r1: the same times as another run", problems)
 
     def test_memory(self):
         names = [*gate.MEMORY, *(c + "-graph" for c in gate.MEMORY), *gate.MEMORY_ALONE]

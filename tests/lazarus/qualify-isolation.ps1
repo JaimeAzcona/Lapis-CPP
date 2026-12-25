@@ -72,7 +72,13 @@ function New-Plan {
     }
     $steps += New-Step 'dialog-peer' (@('-Dialog','-Peer') + $dialogs)
     $steps += New-Step 'dialog-cpp' (@('-Dialog','-Live','cpp') + $dialogs)
-    # A step for files that other programs change belongs here, before the report.
+    # Files that other programs change. Four runs in each step, one for each condition.
+    # An own script measures and checks them, measure-files.ps1.
+    $size = @('-Rounds',1,'-Attempts',$(if ($Trial) { 5 } else { 100 }))
+    foreach ($scenario in 'quiet','build','save','burst','switch','steady') {
+        foreach ($kind in 'cpp','py') { $steps += New-Step "files-$kind-$scenario" (@('-Run','-Kinds',$kind,'-Scenarios',$scenario) + $size) }
+    }
+    $steps += New-Step 'files-report' (@('-Report') + $size)
     $steps += New-Step 'report' @('-Report')
     $table = [ordered]@{ peer = [ordered]@{ rounds = $rounds.peer; attempts = $attempts; first = $rounds.peer } }
     foreach ($lane in $lanes.Keys) { $table[$lane] = [ordered]@{ rounds = $rounds.live; attempts = $attempts; first = $rounds.live } }
@@ -150,7 +156,7 @@ function Test-Power {
     $after = [LapisCampaign]::SleepsAfter()
     if ($after) { throw "The machine sleeps after $([int]($after / 60)) minutes on mains power. Set that to never for the campaign, it takes most of a day" }
 }
-$workers = 'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','clangd','fpc','ppcx64'
+$workers = 'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','FileLoadBench','clangd','fpc','ppcx64'
 function Get-Others {
     foreach ($p in Get-Process $workers -ErrorAction SilentlyContinue) { "$($p.ProcessName) $($p.Id)" }
     foreach ($p in Get-CimInstance Win32_Process -Filter "Name='node.exe' OR Name='python.exe'") {
@@ -172,13 +178,23 @@ function Invoke-Runner([object[]]$Arguments, [string]$Log) {
         @('-M7Source',"$m7\Source",'-Hidden',$tools,'-OutputDir',$OutputDir)
     [LapisCampaign]::Run((Join-Arguments $all), $root, $Log)
 }
+$filesBuild = "$root\third_party\out\FileLoadGate"
+function Invoke-Files([object[]]$Arguments, [string]$Log) {
+    $all = @("$PSHOME\powershell.exe",'-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-files.ps1") + $Arguments +
+        @('-BuildDir',$filesBuild,'-OutputDir',"$OutputDir\files",'-PythonTools',(Split-Path $Node))
+    [LapisCampaign]::Run((Join-Arguments $all), $root, $Log)
+}
 function Get-Version([string]$Exe, [string]$Flag) {
     $text = @(& $Exe $Flag)
     if ($LASTEXITCODE -or !$text) { throw "Cannot tell the version of $Exe" }
     $line = "$($text[0])".Trim()
     if ($line -match '\d+\.\d+[^\s]*') { $Matches[0] } else { $line }
 }
-$benches = [ordered]@{ m7 = 'IsolationGate-m7'; candidate = 'IsolationGate-candidate'; 'candidate-steps' = 'IsolationGateSteps-candidate' }
+$benches = [ordered]@{
+    m7 = 'IsolationGate-m7\IsolationBench.exe'; candidate = 'IsolationGate-candidate\IsolationBench.exe'
+    'candidate-steps' = 'IsolationGateSteps-candidate\IsolationBench.exe'
+    'files-m7' = 'FileLoadGate\m7\FileLoadBench.exe'; 'files-candidate' = 'FileLoadGate\candidate\FileLoadBench.exe'
+}
 function Get-Trees { foreach ($part in 'Source','tests','scripts') { "$(git rev-parse "HEAD:$part")" } }
 
 function New-Manifest([string]$Regressions) {
@@ -187,7 +203,7 @@ function New-Manifest([string]$Regressions) {
     New-Item -ItemType Directory "$OutputDir\bench" | Out-Null
     foreach ($name in $benches.Keys) {
         # The programs run where the IDE finds its toolchains. These copies are the evidence.
-        Copy-Item -LiteralPath "$root\third_party\out\$($benches[$name])\IsolationBench.exe" "$OutputDir\bench\$name.exe"
+        Copy-Item -LiteralPath "$root\third_party\out\$($benches[$name])" "$OutputDir\bench\$name.exe"
         $hashes[$name] = Get-Hash "$OutputDir\bench\$name.exe"
     }
     $clangd = "$root\third_party\toolchains\llvm-mingw\bin\clangd.exe"
@@ -220,7 +236,7 @@ function Test-Manifest($Manifest) {
     $now = (Get-Trees) -join ' '; $then = $Manifest.source_tree, $Manifest.tests_tree, $Manifest.scripts_tree -join ' '
     if ($now -ne $then) { throw 'Source, tests or scripts changed. Begin again in a new folder.' }
     foreach ($name in $benches.Keys) {
-        foreach ($file in "$root\third_party\out\$($benches[$name])\IsolationBench.exe","$OutputDir\bench\$name.exe") {
+        foreach ($file in "$root\third_party\out\$($benches[$name])","$OutputDir\bench\$name.exe") {
             if (!(Test-Path -LiteralPath $file) -or (Get-Hash $file) -ne $Manifest.benches.$name) { throw "Another program than at the start: $file" }
         }
     }
@@ -251,6 +267,9 @@ function Invoke-Preparation {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
     }
+    # Its control must be unpacked anew, too.
+    if (Test-Path -LiteralPath $filesBuild) { Remove-Item -LiteralPath $filesBuild -Recurse -Force }
+    if (Invoke-Files @('-Build','-SelfTest') "$logs\0-files.log") { throw "The program for changed files failed, see $logs\0-files.log" }
     if (git status --porcelain -- Source tests scripts) { throw 'The preparation changed Source, tests or scripts' }
     Write-Through "$OutputDir\manifest.json" (ConvertTo-Json (New-Manifest $last) -Depth 6) $false
 }
@@ -264,7 +283,10 @@ function Invoke-Step([int]$Number, $Step) {
     $begun = Get-Date; $slept = [LapisCampaign]::Slept(); $mains = [LapisCampaign]::OnMains()
     Add-Record @{ event = 'begin'; more = [ordered]@{ step = $Number; name = $Step.name; others = $others } }
     $load = $null; $other = $null
-    if ($Number) {
+    if ($Step.name -like 'files-*') {
+        $code = Invoke-Files $Step.arguments "$logs\$Number-$($Step.name).log"
+        $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
+    } elseif ($Number) {
         $code = Invoke-Runner ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
         $load = [LapisCampaign]::Load; $other = [LapisCampaign]::OtherLoad
     } else { Invoke-Preparation; $code = 0 }
@@ -356,6 +378,8 @@ try {
         foreach ($file in $Node,$Pyright) { if (!$file -or !(Test-Path -LiteralPath $file)) { throw "Not found: $file. Use -Node and -Pyright" } }
         # The servers start in another folder, so their paths must be complete.
         $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
+        # measure-files.ps1 takes both from one folder, as the IDE does.
+        if ($Pyright -ne "$(Split-Path $Node)\package\langserver.index.js") { throw 'Pyright must be in the folder package beside node.exe' }
         # A preparation that did not end measured nothing. It is kept beside the new one.
         if (Test-Path -LiteralPath $OutputDir) {
             if (!$records -and (Get-ChildItem -LiteralPath $OutputDir)) { throw 'The folder holds other files. Use a new one' }

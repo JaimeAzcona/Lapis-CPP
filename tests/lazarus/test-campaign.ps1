@@ -70,11 +70,24 @@ if (Test-Switch 'leave') { Remove-Item "$switch\leave"; [void][Diagnostics.Proce
 if ((Test-Switch 'fail') -and $name -eq [IO.File]::ReadAllText("$switch\fail")) { exit 1 }
 exit 0
 '@
+$fakeFiles = @'
+param([string]$OutputDir, [string]$BuildDir, [string]$PythonTools, [switch]$SelfTest, [switch]$Build, [switch]$Run, [switch]$Report,
+    [string]$Kinds, [string]$Scenarios, [int]$Rounds, [int]$Attempts)
+if (!(Test-Path "$PythonTools\package\langserver.index.js")) { 'no kit'; exit 1 }
+if ($Build -and $SelfTest) {
+    if (Test-Path $BuildDir) { 'an old build'; exit 1 }
+    foreach ($n in 'm7','candidate') { New-Item -ItemType Directory -Force "$BuildDir\$n" | Out-Null; [IO.File]::WriteAllText("$BuildDir\$n\FileLoadBench.exe", $n) }
+}
+New-Item -ItemType Directory -Force $OutputDir | Out-Null
+if ($Run) { foreach ($n in 'json','manifest.json','writer.log') { [IO.File]::WriteAllText("$OutputDir\$Kinds-$Scenarios-off-r1.$n", "$Kinds$n") }; "ran $Rounds $Attempts" }
+if ($Report) { "$(@(Get-ChildItem $OutputDir -Filter '*-r1.json').Count) results"; 'ACCEPTED' }
+'@
 function New-Repository {
     foreach ($file in 'qualify-isolation.ps1','CampaignTools.cs','HiddenDesktop.cs') {
         [void][IO.Directory]::CreateDirectory($here); Copy-Item "$PSScriptRoot\$file" "$here\$file"
     }
     Save "$here\measure-isolation.ps1" $fake
+    Save "$here\measure-files.ps1" $fakeFiles
     Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`necho ALL PASSED`n"
     Save "$repo\scripts\build.ps1" '# nothing'
     Save "$repo\Source\Main.pas" 'the control'
@@ -101,14 +114,14 @@ function New-Repository {
     Add-Type -TypeDefinition 'static class P { static void Main() { System.Console.WriteLine("fake 1.2.3"); } }' -OutputAssembly "$place\fake.exe" -OutputType ConsoleApplication
     [void][IO.Directory]::CreateDirectory("$third\work")
     Add-Type -TypeDefinition 'static class W { static void Main() { System.Threading.Thread.Sleep(120000); } }' -OutputAssembly "$third\work\LapisSimulatedWork.exe" -OutputType ConsoleApplication
-    foreach ($exe in 'lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe','toolchains\llvm-mingw\bin\clangd.exe','node here\node.exe') {
+    foreach ($exe in 'lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe','toolchains\llvm-mingw\bin\clangd.exe','kit here\node.exe') {
         [void][IO.Directory]::CreateDirectory((Split-Path "$third\$exe")); Copy-Item "$place\fake.exe" "$third\$exe"
     }
-    Save "$third\pyright here\package.json" '{"version":"1.1.1"}'
-    Save "$third\pyright here\langserver.index.js" '// nothing'
+    Save "$third\kit here\package\package.json" '{"version":"1.1.1"}'
+    Save "$third\kit here\package\langserver.index.js" '// nothing'
     [void][IO.Directory]::CreateDirectory("$third\out")
 }
-$servers = @('-Node',"$third\node here\node.exe",'-Pyright',"$third\pyright here\langserver.index.js")
+$servers = @('-Node',"$third\kit here\node.exe",'-Pyright',"$third\kit here\package\langserver.index.js")
 function Start-Campaign([string]$Folder, [string[]]$More) {
     $list = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$here\qualify-isolation.ps1",'-OutputDir',"$place\$Folder") + $More
     $line = ($list | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
@@ -148,25 +161,27 @@ function Get-Names([string]$Folder) { @(Get-Records $Folder | Where-Object { $_.
 New-Repository
 try {
     $planned = @(Invoke-Campaign 'unused' @('-List')).text -split "`r?`n" | Where-Object { $_ }
-    Check ($planned.Count -eq 49 -and $planned[-1] -match '^48 report' -and @($planned -match ' peer-\d+ ').Count -eq 10 -and @($planned -match ' live-').Count -eq 33) 'the plan has 10 rounds of the peer and 3 of each live lane'
+    Check ($planned.Count -eq 62 -and $planned[-1] -match '^61 report' -and @($planned -match ' files-(cpp|py)-').Count -eq 12 -and @($planned -match ' peer-\d+ ').Count -eq 10 -and @($planned -match ' live-').Count -eq 33) 'the plan has 10 rounds of the peer, 3 of each live lane and 12 steps for changed files'
 
     $r = Invoke-Campaign 'one' ($servers + '-Trial')
     $names = Get-Names 'one'; $all = $names.Count
-    Check ($r.code -eq 0 -and $all -eq 18 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
+    Check ($r.code -eq 0 -and $all -eq 31 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
     $records = @(Get-Records 'one'); $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
     $m = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
     Check ($m.regressions.result -eq 'ALL PASSED' -and $m.servers.clangd.version -eq '1.2.3' -and $m.benches.m7 -and $m.benches.'candidate-steps') 'the manifest names programs and regressions'
+    $log = Get-Content -LiteralPath (Get-Item "$place\one\logs\*-files-report.log").FullName -Raw
+    Check ($log -match '12 results' -and $names[-2] -eq 'files-report' -and $m.benches.'files-candidate') 'changed files are measured and checked in steps of their own'
     $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|manifest\.json|m7\.zip' })
     $noted = ($records | Where-Object event -eq 'end' | ForEach-Object { $_.files.PSObject.Properties } | Measure-Object).Count
     Check ($loose.Count -eq $noted) "every file belongs to a step ($($loose.Count) and $noted)"
-    Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'node here') 'the paths of the servers arrive whole'
+    Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'kit here') 'the paths of the servers arrive whole'
 
     $first = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
     Check ($first.plan -eq (Get-FileHash "$place\one\plan.json").Hash -and $plan.others_most -eq 10) 'the manifest names the plan'
     $before = Get-State 'one'
     Set-Switch 'result' '4'
     $r = Invoke-Campaign 'one' $servers
-    Check ($r.code -eq 4 -and $r.text -match 'All 17 steps have ended' -and (Test-Kept $before (Get-State 'one')) -and
+    Check ($r.code -eq 4 -and $r.text -match 'All 30 steps have ended' -and (Test-Kept $before (Get-State 'one')) -and
         (Test-Path "$place\one\report-2.md") -and (Get-Names 'one').Count -eq $all) 'a finished campaign is judged again and nothing else runs'
     $r = Invoke-Campaign 'one' @('-Repeat','peer')
     Check ($r.code -eq 1 -and $r.text -match 'no live lane') 'only live lanes can be repeated'
@@ -199,7 +214,7 @@ try {
     [IO.File]::AppendAllText("$place\two\steps.jsonl", '{"event":"en')
     $before = Get-State 'two'
     $r = Invoke-Campaign 'two' $servers
-    Check ($r.code -eq 2 -and $r.text -match "Step $($step.step) of 17" -and !(Compare-Object $before (Get-State 'two'))) 'without -Continue an interrupted campaign only tells its next step'
+    Check ($r.code -eq 2 -and $r.text -match "Step $($step.step) of 30" -and !(Compare-Object $before (Get-State 'two'))) 'without -Continue an interrupted campaign only tells its next step'
     $r = Invoke-Campaign 'two' @('-Repeat','live-cpp-0')
     Check ($r.code -eq 1 -and $r.text -match 'Finish the campaign first') 'no repeat before the end'
     $r = Invoke-Campaign 'two' @('-Continue')
@@ -237,7 +252,7 @@ try {
     Check ($r.code -eq 3 -and $spoilt.Count -eq 2 -and $spoilt[1].valid -and (Get-Names 'four').Count -eq $all) 'it runs again'
 
     # Changed programs and sources
-    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe","$third\pyright here\package.json") {
+    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe","$third\out\FileLoadGate\m7\FileLoadBench.exe","$third\kit here\package\package.json") {
         $old = [IO.File]::ReadAllBytes($file)
         [IO.File]::WriteAllBytes($file, $old + [byte]32)
         $r = Invoke-Campaign 'four' @('-Repeat','live-c-0')
