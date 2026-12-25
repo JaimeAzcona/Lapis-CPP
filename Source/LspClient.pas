@@ -93,12 +93,21 @@ type
   // For measurements only. Runs on the thread that does the work.
   TLspStage = (lsQueued, lsWritten, lsFrame, lsParsed, lsDispatch, lsHandled, lsFreed);
   TLspProbe = procedure(Stage: TLspStage; Id: Integer; Bytes: Int64);
+  // For tests only: a thread is in the middle of one of these steps.
+  TLspSideStep = (ssLane, ssSettle, ssLastOwed);
   {$ELSE}
   TLspResponseProc = reference to procedure(Result: TJSONValue; const Error: String);
   TLspOutbox = TThreadedQueue<TBytes>;
   {$ENDIF}
 
   {$IFDEF FPC}
+const
+  // How many graph requests one server may owe a reply. The broker stops at a few.
+  // With all taken, as by a server that never answers, the next request is refused
+  // until an answer comes or the server restarts.
+  LspSideSlots = 64;
+
+type
   // What the server's processes had used in all: time in 100 ns, bytes read and written.
   TLspUse = record Used, Moved: Int64 end;
   {$ENDIF}
@@ -136,12 +145,17 @@ type
     fUnread, fUnheard: Int64;
     fEnding: QWord; // ms since the connection failed
     fOnBusy: TNotifyEvent;
-    fSideLane: ILspSideLane;
+    // Nobody waits for anybody here: Windows can suspend the reader at any point, and
+    // the UI thread comes by with every key. Only the UI thread changes fSideLane, and
+    // fKeptLanes, which it alone uses, holds every lane that ever was in it. So the
+    // reader never finds one that has been freed. A client gets few of them.
+    fSideLane: Pointer;
+    fKeptLanes: TArray<ILspSideLane>;
     fNextSideId: Integer;
-    // Graph requests the server has not answered yet. True: it was told to stop.
-    fOwed: TDictionary<Integer, Boolean>;
+    // Graph requests the server has not answered yet: twice the ID, plus 1 once it was
+    // told to stop. 0 is free. Only the UI thread fills a slot, either thread frees it.
+    fOwed: array[0..LspSideSlots - 1] of Int64;
     fHurryTo: Integer; // see HurrySide. Written by the UI thread, read by the reader
-    fSideLock: TCriticalSection; // guards fSideLane and fOwed
     fHurry: TEvent; // set while an editor request waits for its answer
     // Editor requests the server has not answered yet, cancelled ones included, by
     // their order in the outbox.
@@ -268,7 +282,7 @@ type
     // nothing for good. Returns the ms until the next one is due, 0 if there is none.
     function DropAbandoned: Cardinal;
     // A graph request. Params is JSON text, sent as it is. Zero means refused:
-    // offline, no lane, a frame over LspSideFrame, or too many of them waiting.
+    // offline, no lane, a frame over LspSideFrame, or too many of them waiting or owed.
     function SideRequest(const Method, Params: String): Integer;
     // Takes the request back if it is still queued, else asks the server to stop.
     procedure SideCancel(RequestId: Integer);
@@ -354,6 +368,7 @@ const
 
 var
   LspProbe: TLspProbe = nil;
+  LspSideProbe: procedure(Step: TLspSideStep) = nil;
   // A server that takes none of the waiting input for this long is reported. One that
   // also sends nothing and does not work for the second time is ended and restarted.
   // Variables only so that tests need not wait.
@@ -1530,9 +1545,7 @@ begin
   {$ELSE}fOutQueue := TLspOutbox.Create(1024, INFINITE, INFINITE);{$ENDIF}
   {$IFDEF FPC}
   fReplyOwners := TObjectDictionary<Integer, TObject>.Create([doOwnsValues]);
-  fOwed := TDictionary<Integer, Boolean>.Create;
   fSent := TDictionary<Integer, Int64>.Create;
-  fSideLock := TCriticalSection.Create;
   fHurry := TEvent.Create(nil, True, False, '');
   fNextSideId := LspSideIds;
   {$ENDIF}
@@ -1551,10 +1564,8 @@ begin
   FreeAndNil(fPending);
   {$IFDEF FPC}
   FreeAndNil(fReplyOwners);
-  FreeAndNil(fOwed);
   FreeAndNil(fSent);
   StopLossTimer;
-  FreeAndNil(fSideLock);
   FreeAndNil(fHurry);
   {$ENDIF}
   inherited;
@@ -1677,7 +1688,7 @@ begin
   fEnded := False;
   ForgetLoss;
   fSent.Clear;
-  fOwed.Clear;
+  FillChar(fOwed, SizeOf(fOwed), 0);
   fHurry.ResetEvent;
   fOutQueue.Server := fProcess.hProcess;
   fReader := TReaderThread.Create(Self, fStdoutRead);
@@ -2063,20 +2074,23 @@ begin
 end;
 
 {$IFDEF FPC}
+// UI thread and reader.
 function TLspClient.GetLane: ILspSideLane;
+var Lane: Pointer;
 begin
-  fSideLock.Enter;
-  try Result := fSideLane finally fSideLock.Leave end;
+  Lane := fSideLane;
+  if Assigned(LspSideProbe) then LspSideProbe(ssLane);
+  Result := ILspSideLane(Lane);
 end;
 
 procedure TLspClient.SetLane(const Value: ILspSideLane);
-var Old: ILspSideLane;
+var Old, Lane: ILspSideLane; Kept: Boolean;
 begin
-  fSideLock.Enter;
-  try
-    Old := fSideLane;
-    fSideLane := Value;
-  finally fSideLock.Leave end;
+  Kept := Value = nil;
+  for Lane in fKeptLanes do Kept := Kept or (Lane = Value);
+  if not Kept then fKeptLanes := fKeptLanes + [Value];
+  Old := ILspSideLane(fSideLane);
+  System.InterlockedExchange(fSideLane, Pointer(Value));
   if Assigned(Old) and (Old <> Value) then Old.Down;
 end;
 
@@ -2089,22 +2103,28 @@ begin
   SetLane(nil);
 end;
 
-// A copy in ascending order, because the reader removes entries at any time.
+// In ascending order. The reader can free some of them meanwhile.
 function TLspClient.OwedIds: TArray<Integer>;
+var I: Integer; Slot: Int64;
 begin
-  fSideLock.Enter;
-  try Result := fOwed.Keys.ToArray finally fSideLock.Leave end;
+  Result := nil;
+  for I := 0 to High(fOwed) do begin
+    Slot := fOwed[I];
+    if Slot <> 0 then Result := Result + [Integer(Slot shr 1)];
+  end;
   TArrayHelper<Integer>.Sort(Result);
 end;
 
+// What is added meanwhile has a higher ID than anything that was sent.
 function TLspClient.LastOwed(UpTo: Integer): Integer;
-var Id: Integer;
+var I: Integer; Id: Int64;
 begin
   Result := 0;
-  fSideLock.Enter;
-  try
-    for Id in fOwed.Keys do if (Id > Result) and (Id <= UpTo) then Result := Id;
-  finally fSideLock.Leave end;
+  for I := 0 to High(fOwed) do begin
+    Id := fOwed[I] shr 1;
+    if (Id > Result) and (Id <= UpTo) then Result := Id;
+  end;
+  if Assigned(LspSideProbe) then LspSideProbe(ssLastOwed);
 end;
 
 procedure TLspClient.DropOwed(UpTo: Integer);
@@ -2132,38 +2152,54 @@ begin
   if Failure <> nil then raise Failure;
 end;
 
+// Any thread. No ID is used twice, so its slot can only be marked or freed meanwhile.
 procedure TLspClient.Settle(RequestId: Integer);
+var I: Integer; Slot: Int64;
 begin
-  fSideLock.Enter;
-  try fOwed.Remove(RequestId) finally fSideLock.Leave end;
+  for I := 0 to High(fOwed) do
+    repeat
+      Slot := fOwed[I];
+      if Slot shr 1 <> RequestId then Break;
+      if Assigned(LspSideProbe) then LspSideProbe(ssSettle);
+      if InterlockedCompareExchange64(fOwed[I], 0, Slot) = Slot then Exit;
+    until False;
 end;
 
 function TLspClient.SideOwed: Integer;
+var I: Integer;
 begin
-  // One aligned number that changes once per request added or answered. The lock
-  // would only make the UI thread wait for the reader.
-  Result := fOwed.Count;
+  Result := 0;
+  for I := 0 to High(fOwed) do if fOwed[I] <> 0 then Inc(Result);
 end;
 
 function TLspClient.SideRequest(const Method, Params: String): Integer;
-var Body: String; Lane: ILspSideLane;
+var Body: String; Data: TBytes; Lane: ILspSideLane; Slot: Integer; Queued: Boolean;
 begin
   Lane := GetLane;
   if not fRunning or fOverflow or (Lane = nil) or (fNextSideId = High(Integer)) or
      (Length(Params) > LspSideFrame) then Exit(0);
+  Slot := 0;
+  while (Slot < LspSideSlots) and (fOwed[Slot] <> 0) do Inc(Slot);
+  if Slot = LspSideSlots then Exit(0);
   Result := fNextSideId;
   // Also if the queue refuses it: no number is used twice.
   Inc(fNextSideId);
   Body := '{"jsonrpc":"2.0","id":' + IntToStr(Result) + ',"method":"' + Method + '","params":' + Params + '}';
-  fSideLock.Enter;
-  try fOwed.Add(Result, False) finally fSideLock.Leave end;
+  Data := BytesOf('Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10 + Body);
+  InterlockedExchange64(fOwed[Slot], Int64(Result) shl 1);
   Lane.Expect(Result);
   if Assigned(LspProbe) then LspProbe(lsQueued, Result, Length(Body));
-  if not fOutQueue.PushSide(Result, BytesOf('Content-Length: ' + IntToStr(Length(Body)) + #13#10#13#10 + Body)) then begin
-    Settle(Result);
-    Lane.Unsent(Result);
-    Exit(0);
+  Queued := False;
+  try
+    Queued := fOutQueue.PushSide(Result, Data);
+  finally
+    // Also without memory for the queue.
+    if not Queued then begin
+      Settle(Result);
+      Lane.Unsent(Result);
+    end;
   end;
+  if not Queued then Exit(0);
   LogMessage('->', Body);
 end;
 
@@ -2176,7 +2212,7 @@ begin
 end;
 
 function TLspClient.TakeBack(RequestId: Integer): Boolean;
-var Told, Tell: Boolean;
+var I: Integer; Tell: Boolean;
 begin
   Result := fOutQueue.Withdraw(RequestId);
   if Result then begin
@@ -2184,11 +2220,11 @@ begin
     Exit;
   end;
   // Both the editor's preemption and the owner of the request come here.
-  fSideLock.Enter;
-  try
-    Tell := fOwed.TryGetValue(RequestId, Told) and not Told;
-    if Tell then fOwed[RequestId] := True;
-  finally fSideLock.Leave end;
+  if RequestId <= 0 then Exit;
+  // The answer can come at any moment. Whoever changes the slot first decides.
+  Tell := False;
+  for I := 0 to High(fOwed) do
+    Tell := Tell or (InterlockedCompareExchange64(fOwed[I], Int64(RequestId) shl 1 or 1, Int64(RequestId) shl 1) = Int64(RequestId) shl 1);
   if Tell and fRunning then
     Notify('$/cancelRequest', TJSONObject.Create(['id', RequestId]));
 end;
