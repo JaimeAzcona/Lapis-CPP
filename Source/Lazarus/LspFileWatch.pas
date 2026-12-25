@@ -31,18 +31,23 @@ type
     FRoot: String;
     FFilter: TLspFileFilter;
     FStop: THandle;
-    FLock: TRTLCriticalSection; // guards FReady, FMany and FFull
+    FLock: TRTLCriticalSection; // guards the next four
     FReady: TDictionary<String, TLspFileChange>;
     FMany, FFull: Boolean;
-    FSeen: TDictionary<String, TSeen>; // relative names, on the thread only
+    FNews: Boolean; // something was noticed that is not in FReady yet
+    FUnsettled: LongInt; // FNews or FFull, to be read without the lock
+    // On the thread only.
+    FSeen: TDictionary<String, TSeen>; // by relative name
     FFlood: Boolean;
+    procedure Settle;
+    procedure Noticed;
     function Note(const Name: String; Action: DWORD): Boolean;
     function Read(Buffer: PByte; Size: DWORD): Boolean;
     procedure Flood;
     procedure Publish;
     function Skipped(const Name: String): Boolean;
     function HasFiles(const Folder: String; Depth: Integer; var Budget: Integer): Boolean;
-    procedure Wait(Folder, Signal: THandle);
+    procedure Wait(Folder, Signal: THandle; Lost: Boolean);
   protected
     procedure Execute; override;
   public
@@ -52,6 +57,8 @@ type
     procedure Stop;
     // Many: more than can be named, or some may be missing. Then the list is empty.
     function Take(out Changes: TLspFileChanges; out Many: Boolean): Boolean;
+    // Windows reported something that Take has not returned yet. Any thread, no lock.
+    function Unsettled: Boolean;
   end;
 
 const
@@ -168,6 +175,30 @@ begin
   Reaper.Start;
 end;
 
+function TLspFileWatch.Unsettled: Boolean;
+begin
+  Result := InterlockedExchangeAdd(FUnsettled, 0) <> 0;
+end;
+
+// With the lock held.
+procedure TLspFileWatch.Settle;
+begin
+  InterlockedExchange(FUnsettled, Ord(FNews or FFull));
+end;
+
+// Something that matters. First the mark, then the count: whoever sees the new count
+// also sees that the servers do not know of it yet.
+procedure TLspFileWatch.Noticed;
+begin
+  if not FNews then begin // only this thread changes it
+    EnterCriticalSection(FLock);
+    FNews := True;
+    Settle;
+    LeaveCriticalSection(FLock);
+  end;
+  LspDiskTouched;
+end;
+
 function TLspFileWatch.Take(out Changes: TLspFileChanges; out Many: Boolean): Boolean;
 begin
   Changes := nil;
@@ -179,12 +210,13 @@ begin
     FReady.Clear;
     FFull := False;
     FMany := False;
+    Settle; // not if something came after this report
   finally LeaveCriticalSection(FLock) end;
 end;
 
 procedure TLspFileWatch.Flood;
 begin
-  if not FFlood then LspDiskTouched;
+  Noticed;
   FFlood := True;
   FSeen.Clear;
 end;
@@ -209,7 +241,10 @@ var Seen: TSeen; Known: Boolean; Key: String; Data: TWin32FileAttributeData;
 begin
   Result := False;
   Known := FFilter(ExtractFileName(Name));
-  if FFlood then Exit(Known);
+  if FFlood then begin
+    if Known then Noticed;
+    Exit(Known);
+  end;
   if not Known then begin
     // A folder can be moved with all its files in one notice. Only names that look
     // like one are looked at, because a build writes many others.
@@ -225,12 +260,12 @@ begin
       Flood;
       Exit;
     end;
-    if FSeen.Count = 0 then LspDiskTouched;
     Seen.Name := Name;
     Seen.Existed := not (Action in [ActionAdded, ActionNewName]);
     Seen.Folder := not Known;
     FSeen.Add(Key, Seen);
   end;
+  Noticed; // for each one, because a request may have been made since the last
 end;
 
 // Whether a file that matters is in a new folder. After Budget names it may be.
@@ -301,6 +336,8 @@ begin
       end;
       if FMany then FReady.Clear;
       FFull := FMany or (FReady.Count > 0);
+      FNews := False;
+      Settle;
     finally LeaveCriticalSection(FLock) end;
   finally Found.Free end;
   FSeen.Clear;
@@ -327,7 +364,7 @@ begin
 end;
 
 // Until the end, or until the folder can no longer be watched.
-procedure TLspFileWatch.Wait(Folder, Signal: THandle);
+procedure TLspFileWatch.Wait(Folder, Signal: THandle; Lost: Boolean);
 var
   Buffer: PByte;
   Overlap: TOverlapped;
@@ -349,6 +386,8 @@ begin
       ResetEvent(Signal);
       if not ReadDirectoryChanges(Folder, Buffer, BufferSize, not LspWideRoot(FRoot), FILE_NOTIFY_CHANGE_FILE_NAME or
         FILE_NOTIFY_CHANGE_DIR_NAME or FILE_NOTIFY_CHANGE_LAST_WRITE, nil, @Overlap, nil) then Exit;
+      if Lost then Flood; // nobody knows what happened meanwhile
+      Lost := False;
       repeat
         if Pending = (FFlood or (FSeen.Count > 0)) then
         else begin
@@ -396,9 +435,9 @@ begin
         nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OVERLAPPED, 0);
       if Folder <> INVALID_HANDLE_VALUE then
         try
-          if Lost then Flood; // nobody knows what happened meanwhile
-          Wait(Folder, Signal);
+          Wait(Folder, Signal, Lost);
         finally CloseHandle(Folder) end;
+      if (FFlood or (FSeen.Count > 0)) and (WaitForSingleObject(FStop, 0) = WAIT_TIMEOUT) then Publish; // the last there is
       Lost := True;
     until WaitForSingleObject(FStop, LspWatchRetry) <> WAIT_TIMEOUT;
   finally CloseHandle(Signal) end;

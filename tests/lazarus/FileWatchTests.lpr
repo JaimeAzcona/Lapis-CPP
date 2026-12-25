@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Files that other programs change: what the watch reports, and what the real
 // servers make of it. Shows no window. Usually run by test-file-watch.ps1.
-//   FileWatchTests <work folder>
+//   FileWatchTests <work folder> [parts, such as watch,clangd]
 // LAPIS_ISO_NODE, LAPIS_ISO_PYRIGHT and LAPIS_ISO_CLANGD name the servers, and
 // LAPIS_LSP_LOG must name a log file: the messages sent are counted there.
 program FileWatchTests;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
-uses Interfaces, Windows, SysUtils, Classes, Generics.Collections, Forms, FpcFiles, LspClient, LspDocuments, LspSession, LspLifecycle,
-  LspManager, LspFileWatch, ClangdSupport, PyrightSupport;
+uses Interfaces, Windows, JwaTlHelp32, SysUtils, StrUtils, Classes, Generics.Collections, Forms, FpcFiles, LspClient, LspDocuments, LspSession, LspLifecycle,
+  LspManager, LspFileWatch, ClangdSupport, PyrightSupport, SpiderBroker, fpjson;
 
 type
+  TSessionAccess = class(TLspSession);
+
   THost = class
     Manager: TLspManager;
     Text: TDictionary<String, String>;
@@ -118,6 +120,7 @@ begin
   Store(Work + '\new.py', '1');
   Expect('new.py+', 'a new file');
   Check(LspMutations > First, 'graph results from before no longer count');
+  Check(not Watch.Unsettled, 'and nothing is on its way any more');
   First := LspMutations;
   Store(Work + '\old.py', '2');
   Expect('old.py~', 'a changed file');
@@ -147,7 +150,7 @@ begin
   Store(Work + '\node_modules\m\a.py', '1');
   Store(Work + '\venv\lib\a.py', '1');
   Expect('', 'other files, tools and environments are not reported');
-  Check(LspMutations = First, 'and do not touch graph results');
+  Check((LspMutations = First) and not Watch.Unsettled, 'and do not touch graph results');
 
   ForceDirectories(Work + '\blank\inner');
   Expect('', 'an empty new folder is not reported');
@@ -190,6 +193,30 @@ begin
   Sleep(600);
   Expect('', 'or taken back');
 
+  // Whoever asks a server between two changes must learn of the second one too.
+  Store(Work + '\old.py', 'a');
+  Sleep(100);
+  First := LspMutations;
+  Check(Watch.Unsettled, 'a change that is not reported yet is on its way');
+  Store(Work + '\two.py', 'a');
+  Sleep(100);
+  Check(LspMutations > First, 'the second change of a report counts as well');
+  First := LspMutations;
+  Store(Work + '\old.py', 'b');
+  Sleep(100);
+  Check(LspMutations > First, 'and the same file once more');
+  Expect('old.py~ two.py~', 'they are one report');
+  Check(not Watch.Unsettled, 'then all is told');
+  // A change between a report and its taking.
+  Store(Work + '\old.py', 'c');
+  Sleep(700);
+  Store(Work + '\two.py', 'b');
+  Sleep(100);
+  Expect('old.py~', 'a report from before the last change');
+  Check(Watch.Unsettled, 'does not hide that one more is on its way');
+  Expect('two.py~', 'which comes next');
+  Check(not Watch.Unsettled, 'and is the last');
+
   Longest := 0;
   for I := 1 to 3000 do begin
     Store(Work + '\flood\f' + IntToStr(I) + '.py', '1');
@@ -220,6 +247,10 @@ begin
   Expect('MANY 0', 'a folder that was not there is watched once it is');
   Store(Work + '\a.py', '2');
   Expect('a.py~', 'as any other');
+  SysUtils.DeleteFile(Work + '\a.py');
+  RemoveDir(Work);
+  Expect('a.py-', 'if it goes, so do its files');
+  Check(not Watch.Unsettled, 'and nothing stays on its way');
   Watch.Stop;
   Work := ExtractFileDir(Work);
 
@@ -395,6 +426,143 @@ begin
   finally H.Free end;
 end;
 
+type
+  // One graph request at a time, as the product would make it.
+  TAsk = class
+    Broker: TGraphBroker;
+    Text: String;
+    Done: Boolean;
+    procedure Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+    procedure Submit(const Path: String; Line, Character: Integer);
+    // Whether an answer came within Limit ms.
+    function Wait(Limit: Integer): Boolean;
+  end;
+
+function AllowAll(Session: TLspSession; const Method: String): Boolean;
+begin Result := True end;
+
+procedure TAsk.Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+var S: String;
+begin
+  Done := True;
+  WriteStr(Text, Outcome);
+  if Reply <> nil then for S in Reply.Items do Text := Text + ' ' + S;
+end;
+
+procedure TAsk.Submit(const Path: String; Line, Character: Integer);
+var I: TGraphIntent;
+begin
+  I := Default(TGraphIntent);
+  I.Method := 'textDocument/definition';
+  I.Path := Path;
+  I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":%d}}', [PathToUri(Path), Line, Character]);
+  I.Receiver := Got;
+  Done := False;
+  Text := '';
+  Broker.BeginBatch(1);
+  Broker.Submit(I);
+end;
+
+function TAsk.Wait(Limit: Integer): Boolean;
+var T: QWord;
+begin
+  T := GetTickCount64 + Limit;
+  while not Done and (GetTickCount64 < T) do begin
+    Broker.Tick;
+    Application.ProcessMessages;
+    CheckSynchronize(2);
+  end;
+  Result := Done;
+end;
+
+function NtSuspendProcess(Process: THandle): LongInt; stdcall; external 'ntdll.dll';
+function NtResumeProcess(Process: THandle): LongInt; stdcall; external 'ntdll.dll';
+
+// The server that this program started last.
+function Child(const Name: String): THandle;
+var Snap: THandle; E: TProcessEntry32; Id: DWORD;
+begin
+  Id := 0;
+  Snap := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  E.dwSize := SizeOf(E);
+  if Process32First(Snap, E) then
+    repeat
+      if (E.th32ParentProcessID = GetCurrentProcessId) and SameText(E.szExeFile, Name) then Id := E.th32ProcessID;
+    until not Process32Next(Snap, E);
+  CloseHandle(Snap);
+  Result := OpenProcess(PROCESS_ALL_ACCESS, False, Id);
+end;
+
+// A graph request may only be answered by a server that knows the files.
+procedure TestGraph;
+const Told = 'workspace/didChangeWatchedFiles';
+var H: THost; S: TLspSession; Main, Text: String; A: TAsk; N, I: Integer; Server: THandle; T: QWord;
+begin
+  WriteLn('== graph');
+  Empty(Work);
+  Main := Work + '\main.py';
+  Text := 'def size() -> str:'#10'    return "1"'#10;
+  Store(Work + '\helper.py', Text);
+  Store(Work + '\other.py', 'value = 1'#10);
+  Store(Main, 'from helper import size'#10'text: str = size()'#10);
+  H := THost.Create;
+  A := TAsk.Create;
+  try
+    A.Broker := TGraphBroker.Create(H.Manager, AllowAll, False);
+    S := H.Open(Main, Work, TPyright);
+    Pump(H, 4000);
+    A.Submit(Main, 1, 12);
+    Check(A.Wait(10000) and (Pos('goAnswered', A.Text) = 1) and (Pos('"line":0', A.Text) > 0), 'the function is in the first line [' + Copy(A.Text, 1, 60) + ']');
+
+    Store(Work + '\other.py', 'value = 2'#10);
+    Sleep(60);
+    Store(Work + '\helper.py', StringOfChar(#10, 5) + Text);
+    Sleep(60);
+    N := Sent(Told);
+    A.Submit(Main, 1, 12);
+    Check(not A.Wait(1500), 'nobody is asked before the server was told [' + Copy(A.Text, 1, 60) + ']');
+    Check(A.Broker.Hold = ghUnsynchronized, 'because it does not know the files');
+    Pump(H, 1000);
+    Check(Sent(Told) = N + 1, 'then it is told');
+    A.Wait(5000);
+    Check(Pos('goStale', A.Text) = 1, 'a request from before is out of date [' + Copy(A.Text, 1, 60) + ']');
+    A.Submit(Main, 1, 12);
+    Check(A.Wait(10000) and (Pos('goAnswered', A.Text) = 1) and (Pos('"line":5', A.Text) > 0), 'a new one gets the new line [' + Copy(A.Text, 1, 60) + ']');
+
+    // Too much is waiting for the server to be told now.
+    Server := Child('node.exe');
+    NtSuspendProcess(Server);
+    try
+      I := 0;
+      while not TSessionAccess(S).Client.Congested and (I < 200) do begin
+        TSessionAccess(S).Client.Notify('$/filler', TJSONObject.Create(['text', StringOfChar('x', 1024 * 1024)]));
+        Inc(I);
+      end;
+      Check(TSessionAccess(S).Client.Congested, 'the server is far behind');
+      N := Sent(Told);
+      Store(Work + '\helper.py', StringOfChar(#10, 7) + Text);
+      T := GetTickCount64 + 6000;
+      while not H.Manager.TakeFileChanges and (GetTickCount64 < T) do Sleep(5);
+      Check((Sent(Told) = N) and not S.Synchronized, 'it is not told, and that is known');
+    finally
+      NtResumeProcess(Server);
+      CloseHandle(Server);
+    end;
+    T := GetTickCount64 + 20000;
+    while (TSessionAccess(S).Client.Congested or not TSessionAccess(S).Client.OutboxIdle) and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      CheckSynchronize(5);
+    end;
+    Check(not S.Synchronized, 'nor may it be asked when it has caught up');
+    Pump(H, 100);
+    Check((Sent(Told) = N + 1) and S.Synchronized, 'but once it was told');
+  finally
+    A.Broker.Free;
+    A.Free;
+    H.Free;
+  end;
+end;
+
 procedure TestClangd;
 const Saved = 'textDocument/didSave';
 var H: THost; S: TLspSession; Main, Second: String; N: Integer;
@@ -435,6 +603,11 @@ begin
   finally H.Free end;
 end;
 
+function Chosen(const Part: String): Boolean;
+begin
+  Result := (ParamStr(2) = '') or AnsiMatchText(Part, ParamStr(2).Split([',']));
+end;
+
 var T: QWord;
 begin
   Application.Initialize;
@@ -446,15 +619,17 @@ begin
   Empty(Outside);
   ForceDirectories(Work);
   try
-    TestWatch;
+    if Chosen('watch') then TestWatch;
     LspWatchQuiet := 500;
     LspWatchLongest := 3000;
+    LspWatchRetry := 5000;
     Empty(Outside);
     ForceDirectories(Outside);
-    TestClangd;
+    if Chosen('clangd') then TestClangd;
     SysUtils.DeleteFile(LogName);
     Foreign := 0;
-    TestPyright;
+    if Chosen('pyright') then TestPyright;
+    if Chosen('graph') then TestGraph;
     T := GetTickCount64 + 3000;
     while (ActiveLspWatches > 0) and (GetTickCount64 < T) do Sleep(5);
     Check(ActiveLspWatches = 0, 'closing the servers ends every watch');

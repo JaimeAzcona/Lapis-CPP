@@ -468,7 +468,8 @@ end;
 
 function TLspSession.Synchronized: Boolean;
 begin
-  Result := (fLease <> 0) and fDocuments.Synchronized;
+  // Nor does it know the files while a change on disk is on its way to it.
+  Result := (fLease <> 0) and not fMissed and not (Assigned(fWatch) and fWatch.Unsettled) and fDocuments.Synchronized;
 end;
 
 function TLspSession.Quiet: Boolean;
@@ -638,7 +639,7 @@ begin
     Changes := nil;
     Many := False;
   end;
-  if fState <> csReady then begin
+  if (fState <> csReady) or not Assigned(fClient) then begin
     fMissed := False; // a server that starts reads the files as they are
     Exit;
   end;
