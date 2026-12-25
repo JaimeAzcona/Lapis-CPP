@@ -58,10 +58,15 @@ type
     InFlight, Queued, StartsPerSecond: Integer;
     Owed: Integer; // replies a server may still owe, cancelled ones included
     QuietMs, RequestMs, BatchMs: Integer;
+    // Only for a server that computes diagnostics in pauses (NeedsPauses). Rest: from
+    // its last answer to the next request, 0 for none. Diagnostics: the longest wait
+    // for those of changed documents, since not every change gets some.
+    RestMs, DiagnosticsMs: Integer;
   end;
 
   // Why nothing starts now.
-  TGraphHold = (ghNone, ghIdle, ghHidden, ghBatch, ghInFlight, ghRate, ghTyping, ghEditor, ghUnsynchronized, ghOwed);
+  TGraphHold = (ghNone, ghIdle, ghHidden, ghBatch, ghInFlight, ghRate, ghTyping, ghEditor, ghUnsynchronized, ghOwed,
+    ghResting, ghDiagnostics);
 
   TGraphStats = record
     Started, Finished: Integer;
@@ -154,12 +159,18 @@ type
       Lane: TGraphLane;
       Hold: ILspSideLane;
     end;
+    TTurn = record
+      Served: Int64; // number of its last start
+      Started, Busy: QWord; // its last start, and when it last had a request to answer
+    end;
   private
     FServers: TLspManager;
     FPermit: TGraphPermit;
     FWork: TList<TWork>;
     FLanes: TDictionary<Int64, ILspSideLane>;
-    FServed: TDictionary<Int64, Int64>;
+    FTurns: TDictionary<Int64, TTurn>; // by lease
+    FStamp: Int64; // the last change seen
+    FChanged: QWord; // and when it was
     FMeter: IGraphMeter;
     FDecoder: TGraphDecoder;
     FTimer: TTimer;
@@ -181,6 +192,9 @@ type
     function Holder(Work: TWork): TLspSession;
     function Leased(Lease: Int64): TLspSession;
     procedure Discard(var Reply: TGraphReply);
+    function Turn(Lease: Int64): TTurn;
+    procedure NoteBusy(Lease: Int64);
+    function Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
     procedure StopRequest(Work: TWork);
     function Collect: Boolean;
     function Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
@@ -759,9 +773,12 @@ begin
   Limits.QuietMs := 500;
   Limits.RequestMs := 5000;
   Limits.BatchMs := 10000;
+  // Pyright needs 250 ms. The rest is for a machine that is busy. Provisional.
+  Limits.RestMs := 400;
+  Limits.DiagnosticsMs := 3000;
   FWork := TList<TWork>.Create;
   FLanes := TDictionary<Int64, ILspSideLane>.Create;
-  FServed := TDictionary<Int64, Int64>.Create;
+  FTurns := TDictionary<Int64, TTurn>.Create;
   FStarts := TQueue<QWord>.Create;
   FMeter := NewMeter;
   if WithTimer then begin
@@ -795,7 +812,7 @@ begin
   FLanes.Free;
   if FDecoder <> nil then FDecoder.Retire;
   FTimer.Free;
-  FServed.Free;
+  FTurns.Free;
   FStarts.Free;
   FWork.Free;
   ReapRetired;
@@ -862,6 +879,7 @@ begin
   FWork.Remove(Work);
   Inc(FStats.Finished);
   Inc(FStats.Outcomes[Outcome]);
+  if Work.Sent then NoteBusy(Work.Origin.Lease);
   if Reply <> nil then Tray := FDecoder.Tray; // the receiver may free the broker
   Guard(Alive, Outer);
   try
@@ -1078,6 +1096,42 @@ begin
   end;
 end;
 
+function TGraphBroker.Turn(Lease: Int64): TTurn;
+begin
+  if not FTurns.TryGetValue(Lease, Result) then Result := Default(TTurn);
+end;
+
+procedure TGraphBroker.NoteBusy(Lease: Int64);
+var Latest: TTurn;
+begin
+  Latest := Turn(Lease);
+  Latest.Busy := Clock;
+  FTurns.AddOrSetValue(Lease, Latest);
+end;
+
+// Whether this server must be left alone, so that diagnostics can come. The wait
+// for those of a change is bounded, and after every request comes a rest in which
+// the server gets on with them. So neither side can keep the other from its work.
+function TGraphBroker.Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
+var Latest: TTurn; Now: QWord;
+begin
+  Now := Clock;
+  Latest := Turn(Session.Lease);
+  Hold := ghResting;
+  if Now < Latest.Busy + QWord(Limits.RestMs) then Exit(True);
+  // A cancelled request still takes its turn at the server.
+  if (Limits.RestMs > 0) and (Session.SideOwed > 0) and (Now < Latest.Started + QWord(Limits.RequestMs)) then begin
+    NoteBusy(Session.Lease);
+    Exit(True);
+  end;
+  Hold := ghDiagnostics;
+  if LspMutations <> FStamp then begin
+    FStamp := LspMutations;
+    FChanged := LspActivity;
+  end;
+  Result := (Now < FChanged + QWord(Limits.DiagnosticsMs)) and (Session.Undiagnosed > 0);
+end;
+
 function TGraphBroker.Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
 var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer;
 begin
@@ -1095,7 +1149,11 @@ begin
     Exit;
   end;
   for I := 0 to FServers.Count - 1 do
-    if FServers.Items[I].Pending > 0 then begin Hold := ghEditor; Exit end;
+    if FServers.Items[I].Pending > 0 then begin
+      NoteBusy(FServers.Items[I].Lease);
+      Hold := ghEditor;
+      Exit;
+    end;
   Hold := ghIdle;
   Best := 0;
   for I := 0 to FWork.Count - 1 do begin
@@ -1106,6 +1164,7 @@ begin
     Busy := False;
     for K := 0 to FWork.Count - 1 do Busy := Busy or (FWork[K].Sent and (FWork[K].Origin.Lease = S.Lease));
     if Busy then begin Hold := ghInFlight; Continue end;
+    if S.NeedsPauses and Resting(S, Hold) then Continue;
     if S.SideOwed >= Limits.Owed then begin Hold := ghOwed; Continue end;
     // A header can be open in another root, so every server of the language
     // must have seen every buffer. The broker waits; it never sends them.
@@ -1115,7 +1174,7 @@ begin
       if Clean and (Other.ClassType = S.ClassType) then Clean := Other.Synchronized;
     end;
     if not Clean then begin Hold := ghUnsynchronized; Continue end;
-    if not FServed.TryGetValue(S.Lease, Served) then Served := 0;
+    Served := Turn(S.Lease).Served;
     if (Result = nil) or (Work.Intent.Focus and not Result.Intent.Focus) or
        ((Work.Intent.Focus = Result.Intent.Focus) and (Served < Best)) then begin
       Result := Work;
@@ -1127,13 +1186,16 @@ begin
 end;
 
 procedure TGraphBroker.Start(Work: TWork; Session: TLspSession);
-var Lane: ILspSideLane; Now: QWord; Lease: Int64;
+var Lane: ILspSideLane; Now: QWord; Lease: Int64; Latest: TTurn;
 begin
   Now := Clock;
   Dec(FBatchLeft);
   FStarts.Enqueue(Now);
   Inc(FServedCount);
-  FServed.AddOrSetValue(Session.Lease, FServedCount);
+  Latest := Turn(Session.Lease);
+  Latest.Served := FServedCount;
+  Latest.Started := Now;
+  FTurns.AddOrSetValue(Session.Lease, Latest);
   if FDecoder = nil then FDecoder := TGraphDecoder.Create(FMeter);
   if not FLanes.TryGetValue(Session.Lease, Lane) then begin
     // Forget connections that have ended.
@@ -1141,8 +1203,9 @@ begin
       if Leased(Lease) = nil then begin
         FLanes[Lease].Down;
         FLanes.Remove(Lease);
-        FServed.Remove(Lease);
       end;
+    for Lease in FTurns.Keys.ToArray do
+      if Leased(Lease) = nil then FTurns.Remove(Lease);
     Lane := TGraphLane.Create(FMeter, FDecoder.Tray);
     FLanes.Add(Session.Lease, Lane);
   end;

@@ -462,6 +462,8 @@ type
     function FindServer: String; override;
     function Arguments: String; override;
   public
+    class var Pauses: Boolean;
+    function NeedsPauses: Boolean; override;
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
   end;
@@ -530,6 +532,7 @@ const
 var Files: String;
 
 function TIsoSession.FindServer: String; begin Result := ParamStr(0) end;
+function TIsoSession.NeedsPauses: Boolean; begin Result := Pauses end;
 function TIsoSession.Arguments: String; begin Result := '--iso-peer' end;
 class function TIsoSession.ServerName: String; begin Result := 'Isolation peer' end;
 class function TIsoSession.LanguageId(const FileName: String): String;
@@ -1729,6 +1732,131 @@ begin
   Bench.Free;
 end;
 
+// A server that computes diagnostics only in a pause between requests, and a graph
+// that always has more to ask. Both must get on.
+procedure TestPauses;
+const Rest = 300;
+var B: TBench; S: TLspSession; Main, Other: String; I, Was, Began: Integer; T, Edited, Worst: QWord; Id: Int64;
+
+  procedure Feed;
+  begin
+    while B.Broker.Waiting < 2 do begin
+      Inc(Began);
+      if B.Ask('{"bytes":900,"delay":235,"n":' + IntToStr(Began) + '}') = 0 then B.Broker.BeginBatch(MaxInt);
+    end;
+  end;
+
+  // With a graph that never stops asking. False: no diagnostics within Limit.
+  function EditAndWait(Limit: Integer): Boolean;
+  begin
+    B.Edit(Main, 'int number' + IntToStr(Began) + ';');
+    Edited := GetTickCount64;
+    repeat
+      Feed;
+      B.Tick;
+    until (S.Undiagnosed = 0) or (GetTickCount64 - Edited > QWord(Limit));
+    Result := S.Undiagnosed = 0;
+  end;
+
+begin
+  Main := Files + 'one\main.cpp';
+  Other := Files + 'one\other.cpp';
+  Windows.SetEnvironmentVariable('LAPIS_PEER_PAUSE', PChar(IntToStr(Rest)));
+  TIsoSession.Pauses := True;
+  Began := 0;
+  B := TBench.Create;
+  try
+    B.Broker.Limits.QuietMs := 450; // after the edit has been sent
+    B.Broker.Limits.RestMs := Rest + 150;
+    S := B.Open(Main);
+    B.Open(Other);
+    Check(S.Undiagnosed = 2, 'two documents without diagnostics');
+    B.Broker.BeginBatch(MaxInt);
+    // The change comes first, then the graph.
+    Id := B.Ask('{"bytes":901}');
+    B.Tick(600);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghDiagnostics), 'the graph waits for the diagnostics of a change');
+    T := GetTickCount64 + 5000;
+    while (S.Undiagnosed > 0) and (GetTickCount64 < T) do B.Tick;
+    Check((S.Undiagnosed = 0) and (B.Broker.InFlight + B.Seen = 1), 'and starts as soon as they are here');
+    B.WaitFor(1, 'the first answer');
+    Check((Id <> 0) and (B.Last = goAnswered), 'answered');
+    B.Ask('{"bytes":902}');
+    B.Tick;
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'the server gets a rest after each answer');
+    B.Tick(B.Broker.Limits.RestMs);
+    Check(B.Broker.InFlight = 1, 'and no more than that');
+    B.Broker.CancelAll;
+    B.Settle('a rest');
+
+    // The graph asks without end while the user edits.
+    B.Broker.Free; // the clocks agree again
+    B.Tickets.Clear; // its numbers begin again
+    B.Broker := TTestBroker.Create(B.Manager, Permit, False);
+    B.Broker.Limits.QuietMs := 450;
+    B.Broker.Limits.RestMs := Rest + 150;
+    B.Broker.BeginBatch(MaxInt);
+    Worst := 0;
+    for I := 1 to 6 do begin
+      Check(EditAndWait(5000), 'diagnostics arrive in spite of the graph, edit ' + IntToStr(I));
+      if GetTickCount64 - Edited > Worst then Worst := GetTickCount64 - Edited;
+      Was := B.Broker.Stats.Outcomes[goAnswered];
+      T := GetTickCount64 + 5000;
+      while (B.Broker.Stats.Outcomes[goAnswered] < Was + 2) and (GetTickCount64 < T) do begin Feed; B.Tick end;
+      Check(B.Broker.Stats.Outcomes[goAnswered] >= Was + 2, 'and the graph gets on');
+    end;
+    // By the rests alone, as after a change that reaches files besides its own.
+    B.Broker.Limits.DiagnosticsMs := 0;
+    for I := 1 to 2 do Check(EditAndWait(5000), 'the rests alone are enough');
+    // The same load without them.
+    TIsoSession.Pauses := False;
+    B.Broker.Limits.StartsPerSecond := 1000000;
+    for I := 1 to 2 do Check(not EditAndWait(2500), 'without them this load keeps the diagnostics away');
+    WriteLn(Format('diagnostics at most %d ms after an edit, %d graph answers', [Worst, B.Broker.Stats.Outcomes[goAnswered]]));
+    B.Broker.CancelAll;
+    B.Settle('pauses');
+  finally B.Free end;
+
+  // Diagnostics that never come.
+  TIsoSession.Pauses := True;
+  Windows.SetEnvironmentVariable('LAPIS_PEER_PAUSE', '-1');
+  B := TBench.Create;
+  try
+    S := B.Open(Main);
+    B.Broker.BeginBatch(8);
+    B.Ask('{"bytes":904}');
+    B.Tick(B.Broker.Limits.DiagnosticsMs - 1000);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghDiagnostics) and (S.Undiagnosed = 1), 'waits for a time');
+    B.Tick(1000);
+    Check(B.Broker.InFlight = 1, 'then the graph starts without them');
+    B.WaitFor(1, 'answered without diagnostics');
+    Check(B.Last = goAnswered, 'answered');
+    S.DocumentSaved(Main);
+    B.Broker.BeginBatch(8);
+    B.Ask('{"bytes":905}');
+    B.WaitFor(2, 'and again after a save', 8000);
+    // Cancelled, but the server still has to take its turn. This one never does.
+    B.Settle('a turn');
+    B.Broker.Limits.BatchMs := 60000;
+    B.Broker.BeginBatch(8);
+    B.Ask('{"mute":true}');
+    B.Tick(B.Broker.Limits.DiagnosticsMs);
+    B.Written(S);
+    B.Broker.CancelAll;
+    B.Ask('{"bytes":903}');
+    B.Tick(1000);
+    B.Tick(1000);
+    Check((B.Broker.InFlight = 0) and (S.SideOwed = 1) and (B.Broker.Hold = ghResting), 'a cancelled request still counts');
+    B.Tick(B.Broker.Limits.RequestMs);
+    B.Tick(B.Broker.Limits.RestMs);
+    Check(B.Broker.InFlight = 1, 'but not without end');
+  finally
+    B.Free;
+    TIsoSession.Pauses := False;
+    Windows.SetEnvironmentVariable('LAPIS_PEER_PAUSE', nil);
+  end;
+end;
+
 procedure Drain;
 var T: QWord;
 begin
@@ -1737,11 +1865,12 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..14] of TPart = (
+const Parts: array[0..15] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
-  (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
+  (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
+  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

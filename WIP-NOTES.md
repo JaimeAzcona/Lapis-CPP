@@ -8,7 +8,12 @@
 - `LspManager.Items` is new (index access without a copy).
 - Diagnostic run (not qualification): 312,339 ticks, longest 1.11 ms, reading the lane at most 0.14 ms.
 
-## 2. Pyright diagnostics (in progress)
+## 2. Pyright diagnostics (done, values provisional)
 
-- Cause in 1.1.414: `scheduleReanalysis` waits until 250 ms have passed since the last definition, declaration, type definition, documentSymbol, codeAction or didChange, and each of them restarts a waiting analysis. Every slice of 50 ms waits like that again.
-- Probes: `third_party/out/m83/pyprobe` (not in git).
+- Cause in 1.1.414 (`scheduleReanalysis`): the analysis starts 250 ms after the last definition, declaration, type definition, documentSymbol, codeAction or didChange. Each of them restarts a waiting analysis, and every slice of it waits again. References, call hierarchy, hover, completion and `$/cancelRequest` do not restart it.
+- Probes: definition, documentSymbol and codeAction every 50 or 200 ms or back to back kept all diagnostics away. References, prepareCallHierarchy, hover and completion did not (253 to 257 ms). 240 ms after each answer: 3 of 6 edits got none within 4 s. 250 ms and more: all did.
+- Cancels cost nothing measurable and save a request that has not started (8 to 11 ms), so they stay.
+- Change, only for a server with `NeedsPauses` (Pyright): after a change the graph waits for the diagnostics of all open documents, at most `Limits.DiagnosticsMs` (3000), and after every answer for `Limits.RestMs` (400). Other limits are unchanged. For Pyright this means at most 2.5 starts in a second instead of 4.
+- New read-only hooks: `TLspSession.NeedsPauses`, `TLspSession.Undiagnosed`, `TLspDocuments.Count`.
+- Tests: `IsolationTests pauses` (peer with `LAPIS_PEER_PAUSE`), `test-pyright-pauses.ps1` (real server).
+- `IsolationMethods.pas` (another owner) must set `RestMs` and `DiagnosticsMs` to 0 where it sets `StartsPerSecond`, else `MethodTests pace` fails: it shows the starvation that the broker now prevents.

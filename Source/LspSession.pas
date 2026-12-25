@@ -207,6 +207,11 @@ type
     function Load: TLspLoad;
     // False for a method that the graph must not send to this server.
     function SideAllowed(const Method: String): Boolean; virtual;
+    // True if the server computes diagnostics only in a pause between requests, so
+    // that steady requests would keep them away for good.
+    function NeedsPauses: Boolean; virtual;
+    // Open documents whose latest text has no diagnostics yet. They may never come.
+    function Undiagnosed: Integer;
     // The server runs but has not taken any waiting input for some time.
     function Stalled: Boolean;
     // Why a command cannot be sent for this file now; '' if nothing special is known.
@@ -472,6 +477,18 @@ end;
 function TLspSession.SideAllowed(const Method: String): Boolean;
 begin
   Result := CancelSafe(Method);
+end;
+
+function TLspSession.NeedsPauses: Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.Undiagnosed: Integer;
+begin
+  // An edit removes the entry, and only an open document has one.
+  if fLease = 0 then Exit(0);
+  Result := fDocuments.Count - fDiags.Count;
 end;
 
 function TLspSession.Stalled: Boolean;
