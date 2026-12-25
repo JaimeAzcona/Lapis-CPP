@@ -191,7 +191,7 @@ Definitions, symbols and other replies still use a tree. The limit of 512 MiB is
 | Recovery, diagnostics, Spiderweb debugger | exit 0 |
 | Transport | 184 must and 378 keep passed, **1 keep failed** |
 
-The failed check was a fault of the test: clangd had given all uses before it said that its index was complete, and the note said so correctly. The test now waits for that. @@TRANSPORT@@
+The failed check was a fault of the test: clangd had given all uses before it said that its index was complete, and the note said so correctly. The test now waits for that. After that the whole transport suite passed with 184 must and 379 keep, and so did three repeats of its tests that depend on timing (`clangd`, `notes`, `wild`, `flood`, `i5`). Only that test changed in between.
 
 **Results of the methods work.** Functional only, nothing was measured. `tests/lazarus/test-methods.ps1` passes 507 checks in the lead's run.
 
