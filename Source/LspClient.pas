@@ -332,6 +332,9 @@ const
   LspTurnTime = 12;
   LspTurnCount = 64;
   LspTurnMost = 50;
+  // Windows sends no timer as long as input or painting waits. After so many ms the
+  // next turn comes before them, or it would never come while something always paints.
+  LspTurnWait = 30;
   // Estimated memory of the same messages. Lists of small objects take 15 to 30
   // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
   LspInboxCost = 64 * 1024 * 1024;
@@ -568,6 +571,7 @@ type
     // of Deliver is queued for each message there. There can be more calls than that.
     fTimed: Boolean;
     fTimer: PtrUInt; // UI thread, like all of these
+    fRescue: THandle; // set as long as fTimer is
     procedure Deliver;
     procedure DeliverNext;
     // One message, from the timer. False if there is none, and then the timer is gone.
@@ -809,12 +813,29 @@ begin
   end;
 end;
 
+function CreateTimerQueueTimer(out Timer: THandle; Queue: THandle; Callback, Parameter: Pointer; Due, Period: DWORD; Flags: ULONG): BOOL; stdcall; external 'kernel32.dll';
+function ChangeTimerQueueTimer(Queue, Timer: THandle; Due, Period: ULONG): BOOL; stdcall; external 'kernel32.dll';
+function DeleteTimerQueueTimer(Queue, Timer, Event: THandle): BOOL; stdcall; external 'kernel32.dll';
+
+// Runs on a thread of Windows, so it must use nothing but Windows. It posts what the
+// timer would send: posted messages come before input and painting. If the timer has
+// gone meanwhile, LateTimer finds no reader.
+procedure Rescue(Id: PtrUInt; Fired: ByteBool); stdcall;
+begin
+  PostThreadMessage(MainThreadID, WM_TIMER, Id, LPARAM(@LateTimer));
+end;
+
 function TReaderThread.GoLate: Boolean;
 begin
   if fTimer <> 0 then Exit(True);
   if fClosed or (LspLateMs = 0) then Exit(False);
   fTimer := SetTimer(0, 0, LspLateMs, TIMERPROC(@LateTimer));
   if fTimer = 0 then Exit(False);
+  if not CreateTimerQueueTimer(fRescue, 0, @Rescue, Pointer(fTimer), LspTurnWait, LspTurnWait, 0) then begin
+    fRescue := 0;
+    StopTimer;
+    Exit(False);
+  end;
   try
     LateTimers.AddOrSetValue(fTimer, Self);
   except
@@ -833,7 +854,8 @@ end;
 // It would go on by itself, but then it could be due again before every other timer.
 procedure TReaderThread.Restart;
 begin
-  if (LspLateMs <> 0) and (SetTimer(0, fTimer, LspLateMs, TIMERPROC(@LateTimer)) = fTimer) then Exit;
+  if (LspLateMs <> 0) and (SetTimer(0, fTimer, LspLateMs, TIMERPROC(@LateTimer)) = fTimer) and
+    ChangeTimerQueueTimer(0, fRescue, LspTurnWait, LspTurnWait) then Exit;
   StopTimer;
   Requeue;
 end;
@@ -851,6 +873,9 @@ procedure TReaderThread.StopTimer;
 begin
   if fTimer = 0 then Exit;
   {$PUSH}{$C+}Assert(GetCurrentThreadId = MainThreadID, 'the timer belongs to the UI thread');{$POP}
+  // Waits for a call that runs, which takes no time.
+  if fRescue <> 0 then DeleteTimerQueueTimer(0, fRescue, INVALID_HANDLE_VALUE);
+  fRescue := 0;
   KillTimer(0, fTimer);
   if LateTimers <> nil then LateTimers.Remove(fTimer);
   fTimer := 0;

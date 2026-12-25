@@ -58,7 +58,8 @@ type
 var
   Wnd: HWND;
   Sink: TSink;
-  PaintAt, TimerAt: Integer;
+  PaintAt, TimerAt, Paints: Integer;
+  Always: Boolean; // the window needs painting again as soon as it is painted
 
 function Proc(W: HWND; Msg: UINT; A: WPARAM; B: LPARAM): LRESULT; stdcall;
 var P: TPaintStruct;
@@ -68,6 +69,8 @@ begin
     WM_PAINT: begin
       BeginPaint(W, P);
       EndPaint(W, P);
+      Inc(Paints);
+      if Always then InvalidateRect(W, nil, False);
       if (Sink <> nil) and (PaintAt < 0) then PaintAt := Sink.Notes;
     end;
     WM_TIMER: if (Sink <> nil) and (TimerAt < 0) then TimerAt := Sink.Notes;
@@ -205,6 +208,7 @@ begin
     Keep(S.Hold(Many + 1), 'all messages wait');
     PaintAt := -1;
     TimerAt := -1;
+    Always := False;
     InvalidateRect(Wnd, nil, False);
     SetTimer(Wnd, 1, 10, nil);
     Sleep(40);
@@ -215,6 +219,19 @@ begin
     Must((TimerAt >= 0) and (TimerAt < Many), Format('a timer that was due comes after %d', [TimerAt]));
     Keep((S.Notes = Many) and (S.Bad = 0) and (S.Early = 0), 'all come in order, the reply behind them last');
     Must(Late > 0, Format('%d of them by the timer', [Late]));
+
+    S.Notes := 0;
+    S.Replies := 0;
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    S.Client.Request('t/sync', nil, S.Done);
+    S.Hold(Many + 1);
+    Paints := 0;
+    Always := True;
+    InvalidateRect(Wnd, nil, False);
+    S.Loop(20000, @S.Replies, 1);
+    Always := False;
+    Keep((S.Notes = Many) and (S.Replies = 1) and (S.Bad = 0) and (S.Early = 0), Format('%d come while a window always needs painting', [S.Notes]));
+    Must(Paints >= Many div 64, Format('and it is painted %d times meanwhile', [Paints]));
   finally S.Free end;
 end;
 
