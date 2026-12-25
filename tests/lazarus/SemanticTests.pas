@@ -652,10 +652,11 @@ begin
   Truth.Move(Path, Lines);
 end;
 
-function Opened(const Root: String; Index: Boolean; const Paths: array of String): TMethodRunner;
+function Opened(Truth: TTruth; Index: Boolean; const Paths: array of String): TMethodRunner;
 var Path: String;
 begin
-  Result := NewRunner(Root, Index);
+  Result := NewRunner(Truth.Root, Index);
+  Result.NoteDisk(Truth.Files.ToStringArray);
   for Path in Paths do Result.Open(Path);
 end;
 
@@ -720,7 +721,7 @@ var Truth: TTruth; R: TMethodRunner; C, After: TCase; I: Integer;
 
   procedure One(const Condition: String; Index: Boolean; const Names: array of String; const Changing: String = '');
   begin
-    R := Opened(Truth.Root, Index, Full(Names));
+    R := Opened(Truth, Index, Full(Names));
     C := TCase.Create(Truth, R, Condition, Full(Names));
     try
       C.Relations(True);
@@ -734,7 +735,7 @@ begin
   WriteCommands(Truth, Driver, Ext);
   try
     // Every file open, no index on disk. Then an edit that moves lines.
-    R := Opened(Truth.Root, False, Truth.Files.ToStringArray);
+    R := Opened(Truth, False, Truth.Files.ToStringArray);
     C := TCase.Create(Truth, R, 'open', Truth.Files.ToStringArray);
     After := TCase.Create(Truth, R, 'edited', Truth.Files.ToStringArray);
     try
@@ -752,6 +753,8 @@ begin
     One('indexed', True, Indexed);
     One('closed', True, Closed);    // most callers in files that are not open
     One('bodies', True, Single, Closed[0]); // the callers open, the bodies not
+    // The body of the other program is open, its own is not.
+    if Name = 'c' then One('program', False, ['two\start.c', 'one\report.c']);
     if Name = 'cpp' then TestTwoRoots(Name, Driver, Ext, Truth, Single[0]);
     Check(Failures = '', 'differences in' + Failures);
   finally Truth.Free end;
@@ -822,14 +825,14 @@ begin
   Provider := Truth.Root + 'provider.py';
   try
     // Only main.py open. Pyright also answers for the files it has only read.
-    R := Opened(Truth.Root, False, [Main]);
+    R := Opened(Truth, False, [Main]);
     WaitForFile(R, Truth.Root + 'patched.py', Main);
     C := TCase.Create(Truth, R, 'closed', Truth.Files.ToStringArray);
     try
       C.Relations(False);
       C.ChangedOnDisk(Provider);
     finally C.Free; Finish(R) end;
-    R := Opened(Truth.Root, False, Truth.Files.ToStringArray);
+    R := Opened(Truth, False, Truth.Files.ToStringArray);
     C := TCase.Create(Truth, R, 'open', Truth.Files.ToStringArray);
     After := TCase.Create(Truth, R, 'edited', Truth.Files.ToStringArray);
     try

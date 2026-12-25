@@ -78,6 +78,7 @@ type
     FBroker: TGraphBroker;
     FBuffers: TDictionary<String, String>;
     FNames: TStringList; // open files, as given
+    FStamps: TDictionary<String, String>;
     FAnswer: TAnswer;
     FArrived, FSized: Boolean;
     procedure Setup(Session: TLspSession);
@@ -103,6 +104,10 @@ type
     procedure Edit(const Path, Text: String);
     function IsOpen(const Path: String): Boolean;
     function TextOf(const Path: String): String; // the open buffer, else the disk
+    // No server is told when a closed file changes, so it may go on answering from
+    // the old text. NoteDisk comes before the first Open.
+    procedure NoteDisk(const Files: TArray<String>);
+    function SameOnDisk(const Path: String): Boolean;
     function Unsaved: TArray<TScanBuffer>;
     // An unsaved header of clangd's language, or ''. While there is one, answers may
     // agree and still describe the saved text, so they confirm nothing.
@@ -544,6 +549,7 @@ begin
   Root := ARoot;
   FBuffers := TDictionary<String, String>.Create;
   FNames := TStringList.Create;
+  FStamps := TDictionary<String, String>.Create;
   FManager := TLspManager.Create(Setup);
   Closed.Bytes := 10000; // the review saw 23 ms for 10 KB and 69 ms for 50 KB
   Closed.IdleMs := 2000;
@@ -557,6 +563,7 @@ begin
   FManager.Free;
   FBuffers.Free;
   FNames.Free;
+  FStamps.Free;
 end;
 
 procedure TMethodRunner.Renew;
@@ -629,6 +636,27 @@ end;
 function TMethodRunner.TextOf(const Path: String): String;
 begin
   if not Read(Path, Result) then Result := TFile.ReadAllText(Path);
+end;
+
+function DiskStamp(const Path: String): String;
+var F: TSearchRec;
+begin
+  Result := '';
+  if FindFirst(Path, faAnyFile, F) = 0 then
+    Result := Format('%d %d %d', [F.Size, F.FindData.ftLastWriteTime.dwHighDateTime, F.FindData.ftLastWriteTime.dwLowDateTime]);
+  SysUtils.FindClose(F);
+end;
+
+procedure TMethodRunner.NoteDisk(const Files: TArray<String>);
+var Path: String;
+begin
+  for Path in Files do FStamps.AddOrSetValue(LowerCase(ExpandFileName(Path)), DiskStamp(Path));
+end;
+
+function TMethodRunner.SameOnDisk(const Path: String): Boolean;
+var Stamp: String;
+begin
+  Result := FStamps.TryGetValue(LowerCase(ExpandFileName(Path)), Stamp) and (Stamp <> '') and (Stamp = DiskStamp(Path));
 end;
 
 function TMethodRunner.Unsaved: TArray<TScanBuffer>;

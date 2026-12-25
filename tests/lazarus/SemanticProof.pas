@@ -35,6 +35,7 @@ type
     FTargets: TDictionary<String, TReplyItems>;
     function Functions(const Path: String; out Items: TReplyItems; out Why: String): Boolean;
     function Calls(const Claim: TEdgeClaim; out Items: TReplyItems; out Why: String): TProofResult;
+    function Current(const Path: String; out Why: String): Boolean;
     function OwnBody(const Claim: TEdgeClaim; out Why: String): TProofResult;
     function OneProgram(const Claim: TEdgeClaim; out Why: String): TProofResult;
   public
@@ -263,6 +264,16 @@ begin
   if Why = '' then Result := prUse;
 end;
 
+// A server that has not heard of a change on disk gives old places, both witnesses
+// alike. clangd may also start with an old index, so there only an open file counts.
+function TProver.Current(const Path: String; out Why: String): Boolean;
+begin
+  Why := '';
+  if FRunner.IsOpen(Path) then Exit(True);
+  Why := 'a closed file, so its places may be old';
+  Result := (TPyright.LanguageId(Path) <> '') and FRunner.SameOnDisk(Path);
+end;
+
 function TProver.Prove(const Claim: TEdgeClaim; out Why: String): TProofResult;
 var Items, Targets: TReplyItems; Item: TReplyItem; Site: TPlace; A: TAnswer; Via: String; Reported, Named: Boolean;
 begin
@@ -282,6 +293,9 @@ begin
   Result := prRejected;
   Why := 'a file changed';
   if (Claim.Texts = '') or (Claim.Texts <> TextsOf(Claim.From, Claim.Target)) then Exit;
+
+  Result := prUndecided;
+  if not Current(Claim.From.Path, Why) or not Current(Claim.Target.Path, Why) then Exit;
 
   // First witness: the calls of the caller name the symbol at this place.
   Result := Calls(Claim, Items, Why);

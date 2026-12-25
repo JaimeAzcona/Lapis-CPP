@@ -174,8 +174,8 @@ gap definition * extra s.Point.plus > h.Point @ s1 : at the name of a class, the
 gap definition * missing m13 m14 s1 : the definition is not the constructor
 
 gap outgoing * kind s3 m21 m22 m33 m34 m36 m37 : clangd reports each naming of a function as a call
-gap outgoing open,edited,indexed,closed,tworoots extra m.defaulted > s.pick.int @ m38 : a default value counts for the function that has it
-gap outgoing open,edited,indexed,closed,tworoots extra m.objects > s.Point.ctor @ m.qualified : the place is the start of the qualified name
+gap outgoing open,edited,indexed,closed,bodies,tworoots extra m.defaulted > s.pick.int @ m38 : a default value counts for the function that has it
+gap outgoing open,edited,indexed,closed,bodies,tworoots extra m.objects > s.Point.ctor @ m.qualified : the place is the start of the qualified name
 gap outgoing * missing m14 : the place is the start of the qualified name
 
 gap incoming * kind s3 m21 m22 m33 m34 m36 m37 : clangd reports each naming of a function as a call
@@ -197,5 +197,5 @@ gap definition single declaration m1 m2 m3 m15 m16 m17 m18 m19 m20 m21 m22 m23 m
 gap outgoing single declaration m1 m2 m3 m13 m15 m16 m17 m18 m19 m20 m23 m24 m29 m30 : the file with the body is not open and there is no index
 gap outgoing single extra m.defaulted > h.pick.int @ m38 : a default value counts for the function that has it
 gap outgoing single extra m.objects > h.Point.ctor @ m.qualified : the place is the start of the qualified name
-gap proof single missing m1 m2 m3 m15 m16 m17 m18 m19 m24 m29 m30 m33 m36 m37 : the name is also in a file that is not open
+gap proof single,bodies missing m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m15 m16 m17 m18 m19 m24 m25 m26 m27 m28 m29 m30 m33 m36 m37 : the file of the target is not open
 gap proof closed missing h4 m1 m2 m3 m15 m16 m17 m18 m19 m24 m29 m30 m33 m36 m37 : the file of the caller is not open

@@ -165,4 +165,4 @@ gap outgoing * missing m33 : nothing is reported for a call through a variable
 gap outgoing * twice m40 m42 : one target for each overload in the library
 
 gap proof * missing m29 : the definition has two targets
-gap proof * missing m40 m42 : the definition has six targets
+gap proof * missing p9 m40 m42 m43 : a file outside the project, which nobody watches

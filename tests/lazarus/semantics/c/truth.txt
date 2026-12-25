@@ -165,5 +165,6 @@ gap incoming * extra two.start > one.report @ t1 : clangd takes equal external n
 
 gap proof * missing m20 m23 main.get_size : the definition names the macro, not the function
 gap proof * missing o1 t1 : two bodies for one external name
-gap proof single missing m2 m11 m13 m19 m22 m25 m29 m40 : the name is also in a file that is not open
+gap proof single,bodies missing m2 m3 m11 m13 m19 m22 m25 m26 m28 m29 m40 : the file of the target is not open
+gap proof indexed missing m3 m26 m28 : the header of the target is not open
 gap proof closed missing m2 m11 m13 m19 m22 m25 m29 m40 : the file of the caller is not open
