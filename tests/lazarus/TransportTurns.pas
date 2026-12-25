@@ -18,6 +18,7 @@ procedure TestWake;
 procedure TestCrash;
 procedure TestSpoiled;
 procedure TestFreed;
+procedure TestQuick;
 
 implementation
 
@@ -306,6 +307,13 @@ end;
 
 procedure TestAlone;
 var S: TSink; I, Free, Most: Integer; Before: Integer;
+  // As the editor does, down to the last message in the queue.
+  procedure Drive(Count: PInteger; Value: Integer);
+  var T: QWord;
+  begin
+    T := GetTickCount64 + 5000;
+    repeat Pump until (Count^ >= Value) or (GetTickCount64 > T);
+  end;
 begin
   S := TSink.Create;
   S.Quick := True;
@@ -313,7 +321,7 @@ begin
     for I := 1 to 200 do begin
       S.Replies := 0;
       S.Client.Request('t/sync', nil, S.Done);
-      S.Loop(5000, @S.Replies, 1);
+      Drive(@S.Replies, 1);
     end;
     Must(S.Client.Load.Late = 0, Format('of 200 answers that come alone the timer delivers %d', [S.Client.Load.Late]));
     // Something could hold this process up for longer than a turn.
@@ -324,7 +332,7 @@ begin
       S.Notes := 0;
       S.Client.Notify('t/burst', TJSONObject.Create(['count', 40, 'text', Note]));
       S.Hold(40);
-      S.Loop(5000, @S.Notes, 40);
+      Drive(@S.Notes, 40);
       Before := S.Client.Load.Late - Before;
       if Before = 0 then Inc(Free);
       if Before > Most then Most := Before;
@@ -676,6 +684,32 @@ begin
       end;
     end;
   finally SetMemoryManager(Whole) end;
+end;
+
+{ Quick }
+
+// Servers that never stop, and callbacks that take less time than the way to them.
+procedure TestQuick;
+const Life = 3000;
+var S: TSink; I, Calls, Before, Most: Integer; T: QWord;
+begin
+  OpenWindow;
+  S := TSink.Create;
+  try
+    S.Quick := True;
+    for I := 1 to 3 do S.Client.Notify('t/spawn', TJSONObject.Create(['ms', Life, 'chatty', True]));
+    Calls := 0;
+    Most := 0;
+    T := GetTickCount64;
+    repeat
+      Before := S.Notes;
+      TransportKit.Pump;
+      Inc(Calls);
+      if S.Notes - Before > Most then Most := S.Notes - Before;
+    until GetTickCount64 - T >= Life div 2;
+    Must((S.Notes > 5000) and (Most < S.Notes div 4) and (GetTickCount64 - T < Life), Format('a call of the message loop ends while messages never do: %d calls, %d messages, %d in one at most',
+      [Calls, S.Notes, Most]));
+  finally S.Free end;
 end;
 
 { Rests }

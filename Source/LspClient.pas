@@ -350,6 +350,7 @@ const
   // LspTurnTime, so both get half of the time. Otherwise it only lets the message loop
   // come to its end.
   LspBreakLeast = 2;
+  LspIdleLeast = 50; // us between two messages that is not just the way to the next
   // Estimated memory of the same messages. Lists of small objects take 15 to 30
   // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
   LspInboxCost = 64 * 1024 * 1024;
@@ -752,15 +753,18 @@ var
   Released: LongInt; // messages of that cost that the UI thread has freed, all clients
 
 var
-  // UI thread, all clients together. The deliveries since TurnBegan took TurnSpent.
-  TurnBegan, TurnLook, TurnSpent, TurnEnded, ClockRate: Int64;
+  // UI thread, all clients together. TurnIdle is the time since TurnBegan in which the
+  // last delivery had left nothing to deliver.
+  TurnBegan, TurnLook, TurnIdle, TurnEnded, LastEnded, ClockRate: Int64;
+  LeftNone: Boolean;
   TurnLimit, TurnCount, TurnBreak: Integer;
   Crowded: Boolean; // something else waited when the turn ended
   // Those whose messages wait for LateTimer. The first one is the next to deliver.
   LateReaders: TList<TReaderThread>;
   LateId: PtrUInt; // set as long as there are any
   // Made when they are needed first, and kept: one waiting thread.
-  WakeTimer, WakeThread: THandle;
+  WakeTimer: THandle;
+  Waking: Boolean;
   Asked: LongInt; // wake-ups since LateTimer last ran
 
 function Clock: Int64;
@@ -778,22 +782,38 @@ begin
   if ClockRate = 0 then QueryPerformanceFrequency(ClockRate);
   TurnBegan := Clock;
   TurnLook := TurnBegan;
-  TurnSpent := 0;
+  TurnIdle := 0;
+  LastEnded := TurnBegan;
   TurnCount := 0;
   TurnLimit := LspTurnTime;
+end;
+
+function Waits(Kinds: UINT): Boolean;
+begin
+  Result := GetQueueStatus(Kinds) shr 16 <> 0;
+  // From here on MsgWaitForMultipleObjects takes it for known, and would sleep.
+  if Result then PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
 end;
 
 // CheckSynchronize returns when nothing is queued any more, and what is queued also
 // wakes the message loop, before input, painting and timers. So deliveries must stop
 // by themselves for these to get their turn.
 function MayDeliver: Boolean;
-var Now: Int64; Waiting: DWORD;
+var Now: Int64;
 begin
   Now := Clock;
-  // Others had as much time as the deliveries may take.
-  if (TurnBegan = 0) or (Ms(Now - TurnBegan - TurnSpent) >= LspTurnTime) then begin
-    NewTurn;
-    Exit(True);
+  // Messages that come one by one, such as answers, are no reason for a break. Between
+  // them is a while with nothing to deliver, and nothing else waits. A shorter while is
+  // the way from one delivery to the next, and with messages left another process had
+  // the processor. The queue of a flood is full of the wake-ups of its messages.
+  if LeftNone and ((Now - LastEnded) * 1000000 >= LspIdleLeast * ClockRate) then Inc(TurnIdle, Now - LastEnded);
+  if (TurnBegan = 0) or (Ms(TurnIdle) >= LspBreakLeast) then begin
+    TurnIdle := 0;
+    // One while as long as a break is as good as a break.
+    if (TurnBegan = 0) or (LeftNone and (Ms(Now - LastEnded) >= LspBreakLeast)) or not Waits(QS_POSTMESSAGE or QS_INPUT or QS_PAINT) then begin
+      NewTurn;
+      Exit(True);
+    end;
   end;
   Crowded := False;
   if Ms(Now - TurnBegan) >= LspTurnMost then Exit(False);
@@ -801,10 +821,7 @@ begin
   if (Ms(Now - TurnLook) < TurnLimit) or (TurnCount < LspTurnLeast) then Exit(True);
   // Timers and posted messages wait for LspTurnMost at most. They are not asked for:
   // our own wake-ups are posted, and a timer of the graph is nearly always due.
-  Waiting := GetQueueStatus(QS_INPUT or QS_PAINT);
-  // From here on MsgWaitForMultipleObjects takes it for known, and would sleep.
-  if Waiting <> 0 then PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
-  Crowded := Waiting shr 16 <> 0;
+  Crowded := Waits(QS_INPUT or QS_PAINT);
   TurnLook := Now;
   Result := not Crowded;
 end;
@@ -845,17 +862,21 @@ end;
 
 function CanWake: Boolean;
 const Precise = 2; Everything = $1F0003;
-var Id: DWORD;
+var Thread: THandle; Id: DWORD;
 begin
   if WakeTimer = 0 then WakeTimer := CreateWaitableTimerExW(nil, nil, Precise, Everything);
   // Before Windows 10 1803. The breaks are longer then.
   if WakeTimer = 0 then WakeTimer := CreateWaitableTimerExW(nil, nil, 0, Everything);
-  if (WakeThread = 0) and (WakeTimer <> 0) then begin
-    WakeThread := CreateThread(nil, 65536, @WakeLoop, nil, 0, Id);
-    // It works for microseconds, and all the time that it comes late is lost.
-    if WakeThread <> 0 then SetThreadPriority(WakeThread, THREAD_PRIORITY_TIME_CRITICAL);
+  if not Waking and (WakeTimer <> 0) then begin
+    Thread := CreateThread(nil, 65536, @WakeLoop, nil, 0, Id);
+    if Thread <> 0 then begin
+      Waking := True;
+      // It works for microseconds, and all the time that it comes late is lost.
+      SetThreadPriority(Thread, THREAD_PRIORITY_TIME_CRITICAL);
+      CloseHandle(Thread);
+    end;
   end;
-  Result := WakeThread <> 0;
+  Result := Waking;
 end;
 
 // The timer would go on by itself, but then it could be due again before all others.
@@ -989,7 +1010,7 @@ begin
 end;
 
 procedure TReaderThread.DeliverNext;
-var Item: TInboxItem; Before: Int64; Client: TLspClient; Answer: TJSONObject;
+var Item: TInboxItem; Client: TLspClient; Answer: TJSONObject;
 begin
   Client := fClient;
   fLock.Enter;
@@ -999,10 +1020,10 @@ begin
     Dec(fLoad.InboxBytes, Item.Bytes);
     Dec(fLoad.InboxCost, Item.Cost);
     fLoad.InboxCount := fInbox.Count;
+    LeftNone := fInbox.Count = 0;
     fRoom.SetEvent;
   finally fLock.Leave end;
   Inc(TurnCount);
-  Before := Clock;
   // A callback may free the client and this thread.
   try
     if Assigned(LspProbe) then LspProbe(lsDispatch, Item.Id, Item.Bytes);
@@ -1021,8 +1042,7 @@ begin
     if Assigned(LspProbe) then LspProbe(lsHandled, Item.Id, Item.Bytes);
   finally
     Item.Value.Free;
-    // A callback that pumps messages can have begun a new turn.
-    if Before >= TurnBegan then Inc(TurnSpent, Clock - Before) else TurnSpent := Clock - TurnBegan;
+    LastEnded := Clock;
   end;
   if Item.Cost >= BulkyCost then InterlockedIncrement(Released);
   if Assigned(LspProbe) then LspProbe(lsFreed, Item.Id, Item.Bytes);
