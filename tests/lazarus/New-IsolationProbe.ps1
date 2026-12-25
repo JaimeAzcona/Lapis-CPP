@@ -64,6 +64,9 @@ if (!$Control) {
     if ($TickSteps) {
         Replace-Anchor 'uses IsolationPressure,' 'uses IsolationSteps, IsolationPressure,'
         Replace-Anchor '    Collect;' '    Collect; StepMark(1);'
+        Replace-Anchor 'Work.Lane.Poll(Work.Id, State, Reply) then begin' 'TimedPoll(Work.Lane, Work.Id, State, Reply) then begin'
+        Replace-Anchor '    if not Finish(Work, Outcome, Reply) then Exit(False);' '    PartBegin(1); if not Finish(Work, Outcome, Reply) then Exit(False); PartEnd(1);'
+        Replace-Anchor '// Ends whatever can end now. False if the broker is gone.' "function TimedPoll(Lane: TGraphLane; Id: Integer; out State: TLaneState; out Reply: TGraphReply): Boolean;`nbegin`n  PartBegin(0);`n  Result := Lane.Poll(Id, State, Reply);`n  PartEnd(0);`nend;`n"
         Replace-Anchor 'Work := Choose(Session, Why);' 'Work := Choose(Session, Why); StepMark(2);'
         Replace-Anchor 'if Work <> nil then Start(Work, Session);' 'if Work <> nil then Start(Work, Session); StepMark(3);'
     }
