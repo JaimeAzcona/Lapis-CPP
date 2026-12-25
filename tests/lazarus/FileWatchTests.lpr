@@ -99,6 +99,49 @@ begin
   Check(Got = Wanted, What + ' [' + Got + ']');
 end;
 
+// What is a folder, and what is not. Plain: Windows does not say.
+procedure TestFolders(Plain: Boolean);
+begin
+  WriteLn('== folders', StringOfChar(' ', Ord(Plain)), Copy('without attributes', 1, 99 * Ord(Plain)));
+  LspWatchPlain := Plain;
+  LspWatchQuiet := 200;
+  Empty(Work);
+  Empty(Outside);
+  Store(Outside + '\lib-1.2\part\x.py', '1');
+  Store(Outside + '\pack\x.py', '1');
+  ForceDirectories(Work);
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  Move(Outside + '\pack', Work + '\pack');
+  Expect('pack/+', 'a folder moved in');
+  Move(Work + '\pack', Outside + '\pack');
+  Expect('pack/-', 'and out');
+  if not Plain then begin
+    Move(Outside + '\lib-1.2', Work + '\lib-1.2');
+    Expect('lib-1.2/+', 'a folder with a dot in its name moved in');
+    Move(Work + '\lib-1.2', Work + '\lib-1.3');
+    Expect('lib-1.2/- lib-1.3/+', 'renamed');
+    Move(Work + '\lib-1.3', Outside + '\lib-1.2');
+    Expect('lib-1.3/-', 'and out');
+    Store(Work + '\4913', 'x');
+    SysUtils.DeleteFile(Work + '\4913');
+    Expect('', 'a file without an extension that came and went is no folder');
+    Store(Work + '\program', 'x');
+    Sleep(500);
+    SysUtils.DeleteFile(Work + '\program');
+    Expect('', 'nor is one that is deleted later');
+    ForceDirectories(Work + '\odd.py');
+    Expect('', 'nor is a folder named like a Python file one');
+  end;
+  Store(Work + '\sub\a.py', '1');
+  Expect('sub/+ sub/a.py+', 'a new folder with a file');
+  SysUtils.DeleteFile(Work + '\sub\a.py');
+  RemoveDir(Work + '\sub');
+  Expect('sub/- sub/a.py-', 'and both deleted');
+  Watch.Stop;
+  LspWatchPlain := False;
+end;
+
 procedure TestWatch;
 var I, Reports: Integer; T, Start, Longest: QWord; Changes: TLspFileChanges; Many: Boolean; First: Int64; Late: String;
 begin
@@ -599,6 +642,19 @@ begin
     Check((Sent(Saved) = N + 2) and (Foreign = 1), Format('a save in the editor sends its own message only, %d', [Sent(Saved) - N]));
     Store(Work + '\part.h', '#pragma once'#10'int size();'#10);
     Check(Await(H, S, Main, '', 20000), 'and back again');
+
+    // As the Recycle Bin takes it, in one step.
+    Store(Outside + '\part-1.2\deep.h', '#pragma once'#10'int depth();'#10);
+    Move(Outside + '\part-1.2', Work + '\part-1.2');
+    Pump(H, 2000);
+    H.Text[LowerCase(Main)] := '#include "part.h"'#10'#include "part-1.2/deep.h"'#10'int main() { return size() + depth(); }'#10;
+    S.DocumentChanged(Main);
+    Check(Await(H, S, Main, '', 20000), 'a header in a folder with a dot');
+    Pump(H, 2000);
+    Move(Work + '\part-1.2', Outside + '\part-1.2');
+    Check(Await(H, S, Main, 'not found', 20000), 'is missed when the folder goes [' + Messages(S, Main) + ']');
+    Move(Outside + '\part-1.2', Work + '\part-1.2');
+    Check(Await(H, S, Main, '', 20000), 'and found again');
     Check(Sent('workspace/didChangeWatchedFiles') = 0, 'clangd gets no message that it ignores');
   finally H.Free end;
 end;
@@ -625,6 +681,11 @@ begin
     LspWatchRetry := 5000;
     Empty(Outside);
     ForceDirectories(Outside);
+    if Chosen('folders') then begin
+      TestFolders(False);
+      TestFolders(True);
+      LspWatchQuiet := 500;
+    end;
     if Chosen('clangd') then TestClangd;
     SysUtils.DeleteFile(LogName);
     Foreign := 0;

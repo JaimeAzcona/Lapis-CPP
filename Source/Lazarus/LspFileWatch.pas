@@ -17,7 +17,7 @@ type
   TLspFileChange = record
     Path: String;
     Event: TLspFileEvent;
-    Folder: Boolean; // or a name without an extension that is gone, and may have been one
+    Folder: Boolean; // or a name that is gone and may have been one
   end;
   TLspFileChanges = TArray<TLspFileChange>;
 
@@ -27,6 +27,7 @@ type
   TLspFileWatch = class(TThread)
   private type
     TSeen = record Name: String; Existed, Folder: Boolean end;
+    TKind = (nkUnknown, nkFile, nkFolder);
   private
     FRoot: String;
     FFilter: TLspFileFilter;
@@ -39,9 +40,11 @@ type
     // On the thread only.
     FSeen: TDictionary<String, TSeen>; // by relative name
     FFlood: Boolean;
+    FPlain, FHeard: Boolean; // the notices have no attributes; at least one has come
     procedure Settle;
     procedure Noticed;
-    function Note(const Name: String; Action: DWORD): Boolean;
+    function Listen(Folder: THandle; Buffer: PByte; var Overlap: TOverlapped): Boolean;
+    function Note(const Name: String; Action: DWORD; Kind: TKind): Boolean;
     function Read(Buffer: PByte; Size: DWORD): Boolean;
     procedure Flood;
     procedure Publish;
@@ -70,6 +73,7 @@ var
   LspWatchQuiet: Cardinal = 500;
   LspWatchLongest: Cardinal = 3000;
   LspWatchRetry: Cardinal = 5000; // for a folder that is not there
+  LspWatchPlain: Boolean; // for tests: as on a Windows that does not say what a name is
 
 // Of the write time and the size, 0 without a file.
 function LspFileStamp(const Path: String): Int64;
@@ -93,6 +97,20 @@ function CancelIoOf(Handle: THandle; Overlapped: POverlapped): BOOL; stdcall; ex
 type
   TNotice = packed record NextOffset, Action, NameBytes: DWORD end;
   PNotice = ^TNotice;
+  // Since Windows 10 1709. A name that is gone comes with its attributes too.
+  TWideNotice = packed record
+    NextOffset, Action: DWORD;
+    Times: array[0..3] of Int64;
+    Allocated, Size: Int64;
+    Attributes, Tag: DWORD;
+    Id, ParentId: Int64;
+    NameBytes: DWORD;
+  end;
+  PWideNotice = ^TWideNotice;
+  TReadWide = function(Directory: THandle; Buffer: Pointer; Size: DWORD; Subtree: BOOL; Filter: DWORD;
+    Bytes: PDWORD; Overlapped: POverlapped; Completion: Pointer; Kind: DWORD): BOOL; stdcall;
+
+const ExtendedNotices = 2;
 
 var Watches: LongInt;
 
@@ -236,21 +254,24 @@ begin
 end;
 
 // True if the change matters.
-function TLspFileWatch.Note(const Name: String; Action: DWORD): Boolean;
+function TLspFileWatch.Note(const Name: String; Action: DWORD; Kind: TKind): Boolean;
 var Seen: TSeen; Known: Boolean; Key: String; Data: TWin32FileAttributeData;
 begin
   Result := False;
-  Known := FFilter(ExtractFileName(Name));
+  Known := (Kind <> nkFolder) and FFilter(ExtractFileName(Name));
   if FFlood then begin
     if Known then Noticed;
     Exit(Known);
   end;
   if not Known then begin
-    // A folder can be moved with all its files in one notice. Only names that look
-    // like one are looked at, because a build writes many others.
-    if (Action = ActionModified) or (ExtractFileExt(Name) <> '') then Exit;
-    if (Action in [ActionAdded, ActionNewName]) and
-      (not Attributes(FRoot + Name, Data) or (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY = 0)) then Exit;
+    // A folder can be moved with all its files in one notice.
+    if (Action = ActionModified) or (Kind = nkFile) then Exit;
+    if Kind = nkUnknown then begin
+      // Only names that look like one are looked at, because a build writes many others.
+      if ExtractFileExt(Name) <> '' then Exit;
+      if (Action in [ActionAdded, ActionNewName]) and
+        (not Attributes(FRoot + Name, Data) or (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY = 0)) then Exit;
+    end;
   end;
   if Skipped(Name) then Exit;
   Result := True;
@@ -346,21 +367,45 @@ end;
 
 // The notices of one answer. True if one of them matters.
 function TLspFileWatch.Read(Buffer: PByte; Size: DWORD): Boolean;
-var At: DWORD; Notice: PNotice; Name: UnicodeString;
+var At, Head, Bytes: DWORD; Notice: PNotice; Name: UnicodeString; Kind: TKind;
 begin
   Result := False;
   At := 0;
+  if FPlain then Head := SizeOf(TNotice) else Head := SizeOf(TWideNotice);
   repeat
-    Notice := PNotice(Buffer + At);
-    if (At + SizeOf(TNotice) > Size) or (Notice^.NameBytes > Size - At - SizeOf(TNotice)) then begin
+    Notice := PNotice(Buffer + At); // both kinds begin alike
+    Bytes := 0;
+    Kind := nkUnknown;
+    if At + Head <= Size then
+      if FPlain then Bytes := Notice^.NameBytes
+      else begin
+        Bytes := PWideNotice(Notice)^.NameBytes;
+        if PWideNotice(Notice)^.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then Kind := nkFolder
+        else if PWideNotice(Notice)^.Attributes <> 0 then Kind := nkFile;
+      end;
+    if (At + Head > Size) or (Bytes > Size - At - Head) then begin
       Flood;
       Exit(True);
     end;
-    SetString(Name, PWideChar(PByte(Notice) + SizeOf(TNotice)), Notice^.NameBytes div 2);
-    if Note(UTF8Encode(Name), Notice^.Action) then Result := True;
+    SetString(Name, PWideChar(PByte(Notice) + Head), Bytes div 2);
+    if Note(UTF8Encode(Name), Notice^.Action, Kind) then Result := True;
     if (Notice^.NextOffset = 0) or (Notice^.NextOffset > Size - At) then Exit;
     Inc(At, Notice^.NextOffset);
   until False;
+end;
+
+// Asks for the next notices. If they cannot be had with attributes, then without.
+function TLspFileWatch.Listen(Folder: THandle; Buffer: PByte; var Overlap: TOverlapped): Boolean;
+const What = FILE_NOTIFY_CHANGE_FILE_NAME or FILE_NOTIFY_CHANGE_DIR_NAME or FILE_NOTIFY_CHANGE_LAST_WRITE;
+var Wide: TReadWide; Deep: Boolean;
+begin
+  Deep := not LspWideRoot(FRoot);
+  if not FPlain then begin
+    @Wide := GetProcAddress(GetModuleHandle('kernel32.dll'), 'ReadDirectoryChangesExW');
+    if Assigned(Wide) and Wide(Folder, Buffer, BufferSize, Deep, What, nil, @Overlap, nil, ExtendedNotices) then Exit(True);
+    FPlain := True;
+  end;
+  Result := ReadDirectoryChanges(Folder, Buffer, BufferSize, Deep, What, nil, @Overlap, nil);
 end;
 
 // Until the end, or until the folder can no longer be watched.
@@ -384,8 +429,7 @@ begin
       FillChar(Overlap, SizeOf(Overlap), 0);
       Overlap.hEvent := Signal;
       ResetEvent(Signal);
-      if not ReadDirectoryChanges(Folder, Buffer, BufferSize, not LspWideRoot(FRoot), FILE_NOTIFY_CHANGE_FILE_NAME or
-        FILE_NOTIFY_CHANGE_DIR_NAME or FILE_NOTIFY_CHANGE_LAST_WRITE, nil, @Overlap, nil) then Exit;
+      if not Listen(Folder, Buffer, Overlap) then Exit;
       if Lost then Flood; // nobody knows what happened meanwhile
       Lost := False;
       repeat
@@ -413,7 +457,12 @@ begin
         GetOverlappedResult(Folder, Overlap, Bytes, True); // the buffer is in use until then
         Exit;
       end;
-      if not GetOverlappedResult(Folder, Overlap, Bytes, False) then Exit;
+      if not GetOverlappedResult(Folder, Overlap, Bytes, False) then begin
+        // Some file systems take the question and then refuse it.
+        if not FHeard then FPlain := True;
+        Exit;
+      end;
+      FHeard := True;
       // No bytes: more came than fits.
       if Bytes = 0 then begin
         Flood;
@@ -427,6 +476,7 @@ procedure TLspFileWatch.Execute;
 var Folder, Signal: THandle; Lost: Boolean;
 begin
   Lost := False;
+  FPlain := LspWatchPlain;
   Signal := CreateEvent(nil, True, False, nil);
   if Signal = 0 then Exit;
   try
