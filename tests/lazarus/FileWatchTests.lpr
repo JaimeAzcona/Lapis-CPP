@@ -330,9 +330,20 @@ begin
   Expect('MANY 0', 'a folder that was not there is watched once it is');
   Store(Work + '\a.py', '2');
   Expect('a.py~', 'as any other');
-  SysUtils.DeleteFile(Work + '\a.py');
+  // Renamed, and a new one in its place. The handle stays with the old one.
+  Move(Work, Work + '2');
+  Store(Work + '\b.py', '1');
+  Expect('MANY 0', 'another folder of the same name is noticed');
+  while Reported(4 * LspWatchRetry) <> '' do;
+  Store(Work + '\b.py', '2');
+  Expect('b.py~', 'and watched');
+  Store(Work + '2\a.py', '3');
+  Expect('', 'unlike the old one');
+  SysUtils.DeleteFile(Work + '\b.py');
   RemoveDir(Work);
-  Expect('a.py-', 'if it goes, so do its files');
+  Late := Reported;
+  Check((Late = 'b.py-') or (Late = 'MANY 0'), 'if it goes, so do its files [' + Late + ']');
+  while Reported(4 * LspWatchRetry) <> '' do;
   Check(not Watch.Unsettled, 'and nothing stays on its way');
   Watch.Stop;
   Work := ExtractFileDir(Work);

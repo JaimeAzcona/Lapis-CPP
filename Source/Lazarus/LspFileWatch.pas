@@ -53,6 +53,7 @@ type
     procedure Flood;
     procedure Publish;
     function Skipped(const Name: String): Boolean;
+    function SameRoot(Folder: THandle): Boolean;
     function HasFiles(const Folder: String; Depth: Integer; var Budget: Integer): Boolean;
     procedure Wait(Folder, Signal: THandle; Lost: Boolean);
   protected
@@ -76,7 +77,7 @@ var
   // LspWatchLongest after the first one. Variables only so that tests need not wait.
   LspWatchQuiet: Cardinal = 500;
   LspWatchLongest: Cardinal = 3000;
-  LspWatchRetry: Cardinal = 5000; // for a folder that is not there
+  LspWatchRetry: Cardinal = 5000; // for a folder that is not there, or is another one now
   LspWatchPlain: Boolean; // for tests: as on a Windows that does not say what a name is
 
 // Of the write time and the size, 0 without a file.
@@ -88,7 +89,7 @@ function ActiveLspWatches: Integer;
 
 implementation
 
-uses StrUtils, LspDocuments;
+uses StrUtils, Math, LspDocuments;
 
 const
   BufferSize = 64 * 1024; // more is not allowed for a folder on another computer
@@ -440,6 +441,19 @@ begin
   Result := ReadDirectoryChanges(Folder, Buffer, BufferSize, Deep, What, nil, @Overlap, nil);
 end;
 
+// The handle stays with a folder that was renamed, even if there is a new one of its name.
+function TLspFileWatch.SameRoot(Folder: THandle): Boolean;
+var Now: THandle; A, B: TByHandleFileInformation;
+begin
+  Now := CreateFileW(PWideChar(UTF8Decode(FRoot)), 0, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if Now = INVALID_HANDLE_VALUE then Exit(not (GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]));
+  try
+    Result := not GetFileInformationByHandle(Folder, @A) or not GetFileInformationByHandle(Now, @B) or
+      (A.dwVolumeSerialNumber = B.dwVolumeSerialNumber) and (A.nFileIndexLow = B.nFileIndexLow) and (A.nFileIndexHigh = B.nFileIndexHigh);
+  finally CloseHandle(Now) end;
+end;
+
 // Until the end, or until the folder can no longer be watched.
 procedure TLspFileWatch.Wait(Folder, Signal: THandle; Lost: Boolean);
 var
@@ -447,13 +461,14 @@ var
   Overlap: TOverlapped;
   Handles: array[0..1] of THandle;
   Bytes, Got, Time: DWORD;
-  First, Last, Clock, Due, Most: QWord;
+  First, Last, Clock, Due, Most, Check: QWord;
   Pending: Boolean;
 begin
   Handles[0] := FStop;
   Handles[1] := Signal;
   First := GetTickCount64;
   Last := First;
+  Check := First + LspWatchRetry;
   Pending := False;
   GetMem(Buffer, BufferSize);
   try
@@ -471,19 +486,28 @@ begin
           First := GetTickCount64;
           Last := First;
         end;
-        Time := INFINITE;
+        Due := High(Due);
         if Pending then begin
           // A flood makes the server read everything again, so it may take longer.
           Most := LspWatchLongest;
           if FFlood then Most := 4 * Most;
           Due := Last + LspWatchQuiet;
           if Due > First + Most then Due := First + Most;
-          Clock := GetTickCount64;
-          if Clock >= Due then Time := 0 else Time := Due - Clock;
         end;
+        Clock := GetTickCount64;
+        if Clock >= Min(Due, Check) then Time := 0 else Time := Min(Due, Check) - Clock;
         Got := WaitForMultipleObjects(2, @Handles[0], False, Time);
-        if Got = WAIT_TIMEOUT then Publish;
-      until Got <> WAIT_TIMEOUT;
+        if Got <> WAIT_TIMEOUT then Break;
+        Clock := GetTickCount64;
+        if Clock >= Due then Publish;
+        if Clock >= Check then begin
+          if not SameRoot(Folder) then begin
+            Flood;
+            Exit;
+          end;
+          Check := GetTickCount64 + LspWatchRetry;
+        end;
+      until False;
       if Got <> WAIT_OBJECT_0 + 1 then begin
         CancelIoOf(Folder, @Overlap);
         GetOverlappedResult(Folder, Overlap, Bytes, True); // the buffer is in use until then
