@@ -142,6 +142,12 @@ The parallel team stopped at its usage limit. Its eight commits (`f607930`) were
 
 Accepted consequences and gaps: a server that works or sends forever without reading is never restarted automatically. A server that exits with 0 while a child holds its pipes leaves a request in flight hanging until the next message or Esc. With the index on, the list does not say whether indexing is still running.
 
+### Development round of 2026-12-24
+
+**Results list (merged with `bf7fbcf`).** Windows' list box copied all its texts again and again while it grew: 99 of about 113 s for 61,847 rows with long paths. The lookup of file names took 13.5 s more. The list now makes the text of a row when the row is shown (`LclResultList.pas`). Showing 61,847 rows takes 0.19 s and 121,642 rows 0.38 s of processor time, measured by the worker beside other work, so no evidence for the gate. No row is cut. Rows of files that are not open show the line that is on the disk when they appear. One slow file can still block the window.
+
+All regressions pass on `bf7fbcf`: isolation 1,431, core 2,221, Spiderweb core 1,793, editor 620, documents 94, Spiderweb host 179 and Python 13, Python 190, IDE views 39, transport 154 must and 349 keep. Recovery, diagnostics and Spiderweb debugger exit with 0.
+
 **Results of the methods work.** Functional only, nothing was measured. `tests/lazarus/test-methods.ps1` passes 507 checks in the lead's run.
 
 - **Size check:** complete references are no usable check, because their reply is large for exactly the hubs it should catch. Counting the name in the text first is cheaper: at 200 hits or a predicted 100 KB nothing is sent. Calls that a macro hides from the text still cause a references reply of up to about 400 KB. **Whether a text count may also refuse a request needs the operator's ruling.** The present one covers choosing files.
@@ -158,7 +164,7 @@ Accepted consequences and gaps: a server that works or sends forever without rea
 
 - **Memory (steps 1 and 2).** The largest accepted reply, 63 MiB with long paths, made the editor grow by 669 MiB, and by 677 MiB with two graph replies stored. The estimate for that message is 445 MiB. The estimate itself is right: measured alone, the parsed tree takes 12 to 13% less than estimated (8 and 32 MiB, short and long paths). The rest is the text, the locations and the rows of the results list. So the bound of 512 MiB holds for the parsed message, **not for the whole program**. About 573 MiB stay allocated while the list is shown. clangd is asked for at most 2,000 references, so only a faulty server sends such a reply.
 - **The report rejects the memory runs**: 5 of 10 had 20.8 to 28.0 ms without a sample, more than the 20 allowed. The rule is unchanged. In those five the peak that Windows records agrees with the sampled one within 0.1 MiB.
-- **Slow list.** 61,847 rows with paths of over 420 characters took about 100 s to show and 121,642 rows over 400 s. 68,998 short rows took seconds. Not explained yet.
+- **Slow list.** 61,847 rows with paths of over 420 characters took about 100 s to show and 121,642 rows over 400 s. 68,998 short rows took seconds. Explained and fixed, see the development round.
 - **Tick steps (step 4).** One of 651,491 ticks took 15.10 ms, over the limit of 8, in `2m-nested-two-roots`. It used about 0.05 ms of processor time, so the UI thread was waiting. **It did not come back** in four more runs of that scenario (152,632 ticks, longest 1.59 ms, `third_party/out/m83/tick-diagnosis`). There the lane's lock took at most 0.64 ms and handing over a result at most 0.84 ms, and the step touches no disk. In the same runs a control timer without any graph work was held up for 16.04 ms. That points to Windows and not to the product, but it does not prove what held up the first tick. The product and the limit are unchanged: a run with a tick over 8 ms stays rejected and is reported.
 
 **Second start** on 2026-12-24 from step 1, folders `campaign2` and `campaign2-logs`, progress in `campaign2-progress.txt`. The product is the same. Only the build for the tick steps changed: it now times the lock and the handing over as well. The first folder is kept.
