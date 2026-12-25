@@ -1,7 +1,7 @@
 # Tests qualify-isolation.ps1 itself: order, records, failures, interruption, sleep,
-# battery and changed programs. The script is the real one, in a small repository of
+# battery, other work and changed programs. The script is the real one, in a small repository of
 # its own whose steps only write files. Measures nothing, opens no window and writes
-# only below third_party/out. About three minutes. Exit code 0: everything passed.
+# only below third_party/out. About five minutes. Exit code 0: everything passed.
 #   powershell -File tests/lazarus/test-campaign.ps1 [-Keep]
 param([switch]$Keep)
 $ErrorActionPreference = 'Stop'
@@ -64,6 +64,8 @@ $run = [guid]::NewGuid().ToString('N')
 "ran $name with $($o.Manifest) $($o.Node)"
 while (Test-Switch 'wait') { Start-Sleep -Milliseconds 100 }
 if (Test-Switch 'unplug') { [IO.File]::WriteAllText("$switch\battery", ''); Remove-Item "$switch\unplug" }
+if (Test-Switch 'edit') { [IO.File]::AppendAllText("$root\Source\Main.pas", 'x'); Remove-Item "$switch\edit" }
+if (Test-Switch 'leave') { Remove-Item "$switch\leave"; [void][Diagnostics.Process]::Start("$root\third_party\work\LapisSimulatedWork.exe") }
 [IO.File]::WriteAllText("$dir\$name-$run.json", 'done')
 if ((Test-Switch 'fail') -and $name -eq [IO.File]::ReadAllText("$switch\fail")) { exit 1 }
 exit 0
@@ -87,6 +89,8 @@ function New-Repository {
     Edit "$here\qualify-isolation.ps1" 'Local\LapisIsolationCampaign' "Local\LapisCampaignTest$PID"
     Edit "$here\qualify-isolation.ps1" "'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','clangd','fpc','ppcx64'" "'LapisSimulatedWork'"
     Edit "$here\qualify-isolation.ps1" "'langserver|report_isolation|qualification[\\/]'" "'LapisSimulatedWork'"
+    Edit "$here\qualify-isolation.ps1" '$other = [LapisCampaign]::OtherLoad' "`$other = if (Test-Path -LiteralPath '$third\switch\load') { 85 } else { 1.5 }"
+    Edit "$here\qualify-isolation.ps1" '$patience = 600' '$patience = 20'
     Edit "$here\CampaignTools.cs" 'public static bool OnMains() {' "public static bool OnMains() { return !File.Exists(@`"$third\switch\battery`"); } static bool Real() {"
     Edit "$here\CampaignTools.cs" 'public static uint SleepsAfter() {' "public static uint SleepsAfter() { return File.Exists(@`"$third\switch\sleeps`") ? 1800u : 0; } static uint RealSleep() {"
     Save "$repo\Source\Main.pas" 'the candidate'
@@ -95,6 +99,8 @@ function New-Repository {
     # Programs that tell a version.
     [void][IO.Directory]::CreateDirectory("$third\switch"); Save "$third\switch\result" '0'
     Add-Type -TypeDefinition 'static class P { static void Main() { System.Console.WriteLine("fake 1.2.3"); } }' -OutputAssembly "$place\fake.exe" -OutputType ConsoleApplication
+    [void][IO.Directory]::CreateDirectory("$third\work")
+    Add-Type -TypeDefinition 'static class W { static void Main() { System.Threading.Thread.Sleep(120000); } }' -OutputAssembly "$third\work\LapisSimulatedWork.exe" -OutputType ConsoleApplication
     foreach ($exe in 'lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe','toolchains\llvm-mingw\bin\clangd.exe','node here\node.exe') {
         [void][IO.Directory]::CreateDirectory((Split-Path "$third\$exe")); Copy-Item "$place\fake.exe" "$third\$exe"
     }
@@ -147,7 +153,7 @@ try {
     $r = Invoke-Campaign 'one' ($servers + '-Trial')
     $names = Get-Names 'one'; $all = $names.Count
     Check ($r.code -eq 0 -and $all -eq 18 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
-    $records = @(Get-Records 'one')
+    $records = @(Get-Records 'one'); $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
     $m = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
     Check ($m.regressions.result -eq 'ALL PASSED' -and $m.servers.clangd.version -eq '1.2.3' -and $m.benches.m7 -and $m.benches.'candidate-steps') 'the manifest names programs and regressions'
     $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|manifest\.json|m7\.zip' })
@@ -155,9 +161,13 @@ try {
     Check ($loose.Count -eq $noted) "every file belongs to a step ($($loose.Count) and $noted)"
     Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'node here') 'the paths of the servers arrive whole'
 
+    $first = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
+    Check ($first.plan -eq (Get-FileHash "$place\one\plan.json").Hash -and $plan.others_most -eq 10) 'the manifest names the plan'
     $before = Get-State 'one'
+    Set-Switch 'result' '4'
     $r = Invoke-Campaign 'one' $servers
-    Check ($r.code -eq 0 -and $r.text -match 'All 17 steps have ended' -and !(Compare-Object $before (Get-State 'one'))) 'starting a finished campaign again changes nothing'
+    Check ($r.code -eq 4 -and $r.text -match 'All 17 steps have ended' -and (Test-Kept $before (Get-State 'one')) -and
+        (Test-Path "$place\one\report-2.md") -and (Get-Names 'one').Count -eq $all) 'a finished campaign is judged again and nothing else runs'
     $r = Invoke-Campaign 'one' @('-Repeat','peer')
     Check ($r.code -eq 1 -and $r.text -match 'no live lane') 'only live lanes can be repeated'
     Set-Switch 'result' '3'
@@ -165,6 +175,7 @@ try {
     $names = Get-Names 'one'; $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
     Check ($r.code -eq 3 -and $names.Count -eq $all + 19 -and $names[-1] -eq 'report-2' -and $names[-2] -eq 'live-cpp-0-methods-10') 'more rounds of one lane, and a result of 3'
     Check ($plan.lanes.'live-cpp-0'.rounds -eq 10 -and $plan.lanes.'live-cpp-0'.first -eq 1 -and $plan.lanes.'live-c-0'.rounds -eq 1) 'the plan keeps the number of the first rounds'
+    Check ((Get-FileHash "$place\one\plan-first.json").Hash -eq $first.plan) 'the plan of the beginning stays'
     Check (Test-Kept $before.Where({ $_ -notmatch 'plan\.json' }) (Get-State 'one')) 'the first rounds and their report stay'
     Check ((Invoke-Campaign 'one' @('-Repeat','live-cpp-0')).text -match 'has all 10 rounds') 'no more than 10 rounds'
 
@@ -237,6 +248,29 @@ try {
     Check ((Invoke-Campaign 'four' @('-Repeat','live-c-0')).text -match 'Commit or remove') 'no going on with changes'
     Invoke-Git commit -q -a -m changed
     Check ((Invoke-Campaign 'four' @('-Repeat','live-c-0')).text -match 'Begin again') 'no going on with other sources'
+
+    # Changes and other work while it runs
+    Set-Switch 'edit'; Clear-Switch 'battery'
+    $r = Invoke-Campaign 'seven' ($servers + '-Trial')
+    $ends = @(Get-Records 'seven' | Where-Object event -eq 'end')
+    Check ($r.code -eq 1 -and $ends.Count -eq 2 -and !$ends[1].valid -and $ends[1].why -match 'Commit or remove') 'a step during which a source changed does not count, and no other runs'
+    Save "$repo\Source\Main.pas" 'changed'
+    Set-Switch 'load'
+    $r = Invoke-Campaign 'seven' @('-Continue')
+    $ends = @(Get-Records 'seven' | Where-Object { $_.event -eq 'end' -and $_.why -match 'other work took 85%' })
+    Check ($r.code -eq 1 -and $ends.Count -eq 2 -and !($ends | Where-Object valid) -and $r.text -match 'disturbed three times') 'a step beside too much other work does not count'
+    Clear-Switch 'load'; Set-Switch 'wait'; Set-Switch 'leave'
+    $p = Start-Campaign 'seven' @('-Continue')
+    $end = (Get-Date).AddSeconds(120)
+    while (!(Get-ChildItem "$place\seven" -Recurse -Filter '*.csv' | Where-Object FullName -notmatch '\\aside\\') -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+    $work = Start-Process "$third\work\LapisSimulatedWork.exe" -PassThru -NoNewWindow
+    Clear-Switch 'wait'
+    while (@(Get-Records 'seven' | Where-Object { $_.event -eq 'end' -and $_.why -match 'ran beside it: LapisSimulatedWork' }).Count -lt 1 -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+    $work.Kill(); $work.WaitForExit()
+    if (!$p.WaitForExit(300000)) { $p.Kill(); throw 'The campaign does not end' }
+    $records = @(Get-Records 'seven'); $ends = @($records | Where-Object { $_.event -eq 'end' -and $_.step -eq 1 })
+    Check ($ends[-2].why -match 'ran beside it' -and !$ends[-2].valid -and $ends[-1].valid -and (Get-Names 'seven').Count -eq $all) 'nor one with a foreign worker beside it. It waits until that has ended'
+    Check ($ends[-2].left_running -ge 1 -and $ends[-2].left_names -match 'LapisSimulatedWork \d+' -and $ends[-1].left_running -eq 0) 'a process that a step leaves is named'
 
     Check ((Invoke-Campaign 'five[1]' $servers).text -match 'must not contain') 'no folder that PowerShell takes for a pattern'
     [void][IO.Directory]::CreateDirectory("$place\six"); Save "$place\six\mine.txt" 'mine'

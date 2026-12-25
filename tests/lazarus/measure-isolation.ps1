@@ -8,7 +8,7 @@
 #   -Memory    the real memory of large editor replies beside the estimate
 #   -TickSteps with -Build, -Peer or -Live: times the steps of a graph tick
 # With -Report these name one part to report. Exit code 0: everything passed, 3: some
-# graph methods are not eligible, 1: anything else.
+# graph methods are not eligible, 4: a row needs a ruling, 1: anything else.
 # Everything runs on a hidden desktop. The matrix is in docs/milestones/M8_3A_HANDOFF.md.
 param(
     [string]$M7Source = 'third_party/out/m83/m7/Source',

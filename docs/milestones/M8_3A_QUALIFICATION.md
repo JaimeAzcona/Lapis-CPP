@@ -25,7 +25,7 @@ State on 2026-12-24, after the development round. **The isolation gate is closed
 
 ## The campaign
 
-48 steps and a preparation, on a hidden desktop, roughly 17 to 20 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. In PowerShell, from the worktree:
+48 steps and a preparation, on a hidden desktop, roughly 21 to 24 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. Up to 4 hours of it are the diagnostics at the pace of the product with clangd, see below. In PowerShell, from the worktree:
 
 ```powershell
 $kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5ddbfb478ca7428cd076c4f34a\Tools\Python"
@@ -33,37 +33,51 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 ```
 
 - **It prepares by itself:** all regressions (`test-all.sh`, the last line must be `ALL PASSED`), the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
-- **The plan is written first**, into `plan.json`: 10 rounds of 40 attempts for the test peer, 3 of 40 for each language server. `manifest.json` names the commit, the programs and the servers with their hashes. Each receipt names the manifest.
+- **The plan is written first**, into `plan.json`, and the manifest contains its hash: 10 rounds of 40 attempts for the test peer, 3 of 40 for each language server. `manifest.json` names the commit, the programs and the servers with their hashes. Each receipt names the manifest.
 - **Everything is in the one folder:** `progress.txt` with one line per step, `steps.jsonl` with the records and the hashes of all files, `logs`, copies of the programs in `bench`, and `report.md`.
 - **A failed step does not stop it.** It is recorded, never repeated, and the next one runs.
 - **After an interruption**, run it with `-OutputDir <the folder> -Continue`. It finds the step itself. What the cut off step left is moved to `aside` and does not count. Without `-Continue` it only says which step is next. It refuses to go on if Source, tests, scripts, a program or a server changed.
-- **A step in which the machine slept or changed its power source** does not count. It runs again by itself, at most three times.
+- **Before and after each step** it compares Source, tests, scripts, programs and servers with the manifest. After a change it stops, and the step does not count.
+- **A step does not count** if the machine slept or changed its power source, if other work took more than 10% of the processor time of the machine, or if a build, a test or a language server ran beside it. It runs again by itself, at most three times. A process that a step itself leaves running fails the campaign.
 - `-List` shows the steps and runs nothing. `-Trial` runs a few attempts of everything and can never pass.
 
 A step for files that other programs change is still missing. Its place is marked in `New-Plan`, before the report.
 
 ## Judging it
 
-The last step is the report. Its exit code is that of the campaign. **No code opens the gate.**
+The last step is the report. Its exit code is that of the campaign. **No code opens the gate.** Starting a finished campaign again judges it anew.
 
 | Code | Meaning |
 |---|---|
 | 0 | Everything passed |
 | 3 | The evidence is complete and all shared parts passed, but the table of methods names some that are not eligible for a server. The [contract](M8_CONTRACT_TESTS.md#isolation-gate) then requires a review of the architecture |
+| 4 | No row failed, but the operator has to rule on at least one. They stand at the top of the verdict |
 | 1 | Anything else: missing or invalid evidence, a failed shared part, or a row that is not decided |
 
 1. **The limits are fixed.** p95 at most 20 ms or 10% slower than both controls, whichever is more. For diagnostics the 10% leave out the editor's own wait of 400 ms. Typing at most 2 ms, a graph tick 8 ms, no wait over 50 ms, at least 100 overlapping attempts per row. The same p95 limit holds for all attempts, also those that met no graph request.
 2. **Shared parts:** the test peer, the graph ticks, the memory, the dialogs, the preparation, and every row in which the candidate is worse than M7 already without the graph.
 3. **A wait over 50 ms fails its row.** Only one kind is left out: a wait that ended before the graph gave the broker its request, if nothing of an earlier attempt was under way. For the others the report prints how often they come with and without the graph.
+   This also holds for the warm-ups, unless a control had as many in the same round. Their times are left out of p95.
 4. **The dialog passes only if no opening of the candidate took over 50 ms.** The comparison with M7 is printed for the operator.
-5. **Memory:** ten cases, sampled by a second process with no gap over 20 ms. Two stored graph replies may add at most 24 MiB, at the peak and afterwards.
-6. **A row within 5 ms of its limit is not decided.** The report names the lane. `-Repeat live-cpp-0` (or several, with commas) adds rounds up to 10 to the same folder and reports again. All rounds count. What failed clearly in the first three stays failed.
+5. **Memory:** ten cases, sampled by a second process with no gap over 20 ms. Two stored graph replies of 8 MiB may add at most 24 MiB, at the peak and afterwards. Both must still be stored at the peak, and the editor's own reply must have ended alike.
+6. **A row within 5 ms of its limit is not decided.** The report names the lane. `-Repeat live-cpp-0` (or several, with commas) adds rounds up to 10 to the same folder and reports again. All rounds count. Each limit is looked at for itself: what failed clearly in the first three stays failed, also if another limit of the same row was near.
 7. If something fails: keep it, find the cause, correct it, and begin again in a new folder.
 8. Then have the result reviewed by somebody who did not write the code, and ask the operator about the gate.
 
-**What the report says about itself.** It lists what the campaign does not cover, the steps that were run again, the processor load, and a 95% range for each increase. Three rounds are not balanced: M7 runs first in two of them.
+**What the report says about itself.** It lists what the campaign does not cover, the steps that were run again, the processor load of each step and that of other work, and a 95% range for each increase.
 
-**Diagnostics at the pace of the product (`stream`).** With Pyright an attempt counts only if a graph request came between the change and the diagnostic, because each request puts Pyright's analysis off. With clangd that hardly ever happens: its diagnostics come before the graph's next request. There all attempts count, and the report says in how many a request came between.
+**The order.** Graph off and graph on take turns within one process. The order is drawn for four pairs and turned round for the next four, so each is first equally often. M7 is another program and runs before or after that process. Three rounds cannot be shared equally by two programs, so M7 comes first in two of three rounds in three lanes and in one of three in the others. A lane with 10 rounds is balanced, and so is the test peer. The report refuses any other order.
+
+**Halves instead of quarters.** Commands to a real server must meet each quarter of the time until the graph's answer begins, at least 10 times. If the bench's calibration before the first attempt finds that this time is under 1 ms, each half counts instead. The report says which rows those are. Every counted attempt still overlaps.
+
+**Diagnostics at the pace of the product (`stream`).** An attempt counts only if a graph request was written after the change and before the diagnostic arrived. At this pace that is rare, by design:
+
+- **Pyright:** the product sends no request between a change and its diagnostic, for up to 3 s. A short trial found none in 160 attempts.
+- **clangd:** the diagnostic is there about when the product's pause of 500 ms after the input ends. Short trials found one in 6 to 30 attempts.
+
+The bench gives up after 3 tries for each planned attempt with Pyright and 12 with clangd. **A row with fewer than 100 such attempts is no evidence and needs a ruling.** A slowdown, a stall or a lost diagnostic in any of its attempts still fails it. The rows `diagnostics` of the single methods do have a request in between, but with the pauses of the bench, not of the product. `stream-free` leaves out the pauses. It has 5 attempts in each round, only shows why they are needed, and is never judged.
+
+**`delay40` needs a ruling, too, if it is over a limit.** It shows a server that cannot be interrupted for 40 ms. The [handoff](M8_3A_HANDOFF.md) declares it a diagnostic, but the contract names such delayed work as a workload. About 40 ms more are expected, so the best result to expect of a campaign is 4, not 0.
 
 ## Decisions of the operator
 

@@ -40,6 +40,7 @@ public static class LapisCampaign {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string name);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits value, int size);
+    [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job, int code);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool QueryInformationJobObject(IntPtr job, int kind, out Accounting value, int size, IntPtr length);
@@ -91,8 +92,9 @@ public static class LapisCampaign {
                 GetExitCodeProcess(child.Process, out code);
                 CloseHandle(child.Process);
                 GetSystemTimes(out idle2, out kernel2, out user2);
-                Accounting used;
+                Accounting used, atEnd;
                 if (!QueryInformationJobObject(job, 1, out used, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw new Win32Exception();
+                atEnd = used;
                 // Some still end by themselves. The load is taken before that.
                 for (int i = 0; i < 50 && used.Active > 0; i++) {
                     System.Threading.Thread.Sleep(100);
@@ -102,10 +104,15 @@ public static class LapisCampaign {
                 }
                 Left = (int)used.Active;
                 LeftNames = Left > 0 ? Names(job) : "";
+                if (Left > 0) TerminateJobObject(job, 1);
+                for (int i = 0; i < 50 && used.Active > 0; i++) {
+                    if (i > 0) System.Threading.Thread.Sleep(100);
+                    if (!QueryInformationJobObject(job, 1, out used, Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) throw new Win32Exception();
+                }
                 // The time of the kernel contains the idle time.
                 double all = kernel2 - kernel + user2 - user, busy = all - (idle2 - idle);
                 Load = all > 0 ? Math.Round(100 * busy / all, 1) : 0;
-                OtherLoad = all > 0 ? Math.Round(Math.Max(0, 100 * (busy - used.User - used.Kernel) / all), 1) : 0;
+                OtherLoad = all > 0 ? Math.Round(Math.Max(0, 100 * (busy - atEnd.User - atEnd.Kernel) / all), 1) : 0;
                 return code;
             }
         } finally { CloseHandle(job); }
