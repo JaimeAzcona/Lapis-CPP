@@ -9,8 +9,10 @@ Tests: `ended`, `exact` in TransportGuards.pas. On the source of 67b3ee0 they fa
    I11: an editor reply that never comes ends after 120 s in which the server did nothing at all. A server that goes on working is never given up, by design.
 5 (I13): not implemented, see below.
 Exit cases 7 and 8 of `i5`: not the program end. Stage marks (`TRANSPORT_STAGES=<file>`) show up to 20.5 s in the 300 ms pump before it, 32 to 47 ms to free and 43 to 99 ms to end. A process that writes without a pause kept the UI thread in CheckSynchronize and in the wake-up messages of the LCL for as long as it wrote. The reader now pauses (TReaderThread.Breathe) after 32 messages in at least 100 ms without a break.
-   Over 1.5 s: 13 of 132 calls and 4 of 80 on 67b3ee0, 0 of 120 with the fix. Test `flood`: longest wait 9172 ms before, 343 to 656 ms after.
+   Over 1.5 s: 13 of 132 calls and 4 of 80 on 67b3ee0, 0 of 120 with the first version of the fix, 0 of 80 with the final one. Test `flood`: longest wait 9172 ms before, 343 to 656 ms after.
    A backlog of up to 1024 messages is still delivered in one go, so slow receivers can hold the UI thread that long.
+   The first version held back the first message after a burst that was over (five answers took 124 to 157 ms, now 0 to 16 ms), and the isolation test "full inbox before closing" failed once. Corrected.
+`wild`, seed 4, "owed 1": reproduced once in 8 runs with the client of m8-wip under load. The log of the peer shows that the owed request was a muted one, sent after the last unowned reply, so owing it is right. That client never ends the debt, this one does after 120 s without any sign of work. The test now compares each owed ID with the log and shortens the limit. 12 of 12 runs under load passed.
 `SideOwed` reads the count without the lock, `OutboxIdle` never waits. Poll still waits for the lock: a False by chance there could end a server.
 The first version used ExtCtrls in LspClient.pas and broke the Core build. The timer after a lost reply is one of Windows now.
 
