@@ -587,6 +587,7 @@ type
     fTimed: Boolean;
     fTimer: PtrUInt; // UI thread, like all of these
     fRescue: THandle; // set as long as fTimer is
+    fSealed: Boolean; // the inbox takes no more, but is still delivered
     procedure Deliver;
     procedure DeliverNext;
     // One message, from the timer. False if there is none, and then the timer is gone.
@@ -602,6 +603,8 @@ type
     procedure PostLast(Kind: TInboxKind);
     // Waits until the inbox can take a message. False if the connection is closing.
     function Admit(Bytes: Integer; Cost: Int64): Boolean;
+    // Ends any wait for the UI thread. What is in the inbox still comes. UI thread.
+    procedure Seal;
     // Ends any wait for the UI thread. Later messages are dropped. UI thread.
     procedure Close;
     function Load: TLspLoad;
@@ -665,6 +668,14 @@ begin
   StopTimer;
 end;
 
+procedure TReaderThread.Seal;
+begin
+  fLock.Enter;
+  fSealed := True;
+  fRoom.SetEvent;
+  fLock.Leave;
+end;
+
 function TReaderThread.Load: TLspLoad;
 begin
   fLock.Enter;
@@ -676,7 +687,7 @@ begin
   repeat
     fLock.Enter;
     try
-      if fClosed then Exit(False);
+      if fClosed or fSealed then Exit(False);
       // An empty inbox takes any message, so no size is ever refused here. A
       // callback that opens a dialog has left the inbox, so it cannot block it.
       Result := (fInbox.Count = 0) or ((fLoad.InboxBytes + Bytes <= LspInboxBytes) and
@@ -766,7 +777,7 @@ end;
 // wakes the message loop, before input, painting and timers. So deliveries must stop
 // by themselves for these to get their turn.
 function MayDeliver: Boolean;
-var Now: Int64;
+var Now: Int64; Waiting: DWORD;
 begin
   if ClockRate = 0 then QueryPerformanceFrequency(ClockRate);
   Now := Clock;
@@ -778,8 +789,13 @@ begin
   if (TurnSpent * 1000 < LspTurnTime * ClockRate) and (TurnCount < LspTurnCount) then Exit(True);
   // Timers and posted messages wait for LspTurnMost at most. They are not asked for:
   // our own wake-ups are posted, and a timer of the graph is nearly always due.
-  Result := ((Now - TurnBegan) * 1000 < LspTurnMost * ClockRate) and
-    (GetQueueStatus(QS_INPUT or QS_PAINT) shr 16 = 0);
+  Result := (Now - TurnBegan) * 1000 < LspTurnMost * ClockRate;
+  if Result then begin
+    Waiting := GetQueueStatus(QS_INPUT or QS_PAINT);
+    Result := Waiting shr 16 = 0;
+    // From here on MsgWaitForMultipleObjects takes it for known, and would sleep.
+    if Waiting <> 0 then PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
+  end;
   if Result then begin
     TurnStart := Now;
     TurnSpent := 0;
@@ -804,10 +820,17 @@ begin
   raise E;
 end;
 
+var
+  // Calls of Rescue since LateTimer last ran, by the last bits of the timer's ID. Not
+  // in the reader, which can be gone when Rescue runs.
+  Asked: array[0..63] of LongInt;
+
 procedure LateTimer(Wnd: HWND; Msg: UINT; Id: PtrUInt; Time: DWORD); stdcall;
 var Reader: TReaderThread; Failure: TLateFailure;
 begin
-  // Windows sends this only when there is neither input nor anything to paint.
+  InterlockedExchange(Asked[Id and High(Asked)], 0);
+  // Input and painting had their time: Windows sends this when there is neither, and
+  // Rescue only after a while.
   NewTurn;
   // A callback can pump messages, or end the reader, which takes it from the list.
   while LateTimers.TryGetValue(Id, Reader) do begin
@@ -833,11 +856,13 @@ function ChangeTimerQueueTimer(Queue, Timer: THandle; Due, Period: ULONG): BOOL;
 function DeleteTimerQueueTimer(Queue, Timer, Event: THandle): BOOL; stdcall; external 'kernel32.dll';
 
 // Runs on a thread of Windows, so it must use nothing but Windows. It posts what the
-// timer would send: posted messages come before input and painting. If the timer has
-// gone meanwhile, LateTimer finds no reader.
+// timer would send: posted messages come before input and painting, and wake a message
+// loop that takes the due timer for known. If the timer has gone meanwhile, LateTimer
+// finds no reader. One message is enough while the UI thread is busy, and another one
+// now and then in case that it got lost.
 procedure Rescue(Id: PtrUInt; Fired: ByteBool); stdcall;
 begin
-  PostThreadMessage(MainThreadID, WM_TIMER, Id, LPARAM(@LateTimer));
+  if InterlockedIncrement(Asked[Id and High(Asked)]) and 63 = 1 then PostThreadMessage(MainThreadID, WM_TIMER, Id, LPARAM(@LateTimer));
 end;
 
 function TReaderThread.GoLate: Boolean;
@@ -860,9 +885,6 @@ begin
   fLock.Enter;
   fTimed := True;
   fLock.Leave;
-  // Microsoft says that GetQueueStatus can keep MsgWaitForMultipleObjects from
-  // returning for what already waits.
-  PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
   Result := True;
 end;
 
@@ -888,8 +910,8 @@ procedure TReaderThread.StopTimer;
 begin
   if fTimer = 0 then Exit;
   {$PUSH}{$C+}Assert(GetCurrentThreadId = MainThreadID, 'the timer belongs to the UI thread');{$POP}
-  // Waits for a call that runs, which takes no time.
-  if fRescue <> 0 then DeleteTimerQueueTimer(0, fRescue, INVALID_HANDLE_VALUE);
+  // Does not wait for a call that runs.
+  if fRescue <> 0 then DeleteTimerQueueTimer(0, fRescue, 0);
   fRescue := 0;
   KillTimer(0, fTimer);
   if LateTimers <> nil then LateTimers.Remove(fTimer);
@@ -1079,6 +1101,8 @@ end;
 
 // The reply to one graph request arrived, but its text is of no use. The lane
 // takes note of a reply that is too large. Otherwise it gets an empty text.
+var NoText: ILspText; // made beforehand, for a reader without memory
+
 procedure TClientFramer.SpoilSide(Id, Size: Integer);
 var Client: TLspClient; Lane: ILspSideLane;
 begin
@@ -1086,7 +1110,7 @@ begin
   Lane := Client.GetLane;
   if Size <= LspUnknownLimit then Size := 0;
   if Assigned(Lane) then
-    if Lane.Accept(Id, Size) then Lane.Receive(Id, NewLspText(0)) else Lane.Dropped(Id);
+    if Lane.Accept(Id, Size) then Lane.Receive(Id, NoText) else Lane.Dropped(Id);
   Client.Settle(Id);
 end;
 
@@ -1860,9 +1884,10 @@ begin
     // Something else keeps the pipe busy, or the process cannot be ended.
     Inc(fEnding, Step);
     if fEnding < LspStopLimit then Exit(True);
-    // What the server still sent comes first. Nothing is added any more, and OnExit
-    // follows the last of it.
-    if fReader.Finished and (Load.InboxCount > 0) then begin
+    // What the server still sent comes first, and OnExit follows the last of it. The
+    // reader may still wait for room, or something may write without an end.
+    TReaderThread(fReader).Seal;
+    if Load.InboxCount > 0 then begin
       if not TReaderThread(fReader).GoLate then TReaderThread(fReader).Requeue;
       Exit(True);
     end;
@@ -2679,6 +2704,7 @@ initialization
   {$IFDEF FPC}
   LossTimers := TDictionary<PtrUInt, TLspClient>.Create;
   LateTimers := TDictionary<PtrUInt, TReaderThread>.Create;
+  NoText := NewLspText(0);
   {$ENDIF}
 
 finalization
