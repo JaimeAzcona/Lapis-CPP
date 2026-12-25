@@ -31,7 +31,7 @@ object MainForm: TMainForm
     end
     object FindSheet: TTabSheet
       Caption = 'Find results'
-      object FindOutput: TListBox
+      object FindOutput: TResultList
         Align = alClient
       end
     end
