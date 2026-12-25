@@ -160,6 +160,7 @@ gap outgoing * missing/2 o1 : clangd takes equal external names of two programs 
 gap incoming * kind m10 m11 m14 m24 m25 m26 m30 m40 : clangd reports each naming of a function as a call
 gap incoming * extra main.table > main.helper @ m15 : a variable as the caller
 gap incoming * extra main.table > api.twice @ m16 : a variable as the caller
+gap incoming program missing o1 : the file of the caller is not open
 gap incoming * extra one.start > two.report @ o1 : clangd takes equal external names of two programs for one function
 gap incoming * extra two.start > one.report @ t1 : clangd takes equal external names of two programs for one function
 
