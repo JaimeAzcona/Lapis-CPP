@@ -203,6 +203,10 @@ begin
   Memories.Sample('settled');
   Need(not Graph_ or (Broker.Stored.Stored = 2 * GraphReplyLimit), 'both graph replies stay until the end');
   WireHoldDecoder(False);
+  // What remains is taken when the decoder has ended, also on a busy machine.
+  T := GetTickCount64 + 30000;
+  while (Broker.Stored.Stored > 0) and (GetTickCount64 < T) do Spin;
+  Need(Broker.Stored.Stored = 0, 'the graph replies are freed');
   Rest(1000);
   Memories.Outside^.Stop := 1;
   Need((WaitForSingleObject(Watcher.hProcess, 10000) = WAIT_OBJECT_0) and GetExitCodeProcess(Watcher.hProcess, Ended) and (Ended = 0),
