@@ -41,6 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 - **Progress** is in `third_party\out\m83\qualify1-logs\progress.txt`, one line per step with its exit code and the load before it. Each step has its own log beside it.
 - **A failed step does not stop it.** It is recorded, and the next one runs. Never delete or repeat a failed step inside the folder.
 - **After an interruption**, run the same command with `-From <the step after the last line in progress.txt>`. What the interrupted step left is moved to `qualify1-logs\interrupted-…` and does not count. The script refuses to go on if the code changed.
+  If the last line says `exit -1`, that step was cut off and not finished: go on with that step itself.
 - `-List` shows the steps and runs nothing.
 
 **The script was tried** on 2026-12-24 in `third_party/out/m83/qualify-trial`: preparation, an interruption in step 3, the refusal of a step that was never begun, and going on. That folder is no evidence. The interrupted files are in `qualify-trial-logs`.
