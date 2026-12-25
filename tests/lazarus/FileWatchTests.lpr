@@ -792,7 +792,8 @@ var H: THost; S: TLspSession; Main, Home: String; I: Integer;
     Right := Await(H, S, Main, Wanted, 15000);
     Pump(H, 1200); // for a Python that starts late
     Now := Runs - Before;
-    Check(Right and (Messages(S, Main) = '') = (Right and (Wanted = '')), What + ' [' + Messages(S, Main) + ']');
+    if Wanted = '' then Right := Right and (Messages(S, Main) = '') else Right := Right and (Pos(Wanted, Messages(S, Main)) > 0);
+    Check(Right, What + ' [' + Messages(S, Main) + ']');
     Check((Now = 0) or (Costly >= coNotChanged) and (not Plain or (Costly = coAll)) and (Now <= 6), Format('  Python was started %d times', [Now]));
   end;
 
