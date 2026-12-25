@@ -18,10 +18,15 @@ var
 procedure TestC;
 procedure TestCpp;
 procedure TestPython;
+procedure TestAttackC;
+procedure TestAttackCpp;
+procedure TestAttackPython;
+// What is said when answers are missing, cut or wrong.
+procedure TestSpoiled;
 
 implementation
 
-uses Windows, SysUtils, Classes, StrUtils, Generics.Collections, Forms, FpcFiles, fpjson, LspClient, LspSession, LspLifecycle,
+uses Windows, SysUtils, Classes, StrUtils, Math, Generics.Collections, Forms, FpcFiles, fpjson, LspClient, LspSession, LspLifecycle,
   SpiderBroker, CandidateScan, IsolationMethods, ClangdSupport, PyrightSupport, SemanticTruth, SemanticProof;
 
 type
@@ -93,15 +98,16 @@ begin
 end;
 
 procedure WriteCommands(Truth: TTruth; const Driver, Ext: String);
-var A: TJSONArray; Path, Name: String;
+var A, Words: TJSONArray; Path, Name: String;
 begin
   A := TJSONArray.Create;
   try
     for Path in Truth.Files do begin
       if ExtractFileExt(Path) <> Ext then Continue;
       Name := StringReplace(Copy(Path, Length(Truth.Root) + 1, MaxInt), '\', '/', [rfReplaceAll]);
-      A.Add(TJSONObject.Create(['directory', ExcludeTrailingPathDelimiter(Truth.Root), 'file', Name,
-        'arguments', TJSONArray.Create([Driver, '-c', Name])]));
+      Words := TJSONArray.Create([Driver, '-c', Name]);
+      if Ext = '.cpp' then Words.Insert(1, '-std=c++20');
+      A.Add(TJSONObject.Create(['directory', ExcludeTrailingPathDelimiter(Truth.Root), 'file', Name, 'arguments', Words]));
     end;
     TFile.WriteAllBytes(Truth.Root + 'compile_commands.json', BytesOf(A.AsJSON));
   finally A.Free end;
@@ -382,7 +388,7 @@ begin
 end;
 
 procedure TCase.Proofs(Native: Boolean);
-var C: TComparison; Wanted, Scope, Whys: TStringList; N, M, K: TEdgeClaim; P: TProver; F: TFalse; E: TTruthEdge; G: TKnownGap;
+var C, Calls: TComparison; Wanted, Scope, Whys, WantedCalls: TStringList; N, M, K: TEdgeClaim; P: TProver; F: TFalse; E: TTruthEdge; G: TKnownGap;
   Key, Why, S, T, Text, Name: String; I, Given: Integer; Lines: TStringList; All: TList<TEdgeClaim>; Got: TProofResult;
 
   function Made(const From, Target, Site: String): TEdgeClaim;
@@ -403,7 +409,10 @@ begin
   Wanted := TStringList.Create;
   Scope := TStringList.Create;
   Whys := TStringList.Create;
+  WantedCalls := TStringList.Create;
   Wanted.CaseSensitive := True;
+  WantedCalls.CaseSensitive := True;
+  Calls := TComparison.Create(FTruth, 'calls', FCondition);
   Lines := TStringList.Create;
   All := TList<TEdgeClaim>.Create;
   C := TComparison.Create(FTruth, 'proof', FCondition);
@@ -431,9 +440,12 @@ begin
       if Wanted.IndexOf(Key) < 0 then begin
         Wanted.Add(Key);
         FTrue.Add(N);
-        if Got = prUse then C.Add(Key);
-      end else if (Got = prUse) and (C.Got.IndexOf(Key) < 0) then C.Add(Key);
-      if Got <> prUse then Whys.Values[Key] := ProofName[Got] + ', ' + Why;
+        if E.Kind = 'call' then WantedCalls.Add(Key);
+      end;
+      if (Got in Shown) and (C.Got.IndexOf(Key) < 0) then C.Add(Key);
+      // That a mere use is called may never be said, so no gap can allow it.
+      if (Got = prCall) and (Calls.Got.IndexOf(Key) < 0) then Calls.Add(Key);
+      if Got <> prCall then Whys.Values[Key] := ProofName[Got] + ', ' + Why;
     end;
     for G in FTruth.Gaps do if (Wanted.IndexOf(G.Key) >= 0) then Scope.Add(G.Key);
     C.Compare(Wanted, Scope);
@@ -442,6 +454,14 @@ begin
     if not C.Ok then FBad := FBad + ' proof';
     Inc(FExact, C.Exact);
     Inc(FKnown, C.Known);
+    Scope.Clear;
+    for G in FTruth.Gaps do if WantedCalls.IndexOf(G.Key) >= 0 then Scope.Add(G.Key);
+    Calls.Compare(WantedCalls, Scope);
+    WriteLn(Calls.Summary);
+    for Key in Calls.Unlisted do WriteLn('    ', Whys.Values[Copy(Key, 9, MaxInt)]);
+    if not Calls.Ok then FBad := FBad + ' calls';
+    Inc(FExact, Calls.Exact);
+    Inc(FKnown, Calls.Known);
 
     for E in FTruth.Edges do if E.Kind = 'not' then F.Try1('listed', Made(E.From, E.Target, E.Site));
     // Every caller with every target at every marked place, twice for each language.
@@ -491,8 +511,8 @@ begin
         end;
       end;
     end;
-    WriteLn(Format('proof      %-8s %d claims of the server are true, %d of %d edges pass. False ones: %d rejected, %d undecided, %d passed',
-      [FCondition, Given, C.Exact, Wanted.Count, F.Rejected, F.Undecided, F.Passed]));
+    WriteLn(Format('proof      %-8s %d claims of the server are true, %d of %d edges pass, %d of %d as calls. False ones: %d rejected, %d undecided, %d passed',
+      [FCondition, Given, C.Exact, Wanted.Count, Calls.Exact, WantedCalls.Count, F.Rejected, F.Undecided, F.Passed]));
     WriteLn('  tried: ', Listed(F.Kinds));
     WriteLn('  stopped by: ', Listed(F.Reasons));
     for S in F.Names do WriteLn('  PASSED ', S);
@@ -501,64 +521,136 @@ begin
     Flush(Output);
   finally
     C.Free;
+    Calls.Free;
     P.Free;
     F.Free;
     All.Free;
     Lines.Free;
     Wanted.Free;
+    WantedCalls.Free;
     Scope.Free;
     Whys.Free;
   end;
   if FBad <> '' then Failures := Failures + Format(' %s:%s', [FCondition, FBad]);
 end;
 
-procedure TCase.Coverage(Native: Boolean);
-var S: String; D: TDiscovery; F: TFoundCall; E: TTruthEdge; Found: TStringList; Asked1, Empty, Partly, Missed: Integer; Bad: String;
+// Which gap speaks of this place. The gaps that every discovery has do not count:
+// they would also be there if nothing had been noticed. A gap with a number speaks
+// only of that many places. Spent counts them.
+function SpokenOf(D: TDiscovery; const Site: TPlace; Incoming: Boolean; Spent: TStringList): Boolean;
+var G: TGap;
 
-  // Something the truth has and the discovery has not must be announced, an empty list too.
-  procedure Judge(const What, Said: String; Count, Lost: Integer);
+  function Left: Boolean;
+  var Key: String; N: Integer;
   begin
-    Inc(Asked1);
+    N := StrToIntDef(Copy(G.Detail, 1, Pos(' ', G.Detail) - 1), MaxInt);
+    Key := G.Path + ' ' + G.Detail;
+    Result := StrToIntDef(Spent.Values[Key], 0) < N;
+    if Result then Inc1(Spent, Key);
+  end;
+
+begin
+  for G in D.Gaps do begin
+    if G.Kind in [gpRequestLimit, gpStopped] then Exit(True);
+    if Incoming then begin
+      if G.Kind in [gpTooManyCallers, gpCallersNotSearched] then Exit(True);
+      // clangd without its index says that it read only the open files.
+      if (G.Kind = gpFileNotRead) and (G.Path = '') then Exit(True);
+      if (G.Kind in [gpFileNotRead, gpNoAnswer]) and SameFileName(G.Path, Site.Path) then Exit(True);
+      if (G.Kind = gpFileUnexplained) and ((G.Path = '') or SameFileName(G.Path, Site.Path)) and Left then Exit(True);
+    end else begin
+      if (G.Kind = gpNoAnswer) and SameFileName(G.Path, Site.Path) then Exit(True);
+      if (G.Kind = gpNotReported) and SameFileName(G.Path, Site.Path) and (StartsStr('not checked', G.Detail) or
+         StartsStr(Format('%d:%d ', [Site.Line, Site.Col]), G.Detail)) then Exit(True);
+      // The line of an included piece is in another file.
+      if (G.Kind = gpNotReported) and StartsStr('code of another file', G.Detail) and not SameFileName(G.Path, Site.Path) then Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function SitesOf(List: TList<TFoundCall>): TArray<TPlace>;
+var I: Integer;
+begin
+  SetLength(Result, List.Count);
+  for I := 0 to List.Count - 1 do Result[I] := List[I].Site;
+end;
+
+// Each call that the truth has and the discovery has not must be spoken of by a
+// gap for just this place or file. Where none is, the truth has to list it.
+procedure TCase.Coverage(Native: Boolean);
+var S, Key: String; D: TDiscovery; F: TFoundCall; E: TTruthEdge; Found, Wanted, Scope, Spent: TStringList; Questions, Empty, Partly, Missed: Integer; Bad: String;
+  C: TComparison; P: TProver; G: TKnownGap;
+
+  procedure Judge(const What, Said: String; Count: Integer; Incoming: Boolean);
+  var Lost: Integer;
+  begin
+    Spent.Clear;
+    Inc(Questions);
+    if Count = 0 then Inc(Empty);
+    Lost := 0;
+    for E in FTruth.Edges do begin
+      if not MatchStr(E.Kind, ['call', 'open']) or (IfThen(Incoming, E.Target, E.From) <> S) then Continue;
+      Key := E.Key;
+      if Incoming then Key := 'into:' + E.Site;
+      if E.Kind = 'open' then Key := 'open:' + E.Site;
+      Wanted.Add(Key);
+      // At an open place a target is reported that the prover has to refuse. That is not silence.
+      if Found.IndexOf(E.Site) >= 0 then begin C.Add(Key); Continue end;
+      Inc(Lost);
+      if SpokenOf(D, FTruth.Place(E.Site), Incoming, Spent) then C.Add(Key);
+    end;
     if Lost > 0 then Inc(Partly);
     Inc(Missed, Lost);
-    if Count = 0 then Inc(Empty);
     if (Pos('incomplete: ', Said) = 0) and (Pos('not known: ', Said) = 0) or EndsStr(': ', Said) then
       Bad := Bad + LineEnding + '  SILENT ' + What + ' of ' + S + ': ' + Said;
   end;
 
-  function Lost(Incoming: Boolean): Integer;
-  begin
-    Result := 0;
-    for E in FTruth.Edges do
-      if (E.Kind = 'call') and (IfThen(Incoming, E.Target, E.From) = S) and (Found.IndexOf(E.Site) < 0) then Inc(Result);
-  end;
-
 begin
   Found := TStringList.Create;
+  Wanted := TStringList.Create;
+  Scope := TStringList.Create;
+  Spent := TStringList.Create;
   Found.CaseSensitive := True;
-  Asked1 := 0; Empty := 0; Partly := 0; Missed := 0; Bad := '';
+  Wanted.CaseSensitive := True;
+  Questions := 0; Empty := 0; Partly := 0; Missed := 0; Bad := '';
+  C := TComparison.Create(FTruth, 'silence', FCondition);
+  P := TProver.Create(FRunner, IfThen(Native, '', Via('')));
+  P.Sources := FTruth.Files.ToStringArray;
   try
     for S in FTruth.Functions do begin
       if not Asked(S) then Continue;
       D := TDiscovery.Create(FRunner, FTruth.Place(S));
       try
         D.Outward;
+        P.Explain(FTruth.Place(S), SitesOf(D.Calls), D);
         if Native then D.SizedCallers(FTruth.Files.ToStringArray, TSizeBound.Standard)
         else D.SearchCallers(FTruth.Files.ToStringArray, TScanLimits.Standard);
         D.Finish;
         Found.Clear;
         for F in D.Callers do Found.Add(FTruth.LabelAt(F.Site));
-        Judge('callers', D.CallersText, D.Callers.Count, Lost(True));
+        Judge('callers', D.CallersText, D.Callers.Count, True);
         Found.Clear;
         for F in D.Calls do Found.Add(FTruth.LabelAt(F.Site));
-        Judge('calls', D.CallsText, D.Calls.Count, Lost(False));
+        Judge('calls', D.CallsText, D.Calls.Count, False);
       finally D.Free end;
     end;
-    WriteLn(Format('coverage   %-8s %d questions, %d with an empty list, %d calls missed in %d of them, each announced: %s',
-      [FCondition, Asked1, Empty, Missed, Partly, IfThen(Bad = '', 'yes', 'NO')]), Bad);
+    for G in FTruth.Gaps do if Wanted.IndexOf(G.Key) >= 0 then Scope.Add(G.Key);
+    C.Compare(Wanted, Scope);
+    WriteLn(Format('coverage   %-8s %d questions, %d with an empty list, %d calls missed in %d of them. Each answer says it is incomplete: %s',
+      [FCondition, Questions, Empty, Missed, Partly, IfThen(Bad = '', 'yes', 'NO')]), Bad);
+    WriteLn(C.Summary);
     Flush(Output);
     if Bad <> '' then Failures := Failures + ' ' + FCondition + ': coverage';
-  finally Found.Free end;
+    if not C.Ok then Failures := Failures + ' ' + FCondition + ': silence';
+  finally
+    Found.Free;
+    Wanted.Free;
+    Scope.Free;
+    Spent.Free;
+    C.Free;
+    P.Free;
+  end;
 end;
 
 // As if the claim came just now from this runner.
@@ -850,5 +942,240 @@ begin
     Check(Failures = '', 'differences in' + Failures);
   finally Truth.Free end;
 end;
+
+// Sources written to deceive both witnesses at once.
+procedure TestAttack(const Name, Driver, Ext: String);
+var Truth: TTruth; R: TMethodRunner; C: TCase; Native: Boolean;
+begin
+  Failures := '';
+  Native := Driver <> '';
+  Truth := TTruth.Create(FixtureFolder + Name, WorkFolder + 'semantics-' + Name);
+  if Native then WriteCommands(Truth, Driver, Ext);
+  try
+    R := Opened(Truth, Native, Truth.Files.ToStringArray);
+    C := TCase.Create(Truth, R, 'open', Truth.Files.ToStringArray);
+    try C.Relations(Native) finally C.Free; Finish(R) end;
+    Check(Failures = '', 'differences in' + Failures);
+  finally Truth.Free end;
+end;
+
+{ Spoiled answers }
+
+type
+  // Stands between the server and whoever asks.
+  TSpoiler = class
+    Method: String;          // '' for none
+    Only: Integer;           // the first, the second, ... answer of it, or 0 for all
+    Outcome: TGraphOutcome;
+    Moved: String;           // a file whose places are one line too far down
+    Count, Done: Integer;
+    procedure Reply(const AMethod, Params: String; var A: TAnswer);
+  end;
+
+procedure TSpoiler.Reply(const AMethod, Params: String; var A: TAnswer);
+var I: Integer; V: TJSONData; O: TJSONObject; Name, Part: String; R: TJSONData;
+begin
+  if (Moved <> '') and MatchStr(AMethod, [DefinitionMethod, OutgoingMethod, IncomingMethod, ReferencesMethod]) then
+    for I := 0 to High(A.Items) do begin
+      V := GetJSON(A.Items[I], True);
+      try
+        O := V as TJSONObject;
+        for Name in TArray<String>.Create('to', 'from') do if O.Find(Name) is TJSONObject then O := O.Objects[Name];
+        if not SameFileName(ExpandFileName(UriToPath(O.Get('uri', ''))), ExpandFileName(Moved)) then Continue;
+        for Name in TArray<String>.Create('range', 'selectionRange') do
+          for Part in TArray<String>.Create('.start.line', '.end.line') do begin
+            R := O.FindPath(Name + Part);
+            if R <> nil then R.AsInteger := R.AsInteger + 1;
+          end;
+        A.Items[I] := V.AsJSON;
+        Inc(Done);
+      finally V.Free end;
+    end;
+  if (Method = '') or (AMethod <> Method) or not A.Ok then Exit;
+  Inc(Count);
+  if (Only > 0) and (Count <> Only) then Exit;
+  Inc(Done);
+  A.Outcome := Outcome;
+  if Outcome = goCapped then SetLength(A.Items, Length(A.Items) div 2)
+  else A.Items := nil;
+  if Outcome = goEmpty then A.Seen := 0;
+  if Outcome = goError then A.Error := 'spoiled';
+end;
+
+// One function of the project, first with good answers, then with every kind of bad one.
+procedure TestSpoiledIn(const Name, Driver, Ext, About, Used: String; const Methods: array of String);
+var Truth: TTruth; R: TMethodRunner; C: TCase; Spoiler: TSpoiler; Native: Boolean; Good, Known: TStringList; Method, Path, Why, Bad: String;
+  Outcome: TGraphOutcome; Runs, Cut, K, Before, Asked1, GoodCount: Integer; Claims: TList<TEdgeClaim>; N, M: TEdgeClaim; P: TProver; Got: TProofResult;
+
+  // All that is found, and all gaps, one in each line.
+  procedure Discover(const S: String; Limit: Integer; Into: TStringList; out Count: Integer);
+  var D: TDiscovery; F: TFoundCall; G: TGap; Q: TProver;
+  begin
+    Into.Clear;
+    D := TDiscovery.Create(R, Truth.Place(S));
+    Q := TProver.Create(R, IfThen(Native, '', Truth.Files[0]));
+    Q.Sources := Truth.Files.ToStringArray;
+    try
+      D.MaxRequests := Limit;
+      D.Outward;
+      Q.Explain(Truth.Place(S), SitesOf(D.Calls), D);
+      if Native then D.SizedCallers(Truth.Files.ToStringArray, TSizeBound.Standard)
+      else D.SearchCallers(Truth.Files.ToStringArray, TScanLimits.Standard);
+      D.Finish;
+      for F in D.Calls do Into.Add(Format('call %s %s', [F.Site.Text, BoolToStr(F.Agreed, 'agreed', 'not agreed')]));
+      for F in D.Callers do Into.Add('caller ' + F.Site.Text + ' ' + BoolToStr(F.Agreed, 'agreed', 'not agreed'));
+      Count := Into.Count;
+      for G in D.Gaps do Into.Add('gap ' + GapName[G.Kind] + ' ' + ExtractFileName(G.Path) + ' ' + G.Detail);
+      if (Pos('incomplete: ', D.CallersText) = 0) and (Pos('not known: ', D.CallersText) = 0) or
+         (Pos('incomplete: ', D.CallsText) = 0) and (Pos('not known: ', D.CallsText) = 0) then Bad := Bad + LineEnding + '  no word about gaps';
+    finally D.Free; Q.Free end;
+  end;
+
+  // Fewer results without a gap that the good run has not is silence.
+  procedure Judge(const What: String; Count: Integer; Now: TStringList);
+  var S: String; Lost, Said: Integer;
+  begin
+    Inc(Runs);
+    Lost := 0;
+    Said := 0;
+    for S in Good do if not StartsStr('gap ', S) and (Now.IndexOf(S) < 0) then Inc(Lost);
+    for S in Now do begin
+      if StartsStr('gap ', S) and (Good.IndexOf(S) < 0) then Inc(Said);
+      if not StartsStr('gap ', S) and EndsStr(' agreed', S) and not EndsStr('not agreed', S) and (Good.IndexOf(S) < 0) then
+        Bad := Bad + LineEnding + '  ' + What + ' invents ' + S;
+    end;
+    if Lost > 0 then Inc(Cut);
+    if (Lost > 0) and (Said = 0) then Bad := Bad + LineEnding + Format('  %s: %d results are gone, and nothing says so', [What, Lost]);
+  end;
+
+begin
+  Failures := '';
+  Bad := '';
+  Runs := 0;
+  Cut := 0;
+  Native := Driver <> '';
+  Truth := TTruth.Create(FixtureFolder + Name, WorkFolder + 'semantics-' + Name);
+  if Native then WriteCommands(Truth, Driver, Ext);
+  Good := TStringList.Create;
+  Known := TStringList.Create;
+  Good.CaseSensitive := True;
+  Known.CaseSensitive := True;
+  Spoiler := TSpoiler.Create;
+  Claims := TList<TEdgeClaim>.Create;
+  R := Opened(Truth, Native, Truth.Files.ToStringArray);
+  C := TCase.Create(Truth, R, 'open', Truth.Files.ToStringArray);
+  try
+    // Waits until the server knows everything, and collects the edges that pass.
+    C.Relations(Native);
+    P := TProver.Create(R, IfThen(Native, '', Truth.Files[0]));
+    P.Sources := Truth.Files.ToStringArray;
+    try
+      for N in C.Claims do if P.Prove(N, Why) in Shown then Claims.Add(N);
+    finally P.Free end;
+    R.OnReply := Spoiler.Reply;
+    for Path in SplitString(About, ',') do begin
+      Spoiler.Method := '';
+      Before := R.Asked;
+      Discover(Path, 200, Good, GoodCount);
+      Asked1 := R.Asked - Before;
+      Discover(Path, 200, Known, K);
+      Check((GoodCount > 0) and (Known.Text = Good.Text), 'the same question gives the same twice: ' + Path);
+      for Method in Methods do
+        for Outcome := Low(TGraphOutcome) to High(TGraphOutcome) do
+          for K := 0 to 2 do begin
+            if Outcome = goAnswered then Continue;
+            Spoiler.Method := Method;
+            Spoiler.Outcome := Outcome;
+            Spoiler.Only := K;
+            Spoiler.Count := 0;
+            Spoiler.Done := 0;
+            Discover(Path, 200, Known, Before);
+            if Spoiler.Done > 0 then Judge(Format('%s, %s %s (%d)', [Path, Method, OutcomeText[Outcome], K]), Before, Known);
+          end;
+      Spoiler.Method := '';
+      for K := 0 to Min(Asked1, 60) do begin
+        Discover(Path, K, Known, Before);
+        Judge(Format('%s, at most %d requests', [Path, K]), Before, Known);
+      end;
+    end;
+    WriteLn(Format('spoiled    %-8s %d discoveries with bad answers or few requests, %d of them found less, all said so: %s',
+      [Name, Runs, Cut, IfThen(Bad = '', 'yes', 'NO')]), Bad);
+    if (Bad <> '') or (Cut = 0) then Failures := Failures + ' discovery';
+
+    // No edge passes the prover on a bad answer, and no use becomes a call.
+    Bad := '';
+    Runs := 0;
+    for Method in Methods do
+      for Outcome := Low(TGraphOutcome) to High(TGraphOutcome) do begin
+        if Outcome = goAnswered then Continue;
+        N := Claims[Runs mod Claims.Count];
+        P := TProver.Create(R, IfThen(Native, '', Truth.Files[0]));
+        P.Sources := Truth.Files.ToStringArray;
+        Spoiler.Method := Method;
+        Spoiler.Outcome := Outcome;
+        Spoiler.Only := 0;
+        Spoiler.Count := 0;
+        Spoiler.Done := 0;
+        try
+          Got := P.Prove(N, Why);
+          if Spoiler.Done = 0 then Continue;
+          Inc(Runs);
+          if (Got = prCall) or (Got = prUse) and (Pos(Method, Used) = 0) then
+            Bad := Bad + LineEnding + Format('  %s passes as %s with %s %s', [ClaimKey(Truth, N), ProofName[Got], Method, OutcomeText[Outcome]]);
+        finally P.Free end;
+      end;
+    Spoiler.Method := '';
+    // An old index: every answer has the old place of the target, and all agree.
+    K := 0;
+    for N in Claims do begin
+      P := TProver.Create(R, IfThen(Native, '', Truth.Files[0]));
+      P.Sources := Truth.Files.ToStringArray;
+      Spoiler.Moved := N.Target.Path;
+      Spoiler.Done := 0;
+      M := N;
+      Inc(M.Target.Line);
+      try
+        Got := P.Prove(M, Why);
+        Inc(K);
+        if (Got in Shown) or (Spoiler.Done = 0) then
+          Bad := Bad + LineEnding + Format('  %s passes as %s at its old place', [ClaimKey(Truth, N), ProofName[Got]]);
+      finally P.Free end;
+    end;
+    WriteLn(Format('spoiled    %-8s %d edges with a bad answer and %d with an old place of the target, none passes: %s',
+      [Name, Runs, K, IfThen(Bad = '', 'yes', 'NO')]), Bad);
+    if (Bad <> '') or (Runs < 20) then Failures := Failures + ' proofs';
+    Check(Failures = '', 'spoiled answers in' + Failures);
+  finally
+    R.OnReply := nil;
+    C.Free;
+    Finish(R);
+    Spoiler.Free;
+    Claims.Free;
+    Good.Free;
+    Known.Free;
+    Truth.Free;
+  end;
+end;
+
+procedure TestSpoiled;
+begin
+  // The tree and the tokens add that a use is a call. Without them it stays a use in C.
+  // In C++ the tree also has to show that the name is settled.
+  TestSpoiledIn('c', 'clang', '.c', 'main.direct,main.helper', TreeMethod + ',' + TokensMethod,
+    [OutlineMethod, PrepareMethod, OutgoingMethod, IncomingMethod, DefinitionMethod, ReferencesMethod, TreeMethod]);
+  TestSpoiledIn('cpp', 'clang++', '.cpp', 'm.objects,s.Shape.name', TokensMethod,
+    [OutlineMethod, PrepareMethod, OutgoingMethod, IncomingMethod, DefinitionMethod, ReferencesMethod, TreeMethod, TokensMethod]);
+  TestSpoiledIn('py', '', '.py', 'm.plain,p.hub', '',
+    [OutlineMethod, PrepareMethod, OutgoingMethod, DefinitionMethod, HighlightMethod]);
+end;
+
+procedure TestAttackC;
+begin TestAttack('c-attack', 'clang', '.c') end;
+
+procedure TestAttackCpp;
+begin TestAttack('cpp-attack', 'clang++', '.cpp') end;
+
+procedure TestAttackPython;
+begin TestAttack('py-attack', '', '.py') end;
 
 end.

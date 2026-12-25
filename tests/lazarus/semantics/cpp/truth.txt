@@ -199,3 +199,18 @@ gap outgoing single extra m.defaulted > h.pick.int @ m38 : a default value count
 gap outgoing single extra m.objects > h.Point.ctor @ m.qualified : the place is the start of the qualified name
 gap proof single,bodies missing m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m15 m16 m17 m18 m19 m24 m25 m26 m27 m28 m29 m30 m33 m36 m37 : the file of the target is not open
 gap proof closed missing h4 m1 m2 m3 m15 m16 m17 m18 m19 m24 m29 m30 m33 m36 m37 : the file of the caller is not open
+
+unchecked m36 : the tree that clang prints has no types, and this is in one
+
+# True calls that are not confirmed as calls. Most of them still pass as uses.
+gap calls open,edited,single,indexed,closed,bodies,tworoots missing m23 : a method that is overridden looks like one with two bodies
+gap calls open,edited,single,indexed,bodies,tworoots missing m31 : a lambda is around it, and the tree does not show who runs that
+gap calls open,edited,indexed,tworoots missing m30 : a lambda is around it, and the tree does not show who runs that
+gap calls single,bodies missing m30 m16 m17 m15 m10 m9 m24 m26 m27 m28 m25 m29 m18 m19 m2 m1 m3 m8 m7 m6 m5 m4 : the file of the target is not open
+gap calls closed missing m30 m16 m17 m15 m24 m29 m18 m19 m2 m1 m3 h4 : the file of the caller is not open
+gap calls open,edited,single,indexed,closed,bodies,tworoots missing m20 : the using-declaration is named beside the function
+gap calls open,edited,indexed,tworoots missing m16 m15 : the tokens do not tell whether an operator is virtual
+gap calls open,edited,single,indexed,closed,bodies,tworoots missing m13 : the definition is the object or the class, not the constructor
+gap calls open,edited,indexed,closed missing s1 : the definition is the object or the class, not the constructor
+gap calls open,edited,indexed,tworoots missing m17 : the tokens have no name of the class at a destructor, so nothing tells whether it is virtual
+gap silence open,edited,single,indexed,bodies,tworoots missing m14 : it is reported, but at the start of the qualified name

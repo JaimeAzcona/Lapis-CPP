@@ -54,13 +54,24 @@ fn m.no_calls
 fn x.replacement
 fn x.use_patched
 
-call p.other > p.hub @ p1
 other m.renamed
 
+# run <statement>: what check_truth.py runs, to compare a real run with this file.
+# Child.run and Child.helper would call each other for ever.
+run import main, provider, contextlib
+run provider.Child.helper = lambda self: 0
+run provider.other(), provider.decorated(), main.plain(), main.exports(), main.classes(), main.parameter(provider.Alpha(1)), main.untyped(provider.Beta())
+run main.statics(), main.use_decorated(), main.outer(), main.passed(), main.dynamic('hub'), main.strings(), main.use_again(), main.use_either()
+run main.use_renamed(), main.Body().method(), main.no_calls()
+run with contextlib.suppress(AttributeError): main.shadow(provider.other)
+run import patched; patched.use_patched()
+
+call p.other > p.hub @ p1
 call p.Alpha.size > p.hub @ p8
 call p.Child.run > outside.super @ p9
-call p.Child.run > p.Alpha.run @ p3
-# self may be of a class derived from Child, so what runs is settled later.
+# super() and self depend on the class of the object, which may be derived from Child,
+# so what runs is settled later.
+use  p.Child.run > p.Alpha.run @ p3
 use  p.Child.run > p.Child.helper @ p4
 use  p.Child.helper > p.Child.run @ p5
 call - > p.wrap @ p7
@@ -114,9 +125,12 @@ open m.use_either @ m31 : two definitions, a condition chooses
 
 silent m.classes > p.Alpha.init : creating the object
 silent m.use_decorated > p.wrapper : through the decorator
+silent p.wrapper > p.decorated : the parameter
 silent m.dynamic > p.hub : a name in a string
 silent m.dynamic > m.plain : a name in a string
 silent x.use_patched > x.replacement : through the replaced attribute
+
+reached p3 m14 m15 : this run used objects of just these classes
 
 not m.plain > i.hub @ m1 : the same name in another module
 not m.plain > p.hub @ m4 : the same name in another module
@@ -160,9 +174,17 @@ gap outgoing * extra m.use_either > m.either.first @ m31 : all functions of the 
 gap outgoing * extra m.use_either > m.either.second @ m31 : all functions of the same name are given
 gap outgoing * extra m.Body.method > p.hub @ m35 : a default value counts for the function that has it
 gap outgoing * extra m.outer > p.hub @ m21 : calls in a nested function count for the one around it too
-gap outgoing * kind p4 p5 m14 m15 m20 x1 : the function the name is declared with, whatever runs
+gap outgoing * kind p3 p4 p5 m14 m15 m20 x1 : the function the name is declared with, whatever runs
 gap outgoing * missing m33 : nothing is reported for a call through a variable
 gap outgoing * twice m40 m42 : one target for each overload in the library
 
+gap proof * missing x1 : an assignment to this attribute in the file may have replaced it
 gap proof * missing m29 : the definition has two targets
 gap proof * missing p9 m40 m42 m43 : a file outside the project, which nobody watches
+
+# True calls that are not confirmed as calls. Most of them still pass as uses.
+gap calls closed,open,edited missing m10 m13 m11 m12 m19 : a method, so the class of the object decides
+gap calls closed,open,edited missing m40 m42 m43 p9 : a file outside the project, which nobody watches
+gap calls closed,open,edited missing m22 : a lambda is around it, and who runs that is open
+gap calls closed,open,edited missing m29 : the definition has two targets
+gap silence open,edited missing into:m33 into:m34 : the file has it under another name, and only the general sentences of each answer cover that

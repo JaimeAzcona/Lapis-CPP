@@ -33,7 +33,7 @@ Worktrees: `C:\Users\jazco\.codex\worktrees\m83a-remediation\<name>`, branch `m8
   - Item 5: checked by reading and with threads stuck for 9 s. The log lock was the one thing freed too early, now fixed.
   - Remaining: a server that ends with code 0, or closes its input, while another process holds the pipes is noticed only as a stall. Crashes 60 s or more apart still restart without end, as before.
 - **Worker 1 has fixed I2, I3, I4 and I10** on `m83a-w1-framing`. The lead has read the whole diff and found no defect. Before the merge: the independent tests, and the operator's decision on the message limits.
-  - The memory estimate is 1.02 to 1.88 times the real heap, 0.93 for a few strings full of `\u` escapes. Of 512 MiB, the outline of a Python file with 20,000 functions takes 51% and 20,000 references take 13%. The 512 MiB were always reached before the 64 MiB of text.
+  - The memory estimate is 1.02 to 1.88 times the real heap, 0.93 for a few strings full of `\u` escapes. (Corrected on 2026-12-25: other shapes went down to 0.89. See the [last section](#corrections-after-the-audits-of-2026-12-25).) Of 512 MiB, the outline of a Python file with 20,000 functions takes 51% and 20,000 references take 13%. The 512 MiB were always reached before the 64 MiB of text.
   - Open: `Content-Length: x` still loses a message without ending requests, because `IsolationTests.lpr:397` wants the request behind it to survive.
 - **Worker 5 has finished the independent tests** at `11f6abf`, without reading a fix. On the unchanged base, twice in full: all 124 checks for open findings fail, all 191 guards pass. I1 to I19 have a failing test there, I20 has only a guard. The record is `tests/lazarus/TransportTests.base.txt`. Its time and memory limits are the worker's own. It now reviews the combined branches and tries to break them.
 
@@ -281,3 +281,29 @@ The number of isolation checks varies between 1,615 and 1,618, because one test 
 - The review's probes and raw results are in `third_party\out\m83a-review` of the `m8-wip` worktree. Drafts of the workers are in `third_party\out\remediation-scratch` of each worktree. Git ignores both, so they exist only on this machine.
 - Build: `scripts\build-lazarus.ps1 -Target Isolation`, about 75 s, no window.
 - The other team works on `m8-parallel-dev`. Do not merge or cherry-pick it. It also changes `EditorTests.lpr`, `SpiderTests.pas` and `SpiderGraph.pas`.
+
+## Corrections after the audits of 2026-12-25
+
+Each audit was made by a reviewer who had not written the code. The lead checked the main findings in the source and read each source change before its merge.
+
+### Concurrency, merged
+
+- **The UI thread could wait for the reader.** Both used one lock for the notes about graph requests. If Windows suspended the reader inside it, a keystroke or a request waited, also without any graph. Now there is no lock: a fixed table of 64 requests per server, changed by atomic operations. If a server answers none of them, further graph requests are refused and reported until an answer comes or it restarts.
+- **A failed allocation in graph work** ended the graph decoder for good, or restarted the editor's connection. Now it costs that one graph request.
+- Tests: `SideLaneTests.pas`. They fail on the old source, or on a copy of it with the test hooks added.
+
+### Memory, merged
+
+- **A damaged message could end the IDE.** A line break inside a string, in a message that ends too early, hid any depth from the guard. 100 KB were enough. Such a message is now refused with one error, and the connection goes on. A complete message with such a break and other text behind it is refused too.
+- **The estimate was too low** for some lists, down to 0.89 of the real heap. Now it is 1.01 to 1.94 times the real heap in all measured shapes, and up to 2.9 times for strings full of `\u` escapes. The limit of 512 MiB is the same, so about 2% fewer references fit.
+- The direct reader took the ID 7.5 for 7. Now it declines it, like the tree parser.
+- Tests: `FrameGuardTests.pas`, called by `LocationTests`.
+
+On the merged source 1,615 isolation, 2,117 core, 1,793 Spiderweb and 83 location checks pass, and the IDE builds. The number of isolation checks differs by a few from run to run, and the reason has not been looked into.
+
+### Known limits found by the audits
+
+- If Windows has no memory left even for small blocks, the program can end without a message. Raising an exception needs memory in FPC 3.2.2, and that fails again without end. Large replies that do not fit are normally refused with an error.
+- The limits of 512 MiB for one message and 64 MiB for waiting messages do not bound the whole program. A message no longer counts once its callback runs, and an empty queue admits one message of any allowed size. So one tree in use and one waiting can exist together, plus their text.
+- The UI thread can still wait briefly for the lock of the outbox or inbox if Windows suspends the reader or writer inside it. The lock is never held during a write to the pipe.
+- At exit, an unfinished launch can raise an exception that its own thread catches. With logging on, the lock of the log can be freed under a launch that is still running.

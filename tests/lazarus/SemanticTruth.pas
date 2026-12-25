@@ -189,7 +189,8 @@ begin
           end;
           if Name = 'operator' then begin
             C := PosEx('(', Line, A);
-            if Line[C + 1] = ')' then C := C + 2;
+            // Only of operator() the brackets belong to the name.
+            if C = A + Length('operator') then C := C + 2;
             Name := Copy(Line, A, C - A);
           end;
           // @[label=name] where a macro makes up the name.
@@ -246,6 +247,8 @@ begin
         SetLength(Text, A - 1);
       end;
       Word := Next;
+      // For check_truth.py, which compares this file with a compiler and a real run.
+      if MatchStr(Word, ['run', 'unchecked', 'reached']) then Continue;
       if Word = 'fn' then Functions.Add(Next)
       else if Word = 'class' then Classes.Add(Next)
       else if Word = 'other' then Others.Add(Next)
@@ -274,7 +277,7 @@ begin
         end;
         G.Reason := Reason;
         if Reason = '' then raise Exception.CreateFmt('FAIL %s line %d has no reason', [Path, I + 1]);
-        if (G.Relation = 'proof') and (G.What <> 'missing') then raise Exception.Create('FAIL no false edge may pass, whatever the reason');
+        if MatchStr(G.Relation, ['proof', 'calls', 'silence']) and (G.What <> 'missing') then raise Exception.Create('FAIL no false edge may pass, whatever the reason');
         // Either one edge in full, or the sites of true edges, or symbols.
         if Pos(' > ', Text) > 0 then begin G.Key := Trim(Text); Gaps.Add(G) end
         else repeat
