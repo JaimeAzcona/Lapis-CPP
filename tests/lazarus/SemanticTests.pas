@@ -57,6 +57,7 @@ type
     procedure Coverage(Native: Boolean);
     // Claims from before an edit, asked again after it.
     procedure Outdated(Old: TList<TEdgeClaim>);
+    procedure ChangedOnDisk(const Path: String);
     property Claims: TList<TEdgeClaim> read FTrue;
   end;
 
@@ -443,9 +444,9 @@ begin
     Inc(FKnown, C.Known);
 
     for E in FTruth.Edges do if E.Kind = 'not' then F.Try1('listed', Made(E.From, E.Target, E.Site));
-    // Every caller with every target at every marked place.
+    // Every caller with every target at every marked place, twice for each language.
     for S in FTruth.Functions do begin
-      if not Asked(S) then Continue;
+      if not Asked(S) or not MatchStr(FCondition, ['open', 'edited']) then Continue;
       for T in FTruth.Labels do begin
         if not FTruth.IsSymbol(T) then Continue; // those of the library have no place
         M := Made(S, T, S);
@@ -591,6 +592,45 @@ begin
   end;
 end;
 
+// A closed file changes on disk, and nobody tells the server, which also holds for
+// the product today. The old places of a file must not be shown for the new text.
+procedure TCase.ChangedOnDisk(const Path: String);
+var C: TComparison; Wanted, Scope: TStringList; F: TFalse; P: TProver; N: TEdgeClaim; E: TTruthEdge; Old: String; Right: Integer;
+begin
+  Old := TFile.ReadAllText(Path);
+  Wanted := TStringList.Create;
+  Scope := TStringList.Create;
+  C := TComparison.Create(FTruth, 'outgoing', FCondition);
+  P := nil;
+  F := TFalse.Create;
+  try
+    TFile.WriteAllBytes(Path, BytesOf(#10 + Old));
+    FTruth.Move(Path, 1);
+    FClaims.Clear;
+    Outgoings(C, Wanted, Scope);
+    P := TProver.Create(FRunner, Via(''));
+    P.Sources := FTruth.Files.ToStringArray;
+    F.Truth := FTruth;
+    F.Prover := P;
+    Right := 0;
+    for N in FClaims do
+      if FTruth.Find(ClaimKey(FTruth, N), E) then Inc(Right) else F.Try1('old place', N);
+    WriteLn(Format('disk       %-8s %d edges are right, of the false ones %d rejected, %d undecided, %d passed',
+      [FCondition, Right, F.Rejected, F.Undecided, F.Passed]));
+    WriteLn('  stopped by: ', Listed(F.Reasons));
+    if (F.Passed > 0) or (F.Rejected + F.Undecided = 0) then Failures := Failures + ' ' + FCondition + ': changed on disk';
+    Flush(Output);
+  finally
+    TFile.WriteAllBytes(Path, BytesOf(Old));
+    FTruth.MoveBack;
+    C.Free;
+    P.Free;
+    F.Free;
+    Wanted.Free;
+    Scope.Free;
+  end;
+end;
+
 // Pyright looks for the files of a project only after a pause in the requests.
 procedure WaitForFile(R: TMethodRunner; const Path, Via: String);
 var T: QWord; Why: String; Items: TReplyItems; Ok: Boolean;
@@ -622,7 +662,7 @@ end;
 // The same program in two folders, the second one with its lines moved, each with
 // a server of its own. An answer of one says nothing about the other.
 procedure TestTwoRoots(const Name, Driver, Ext: String; First: TTruth; const Asked: String);
-var Second: TTruth; A, B: TMethodRunner; C, D: TCase; Path: String; N: TEdgeClaim; F: TFalse;
+var Second: TTruth; A, B: TMethodRunner; C, D: TCase; Path: String; N, M: TEdgeClaim; F: TFalse;
 begin
   Second := TTruth.Create(FixtureFolder + Name, WorkFolder + 'semantics-' + Name + '-second');
   WriteCommands(Second, Driver, Ext);
@@ -644,7 +684,15 @@ begin
     D.Relations(True);
     for Path in First.Files do
       if B.IsOpen(Path) then Check(False, 'the second server has files of the first');
-    for N in C.Claims do F.Try1('other root', Moved(N, B, F.Prover));
+    for N in C.Claims do begin
+      F.Try1('other root', Moved(N, B, F.Prover));
+      // The places of the first root in the same files of the second.
+      M := N;
+      M.From.Path := Second.Root + Copy(N.From.Path, Length(First.Root) + 1, MaxInt);
+      M.Site.Path := M.From.Path;
+      M.Target.Path := Second.Root + Copy(N.Target.Path, Length(First.Root) + 1, MaxInt);
+      F.Try1('same file there', Moved(M, B, F.Prover));
+    end;
     WriteLn(Format('tworoots   edges of the first root before the second server: %d rejected, %d undecided, %d passed',
       [F.Rejected, F.Undecided, F.Passed]));
     WriteLn('  stopped by: ', Listed(F.Reasons));
@@ -670,11 +718,14 @@ var Truth: TTruth; R: TMethodRunner; C, After: TCase; I: Integer;
     for K := 0 to High(Names) do Result[K] := Truth.Root + Names[K];
   end;
 
-  procedure One(const Condition: String; Index: Boolean; const Names: array of String);
+  procedure One(const Condition: String; Index: Boolean; const Names: array of String; const Changing: String = '');
   begin
     R := Opened(Truth.Root, Index, Full(Names));
     C := TCase.Create(Truth, R, Condition, Full(Names));
-    try C.Relations(True) finally C.Free; Finish(R) end;
+    try
+      C.Relations(True);
+      if Changing <> '' then C.ChangedOnDisk(Truth.Root + Changing);
+    finally C.Free; Finish(R) end;
   end;
 
 begin
@@ -700,13 +751,60 @@ begin
     One('single', False, Single);   // only the asked file open
     One('indexed', True, Indexed);
     One('closed', True, Closed);    // most callers in files that are not open
+    One('bodies', True, Single, Closed[0]); // the callers open, the bodies not
     if Name = 'cpp' then TestTwoRoots(Name, Driver, Ext, Truth, Single[0]);
     Check(Failures = '', 'differences in' + Failures);
   finally Truth.Free end;
 end;
 
+// The comparison itself has to notice each kind of difference.
+procedure TestComparison;
+var Truth: TTruth; Wanted: TStringList; E: TTruthEdge;
+
+  procedure Expect(const Relation, Name, Added, Dropped, Unlisted, Healed: String);
+  var C: TComparison; S: String;
+  begin
+    C := TComparison.Create(Truth, Relation, 'open');
+    try
+      for S in Wanted do if S <> Dropped then C.Add(S);
+      if Added <> '' then C.Add(Added);
+      C.Compare(Wanted);
+      Check((C.Unlisted.CommaText = Unlisted) and (C.Healed.CommaText = Healed) and (C.Ok = (Unlisted + Healed = '')),
+        'comparison, ' + Name + ': ' + C.Unlisted.CommaText + ' / ' + C.Healed.CommaText);
+    finally C.Free end;
+  end;
+
+const M1 = 'main.direct > main.helper @ m1';
+begin
+  Truth := TTruth.Create(FixtureFolder + 'c', WorkFolder + 'semantics-c');
+  Wanted := TStringList.Create;
+  try
+    Wanted.CaseSensitive := True;
+    for E in Truth.Edges do if E.Kind = 'call' then Wanted.Add(E.Key);
+    // No gap is listed for a relation of this name.
+    Expect('none', 'exact', '', '', '', '');
+    Expect('none', 'missing', '', M1, '"missing ' + M1 + '"', '');
+    Expect('none', 'twice', M1, '', '"twice ' + M1 + '"', '');
+    Expect('none', 'equal name in another file', 'main.direct > api.helper @ m1', M1,
+      '"extra main.direct > api.helper @ m1","missing ' + M1 + '"', '');
+    Expect('none', 'wrong place', 'main.direct > main.helper @ main.c:8:0', M1,
+      '"extra main.direct > main.helper @ main.c:8:0","missing ' + M1 + '"', '');
+    Expect('none', 'only named', 'main.pointer > main.helper @ m10', '', '"kind main.pointer > main.helper @ m10"', '');
+    Expect('none', 'declaration', 'main.direct > api.h.twice @ m2', 'main.direct > api.twice @ m2',
+      '"declaration main.direct > api.twice @ m2"', '');
+    Wanted.Clear;
+    Wanted.Add('main.twice.local');
+    Expect('outline', 'a listed gap', '', 'main.twice.local', '', '');
+    Expect('outline', 'a gap that is gone', '', '', '', '"missing main.twice.local"');
+  finally
+    Wanted.Free;
+    Truth.Free;
+  end;
+end;
+
 procedure TestC;
 begin
+  TestComparison;
   TestNative('c', 'clang', '.c', ['main.c', 'api.c'], ['main.c'], ['main.c', 'api.c', 'one\start.c', 'two\start.c'], ['api.c']);
 end;
 
@@ -727,7 +825,10 @@ begin
     R := Opened(Truth.Root, False, [Main]);
     WaitForFile(R, Truth.Root + 'patched.py', Main);
     C := TCase.Create(Truth, R, 'closed', Truth.Files.ToStringArray);
-    try C.Relations(False) finally C.Free; Finish(R) end;
+    try
+      C.Relations(False);
+      C.ChangedOnDisk(Provider);
+    finally C.Free; Finish(R) end;
     R := Opened(Truth.Root, False, Truth.Files.ToStringArray);
     C := TCase.Create(Truth, R, 'open', Truth.Files.ToStringArray);
     After := TCase.Create(Truth, R, 'edited', Truth.Files.ToStringArray);

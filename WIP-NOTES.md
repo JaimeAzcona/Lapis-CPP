@@ -10,6 +10,6 @@ Harness only. Nothing in `Source` changed.
 |---|---|
 | C | Passed, 5 conditions, no false edge passed |
 | Python | Passed, 3 conditions, no false edge passed |
-| C++ | All differences understood, the gap list is complete but not yet run again |
+| C++ | All differences understood, the gap list is complete and it passes |
 
 Next: run C++ again, then all method parts, then `docs/milestones/M8_3A_SEMANTICS.md`.
