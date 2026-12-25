@@ -615,7 +615,7 @@ end;
 procedure TLspSession.WatchFiles;
 begin
   try
-    if not Assigned(fWatch) and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
+    if not Assigned(fWatch) and not LspWatchOff and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
       fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles());
   except
     // No thread or no handle. The server works without it, and TakeFileChanges tries again.

@@ -70,6 +70,8 @@ type
     function Unsettled: Boolean;
   end;
 
+  TLspWatchCounts = record Notices, Reports, Floods: Int64 end;
+
 const
   LspWatchFiles = 200; // more changes at once are reported as Many
 
@@ -79,6 +81,8 @@ var
   LspWatchQuiet: Cardinal = 500;
   LspWatchLongest: Cardinal = 3000;
   LspWatchRetry: Cardinal = 5000; // for a folder that is not there, or is another one now
+  LspWatchOff: Boolean; // for measurements: sessions get no watch
+  LspWatchCounts: TLspWatchCounts; // of all watches, for measurements
   LspWatchPlain: Boolean; // for tests: as on a Windows that does not say what a name is
 
 // Of the write time and the size, 0 without a file.
@@ -238,6 +242,7 @@ end;
 
 procedure TLspFileWatch.Flood;
 begin
+  if not FFlood then Inc(LspWatchCounts.Floods);
   Noticed;
   FFlood := True;
   FSeen.Clear;
@@ -423,6 +428,7 @@ begin
       Settle;
     finally LeaveCriticalSection(FLock) end;
   finally Found.Free end;
+  Inc(LspWatchCounts.Reports);
   FSeen.Clear;
   FFlood := False;
 end;
@@ -449,6 +455,7 @@ begin
       Flood;
       Exit(True);
     end;
+    Inc(LspWatchCounts.Notices);
     SetString(Name, PWideChar(PByte(Notice) + Head), Bytes div 2);
     if Note(UTF8Encode(Name), Notice^.Action, Kind) then Result := True;
     if (Notice^.NextOffset = 0) or (Notice^.NextOffset > Size - At) then Exit;
