@@ -10,7 +10,7 @@ program MethodTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, Generics.Collections, StrUtils, FpcFiles, Forms, fpjson, jsonparser,
-  LspClient, LspSession, LspLifecycle, SpiderBroker, CandidateScan, IsolationMethods
+  LspClient, LspSession, LspLifecycle, SpiderBroker, CandidateScan, IsolationMethods, SemanticTests
   {$IFNDEF NO_LIVE_SCENARIOS}, IsolationScenarios{$ENDIF};
 
 var
@@ -657,7 +657,7 @@ begin
     try
       D.Outward;
       D.Finish;
-      Check(D.HasGap(gpCallersNotSearched) and (D.Gaps.Count = 1), 'callers that nobody asked for are never silent');
+      Check(D.HasGap(gpCallersNotSearched) and D.HasGap(gpIndirect) and (D.Gaps.Count = 2), 'callers that nobody asked for are never silent');
       L := TScanLimits.Standard;
       L.Files := 1;
       D.SearchCallers(Files, L);
@@ -985,10 +985,11 @@ end;
 {$ENDIF}
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}8{$ELSE}9{$ENDIF}] of TPart = (
+const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}11{$ELSE}12{$ENDIF}] of TPart = (
   (Name: 'scan'; Run: TestScan), (Name: 'checkers'; Run: TestCheckers), (Name: 'size'; Run: TestSize),
   (Name: 'python'; Run: TestPythonUnits), (Name: 'native'; Run: TestNativeUnits), (Name: 'discovery'; Run: TestDiscovery),
-  (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader), (Name: 'pace'; Run: TestPace)
+  (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader), (Name: 'pace'; Run: TestPace),
+  (Name: 'semantics-c'; Run: TestC), (Name: 'semantics-cpp'; Run: TestCpp), (Name: 'semantics-py'; Run: TestPython)
   {$IFNDEF NO_LIVE_SCENARIOS}, (Name: 'live'; Run: TestLive){$ENDIF});
 
 var I, Before, Ran: Integer; Only: String; T: QWord; Failed: Boolean;
@@ -997,6 +998,9 @@ begin
   Only := ParamStr(2);
   Work := ExtractFilePath(ParamStr(0)) + 'fixtures\';
   ForceDirectories(Work);
+  SemanticTests.Check := Check;
+  FixtureFolder := ExpandFileName('tests\lazarus\semantics\');
+  WorkFolder := Work;
   DefaultFormatSettings.DecimalSeparator := '.';
   Application.Initialize;
   Data := GetJSON(TFile.ReadAllText(Matrix + 'matrix.json')) as TJSONObject;

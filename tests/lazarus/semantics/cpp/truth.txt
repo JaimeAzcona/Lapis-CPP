@@ -1,0 +1,201 @@
+# Written by hand from the rules of C++, never from the output of a server. The
+# words are explained in c/truth.txt. More of them here:
+#
+#   use for a virtual call: the site names <to>, which body runs is settled only
+#       at run time
+#   silent <from> > <to> : reason     a call without a place of its own
+#
+# <from> is the innermost named function, so code in a lambda belongs to the
+# function around it. An object declared with arguments calls its constructor at
+# its own name, one without a name at the name of its class. An operator is called
+# at its sign, which for operator() is the opening bracket. A call in a template names the template, unless there is a
+# specialization for it.
+
+fn h.Left.id
+fn h.Right.id
+fn h.Both.sum
+fn h.Common.tag
+fn h.Diamond.twice
+fn h.Shape.dtor
+fn h.same
+fn h.same.int
+fn h.Box.get
+fn h.Box.again
+fn h.Box.char.get
+fn h.run
+fn s.hidden
+fn s.Point.ctor
+fn s.Point.dtor
+fn s.Point.plus
+fn s.Point.call
+fn s.scale
+fn s.Shape.area
+fn s.Shape.name
+fn s.Square.area
+fn s.Square.name
+fn s.Tall.area
+fn s.pick.int
+fn s.pick.double
+fn s.pick.text
+fn m.hidden
+fn m.Cat.speak
+fn m.Dog.speak
+fn m.weigh.cat
+fn m.weigh.dog
+fn m.overloads
+fn m.templates
+fn m.dependent
+fn m.classes
+fn m.objects
+fn m.lookup
+fn m.named
+fn m.dispatch
+fn m.inherited
+fn m.lambdas
+fn m.addresses
+fn m.unevaluated
+fn m.defaulted
+fn m.shadow
+fn m.main
+
+decl h.Point.ctor = s.Point.ctor
+decl h.Point.dtor = s.Point.dtor
+decl h.Point.plus = s.Point.plus
+decl h.Point.call = s.Point.call
+decl h.scale = s.scale
+decl h.Shape.area = s.Shape.area
+decl h.Shape.name = s.Shape.name
+decl h.Square.area = s.Square.area
+decl h.Square.name = s.Square.name
+decl h.Tall.area = s.Tall.area
+decl h.pick.int = s.pick.int
+decl h.pick.double = s.pick.double
+decl h.pick.text = s.pick.text
+
+other h.Point
+other m.using
+other m.qualified
+
+call h.Both.sum > h.Left.id @ h1
+call h.Both.sum > h.Right.id @ h2
+call h.Diamond.twice > h.Common.tag @ h3
+call h.same.int > s.pick.int @ h4
+call h.Box.again > h.Box.get @ h5
+call s.Point.plus > s.Point.ctor @ s1
+call s.scale > s.hidden @ s2
+use  s.Shape.name > s.Shape.area @ s3
+call s.Square.area > s.Shape.area @ s4
+call s.Square.name > s.Shape.name @ s5
+call s.pick.double > s.pick.int @ s6
+call m.overloads > s.pick.int @ m1
+call m.overloads > s.pick.double @ m2
+call m.overloads > s.pick.text @ m3
+call m.templates > h.same.int @ m4
+call m.templates > h.same @ m5
+call m.templates > h.Box.get @ m6
+call m.templates > h.Box.char.get @ m7
+call m.templates > h.Box.again @ m8
+call m.dependent > h.run @ m9
+call m.dependent > h.run @ m10
+call m.classes > m.Cat.speak @ m11
+call m.classes > m.Dog.speak @ m12
+call m.objects > s.Point.ctor @ m13
+call m.objects > s.Point.ctor @ m14
+call m.objects > s.Point.plus @ m15
+call m.objects > s.Point.call @ m16
+call m.objects > s.Point.dtor @ m17
+call m.lookup > s.scale @ m18
+call m.named > s.scale @ m19
+call m.named > s.scale @ m20
+use  m.dispatch > s.Shape.area @ m21
+use  m.dispatch > s.Square.area @ m22
+call m.dispatch > s.Shape.area @ m23
+call m.dispatch > s.Square.name @ m24
+call m.inherited > h.Left.id @ m25
+call m.inherited > h.Both.sum @ m26
+call m.inherited > h.Common.tag @ m27
+call m.inherited > h.Diamond.twice @ m28
+call m.inherited > s.Square.name @ m29
+call m.lambdas > s.pick.int @ m30
+call m.lambdas > m.hidden @ m31
+use  m.addresses > s.pick.text @ m33
+use  m.addresses > m.Cat.speak @ m34
+use  m.unevaluated > s.pick.int @ m36
+use  m.unevaluated > s.pick.double @ m37
+# Runs in whoever leaves the argument out, but stands in no function.
+call - > s.pick.int @ m38
+call m.shadow > m.defaulted @ m39
+call m.main > m.overloads @ m40
+call m.main > m.templates @ m41
+call m.main > m.dependent @ m42
+call m.main > m.objects @ m43
+call m.main > m.lambdas @ m44
+call m.main > m.addresses @ m45
+call m.main > m.unevaluated @ m46
+call m.main > m.shadow @ m47
+
+open h.run @ h6 : depends on the type of thing
+open h.run @ h7 : depends on the type of thing, found by its namespace
+open m.lambdas @ m32 : the lambda, which is no named function
+open m.addresses @ m35 : a pointer in a variable
+
+silent m.objects > s.Point.dtor : first ends with its block
+silent m.objects > s.Point.dtor : the temporary sum
+
+not m.main > m.hidden @ m40 : no such call
+not s.scale > m.hidden @ s2 : an unnamed namespace in another file
+not m.lambdas > s.hidden @ m31 : an unnamed namespace in another file
+not m.overloads > s.pick.double @ m1 : another overload
+not m.overloads > s.pick.int @ m2 : another overload
+not m.overloads > s.pick.int @ m3 : another overload, and its name in a string
+not m.templates > h.same @ m4 : the specialization is called
+not m.templates > h.same.int @ m5 : not specialized for double
+not m.templates > h.Box.get @ m7 : the specialized class has its own
+not m.classes > m.Dog.speak @ m11 : the same name in another class
+not m.classes > m.Cat.speak @ m12 : the same name in another class
+not h.run > m.Cat.speak @ h6 : only one of the types
+not h.run > m.weigh.dog @ h7 : only one of the types
+not m.dispatch > s.Square.area @ m21 : may run, but nothing here names it
+not m.dispatch > s.Tall.area @ m22 : may run, but nothing here names it
+not m.dispatch > s.Square.area @ m23 : a qualified call is not virtual
+not m.dispatch > s.Shape.name @ m24 : hidden by the one in Square
+not m.inherited > h.Right.id @ m25 : the other base
+not m.shadow > s.pick.int @ n1 : in a comment
+not m.shadow > s.pick.int @ n2 : a variable of the same name
+not m.lambdas > s.pick.int @ m32 : the lambda calls it, not this place
+not m.addresses > s.pick.text @ m35 : the pointer, not the function
+
+gap definition * extra h.run > m.Cat.speak @ h6 : clangd guesses from the types it has seen in the file
+gap definition * extra h.run > m.Dog.speak @ h6 : clangd guesses from the types it has seen in the file
+gap definition * extra m.named > m.using @ m20 : the using-declaration is named beside the function
+gap definition * extra m.objects > m13 @ m13 : at the name of an object, the object is the definition
+gap definition * extra m.objects > h.Point @ m14 : at the name of a class, the class is the definition
+gap definition * extra s.Point.plus > h.Point @ s1 : at the name of a class, the class is the definition
+gap definition * missing m13 m14 s1 : the definition is not the constructor
+
+gap outgoing * kind s3 m21 m22 m33 m34 m36 m37 : clangd reports each naming of a function as a call
+gap outgoing open,edited,indexed,closed,tworoots extra m.defaulted > s.pick.int @ m38 : a default value counts for the function that has it
+gap outgoing open,edited,indexed,closed,tworoots extra m.objects > s.Point.ctor @ m.qualified : the place is the start of the qualified name
+gap outgoing * missing m14 : the place is the start of the qualified name
+
+gap incoming * kind s3 m21 m22 m33 m34 m36 m37 : clangd reports each naming of a function as a call
+gap incoming * extra m.defaulted > s.pick.int @ m38 : a default value counts for the function that has it
+gap incoming * missing m38 : a default value counts for the function that has it
+gap incoming * extra m.objects > s.Point.ctor @ m.qualified : the place is the start of the qualified name
+gap incoming * missing m14 : the place is the start of the qualified name
+gap incoming * extra m.dispatch > s.Square.area @ m21 : uses of a method count for those that override it
+gap incoming * extra m.dispatch > s.Square.area @ m23 : uses of a method count for those that override it
+gap incoming * extra m.dispatch > s.Tall.area @ m22 : uses of a method count for those that override it
+gap incoming * extra s.Shape.name > s.Square.area @ s3 : uses of a method count for those that override it
+gap incoming * extra s.Square.area > s.Square.area @ s4 : uses of a method count for those that override it
+
+gap proof * missing m13 s1 : the definition is the object or the class, not the constructor
+gap proof * missing m20 : the using-declaration is named beside the function
+gap proof * missing m21 m22 m23 : a method that is overridden looks like one with two bodies
+
+gap definition single declaration m1 m2 m3 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m29 m30 m33 m36 m37 m38 : the file with the body is not open and there is no index
+gap outgoing single declaration m1 m2 m3 m13 m15 m16 m17 m18 m19 m20 m23 m24 m29 m30 : the file with the body is not open and there is no index
+gap outgoing single extra m.defaulted > h.pick.int @ m38 : a default value counts for the function that has it
+gap outgoing single extra m.objects > h.Point.ctor @ m.qualified : the place is the start of the qualified name
+gap proof single missing m1 m2 m3 m15 m16 m17 m18 m19 m24 m29 m30 m33 m36 m37 : the name is also in a file that is not open
+gap proof closed missing h4 m1 m2 m3 m15 m16 m17 m18 m19 m24 m29 m30 m33 m36 m37 : the file of the caller is not open

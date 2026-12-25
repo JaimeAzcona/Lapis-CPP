@@ -1,0 +1,169 @@
+# Written by hand from the rules of C, never from the output of a server.
+#
+#   fn   <label>                      a function with a body, at its name
+#   decl <label> [= <label>]          only a declaration, of which function if there is one
+#   other <label>                     a macro or a variable, marked for the gaps
+#   call <from> > <to> @ <site>       the code at the site calls <to>
+#   use  <from> > <to> @ <site>       it names <to> without calling it itself
+#   open <from> @ <site> : reason     a call whose target the text does not settle
+#   not  <from> > <to> @ <site> : reason    looks like an edge and is none
+#   gap  <relation> <conditions> <what> <from> > <to> @ <site> : reason
+#   gap  <relation> <conditions> <what> <site or label> ... : reason
+#
+# A gap is something a server is known to do. The test fails if it does more, and
+# also if it no longer does it. <what> is
+#
+#   missing       an edge or symbol that is not reported
+#   extra         one that does not exist
+#   kind          reported as a call, but only named
+#   declaration   the right symbol, but at a declaration
+#   .../1 .../2   either all of 1 or all of 2, depending on the server
+#
+# <from> is the innermost named function, or - outside of all functions. A call
+# made by a macro stands where the macro is used.
+
+fn api.helper
+fn api.twice
+fn api.apply
+fn api.h.half
+fn main.helper
+fn main.direct
+fn main.repeated
+fn main.fact
+fn main.even
+fn main.odd.body
+fn main.pointer
+fn main.passed
+fn main.through_table
+fn main.brackets
+fn main.shadow
+fn main.macros
+fn main.unevaluated
+fn main.get_size
+fn main.generated
+fn main.text
+fn main.undefined
+fn main.local_declaration
+fn main.no_calls
+fn main.main
+fn one.start
+fn one.report
+fn two.start
+fn two.report
+
+decl api.h.twice = api.twice
+decl api.h.apply = api.apply
+decl api.h.missing
+decl api.h.report
+decl main.odd = main.odd.body
+decl main.twice.local = api.twice
+
+other api.h.TWICE
+other api.h.GETTER
+other api.h.RENAMED
+other main.table
+
+call api.twice > api.helper @ a1
+call main.direct > main.helper @ m1
+call main.direct > api.twice @ m2
+call main.direct > api.h.half @ m3
+call main.repeated > main.helper @ m4
+call main.repeated > main.helper @ m5
+call main.repeated > main.helper @ m6
+call main.fact > main.fact @ m7
+call main.even > main.odd.body @ m8
+call main.odd.body > main.even @ m9
+call main.passed > api.apply @ m13
+call main.brackets > main.helper @ m18
+call main.brackets > api.twice @ m19
+call main.macros > api.twice @ m20
+call main.macros > main.helper @ m21
+call main.macros > api.twice @ m22
+call main.macros > api.twice @ m23
+call main.get_size > api.twice @ main.get_size
+call main.generated > main.get_size @ m27
+# Declared and never defined, so the declaration is all there is.
+call main.undefined > api.h.missing @ m28
+call main.local_declaration > api.twice @ m29
+call main.main > main.direct @ m31
+call main.main > main.repeated @ m32
+call main.main > main.fact @ m33
+call main.main > main.even @ m34
+call main.main > main.pointer @ m35
+call main.main > main.passed @ m36
+call main.main > main.through_table @ m37
+call main.main > main.brackets @ m38
+call main.main > main.shadow @ m39
+call main.main > main.macros @ m41
+call main.main > main.unevaluated @ m42
+call main.main > main.generated @ m43
+call main.main > main.text @ m44
+call main.main > main.undefined @ m45
+call main.main > main.local_declaration @ m46
+call main.main > main.no_calls @ m47
+call one.start > one.report @ o1
+call two.start > two.report @ t1
+
+use main.pointer > main.helper @ m10
+use main.pointer > api.twice @ m11
+use main.passed > main.helper @ m14
+use - > main.helper @ m15
+use - > api.twice @ m16
+use main.unevaluated > main.helper @ m24
+use main.unevaluated > api.twice @ m25
+use main.unevaluated > api.h.half @ m26
+use main.main > main.helper @ m30
+use main.main > api.twice @ m40
+
+open api.apply @ a2 : a pointer that the caller of apply chooses
+open main.pointer @ m12 : a pointer in a variable
+open main.through_table @ m17 : a pointer from a table
+
+not main.direct > api.helper @ m1 : a static function of the same name in another file
+not api.twice > main.helper @ a1 : a static function of the same name in another file
+not main.direct > main.helper @ n1 : in a comment
+not main.shadow > main.helper @ n3 : a parameter of the same name
+not main.shadow > main.helper @ n4 : a member of the same name
+not main.shadow > api.twice @ n2 : a member of the same name
+not main.macros > main.helper @ n5 : the macro drops its argument
+not main.text > main.helper @ n7 : in a string
+not - > main.helper @ n6 : in an inactive branch
+not main.pointer > main.helper @ m12 : the pointer, not the function
+not api.apply > main.helper @ a2 : only one of the callers passes it
+not main.through_table > main.helper @ m17 : only one entry of the table
+not api.h.twice > api.helper @ api.h.twice : a declaration calls nothing
+not one.start > two.report @ o1 : the other program
+not two.start > one.report @ t1 : the other program
+
+gap outline * missing main.twice.local : a declaration inside a function is not in the outline
+
+gap definition * extra main.macros > api.h.TWICE @ m20 : at a macro, the macro is the definition
+gap definition * extra main.macros > api.h.RENAMED @ m23 : at a macro, the macro is the definition
+gap definition * extra main.get_size > api.h.GETTER @ main.get_size : at a macro, the macro is the definition
+gap definition * missing m20 m23 main.get_size : at a macro, the macro is the definition
+gap definition * extra main.direct > main.helper @ n1 : clangd looks up words in comments by their text
+gap definition * extra - > main.helper @ n6 : clangd looks up words in inactive code by their text
+gap definition * extra main.macros > main.helper @ n5 : clangd looks up words that a macro drops by their text
+gap definition single declaration m2 m11 m13 m16 m19 m22 m25 m29 m40 : the file with the body is not open and there is no index
+gap definition * extra/1 two.start > one.report @ t1 : clangd takes equal external names of two programs for one function
+gap definition * missing/1 t1 : clangd takes equal external names of two programs for one function
+gap definition * extra/2 one.start > two.report @ o1 : clangd takes equal external names of two programs for one function
+gap definition * missing/2 o1 : clangd takes equal external names of two programs for one function
+
+gap outgoing * kind m10 m11 m14 m24 m25 m26 m30 m40 : clangd reports each naming of a function as a call
+gap outgoing single declaration m2 m13 m19 m20 m22 m23 m29 main.get_size : the file with the body is not open and there is no index
+gap outgoing * extra/1 two.start > one.report @ t1 : clangd takes equal external names of two programs for one function
+gap outgoing * missing/1 t1 : clangd takes equal external names of two programs for one function
+gap outgoing * extra/2 one.start > two.report @ o1 : clangd takes equal external names of two programs for one function
+gap outgoing * missing/2 o1 : clangd takes equal external names of two programs for one function
+
+gap incoming * kind m10 m11 m14 m24 m25 m26 m30 m40 : clangd reports each naming of a function as a call
+gap incoming * extra main.table > main.helper @ m15 : a variable as the caller
+gap incoming * extra main.table > api.twice @ m16 : a variable as the caller
+gap incoming * extra one.start > two.report @ o1 : clangd takes equal external names of two programs for one function
+gap incoming * extra two.start > one.report @ t1 : clangd takes equal external names of two programs for one function
+
+gap proof * missing m20 m23 main.get_size : the definition names the macro, not the function
+gap proof * missing o1 t1 : two bodies for one external name
+gap proof single missing m2 m11 m13 m19 m22 m25 m29 m40 : the name is also in a file that is not open
+gap proof closed missing m2 m11 m13 m19 m22 m25 m29 m40 : the file of the caller is not open
