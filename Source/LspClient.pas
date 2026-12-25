@@ -340,15 +340,16 @@ const
   // Text of parsed messages that may wait for the UI thread, and their number.
   LspInboxBytes = 8 * 1024 * 1024;
   LspInboxCount = 1024;
-  // Deliveries without a break, of all clients together. After so many ms or messages
-  // the UI thread looks whether input or painting waits, and after LspTurnMost ms it
-  // takes a break anyway.
+  // Deliveries without a break, of all clients together. After so many ms, but not
+  // before so many messages, the UI thread looks whether input or painting waits.
+  // After LspTurnMost ms it takes a break anyway.
   LspTurnTime = 12;
-  LspTurnCount = 64;
+  LspTurnLeast = 32;
   LspTurnMost = 50;
-  // Windows sends no timer as long as input or painting waits. After so many ms the
-  // next turn comes before them, or it would never come while something always paints.
-  LspTurnWait = 30;
+  // The break in ms. While something else always waits it is as long as the turn, up to
+  // LspTurnTime, so both get half of the time. Otherwise it only lets the message loop
+  // come to its end.
+  LspBreakLeast = 2;
   // Estimated memory of the same messages. Lists of small objects take 15 to 30
   // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
   LspInboxCost = 64 * 1024 * 1024;
@@ -379,8 +380,8 @@ var
   // After a lost reply: how long the server must have sent nothing and done nothing
   // before nobody can expect an answer any more.
   LspLossQuiet: Cardinal = 1000;
-  // The break between deliveries. Windows has no shorter timer. 0 stands for a
-  // Windows without a free timer, for tests.
+  // The timer that ends a break if WakeLoop does not. Windows has no shorter one. 0
+  // stands for a Windows without a free timer, for tests.
   LspLateMs: Cardinal = 10;
 
 const
@@ -582,23 +583,19 @@ type
     fLoad: TLspLoad;
     fClosed: Boolean;
     fReceived: Int64; // bytes read from the pipe
-    // While this is set the timer delivers whatever is in the inbox. Otherwise a call
+    // While this is set LateTimer delivers whatever is in the inbox. Otherwise a call
     // of Deliver is queued for each message there. There can be more calls than that.
     fTimed: Boolean;
-    fTimer: PtrUInt; // UI thread, like all of these
-    fRescue: THandle; // set as long as fTimer is
-    fTurnEnd: Int64; // of the last turn by the timer
     fSealed: Boolean; // the inbox takes no more, but is still delivered
+    fLate: Boolean; // is in LateReaders. UI thread, like all of these
     procedure Deliver;
     procedure DeliverNext;
-    // One message, from the timer. False if there is none, and then the timer is gone.
+    // One message, from LateTimer. False if there is none, and then it is not late.
     function DeliverLate: Boolean;
-    // Leaves the inbox to the timer. False if there is no timer.
+    // Leaves the inbox to LateTimer. False if there is no timer.
     function GoLate: Boolean;
-    // Starts the timer anew, or goes back to queued calls if that fails.
-    procedure Restart;
     procedure Requeue;
-    procedure StopTimer;
+    procedure LeaveLate;
     procedure Post(const Item: TInboxItem);
     // For what must come after everything received so far. Any thread, never waits.
     procedure PostLast(Kind: TInboxKind);
@@ -651,7 +648,7 @@ end;
 destructor TReaderThread.Destroy;
 begin
   inherited;
-  StopTimer;
+  LeaveLate;
   while fInbox.Count > 0 do fInbox.Dequeue.Value.Free;
   fInbox.Free;
   fRoom.Free;
@@ -666,7 +663,7 @@ begin
     fRoom.SetEvent;
   finally fLock.Leave end;
   // The client can outlive this if its threads do not end in time.
-  StopTimer;
+  LeaveLate;
 end;
 
 procedure TReaderThread.Seal;
@@ -755,23 +752,35 @@ var
   Released: LongInt; // messages of that cost that the UI thread has freed, all clients
 
 var
-  // UI thread, all clients together. The deliveries since TurnStart took TurnSpent,
-  // and nothing else had much time since TurnBegan.
-  TurnStart, TurnBegan, TurnSpent, ClockRate: Int64;
-  TurnCount: Integer;
-  LateTimers: TDictionary<PtrUInt, TReaderThread>;
+  // UI thread, all clients together. The deliveries since TurnBegan took TurnSpent.
+  TurnBegan, TurnLook, TurnSpent, TurnEnded, ClockRate: Int64;
+  TurnLimit, TurnCount, TurnBreak: Integer;
+  Crowded: Boolean; // something else waited when the turn ended
+  // Those whose messages wait for LateTimer. The first one is the next to deliver.
+  LateReaders: TList<TReaderThread>;
+  LateId: PtrUInt; // set as long as there are any
+  // Made when they are needed first, and kept: one waiting thread.
+  WakeTimer, WakeThread: THandle;
+  Asked: LongInt; // wake-ups since LateTimer last ran
 
 function Clock: Int64;
 begin
   QueryPerformanceCounter(Result);
 end;
 
+function Ms(Ticks: Int64): Integer;
+begin
+  if Ticks > ClockRate then Result := 1000 else Result := Ticks * 1000 div ClockRate;
+end;
+
 procedure NewTurn;
 begin
-  TurnStart := Clock;
-  TurnBegan := TurnStart;
+  if ClockRate = 0 then QueryPerformanceFrequency(ClockRate);
+  TurnBegan := Clock;
+  TurnLook := TurnBegan;
   TurnSpent := 0;
   TurnCount := 0;
+  TurnLimit := LspTurnTime;
 end;
 
 // CheckSynchronize returns when nothing is queued any more, and what is queued also
@@ -780,28 +789,24 @@ end;
 function MayDeliver: Boolean;
 var Now: Int64; Waiting: DWORD;
 begin
-  if ClockRate = 0 then QueryPerformanceFrequency(ClockRate);
   Now := Clock;
   // Others had as much time as the deliveries may take.
-  if (TurnStart = 0) or ((Now - TurnStart - TurnSpent) * 1000 >= LspTurnTime * ClockRate) then begin
+  if (TurnBegan = 0) or (Ms(Now - TurnBegan - TurnSpent) >= LspTurnTime) then begin
     NewTurn;
     Exit(True);
   end;
-  if (TurnSpent * 1000 < LspTurnTime * ClockRate) and (TurnCount < LspTurnCount) then Exit(True);
+  Crowded := False;
+  if Ms(Now - TurnBegan) >= LspTurnMost then Exit(False);
+  // On a busy computer the time goes by without many messages.
+  if (Ms(Now - TurnLook) < TurnLimit) or (TurnCount < LspTurnLeast) then Exit(True);
   // Timers and posted messages wait for LspTurnMost at most. They are not asked for:
   // our own wake-ups are posted, and a timer of the graph is nearly always due.
-  Result := (Now - TurnBegan) * 1000 < LspTurnMost * ClockRate;
-  if Result then begin
-    Waiting := GetQueueStatus(QS_INPUT or QS_PAINT);
-    Result := Waiting shr 16 = 0;
-    // From here on MsgWaitForMultipleObjects takes it for known, and would sleep.
-    if Waiting <> 0 then PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
-  end;
-  if Result then begin
-    TurnStart := Now;
-    TurnSpent := 0;
-    TurnCount := 0;
-  end;
+  Waiting := GetQueueStatus(QS_INPUT or QS_PAINT);
+  // From here on MsgWaitForMultipleObjects takes it for known, and would sleep.
+  if Waiting <> 0 then PostThreadMessage(GetCurrentThreadId, WM_NULL, 0, 0);
+  Crowded := Waiting shr 16 <> 0;
+  TurnLook := Now;
+  Result := not Crowded;
 end;
 
 type
@@ -821,85 +826,128 @@ begin
   raise E;
 end;
 
-var
-  // Calls of Rescue since LateTimer last ran, by the last bits of the timer's ID. Not
-  // in the reader, which can be gone when Rescue runs.
-  Asked: array[0..63] of LongInt;
+procedure LateTimer(Wnd: HWND; Msg: UINT; Id: PtrUInt; Time: DWORD); stdcall; forward;
+
+function CreateWaitableTimerExW(Security: Pointer; Name: PWideChar; Flags, Access: DWORD): THandle; stdcall; external 'kernel32.dll';
+function SetWaitableTimer(Timer: THandle; Due: PInt64; Period: LongInt; Routine, Arg: Pointer; Resume: BOOL): BOOL; stdcall; external 'kernel32.dll';
+function CancelWaitableTimer(Timer: THandle): BOOL; stdcall; external 'kernel32.dll';
+
+// A thread that must use nothing but Windows. It posts what the timer would send:
+// posted messages come before input and painting, and wake a message loop that takes
+// the due timer for known. One message is enough while the UI thread is busy, and
+// another one now and then in case that it got lost. LateTimer leaves out surplus ones.
+function WakeLoop(Unused: Pointer): DWORD; stdcall;
+begin
+  while WaitForSingleObject(WakeTimer, INFINITE) = WAIT_OBJECT_0 do
+    if InterlockedIncrement(Asked) and 63 = 1 then PostThreadMessage(MainThreadID, WM_TIMER, LateId, LPARAM(@LateTimer));
+  Result := 0;
+end;
+
+function CanWake: Boolean;
+const Precise = 2; Everything = $1F0003;
+var Id: DWORD;
+begin
+  if WakeTimer = 0 then WakeTimer := CreateWaitableTimerExW(nil, nil, Precise, Everything);
+  // Before Windows 10 1803. The breaks are longer then.
+  if WakeTimer = 0 then WakeTimer := CreateWaitableTimerExW(nil, nil, 0, Everything);
+  if (WakeThread = 0) and (WakeTimer <> 0) then begin
+    WakeThread := CreateThread(nil, 65536, @WakeLoop, nil, 0, Id);
+    // It works for microseconds, and all the time that it comes late is lost.
+    if WakeThread <> 0 then SetThreadPriority(WakeThread, THREAD_PRIORITY_TIME_CRITICAL);
+  end;
+  Result := WakeThread <> 0;
+end;
+
+// The timer would go on by itself, but then it could be due again before all others.
+function EndTurn: Boolean;
+var Due: Int64;
+begin
+  TurnEnded := Clock;
+  TurnBreak := LspBreakLeast;
+  if Crowded then begin
+    TurnBreak := Ms(TurnEnded - TurnBegan);
+    if TurnBreak < LspBreakLeast then TurnBreak := LspBreakLeast;
+    if TurnBreak > LspTurnTime then TurnBreak := LspTurnTime;
+  end;
+  if (LspLateMs = 0) or not CanWake then Exit(False);
+  LateId := SetTimer(0, LateId, LspLateMs, TIMERPROC(@LateTimer));
+  InterlockedExchange(Asked, 0);
+  Due := -10000 * Int64(TurnBreak);
+  Result := (LateId <> 0) and SetWaitableTimer(WakeTimer, @Due, LspTurnTime, nil, nil, False);
+end;
+
+// Nobody would come back to them: everything is delivered at once.
+procedure GiveUpLate;
+var Reader: TReaderThread;
+begin
+  while LateReaders.Count > 0 do begin
+    Reader := LateReaders[0];
+    Reader.LeaveLate;
+    Reader.Requeue;
+  end;
+end;
 
 procedure LateTimer(Wnd: HWND; Msg: UINT; Id: PtrUInt; Time: DWORD); stdcall;
-var Reader: TReaderThread; Failure: TLateFailure;
+var Reader: TReaderThread; Failure: TLateFailure; Waited, At: Integer; Failed: Boolean;
 begin
-  InterlockedExchange(Asked[Id and High(Asked)], 0);
-  // Rescue may have posted this while the last turn went on. Another one so soon would
-  // leave no time for the rest, and Application.ProcessMessages would never return.
-  if LateTimers.TryGetValue(Id, Reader) and ((Clock - Reader.fTurnEnd) * 2000 < LspLateMs * ClockRate) then Exit;
-  // Input and painting had their time: Windows sends this when there is neither, and
-  // Rescue only after a while.
+  InterlockedExchange(Asked, 0);
+  if (Id <> LateId) or (LateReaders.Count = 0) then Exit;
+  // The wake-up may have been posted while the last turn went on. Another one so soon
+  // would leave no time for the rest, and Application.ProcessMessages would not return.
+  if (Clock - TurnEnded) * 2000 < TurnBreak * ClockRate then Exit;
+  Waited := Ms(Clock - TurnEnded);
   NewTurn;
-  // A callback can pump messages, or end the reader, which takes it from the list.
-  while LateTimers.TryGetValue(Id, Reader) do begin
+  // Painting that takes long gets its half as well, but we do not get less.
+  if Crowded and (Waited > TurnLimit) then TurnLimit := Waited;
+  Failed := False;
+  // A callback can pump messages, or end any reader, which takes it from the list.
+  repeat
+    Reader := LateReaders[0];
     try
-      if not Reader.DeliverLate then Exit;
+      Reader.DeliverLate;
     except
       Failure := TLateFailure.Create;
       Failure.Error := TObject(AcquireExceptionObject);
       TThread.ForceQueue(nil, Failure.Throw);
-      // As without a timer, it is handled before the next message comes.
-      if LateTimers.TryGetValue(Id, Reader) then Reader.Restart;
-      Exit;
+      Failed := True; // as without a timer, it is handled before the next message comes
     end;
-    if not MayDeliver then begin
-      if LateTimers.TryGetValue(Id, Reader) then Reader.Restart;
-      Exit;
-    end;
-  end;
+    if LateReaders.Count = 0 then Exit;
+    At := LateReaders.IndexOf(Reader);
+    if (At >= 0) and (LateReaders.Count > 1) then LateReaders.Move(At, LateReaders.Count - 1);
+  until Failed or not MayDeliver;
+  if not EndTurn then GiveUpLate;
 end;
 
-function CreateTimerQueueTimer(out Timer: THandle; Queue: THandle; Callback, Parameter: Pointer; Due, Period: DWORD; Flags: ULONG): BOOL; stdcall; external 'kernel32.dll';
-function ChangeTimerQueueTimer(Queue, Timer: THandle; Due, Period: ULONG): BOOL; stdcall; external 'kernel32.dll';
-function DeleteTimerQueueTimer(Queue, Timer, Event: THandle): BOOL; stdcall; external 'kernel32.dll';
-
-// Runs on a thread of Windows, so it must use nothing but Windows. It posts what the
-// timer would send: posted messages come before input and painting, and wake a message
-// loop that takes the due timer for known. If the timer has gone meanwhile, LateTimer
-// finds no reader. One message is enough while the UI thread is busy, and another one
-// now and then in case that it got lost.
-procedure Rescue(Id: PtrUInt; Fired: ByteBool); stdcall;
+// A wake-up that is on its way finds no reader.
+procedure StopWaking;
 begin
-  if InterlockedIncrement(Asked[Id and High(Asked)]) and 63 = 1 then PostThreadMessage(MainThreadID, WM_TIMER, Id, LPARAM(@LateTimer));
+  if WakeTimer <> 0 then CancelWaitableTimer(WakeTimer);
+  if LateId <> 0 then KillTimer(0, LateId);
+  LateId := 0;
 end;
 
 function TReaderThread.GoLate: Boolean;
 begin
-  if fTimer <> 0 then Exit(True);
-  if fClosed or (LspLateMs = 0) then Exit(False);
-  fTimer := SetTimer(0, 0, LspLateMs, TIMERPROC(@LateTimer));
-  if fTimer = 0 then Exit(False);
-  if not CreateTimerQueueTimer(fRescue, 0, @Rescue, Pointer(fTimer), LspTurnWait, LspTurnWait, 0) then begin
-    fRescue := 0;
-    StopTimer;
-    Exit(False);
+  if fLate then Exit(True);
+  if fClosed then Exit(False);
+  if LateReaders.Count = 0 then begin
+    if ClockRate = 0 then NewTurn;
+    if not EndTurn then begin
+      StopWaking;
+      Exit(False);
+    end;
   end;
   try
-    LateTimers.AddOrSetValue(fTimer, Self);
+    LateReaders.Add(Self);
   except
-    StopTimer; // no memory
+    if LateReaders.Count = 0 then StopWaking; // no memory
     Exit(False);
   end;
+  fLate := True;
   fLock.Enter;
   fTimed := True;
   fLock.Leave;
   Result := True;
-end;
-
-// It would go on by itself, but then it could be due again before every other timer.
-procedure TReaderThread.Restart;
-begin
-  fTurnEnd := Clock;
-  if (LspLateMs <> 0) and (SetTimer(0, fTimer, LspLateMs, TIMERPROC(@LateTimer)) = fTimer) and
-    ChangeTimerQueueTimer(0, fRescue, LspTurnWait, LspTurnWait) then Exit;
-  StopTimer;
-  Requeue;
 end;
 
 procedure TReaderThread.Requeue;
@@ -911,16 +959,13 @@ begin
   for I := 1 to Count do TThread.ForceQueue(Self, Deliver);
 end;
 
-procedure TReaderThread.StopTimer;
+procedure TReaderThread.LeaveLate;
 begin
-  if fTimer = 0 then Exit;
-  {$PUSH}{$C+}Assert(GetCurrentThreadId = MainThreadID, 'the timer belongs to the UI thread');{$POP}
-  // Does not wait for a call that runs.
-  if fRescue <> 0 then DeleteTimerQueueTimer(0, fRescue, 0);
-  fRescue := 0;
-  KillTimer(0, fTimer);
-  if LateTimers <> nil then LateTimers.Remove(fTimer);
-  fTimer := 0;
+  if not fLate then Exit;
+  {$PUSH}{$C+}Assert(GetCurrentThreadId = MainThreadID, 'late messages belong to the UI thread');{$POP}
+  if LateReaders <> nil then LateReaders.Remove(Self);
+  if (LateReaders = nil) or (LateReaders.Count = 0) then StopWaking;
+  fLate := False;
   fLock.Enter;
   fTimed := False;
   fLock.Leave;
@@ -929,7 +974,7 @@ end;
 // Without a timer everything is delivered at once.
 procedure TReaderThread.Deliver;
 begin
-  if fTimer <> 0 then Exit;
+  if fLate then Exit;
   if MayDeliver or not GoLate then DeliverNext;
 end;
 
@@ -940,7 +985,7 @@ begin
   // From here on the reader queues a call again.
   if Result then Inc(fLoad.Late) else fTimed := False;
   fLock.Leave;
-  if Result then DeliverNext else StopTimer;
+  if Result then DeliverNext else LeaveLate;
 end;
 
 procedure TReaderThread.DeliverNext;
@@ -977,7 +1022,7 @@ begin
   finally
     Item.Value.Free;
     // A callback that pumps messages can have begun a new turn.
-    if Before >= TurnStart then Inc(TurnSpent, Clock - Before) else TurnSpent := Clock - TurnStart;
+    if Before >= TurnBegan then Inc(TurnSpent, Clock - Before) else TurnSpent := Clock - TurnBegan;
   end;
   if Item.Cost >= BulkyCost then InterlockedIncrement(Released);
   if Assigned(LspProbe) then LspProbe(lsFreed, Item.Id, Item.Bytes);
@@ -2709,14 +2754,14 @@ initialization
   LogFile := GetEnvironmentVariable('LAPIS_LSP_LOG');
   {$IFDEF FPC}
   LossTimers := TDictionary<PtrUInt, TLspClient>.Create;
-  LateTimers := TDictionary<PtrUInt, TReaderThread>.Create;
+  LateReaders := TList<TReaderThread>.Create;
   NoText := NewLspText(0);
   {$ENDIF}
 
 finalization
   {$IFDEF FPC}
   FreeAndNil(LossTimers);
-  FreeAndNil(LateTimers);
+  FreeAndNil(LateReaders);
   // A thread that did not end in time may still write to the log.
   if Connected = 0 then
   {$ENDIF}
