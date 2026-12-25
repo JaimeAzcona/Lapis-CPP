@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Delivery of waiting messages in turns, so that input, painting and timers are
+// not held up, and the order that this must not change. Counts messages, not time.
+// The window stands for the editor's. It is never shown to the user: run on a
+// hidden desktop, or it opens for a moment without taking the focus.
+unit TransportTurns;
+
+{$mode delphi}{$H+}{$modeswitch nestedprocvars}
+
+interface
+
+procedure TestTurns;
+procedure TestOrder;
+procedure TestAlone;
+procedure TestEnding;
+procedure TestRests;
+procedure TestVersion;
+
+implementation
+
+uses Windows, Messages, SysUtils, Classes, Generics.Collections, Forms, fpjson, FpcJsonAccess, LspFrames, LspClient, LspSession, LspManager,
+  TransportPeer, TransportKit;
+
+const Many = 900; Note = '{"method":"n#","params":[]}';
+
+type
+  TDeed = (dNothing, dPump, dFree, dStop, dAsk, dPumpOften, dClose, dFreeInside, dExit, dRaise);
+  // allPaint: the window needs painting after each callback, so every delivery
+  // has a reason to stop. noTimer: Windows gives none. loseTimer: the first one works.
+  THow = (allFree, allPaint, noTimer, loseTimer);
+
+  TSink = class
+    Client: TLspClient;
+    Deed: TDeed;
+    How: THow;
+    // Set by an exception of a message, until it is handled.
+    Thrown: Boolean;
+    Notes, Bad, After, Depth, Deepest, Exits, ExitAt, Replies, Early, Raised, Foreign: Integer;
+    procedure Noted(const Method: String; Params: TJSONValue);
+    procedure Done(Value: TJSONValue; const Failure: String);
+    procedure Gone(Sender: TObject);
+    procedure Failed(Sender: TObject; E: Exception);
+    procedure Drop;
+    // Until the count is reached. A count of 0: for so long.
+    procedure Loop(Ms: Integer; Count: PInteger = nil; Value: Integer = 0);
+    // The server has written so many messages, and none is delivered.
+    function Hold(Count: Integer): Boolean;
+    constructor Create(Kind: TDeed = dNothing);
+    destructor Destroy; override;
+  end;
+
+  // The reader sticks in Receive until the gate opens.
+  TStuckLane = class(TPlainLane, ILspSideLane)
+    Gate: THandle;
+    Inside: Boolean;
+    procedure Receive(Id: Integer; const Text: ILspText);
+  end;
+
+var
+  Wnd: HWND;
+  Sink: TSink;
+  PaintAt, TimerAt: Integer;
+
+function Proc(W: HWND; Msg: UINT; A: WPARAM; B: LPARAM): LRESULT; stdcall;
+var P: TPaintStruct;
+begin
+  Result := 0;
+  case Msg of
+    WM_PAINT: begin
+      BeginPaint(W, P);
+      EndPaint(W, P);
+      if (Sink <> nil) and (PaintAt < 0) then PaintAt := Sink.Notes;
+    end;
+    WM_TIMER: if (Sink <> nil) and (TimerAt < 0) then TimerAt := Sink.Notes;
+  else Result := DefWindowProc(W, Msg, A, B);
+  end;
+end;
+
+procedure OpenWindow;
+var C: TWndClass; M: TMsg;
+begin
+  C := Default(TWndClass);
+  C.lpfnWndProc := @Proc;
+  C.hInstance := HInstance;
+  C.lpszClassName := 'TransportTurns';
+  Windows.RegisterClass(C);
+  Wnd := CreateWindowEx(WS_EX_NOACTIVATE or WS_EX_TOOLWINDOW, 'TransportTurns', '', WS_POPUP, 0, 0, 8, 8, 0, 0, HInstance, nil);
+  ShowWindow(Wnd, SW_SHOWNOACTIVATE);
+  while PeekMessage(M, 0, 0, 0, PM_REMOVE) do DispatchMessage(M);
+end;
+
+procedure TStuckLane.Receive(Id: Integer; const Text: ILspText);
+begin
+  Inside := True;
+  WaitForSingleObject(Gate, 30000);
+end;
+
+constructor TSink.Create(Kind: TDeed);
+var Error: String;
+begin
+  Deed := Kind;
+  Client := TLspClient.Create;
+  Client.OnNotification := Noted;
+  Client.OnExit := Gone;
+  Application.OnException := Failed;
+  if not Client.Start(ParamStr(0), '--transport-peer', ExtractFilePath(ParamStr(0)), Error) then raise Exception.Create(Error);
+  Client.Request('t/sync', nil, Done);
+  Loop(10000, @Replies, 1);
+  Replies := 0;
+  Early := 0;
+  Sink := Self;
+end;
+
+destructor TSink.Destroy;
+begin
+  Sink := nil;
+  Application.OnException := nil;
+  Client.Free;
+  inherited;
+end;
+
+procedure TSink.Drop;
+begin
+  Client.Free;
+  Client := nil;
+end;
+
+procedure TSink.Failed(Sender: TObject; E: Exception);
+begin
+  if (E.Message = 'late') and Thrown then Inc(Raised) else Inc(Foreign);
+  Thrown := False;
+end;
+
+procedure TSink.Done(Value: TJSONValue; const Failure: String);
+begin
+  Inc(Replies);
+  if Notes < Many then Inc(Early);
+end;
+
+procedure TSink.Gone(Sender: TObject);
+begin
+  Inc(Exits);
+  ExitAt := Notes;
+end;
+
+procedure TSink.Loop(Ms: Integer; Count: PInteger; Value: Integer);
+var M: TMsg; T: QWord;
+begin
+  T := GetTickCount64 + QWord(Ms);
+  while (GetTickCount64 < T) and ((Count = nil) or (Count^ < Value)) do begin
+    try CheckSynchronize except on E: Exception do Failed(nil, E) end;
+    if not PeekMessage(M, 0, 0, 0, PM_REMOVE) then MsgWaitForMultipleObjects(0, nil, False, 10, QS_ALLINPUT)
+    else try
+      DispatchMessage(M);
+    except
+      // Out of a timer's procedure it would depend on Windows whether it gets here.
+      on E: Exception do if M.message = WM_TIMER then Inc(Foreign) else Failed(nil, E);
+    end;
+  end;
+end;
+
+function TSink.Hold(Count: Integer): Boolean;
+var T: QWord;
+begin
+  T := GetTickCount64 + 10000;
+  while (Client.Load.InboxCount < Count) and (GetTickCount64 < T) do Sleep(2);
+  Result := (Client.Load.InboxCount >= Count) and (Notes = 0);
+end;
+
+procedure TSink.Noted(const Method: String; Params: TJSONValue);
+begin
+  Inc(Notes);
+  if (Client = nil) or Thrown then Inc(After);
+  if Method <> Format('n%.6d', [Notes]) then Inc(Bad);
+  Inc(Depth);
+  if Depth > Deepest then Deepest := Depth;
+  if How <> allFree then InvalidateRect(Wnd, nil, False);
+  if (How = loseTimer) and (Notes = 200) then LspLateMs := 0;
+  try
+    case Deed of
+      dPump: if Notes = 10 then Loop(20000, @Notes, Many);
+      dFree: if Notes = 300 then Drop;
+      dStop: if Notes = 300 then Client.Stop(100);
+      dAsk: if Notes mod 100 = 0 then Client.Request('t/sync', nil, Done);
+      dPumpOften: if Notes mod 25 = 0 then Loop(1);
+      dClose: if Notes = 300 then Client.BeginClose;
+      dFreeInside: if Notes = 10 then Loop(20000, @Notes, 400) else if Notes = 400 then Drop;
+      dRaise: if Notes mod 100 = 0 then begin
+        Thrown := True;
+        raise Exception.Create('late');
+      end;
+    end;
+  finally Dec(Depth) end;
+end;
+
+{ Turns }
+
+procedure TestTurns;
+var S: TSink; Late: Integer;
+begin
+  OpenWindow;
+  S := TSink.Create;
+  try
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    S.Client.Request('t/sync', nil, S.Done);
+    Keep(S.Hold(Many + 1), 'all messages wait');
+    PaintAt := -1;
+    TimerAt := -1;
+    InvalidateRect(Wnd, nil, False);
+    SetTimer(Wnd, 1, 10, nil);
+    Sleep(40);
+    S.Loop(20000, @S.Replies, 1);
+    KillTimer(Wnd, 1);
+    Late := S.Client.Load.Late;
+    Must((PaintAt >= 0) and (PaintAt <= 64), Format('the window is painted after %d of %d messages', [PaintAt, Many]));
+    Must((TimerAt >= 0) and (TimerAt < Many), Format('a timer that was due comes after %d', [TimerAt]));
+    Keep((S.Notes = Many) and (S.Bad = 0) and (S.Early = 0), 'all come in order, the reply behind them last');
+    Must(Late > 0, Format('%d of them by the timer', [Late]));
+  finally S.Free end;
+end;
+
+{ Order }
+
+procedure TestOrder;
+const
+  Title: array[TDeed] of String = ('a plain burst', 'a message loop in callback 10', 'Free in callback 300', 'Stop in callback 300',
+    'requests from callbacks', 'short message loops', 'BeginClose in callback 300', 'Free inside a nested loop', 'the end behind the burst', 'exceptions');
+  Under: array[THow] of String = ('nothing else waits', 'painting always waits', 'and there is no timer', 'and the timer is lost');
+var S: TSink; Deed: TDeed; How: THow; Want: Integer; Ok: Boolean; Was: Cardinal; Late: Integer;
+begin
+  OpenWindow;
+  Was := LspLateMs;
+  for Deed := Low(Deed) to High(Deed) do for How := Low(How) to High(How) do begin
+    LspLateMs := Was;
+    S := TSink.Create(Deed);
+    try
+      S.How := How;
+      if How = noTimer then LspLateMs := 0;
+      if Deed = dFreeInside then Want := 400 else if Deed in [dFree, dStop, dClose] then Want := 300 else Want := Many;
+      S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+      if Deed = dExit then S.Client.Notify('exit', nil) else S.Client.Request('t/sync', nil, S.Done);
+      Ok := S.Hold(Many);
+      if How <> allFree then InvalidateRect(Wnd, nil, False);
+      case Deed of
+        dExit: S.Loop(20000, @S.Exits, 1);
+        dAsk: S.Loop(20000, @S.Replies, 10);
+        dNothing, dPump, dPumpOften, dRaise: S.Loop(20000, @S.Replies, 1);
+      else S.Loop(20000, @S.Notes, Want);
+      end;
+      Late := -1;
+      if S.Client <> nil then Late := S.Client.Load.Late;
+      S.Loop(60);
+      Ok := Ok and (S.Notes = Want) and (S.Bad + S.After + S.Early + S.Foreign = 0);
+      case Deed of
+        dExit: Ok := Ok and (S.Exits = 1) and (S.ExitAt = Many);
+        dAsk: Ok := Ok and (S.Replies = 10);
+        dPump: Ok := Ok and (S.Replies = 1) and (S.Deepest = 2);
+        dRaise: Ok := Ok and (S.Replies = 1) and (S.Raised = 9);
+      else Ok := Ok and (S.Exits = 0);
+      end;
+      if (How = allPaint) and (Late >= 0) and not (Deed in [dStop, dClose]) then Ok := Ok and (Late > 0);
+      if How = noTimer then Ok := Ok and (Late <= 0);
+      Must(Ok, Format('%s, %s: %d messages, %d out of order, %d replies, %d exits, %d exceptions, %d elsewhere, %d by the timer',
+        [Title[Deed], Under[How], S.Notes, S.Bad, S.Replies, S.Exits, S.Raised, S.Foreign, Late]));
+    finally S.Free end;
+  end;
+  LspLateMs := Was;
+end;
+
+{ Alone }
+
+procedure TestAlone;
+var S: TSink; I, Free, Most: Integer; Before: Integer;
+begin
+  S := TSink.Create;
+  try
+    for I := 1 to 200 do begin
+      S.Replies := 0;
+      S.Client.Request('t/sync', nil, S.Done);
+      S.Loop(5000, @S.Replies, 1);
+    end;
+    Must(S.Client.Load.Late = 0, Format('of 200 answers that come alone the timer delivers %d', [S.Client.Load.Late]));
+    // Something could hold this process up for longer than a turn.
+    Free := 0;
+    Most := 0;
+    for I := 1 to 20 do begin
+      Before := S.Client.Load.Late;
+      S.Notes := 0;
+      S.Client.Notify('t/burst', TJSONObject.Create(['count', 40, 'text', Note]));
+      S.Hold(40);
+      S.Loop(5000, @S.Notes, 40);
+      Before := S.Client.Load.Late - Before;
+      if Before = 0 then Inc(Free);
+      if Before > Most then Most := Before;
+    end;
+    Must(Free >= 18, Format('%d of 20 small bursts need no timer, at most %d messages of one came by it', [Free, Most]));
+    Keep(S.Bad = 0, 'all in order');
+  finally S.Free end;
+end;
+
+{ Ending }
+
+procedure TestEnding;
+var S: TSink; P: THandle; T: QWord; Lane: TStuckLane; Hold: ILspSideLane; Seen, I: Integer; Polled: Boolean;
+  procedure Kill;
+  begin
+    P := OpenProcess(PROCESS_TERMINATE or SYNCHRONIZE, False, S.Client.ProcessId);
+    TerminateProcess(P, 3);
+    WaitForSingleObject(P, 5000);
+    CloseHandle(P);
+  end;
+begin
+  OpenWindow;
+  S := TSink.Create;
+  try
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    Keep(S.Hold(Many), 'a server crashes, and all it wrote waits');
+    Kill;
+    T := GetTickCount64 + LspStopLimit + 1000;
+    Polled := True;
+    while GetTickCount64 < T do begin
+      Polled := S.Client.Poll and Polled;
+      Sleep(50);
+    end;
+    Must((S.Exits = 0) and Polled, 'the client is polled for longer than its limit and drops none of it');
+    S.How := allPaint;
+    S.Loop(20000, @S.Exits, 1);
+    S.Loop(50);
+    Must((S.Notes = Many) and (S.Bad = 0) and (S.Exits = 1) and (S.ExitAt = Many), 'then all come, and the end once behind them');
+    Keep(not S.Client.Poll and not S.Client.Running, 'and nothing keeps the dead connection');
+  finally S.Free end;
+
+  S := TSink.Create;
+  Lane := TStuckLane.Create;
+  Hold := Lane;
+  try
+    Lane.Gate := CreateEvent(nil, True, False, nil);
+    S.Client.SideLane := Hold;
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    S.Client.SideRequest('g', '{"pressure":{"total":1000}}');
+    S.Hold(Many);
+    T := GetTickCount64 + 5000;
+    while not Lane.Inside and (GetTickCount64 < T) do Sleep(2);
+    S.How := allPaint;
+    InvalidateRect(Wnd, nil, False);
+    S.Loop(20000, @S.Notes, 100);
+    Seen := S.Notes;
+    Keep((Seen < Many) and (S.Client.Load.Late > 0), 'the timer delivers, and the reader is stuck');
+    S.Client.Stop(0);
+    Keep(S.Client.ProcessId <> 0, 'Stop gives up and leaves both alive');
+    I := S.Client.Load.InboxCount;
+    S.Loop(300);
+    Must((S.Notes = Seen) and (S.Client.Load.InboxCount = I), 'then no timer delivers any more');
+    SetEvent(Lane.Gate);
+    Sleep(300);
+    S.Client.Stop(0);
+    Keep(S.Client.ProcessId = 0, 'the next Stop cleans up');
+  finally
+    S.Free;
+    CloseHandle(Lane.Gate);
+    Hold := nil;
+  end;
+end;
+
+{ Rests }
+
+type
+  TEnds = class
+    Ended, Calls: Integer;
+    Outcome: TLspOutcome;
+    procedure Finished(Sender: TObject; Id: Integer; O: TLspOutcome);
+    procedure Places(const List: TLspLocations; const Error: String);
+  end;
+
+procedure TEnds.Finished(Sender: TObject; Id: Integer; O: TLspOutcome); begin Inc(Ended); Outcome := O end;
+procedure TEnds.Places(const List: TLspLocations; const Error: String); begin Inc(Calls) end;
+
+procedure TestRests;
+const Rounds = 10; Part = 500;
+var H: THost; S: TPeerSession; E: TEnds; I, Id: Integer;
+  function Over: Boolean; begin Result := E.Ended > 0 end;
+begin
+  LspStallNotice := 500;
+  LspStallLimit := 2000;
+  H := THost.Create;
+  E := TEnds.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    S.OnFinished := E.Finished;
+    H.Settle;
+    for I := 1 to Rounds do begin
+      S.Tell('t/busy', Format('{"ms":%d,"how":"burn"}', [Part + 200]));
+      S.Tell('t/deaf', Format('{"ms":%d}', [Part]));
+    end;
+    S.FindDefinitions(Files + 'a.cpp', 1, 1, False, E.Places, @Id);
+    Await(Over, 30000);
+    Must((E.Ended = 1) and (E.Outcome = loSuccess) and (E.Calls = 1),
+      Format('a server that rests %d times for %d ms and works in between is waited for, the limit is %d', [Rounds, Part, LspStallLimit]));
+    Await(Over, 100);
+    E.Ended := 0;
+    // The place that gets no answer.
+    if S.FindDefinitions(Files + 'a.cpp', 98, 1, False, E.Places, @Id) then Await(Over, 8000);
+    Keep((E.Ended = 1) and (E.Outcome = loError), 'one that only rests is not');
+  finally
+    H.Free;
+    E.Free;
+  end;
+end;
+
+{ Version }
+
+type
+  TFaults = class
+    Count: Integer;
+    procedure Failed(Sender: TObject; E: Exception);
+  end;
+
+procedure TFaults.Failed(Sender: TObject; E: Exception); begin Inc(Count) end;
+
+procedure TestVersion;
+const Odd: array[0..7] of String = ('1e300', '-1e300', '99999999999999999999', '9223372036854775807', '-9223372036854775808', '1.5', '"1"', '2');
+var H: THost; S: TPeerSession; F: TFaults; V: String; T: QWord; Refused: Integer;
+  procedure Send(const Version, Text: String);
+  begin
+    S.Tell('t/raw', TJSONObject.Create(['text', Framed('{"method":"textDocument/publishDiagnostics","params":{"uri":"' + PathToUri(Files + 'a.cpp') +
+      '","version":' + Version + ',"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"' + Text + '"}]}}')]).AsJSON);
+  end;
+  function Shown: String;
+  begin
+    Result := '';
+    if Length(S.Diagnostics(Files + 'a.cpp')) > 0 then Result := S.Diagnostics(Files + 'a.cpp')[0].Message;
+  end;
+  procedure Turn(const Until_: String);
+  begin
+    T := GetTickCount64 + 5000;
+    repeat
+      try TransportKit.Pump except on E: Exception do F.Failed(nil, E) end;
+    until (Shown = Until_) or (GetTickCount64 >= T);
+  end;
+begin
+  F := TFaults.Create;
+  Application.OnException := F.Failed;
+  H := THost.Create;
+  try
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    Refused := 0;
+    for V in Odd do begin
+      Send('1', 'before ' + V);
+      Turn('before ' + V);
+      Send(V, 'odd');
+      Send('null', 'after');
+      Turn('after');
+      if Shown = 'after' then Inc(Refused);
+    end;
+    Must(F.Count = 0, Format('none of %d odd versions raises, %d exceptions', [Length(Odd), F.Count]));
+    Keep(Refused = Length(Odd), 'what comes behind them is shown');
+    Send('1', 'right');
+    Turn('right');
+    for V in Odd do Send(V, 'wrong');
+    // The answer to this comes behind them.
+    S.Text('a.cpp');
+    Keep(Shown = 'right', 'and theirs are not');
+  finally
+    H.Free;
+    Application.OnException := nil;
+    F.Free;
+  end;
+end;
+
+end.

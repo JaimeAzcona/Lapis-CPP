@@ -607,7 +607,7 @@ begin
 end;
 
 procedure TestFlood;
-const Limit = 1500; Writers = 3; Life = 6000;
+const Limit = 250; Writers = 3; Life = 6000;
 var W: TWire; Slow: TSlowReader; C: TCall; I: Integer; T, Took, Longest, Sum: QWord; Answers: Integer; Full: Boolean;
   function Arrived: Boolean; begin Result := W.Notes >= 900 end;
   function Done: Boolean; begin Result := C.Freed > 0 end;
