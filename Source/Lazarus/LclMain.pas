@@ -8,7 +8,7 @@ unit LclMain;
 interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
-  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
+  Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, LclResultList, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
   {$IFDEF SPIDER_MEMORY_AUDIT}, LMessages{$ENDIF};
 
 type
@@ -38,7 +38,7 @@ type
   TMainForm = class(TForm)
     LanguageStatus: TLabel;
     FindSheet: TTabSheet;
-    FindOutput: TListBox;
+    FindOutput: TResultList;
     Statusbar: TLapisStatusBar;
     MessageControl, LeftPageControl, EditorPageControlLeft: TPageControl;
     LeftProjectSheet, LogSheet: TTabSheet;

@@ -8,7 +8,7 @@ interface
 
 uses SysUtils, Classes, EditorPositions, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   SynEditKeyCmds, LCLType,
-  LclEditor, ClangdSupport, LspClient, LspManager, LspSession, CompilerProfile, LspEditPlan;
+  LclEditor, ClangdSupport, LspClient, LspManager, LspSession, CompilerProfile, LspEditPlan, LclResultList;
 
 const
   SymbolPickerCaption = 'Go to Symbol';
@@ -36,7 +36,13 @@ type
     FIncomplete: Boolean;
     FItems: TLspCompletionItems;
     FLocations: TLspLocations;
-    FHeader: Integer; // rows of the results list before the first location
+    // What the results list shows: one row above the uses if FHeader is 1, one below them if
+    // there is a remark. Kept apart from FLocations, which the next jump replaces.
+    FShown: TLspLocations;
+    FShownEncoding: TLspEncoding;
+    FHeader: Integer;
+    FWarning, FRemark, FShownDir: String;
+    FSources: TSourceLines;
     FFailure: String; // why the command just answered failed
     FLocationsEncoding: TLspEncoding;
     FRequested, FOld, FNew: String;
@@ -92,8 +98,10 @@ type
     function Current: Boolean;
     procedure OnChange(Sender: TObject);
     procedure Definitions(const Locations: TLspLocations; const Error: String);
-    function LineText(const FileName: String; Line: Integer; Cache: TStringList): String;
-    procedure ShowLocations(const Locations: TLspLocations; const Warning: String = ''; const Remark: String = '');
+    function OpenLines(const FileName: String): TStrings;
+    procedure KeepOpenLines;
+    function RowText(Index: Integer; Read: Boolean; out Text: String): Boolean;
+    procedure RowsGone(Sender: TObject);
     procedure GoTo1(I: Integer);
     procedure Completions(const Items: TLspCompletionItems; Incomplete: Boolean);
     procedure Choose(Sender: TObject);
@@ -104,6 +112,9 @@ type
     procedure Paint(Sender: TObject; Canvas: TCanvas);
     procedure Edited(Sender: TObject);
     procedure Follow(Sender: TObject);
+  protected
+    procedure ShowLocations(const Locations: TLspLocations; const Warning: String = ''; const Remark: String = '');
+    property Sources: TSourceLines read FSources;
   public
     Profile: TdevCompilerSet;
     ProjectDir: String;
@@ -153,6 +164,7 @@ begin
   FTip.Font.Color := clInfoText;
   FTip.ShowAccelChar := False;
   FManager := TLspManager.Create(Setup);
+  FSources := TSourceLines.Create(OpenLines);
   FUnopened := TStringList.Create;
   FPlace := -1;
   Self.Profile := Profile;
@@ -305,6 +317,8 @@ destructor TLanguageActions.Destroy;
 begin
   Application.RemoveAsyncCalls(Self);
   FPlanSession := nil;
+  if Assigned(MainForm) and Assigned(MainForm.FindOutput) then MainForm.FindOutput.Clear; // it asks here for its texts
+  FSources.Free;
   FManager.Free;
   FUnopened.Free;
   FDelay.Free;
@@ -524,20 +538,23 @@ begin
       FBusy := Server.Rename(FRequested, L, C, FNew, Rename, @FRequestId);
     end;
     6: begin
-      FLocationsEncoding := FRequestEncoding;
-      FLocations := nil;
-      FHeader := 0;
       CancelFolderSearch;
-      MainForm.FindOutput.Clear;
-      for D in Server.Diagnostics(FRequested) do begin
-        SetLength(FLocations, Length(FLocations) + 1);
-        with FLocations[High(FLocations)] do begin
-          FileName := FRequested;
-          Line := D.StartLine;
-          Char := D.StartChar;
+      MainForm.FindOutput.Items.BeginUpdate;
+      try
+        MainForm.FindOutput.Clear;
+        FShownEncoding := FRequestEncoding;
+        FShown := nil;
+        FHeader := 0;
+        for D in Server.Diagnostics(FRequested) do begin
+          SetLength(FShown, Length(FShown) + 1);
+          with FShown[High(FShown)] do begin
+            FileName := FRequested;
+            Line := D.StartLine;
+            Char := D.StartChar;
+          end;
+          MainForm.FindOutput.Items.Add(Format('%d:%d  %s', [D.StartLine, D.StartChar, D.Message]));
         end;
-        MainForm.FindOutput.Items.Add(Format('%d:%d  %s', [D.StartLine, D.StartChar, D.Message]));
-      end;
+      finally MainForm.FindOutput.Items.EndUpdate end;
       MainForm.FindOutput.OnDblClick := Follow;
       MainForm.MessageControl.ActivePage := MainForm.FindSheet;
       Exit;
@@ -713,52 +730,87 @@ begin
     [Length(Locations), What, FOld]);
 end;
 
-// The line a location points at, from its open buffer or from disk; '' if unavailable.
-function TLanguageActions.LineText(const FileName: String; Line: Integer; Cache: TStringList): String;
-var E: TEditor; I: Integer; Lines: TStringList;
+function TLanguageActions.OpenLines(const FileName: String): TStrings;
+var E: TEditor;
 begin
-  Result := '';
   E := MainForm.FindEditor(FileName);
-  if Assigned(E) then begin
-    if (Line >= 1) and (Line <= E.Text.Lines.Count) then Result := Trim(E.Text.Lines[Line - 1]);
-    Exit;
-  end;
-  I := Cache.IndexOf(FileName);
-  if I < 0 then begin
-    Lines := TStringList.Create;
-    try if FileExists(FileName) then Lines.LoadFromFile(FileName) except Lines.Clear end;
-    I := Cache.AddObject(FileName, Lines);
-  end;
-  Lines := TStringList(Cache.Objects[I]);
-  if (Line >= 1) and (Line <= Lines.Count) then Result := Trim(Lines[Line - 1]);
+  if Assigned(E) then Result := E.Text.Lines else Result := nil;
+end;
+
+// The files that are open take the texts of their rows from what they show now, which is
+// what the answer is about: typing in them later does not move the texts to other rows.
+procedure TLanguageActions.KeepOpenLines;
+var Loc: TLspLocation; Last: String; I, Whole, Part: Integer; E: TEditor;
+  Names, Tried: TStringList;
+begin
+  Names := TStringList.Create;
+  Tried := TStringList.Create;
+  try
+    for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do begin
+      E := TEditor(MainForm.EditorPageControlLeft.Pages[I]);
+      if E.FileName = '' then Continue;
+      Names.AddObject(ExtractFileName(E.FileName), E);
+      Tried.Add('');
+    end;
+    Last := '';
+    for Loc in FShown do begin
+      if Names.Count = 0 then Break;
+      if Loc.FileName = Last then Continue;
+      Last := Loc.FileName;
+      Whole := Length(Last);
+      for I := Names.Count - 1 downto 0 do begin
+        // The end of the path first: comparing whole paths is slow for a hundred thousand rows.
+        Part := Length(Names[I]);
+        if (Whole < Part) or (Tried[I] = Last) or
+           (StrLIComp(PChar(Last) + Whole - Part, PChar(Names[I]), Part) <> 0) then Continue;
+        Tried[I] := Last;
+        E := TEditor(Names.Objects[I]);
+        if not SameFilePath(E.FileName, Last) then Continue;
+        FSources.Keep(Last, E.Text.Lines);
+      end;
+    end;
+  finally Tried.Free; Names.Free end;
+end;
+
+// The rows are made when they are shown, so their files are read only then: a file that
+// changed after the answer shows what is on that line now, which is where the row leads.
+function TLanguageActions.RowText(Index: Integer; Read: Boolean; out Text: String): Boolean;
+var Loc: TLspLocation; Name: String;
+begin
+  Result := True;
+  Dec(Index, FHeader);
+  if Index < 0 then begin Text := FWarning; Exit end;
+  if Index >= Length(FShown) then begin Text := FRemark; Exit end;
+  Loc := FShown[Index];
+  Name := Loc.FileName;
+  if (FShownDir <> '') and StartsText(FShownDir, Name) then Name := ExtractRelativePath(FShownDir, Name);
+  Result := FSources.Line(Loc.FileName, Loc.Line, Read, Text);
+  Text := Format('%s  %d:%d   %s', [Name, Loc.Line, Loc.Char, Copy(Text, 1, 200)]);
+end;
+
+procedure TLanguageActions.RowsGone(Sender: TObject);
+begin
+  FShown := nil;
+  FSources.Clear;
 end;
 
 // Warning stands above the locations, Remark below. Neither leads anywhere.
 procedure TLanguageActions.ShowLocations(const Locations: TLspLocations; const Warning, Remark: String);
-var Loc: TLspLocation; Cache: TStringList; I: Integer; Name: String;
 begin
   CancelFolderSearch;
-  FLocationsEncoding := FRequestEncoding;
-  FLocations := Locations;
-  Cache := TStringList.Create;
   MainForm.FindOutput.Items.BeginUpdate;
   try
     MainForm.FindOutput.Clear;
-    FHeader := 0;
-    if Warning <> '' then FHeader := MainForm.FindOutput.Items.Add(Warning) + 1;
-    for Loc in Locations do begin
-      Name := Loc.FileName;
-      if (ProjectDir <> '') and StartsText(IncludeTrailingPathDelimiter(ProjectDir), Name) then
-        Name := ExtractRelativePath(IncludeTrailingPathDelimiter(ProjectDir), Name);
-      MainForm.FindOutput.Items.Add(Format('%s  %d:%d   %s', [Name, Loc.Line, Loc.Char,
-        Copy(LineText(Loc.FileName, Loc.Line, Cache), 1, 200)]));
-    end;
-    if Remark <> '' then MainForm.FindOutput.Items.Add(Remark);
-  finally
-    MainForm.FindOutput.Items.EndUpdate;
-    for I := 0 to Cache.Count - 1 do Cache.Objects[I].Free;
-    Cache.Free;
-  end;
+    FShown := Locations;
+    FShownEncoding := FRequestEncoding;
+    FShownDir := '';
+    if ProjectDir <> '' then FShownDir := IncludeTrailingPathDelimiter(ProjectDir);
+    FWarning := Warning;
+    FRemark := Remark;
+    FHeader := Ord(Warning <> '');
+    KeepOpenLines;
+    MainForm.FindOutput.ShowRows(FHeader + Length(FShown) + Ord(Remark <> ''), RowText, RowsGone);
+  finally MainForm.FindOutput.Items.EndUpdate end;
   MainForm.FindOutput.OnDblClick := Follow;
   MainForm.MessageControl.ActivePage := MainForm.FindSheet;
 end;
@@ -1108,7 +1160,9 @@ procedure TLanguageActions.Follow(Sender: TObject);
 var I: Integer;
 begin
   I := MainForm.FindOutput.ItemIndex - FHeader;
-  if (I < 0) or (I >= Length(FLocations)) then Exit;
+  if (I < 0) or (I >= Length(FShown)) then Exit;
+  FLocations := FShown;
+  FLocationsEncoding := FShownEncoding;
   GoTo1(I);
 end;
 
