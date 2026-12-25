@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Validate a complete frozen isolation campaign before judging any latency."""
+"""Validate a complete isolation campaign and judge it by the frozen rules.
+
+Exit code 0: everything passed. 3: the evidence is complete and valid and all shared
+parts passed, but at least one graph method is not eligible for at least one server.
+1: anything else. Neither 0 nor 3 opens the gate."""
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -8,6 +12,7 @@ from itertools import groupby
 import json
 import math
 from pathlib import Path
+import random
 import re
 
 LANES = ("peer", "live-cpp-0", "live-cpp-1", "live-cpp-1-product", "live-c-0", "live-c-1", "live-py-0")
@@ -18,11 +23,40 @@ TYPE = ("2m-drip", "8m-two-roots")
 EDIT_DELAY = 400  # ms, the timer in LspDocuments.pas
 VARIANTS = ("m7", "candidate")
 OPS = ("completion", "definition", "rename", "hover")
+# The rest of the contract's foreground actions, in one scenario of their own: a
+# definition right after a typed character, code actions, the navigation history and
+# a definition in a second project while the graph asks in the first.
+MORE = ("edit-now", "code-action", "back", "other-root")
 LOST = 10000  # ms. A diagnostic that did not appear by then is a failure, not a discard
 STREAMS = ("stream", "stream-free")  # short requests all the time, while diagnostics are awaited
 DIAGNOSTIC = ("delay40", "stream-free")  # shown, not judged
+FREE = 5  # attempts of stream-free in each round: it only shows why the pauses are needed
 SLICE = r"(\d+) over2=(\d+) over8=(\d+) longest=(\S+)"
 SLICES = re.compile(rf"slices (\S+) witness {SLICE} ticks {SLICE}")
+SERVERS = re.compile(r"servers starts=(\d+) sessions=(\d+) exe=(.+)")
+
+# The least a campaign must contain, whatever its plan says: rounds and attempts.
+ENOUGH = {lane: (10, 40) if lane == "peer" else (3, 40) for lane in LANES}
+NEAR = 5  # ms. Closer to a limit than this needs MANY attempts in at least STARTS starts
+MANY, STARTS = 400, 8
+MANY_TRIES = 16  # tries for one counted attempt. The bench gives up at 32
+CONTROL = "789d3fd42bfc70ac84bda1b60e3cabbe1b90f649"
+WAIT = 50  # ms
+MEMORY = ("8m-locations", "32m-wide", "63m-wide", "32m-locations")  # each also with -graph
+MEMORY_ALONE = ("63m-locations", "65m-wide")
+DIALOGS = {"dialog-peer": (10, 140), "dialog-live-cpp-0": (10, 140)}
+MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in M8_ARCHITECTURE.md
+
+# Printed in every report, so that nothing is left out silently.
+NOT_COVERED = (
+    "Files changed by other programs: neither their correctness under graph load nor their cost.",
+    "The refusal of a request by a text count and its visible gap: it exists only in the harness, no product code can be tested.",
+    "The budgets of 64 and 128 MiB for larger workspaces. Only the smallest one, 24 MiB, is measured.",
+    "Hover dismissal by the mouse, and code actions that change something, under graph load.",
+    "Unsaved headers and failed snapshot reads with live servers. The isolation tests cover them with the test peer.",
+    "The 10 rounds of the peer are balanced, the 3 of a live lane are not: M7 runs first in two of them.",
+    "Processor time and memory of the language servers themselves.",
+)
 
 
 def full(lane):
@@ -71,23 +105,32 @@ def check_sized(lane, size, items, files):
     return (items, files) == (150, 10) and size <= 100000
 
 
-# Scenarios of IsolationMethods.pas. They run only if named, so the report has to be
-# told to require them as well (--also). Name to (check, lanes).
+# Scenarios of IsolationShort.pas. The bench runs them only if named, the report
+# always requires them. Name to (check, lanes).
 CLOSED = ("live-py-0",)
 INDEXED = ("live-cpp-1", "live-c-1")
 OPEN = ("live-cpp-0", "live-cpp-1", "live-c-0", "live-c-1", "live-py-0")
 METHODS = {"definition": (check_one, OPEN), "prepare": (check_one, OPEN), "outgoing": (check_one, OPEN),
-           "closed-outline": (check_closed, CLOSED), "sized-incoming": (check_sized, INDEXED)}
+           "closed-outline": (check_closed, CLOSED), "sized-incoming": (check_sized, INDEXED),
+           "commands": (check_symbols, OPEN)}
+
+# What the graph asked for in each scenario, for the table of eligible methods.
+ASKED = {"outline": "textDocument/documentSymbol", "symbols": "workspace/symbol", "commands": "workspace/symbol",
+         "references": "textDocument/references", "edit-references": "textDocument/references",
+         "incoming": "callHierarchy/incomingCalls", "edit-incoming": "callHierarchy/incomingCalls",
+         "sized-incoming": "callHierarchy/incomingCalls, at most 100,000 bytes",
+         "definition": "textDocument/definition", "prepare": "textDocument/prepareCallHierarchy",
+         "outgoing": "callHierarchy/outgoingCalls", "closed-outline": "textDocument/documentSymbol of closed files",
+         "stream": "short requests at the pace of the product"}
 
 
-def scenarios_of(lane, also=()):
-    if also:
-        return scenarios_of(lane) + tuple(s for s in also if lane in METHODS[s][1])
+def scenarios_of(lane):
     if lane == "peer":
         return PEER
     if lane.endswith("-product"):  # only its reference limit differs
         return ("references", "edit-references")
-    return tuple(s for s in LIVE if lane.split("-")[1] in KINDS.get(s, ("cpp", "c", "py"))) + STREAMS
+    return tuple(s for s in LIVE if lane.split("-")[1] in KINDS.get(s, ("cpp", "c", "py"))) + STREAMS + \
+        tuple(s for s in METHODS if lane in METHODS[s][1])
 
 
 def require(test, message):
@@ -109,12 +152,19 @@ def cases(lane, scenarios):
                 yield target, "type-next"
         elif scenario in STREAMS:
             yield scenario, "diagnostics"
+        elif scenario == "commands":
+            for op in MORE:
+                yield scenario, op
         else:
             for op in OPS:
                 yield scenario, op
             # An edit just before would delay the diagnostics by itself.
             if lane != "peer" and not scenario.startswith("edit-"):
                 yield scenario, "diagnostics"
+
+
+def quota(target, attempts):
+    return min(FREE, attempts) if target == "stream-free" else attempts
 
 
 def check_response(lane, target, op, active, fields, foreground):
@@ -124,8 +174,8 @@ def check_response(lane, target, op, active, fields, foreground):
     keys, loose = op.startswith("type-"), op == "diagnostics"
     if active and target in STREAMS:
         # Requests sent before the diagnostic (size), answered, failed, sent in all.
-        require(wire == delivery == "stream" and sent > 0 and sent >= size and files == 0 < foreground, "bad stream")
-        return True
+        require(wire == delivery == "stream" and sent > 0 and sent >= size >= 0 and files == 0 < foreground, "bad stream")
+        return size > 0
     if not active:
         require(fields == ["off", "off"] + ["0"] * 6, "unexpected graph activity")
         return False
@@ -136,7 +186,7 @@ def check_response(lane, target, op, active, fields, foreground):
     if wire == "cancelled":
         require(lane != "peer" and (delivery == "preempted" or loose and delivery == "stale")
                 and items == files == 0, "unexpected cancellation")
-        return loose and sent < foreground
+        return False
     require(wire == "ok" and items > 0, f"bad graph response {wire}")
     require(delivery in ("answered", "capped", "preempted")
             or ((keys or loose) and delivery == "stale")
@@ -155,82 +205,159 @@ def check_response(lane, target, op, active, fields, foreground):
         else:
             empty = target in ("2m-nested-two-roots", "2m-utf8")
             require(items > 1000 and files == (0 if empty else 97), "peer shape")
-    else:
-        require(32 * items <= size <= 8388608, "live body size")
-        check = LIVE.get(target) or METHODS[target][0]
-        require(check(lane, size, items, files), f"incomplete answer {items} {files}")
-    # The server's work delays a diagnostic also after the reply.
-    return sent < foreground and (loose or foreground < last)
+        # The peer's load is the arrival of the reply itself.
+        return sent < foreground < last
+    require(32 * items <= size <= 8388608, "live body size")
+    check = LIVE.get(target) or METHODS[target][0]
+    require(check(lane, size, items, files), f"incomplete answer {items} {files}")
+    # A real server is free again when its answer begins to arrive. What the editor
+    # asks after that waits for nothing. Its work delays a diagnostic also after the reply.
+    return sent < foreground and (loose or foreground < first)
 
 
 @dataclass
 class Stats:
     latency: list = field(default_factory=list)
     others: list = field(default_factory=list)  # measured, but no answer was under way
-    worst: float = 0
+    worst: float = 0    # longest wait that graph work can have caused, in all attempts
+    longest: float = 0  # the same without that question
+    apart: int = 0      # waits over 50 ms that ended before any graph work began
     warmups: int = 0
+    warmest: float = 0  # the longest warm-up, and its longest wait
+    warmwait: float = 0
     skipped: int = 0
     cancellations: int = 0
     lost: int = 0
     phases: Counter = field(default_factory=Counter)
+    spans: list = field(default_factory=list)  # ms from the graph's request to the first byte
     deliveries: Counter = field(default_factory=Counter)
+    turns: list = field(default_factory=list)  # stream: ms from the change to the graph's first answer
+    pairs: list = field(default_factory=list)  # a wait over 50 ms: (graph off, graph on)
+    halves: bool = False
 
-    def record(self, row, lane, key, pressure):
+    def record(self, row, lane, key, pressure, variant="candidate"):
+        """Returns whether a wait over 50 ms counts here. Warm-ups return None."""
         latency, stall, dialog = map(number, (row[10], row[11], row[13]))
         require(latency > 0 and stall > 0 and int(row[12]) > 0, "unmeasured operation")
         require((key[1] in ("rename", "diagnostics")) == (dialog > 0) and dialog <= latency, "rename dialog timing")
-        for stage in row[33:40]:
-            if stage:
-                number(stage, signed=True)
-        number(row[40], signed=True)
-        number(row[41])
+        stages = [number(stage, signed=True) if stage else None for stage in row[33:40]]
+        since, _ = number(row[40], signed=True), number(row[41])
         waited = number(row[42])
-        loose = key[1] == "diagnostics"
-        require(key[1] == "rename" or waited == 0 or loose and waited < latency, "waiting time")
-        require(not loose or latency <= LOST and waited > 0, "diagnostic timing")
+        loose, typing = key[1] == "diagnostics", key[1].startswith("type-")
+        require(key[1] == "rename" or (0 < waited < latency if loose else waited == 0), "waiting time")
+        require(not loose or latency <= LOST, "diagnostic timing")
         foreground = int(row[21])
-        typing = key[1].startswith("type-")
         a = check_response(lane, key[0], key[1], pressure, row[15:21] + row[22:24], foreground)
         both = pressure and key[0].endswith("two-roots")
         b = check_response(lane, key[0], key[1], both, row[24:32], foreground)
         overlap = a and (b or not both)
         require(row[32] == "1" and row[14] == str(int(overlap)), "inconsistent pressure")
+        if variant == "candidate" and not typing and not loose and key[1] != "back":
+            self.check_units(stages, latency + waited, row, lane == "peer" and overlap)
+        wait = self.attributable(row, stall, since, pressure)
         if int(row[7]) <= 3:
             self.warmups += 1
-            return
-        self.worst = max(self.worst, stall, latency if typing else 0)
+            self.warmest, self.warmwait = max(self.warmest, latency), max(self.warmwait, stall)
+            self.lost += loose and latency >= LOST
+            return None
+        self.longest = max(self.longest, stall)
+        self.apart += stall > WAIT >= wait
+        self.worst = max(self.worst, wait, latency if typing else 0)
+        if row[47]:
+            require(pressure and key[0] in STREAMS, "unexpected turn")
+            self.turns.append(number(row[47]))
         if pressure:
             self.deliveries[row[16]] += 1
             if not overlap:
+                self.lost += loose and latency >= LOST
                 if row[15] == "cancelled":
                     self.cancellations += 1
                 else:
                     self.skipped += 1
                 self.others.append(latency)
-                return
-            sent, last = int(row[20]), int(row[23])
+                return wait > WAIT
+            sent, first = int(row[20]), int(row[22])
             if loose and key[0] not in STREAMS and latency < LOST:
                 # Between the change and the diagnostic, in 0.1 us as the wire times.
                 span = 10000 * (latency - waited)
                 self.phases[min(3, max(0, int(4 * (1 - (foreground - sent) / span))))] += 1
-            elif not loose:
-                self.phases[4 * (foreground - sent) // (last - sent)] += 1
+            elif not loose and lane != "peer":
+                self.phases[4 * (foreground - sent) // (first - sent)] += 1
+                self.spans.append((first - sent) / 10000)
         self.lost += loose and latency >= LOST
         self.latency.append(latency)
+        return wait > WAIT
+
+    @staticmethod
+    def check_units(stages, shown, row, held):
+        """Milliseconds of the editor against each other and against the clock of the wire."""
+        written, frame = stages[1:3]
+        require(written is not None and frame is not None, "no times of the editor's request")
+        require(shown + .001 >= frame, "shown before the answer came")
+        if held:  # the peer sends the editor's answer behind the whole reply of the graph
+            require(frame - written >= (int(row[23]) - int(row[21])) / 10000 - .5, "times of two clocks disagree")
+
+    @staticmethod
+    def attributable(row, stall, since, pressure):
+        """The longest wait that graph work can have caused. A wait is left out only if
+        it ended before the editor gave this attempt's first request to the broker, and
+        only if nothing of an earlier attempt was still under way."""
+        began, late, ended, clean = row[43], number(row[44]), number(row[45], signed=True), row[46]
+        require(clean in ("0", "1") and abs(since + stall - ended) < .002, "the end of the longest wait")
+        if not pressure:
+            require(began == "" and late == 0 and clean == "1", "graph work without a graph")
+            return stall
+        if began == "":  # a diagnostic that came before the request
+            require(late == 0 and row[15] == "unsent", "no begin of the graph's work")
+            return stall
+        began = number(began, signed=True)
+        require(late <= stall if ended <= began else late == stall, "a wait after the begin of graph work is missing")
+        return late if clean == "1" and began > 0 else stall
 
     def p95(self, others=False):
-        values = sorted(self.latency + (self.others if others else []))
-        return values[math.ceil(.95 * len(values)) - 1]
+        return p95(self.latency + (self.others if others else []))
 
     def tries(self):
         """Attempts with a graph request for each one that counts."""
         return (len(self.latency) + len(self.others)) / max(1, len(self.latency))
 
+    def short(self):
+        """Most answers began within a millisecond. The bench cannot place the
+        editor's request in a quarter of that."""
+        return 2 * sum(span < 1 for span in self.spans) > len(self.spans)
+
+    def parts(self):
+        """Quarters of the time until the answer began, or halves if it was short."""
+        quarters = [self.phases[i] for i in range(4)]
+        if self.halves or self.short():
+            return [quarters[0] + quarters[1], quarters[2] + quarters[3]]
+        return quarters
+
+
+def p95(values):
+    values = sorted(values)
+    return values[math.ceil(.95 * len(values)) - 1]
+
+
+def increase_range(m7, off, on, seed):
+    """95% range of the increase if attempts were drawn anew from the same ones.
+    A drawn p95 is an order statistic, so its rank comes from a beta distribution."""
+    source = random.Random(seed)
+
+    def draw(values):
+        n = len(values)
+        rank = math.ceil(.95 * n)
+        return values[min(n - 1, int(n * source.betavariate(rank, n - rank + 1)))]
+
+    arms = [sorted(group.latency) for group in (m7, off, on)]
+    drawn = sorted(draw(arms[2]) - min(draw(arms[0]), draw(arms[1])) for _ in range(1000))
+    return drawn[24], drawn[974]
+
 
 def rows(data, meta, digest):
     for i, line in enumerate(data.splitlines(), 1):
         row = line.split(",")
-        require(len(row) == 43 and row[:4] == [meta["run"], meta["variant"], str(meta["round"]), str(i)],
+        require(len(row) == 48 and row[:4] == [meta["run"], meta["variant"], str(meta["round"]), str(i)],
                 f"bad run, round, sequence or column count at row {i}")
         digest.update((",".join(row[4:]) + "\n").encode())
         yield row
@@ -241,11 +368,19 @@ def pair_key(row):
 
 
 def check_pairs(data, meta, selected, seen):
-    lane, variant, attempts = meta["set"], meta["variant"], meta["attempts"]
+    lane, variant, planned = meta["set"], meta["variant"], meta["attempts"]
     expected = set(cases(lane, selected))
     stats, counts, orders = defaultdict(Stats), Counter(), defaultdict(set)
     latest = Counter()
     digest = hashlib.sha256()
+
+    def satisfied(case):
+        """The bench stops here. Commands to a real server need every quarter as well."""
+        group = stats[case, "on"]
+        if len(group.latency) < quota(case[0], planned):
+            return False
+        return lane == "peer" or case[1] == "diagnostics" or min(group.parts()) >= planned // 10
+
     for (target, op, n), pair in groupby(rows(data, meta, digest), pair_key):
         group = list(pair)
         key = target, op
@@ -256,16 +391,16 @@ def check_pairs(data, meta, selected, seen):
         width = 5 if typing else 1
         if variant == "candidate":
             commands = ("type-first", "type-next") if typing else (op,)
-            require(any(len(stats[(target, c), "on"].latency) < attempts for c in commands),
-                    f"attempt after qualifying quota {key}")
+            require(any(not satisfied((target, c)) for c in commands), f"attempt after qualifying quota {key}")
         counts[key] += 1
-        require(n == counts[key] and n <= 32 * attempts + 3, f"duplicate or missing attempt {key} {n}")
+        require(n == counts[key] and n <= 32 * planned + 3, f"duplicate or missing attempt {key} {n}")
         require(len(group) == (1 if variant == "m7" else 2) * width, f"broken pair {key} {n}")
         off = ("edit-off" if target.startswith("edit-") else
                "burst-off" if target == "burst-2m" else "off")
         sides = [r[5] for r in group[::width]]
         require(set(sides) == ({off} if variant == "m7" else {off, target}), f"wrong controls {key}")
         orders[key].add(sides[0])
+        waits = {}
         for i, row in enumerate(group):
             k = i % width + 1 if typing else 0
             command = ("type-first" if k == 1 else "type-next") if typing else op
@@ -275,31 +410,41 @@ def check_pairs(data, meta, selected, seen):
             require(int(row[9]) >= 0, "negative phase")
             pressure = row[5] == target
             arm = "on" if pressure else "off" if variant == "candidate" else "m7"
-            stats[case, arm].record(row, lane, case, pressure)
+            waits[k, arm] = stats[case, arm].record(row, lane, case, pressure, variant)
+        if variant == "candidate" and n > 3:
+            for k in {k for k, _ in waits}:
+                command = ("type-first" if k == 1 else "type-next") if typing else op
+                stats[(target, command), "on"].pairs.append((waits[k, "off"], waits[k, "on"]))
     fingerprint = digest.digest()
     require(fingerprint not in seen, "replayed CSV with changed run or round")
     seen.add(fingerprint)
     for case in sorted(expected):
         target, op = case
         key = target, "type" if op.startswith("type-") else op
+        attempts = quota(target, planned)
         require(counts[key] >= attempts + 3, f"missing or incomplete {case}")
         if variant == "m7":
             require(counts[key] == attempts + 3, f"extra attempts {case}")
         if variant == "candidate":
             require(len(orders[key]) == 2, f"fixed control order {case}")
         measured = stats[case, "on" if variant == "candidate" else "m7"]
-        require(len(measured.latency) >= attempts,
+        require(len(measured.latency) >= attempts or case[0] == "stream-free",
                 f"insufficient overlap {case}: {len(measured.latency)} qualified, "
                 f"{measured.skipped} missed, {measured.cancellations} cancelled")
+        measured.halves = measured.short()
     return stats
 
 
-def verify_log(log, candidate, selected, count):
+def verify_log(log, candidate, selected, count, steps=False):
+    """Returns the scenarios with a graph tick over 8 ms. They fail, but the rest counts."""
     lines = log.splitlines()
     require(lines.count("DONE") == 1 and [s for s in lines if s.startswith("rows ")] == [f"rows {count}"]
-            and not any(s.startswith(("FAIL", "TIMEOUT", "EXPERIMENT")) for s in lines),
+            and not any(s.startswith(("FAIL", "TIMEOUT")) or s.startswith("EXPERIMENT") and not steps for s in lines),
             "incomplete, experimental or failed log")
-    found = set()
+    servers = [SERVERS.fullmatch(s) for s in lines if s.startswith("servers ")]
+    require(len(servers) == 1 and servers[0], "no count of server starts")
+    require(0 < int(servers[0][1]) == int(servers[0][2]), f"{servers[0][1]} server starts for {servers[0][2]} sessions")
+    found, slow = set(), []
     for line in lines:
         if not line.startswith("slices "):
             continue
@@ -309,53 +454,90 @@ def verify_log(log, candidate, selected, count):
         for offset in (2, 6):
             total, over2, over8 = (int(match[offset + i]) for i in range(3))
             longest = number(match[offset + 3])
-            require(total >= over2 >= over8 >= 0, "invalid slice counts")
+            require(total >= over2 >= over8 >= 0 and (over8 > 0) == (longest > 8), "invalid slice counts")
             if offset == 2 or candidate:
                 require(total > 0 and longest > 0, "missing witness or graph samples")
             if offset == 6:
-                require(over8 == 0 and longest <= 8, f"graph tick exceeded 8 ms: {line}")
                 require(candidate or (total == longest == 0), "unexpected M7 graph ticks")
+                if over8:
+                    slow.append(f"{match[1]}: {over8} graph tick(s) exceeded 8 ms, longest {longest:.1f}, "
+                                f"beside {match[4]} of the fixed work")
     require(found == set(selected), f"wrong slice scenarios {found ^ set(selected)}")
+    return slow, servers[0][3]
 
 
-def load_run(path, rounds, ids, fingerprints, also=()):
+def digest_of(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def load_meta(path, origin, ids, kinds=("csv", "log")):
+    """The receipt of one run: it ended well, its files are unchanged, and it was made
+    by the programs that the manifest names."""
     meta = json.loads(path.read_text(encoding="utf-8-sig"))
-    run, lane, variant, n = meta["run"], meta["set"], meta["variant"], meta["round"]
+    run = meta["run"]
     require(meta["status"] == "complete" and "error" not in meta, f"run {meta['status']}")
     require(re.fullmatch("[0-9a-f]{32}", run) and run not in ids, "invalid or repeated run")
     ids.add(run)
-    require(lane in LANES and variant in VARIANTS and type(n) is int and 1 <= n <= rounds
-            and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
-    require(type(meta["seed"]) is int and 0 < meta["seed"] < 2**31
-            and type(meta["attempts"]) is int and 40 <= meta["attempts"] <= 2000, "invalid run parameters")
-    options = scenarios_of(lane, also)
-    selected = meta["scenarios"].split(",") if meta["scenarios"] else scenarios_of(lane)
-    require(len(selected) == len(set(selected)) and set(selected) <= set(options), "invalid scenario selection")
+    if origin:
+        require(meta["manifest"].lower() == origin["digest"], "made under another manifest")
+        require(meta["bench"].lower() == origin["benches"].get(meta["program"]), "made by another program")
+        require(meta["server"].lower() == origin["servers"].get(meta["servername"]), "answered by another server")
     data = {}
-    for ext in ("csv", "log"):
+    for ext in kinds:
         raw = path.with_suffix("." + ext).read_bytes()
         require(hashlib.sha256(raw).hexdigest() == meta[ext].lower(), f"{ext} digest mismatch")
         data[ext] = raw.decode("utf-8-sig")
-    verify_log(data["log"], variant == "candidate", selected, len(data["csv"].splitlines()))
-    return lane, variant, n, check_pairs(data["csv"], meta, selected, fingerprints)
+    return meta, data
+
+
+def load_run(path, plan, ids, fingerprints, origin=None):
+    meta, data = load_meta(path, origin, ids)
+    run, lane, variant, n = meta["run"], meta["set"], meta["variant"], meta["round"]
+    require(lane in LANES and variant in VARIANTS and type(n) is int and 1 <= n <= plan[lane][0]
+            and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
+    require(type(meta["seed"]) is int and 0 < meta["seed"] < 2**31 and meta["attempts"] == plan[lane][1], "invalid run parameters")
+    named = tuple(METHODS)
+    selected = meta["scenarios"].split(",") if meta["scenarios"] else [s for s in scenarios_of(lane) if s not in named]
+    require(len(selected) == len(set(selected)) and set(selected) <= set(scenarios_of(lane)), "invalid scenario selection")
+    slow, exe = verify_log(data["log"], variant == "candidate", selected, len(data["csv"].splitlines()))
+    if origin and lane != "peer":
+        require(exe.lower() == origin["paths"][meta["servername"]], f"another server was started: {exe}")
+    return lane, variant, n, check_pairs(data["csv"], meta, selected, fingerprints), slow
 
 
 def combine(parts):
     total = Stats()
     for part in parts:
-        total.latency.extend(part.latency)
-        total.others.extend(part.others)
-        total.worst = max(total.worst, part.worst)
-        total.warmups += part.warmups
-        total.skipped += part.skipped
-        total.cancellations += part.cancellations
-        total.lost += part.lost
+        for name in ("latency", "others", "spans", "turns", "pairs"):
+            getattr(total, name).extend(getattr(part, name))
+        for name in ("worst", "longest", "warmest", "warmwait", "halves"):
+            setattr(total, name, max(getattr(total, name), getattr(part, name)))
+        for name in ("warmups", "skipped", "cancellations", "lost", "apart"):
+            setattr(total, name, getattr(total, name) + getattr(part, name))
         total.phases.update(part.phases)
         total.deliveries.update(part.deliveries)
     return total
 
 
+@dataclass
+class Verdict:
+    """What failed in one row. Shared: without any graph method being the reason. Weak:
+    the evidence does not decide. Near: more rounds would."""
+    shared: list = field(default_factory=list)
+    method: list = field(default_factory=list)
+    weak: list = field(default_factory=list)
+    near: bool = False
+
+    def __bool__(self):
+        return bool(self.shared or self.method or self.weak or self.near)
+
+    def label(self):
+        return ", ".join(self.shared + self.method + self.weak + ([f"within {NEAR} ms of the limit"] if self.near else []))
+
+
 def judge(lane, case, rounds, groups):
+    """The rules. Returns the verdict and the numbers of the table."""
     m7, off, on = groups
     a, b, c = (group.p95() for group in groups)
     low = min(a, b)
@@ -363,72 +545,360 @@ def judge(lane, case, rounds, groups):
     # build and must not widen the tenth that is allowed for the server.
     base = low - EDIT_DELAY if case[1] == "diagnostics" else low
     limit = 2 if case[1].startswith("type-") else max(20, .1 * base)
-    increase = c - low
+    increase, everything = c - low, on.p95(True) - low
     n = min(len(group.latency) for group in groups)
-    verdict = []
-    if n < 100:
-        verdict.append("too few")
-    if lane != "peer" and case[0] not in STREAMS and len(on.phases) != 4:
-        verdict.append("nothing in quarter " + "+".join(str(i + 1) for i in range(4) if not on.phases[i]))
+    verdict = Verdict()
     if case[0] not in DIAGNOSTIC:
-        if increase > limit or b - low > limit:
-            verdict.append("over limit")
-        if max(off.worst, on.worst) > 50:
-            verdict.append("stall")
-        if off.lost or on.lost:
-            verdict.append("lost diagnostics")
-        if min(abs(increase - limit), abs(b - low - limit)) <= 5 and (rounds < 8 or n < 400):
-            verdict.append("need 400+ in 8-10 starts")
-    label = ", ".join(verdict) or ("diagnostic" if case[0] in DIAGNOSTIC else "pass")
+        if n < 100:
+            verdict.weak.append("too few")
+        if lane != "peer" and case[0] not in STREAMS:
+            parts, least = on.parts(), 1 if case[1] == "diagnostics" else 10
+            if min(parts) < least:
+                verdict.weak.append(f"fewer than {least} in part " + "+".join(str(i + 1) for i, k in enumerate(parts) if k < least)
+                                    + f" of {len(parts)}")
+        if b - low > limit:
+            verdict.shared.append("slower than M7 without the graph")
+        if off.worst > WAIT:
+            verdict.shared.append(f"wait over {WAIT} ms without the graph")
+        if off.lost:
+            verdict.shared.append("lost diagnostics without the graph")
+        if increase > limit:
+            verdict.method.append("over limit")
+        elif everything > limit:
+            verdict.method.append("over limit with all tries")
+        if on.worst > WAIT:
+            verdict.method.append("stall")
+        if on.lost:
+            verdict.method.append("lost diagnostics")
+        verdict.near = min(abs(increase - limit), abs(b - low - limit)) <= NEAR and (rounds < STARTS or n < MANY)
+    return verdict, (a, b, c, increase, limit)
+
+
+def decide(lane, case, rounds, arms):
+    """Judges all rounds together. rounds: all, attempts in each, planned at first.
+    More rounds decide only what the first ones left open."""
+    pooled = [combine(parts) for parts in arms]
+    verdict, numbers = judge(lane, case, rounds[0], pooled)
+    first = rounds[2]
+    if first < rounds[0]:
+        before, _ = judge(lane, case, first, [combine(parts[:first]) for parts in arms])
+        if not before.near:
+            for now, then in ((verdict.method, before.method), (verdict.shared, before.shared)):
+                now += [f"{text} in the first {first} rounds" for text in then if text not in now]
+    return verdict, numbers, pooled
+
+
+HEAD = ("Lane", "Scenario", "Command", "Counted M7/off/on", "No overlap", "Cancelled", "Tries per counted",
+        "Counted in each part", "p95 M7/off/on", "p95 of all tries", "Increase/limit", "95% range of the increase",
+        "Above control + limit M7/off/on", "Longest wait M7/off/on", "Longest warm-up, wait", "Delivery", "Result")
+
+
+def print_row(lane, case, groups, verdict, numbers):
+    m7, off, on = groups
+    a, b, c, increase, limit = numbers
+    label = verdict.label() or ("diagnostic" if case[0] in DIAGNOSTIC else "pass")
     if m7.lost + off.lost + on.lost:
         label += f" (none within {LOST // 1000} s: {m7.lost}/{off.lost}/{on.lost})"
-    counts = "/".join(str(len(group.latency)) for group in groups)
-    warm = sum(group.warmups for group in groups)
-    bins = "/".join(str(on.phases[i]) for i in range(4))
-    print(f"| {lane} | {case[0]} | {case[1]} | {counts} | {warm} | {on.skipped} | "
-          f"{on.cancellations} | {on.tries():.1f} | {bins} | {a:.3f}/{b:.3f}/{c:.3f} | {on.p95(True):.3f} | {increase:.3f}/{limit:.3f} | "
-          f"{m7.worst:.3f}/{off.worst:.3f}/{on.worst:.3f} | {dict(on.deliveries)} | {label} |")
-    return bool(verdict)
+    if on.apart:
+        label += f" ({on.apart} wait(s) over {WAIT} ms ended before graph work began)"
+    if on.tries() > MANY_TRIES:
+        label += f" ({on.tries():.0f} tries for each counted attempt, the bench gives up at 32)"
+    if on.turns:
+        turns = sorted(on.turns)
+        late = sum(t >= LOST for t in turns)
+        label += f" (the graph's first answer {turns[len(turns) // 2]:.0f} ms after a change, at most {turns[-1]:.0f}" + \
+            (f", none in {late} cases)" if late else ")")
+    over = "/".join(str(sum(v > min(a, b) + limit for v in group.latency + group.others)) for group in groups)
+    first, last = increase_range(m7, off, on, f"{lane} {case[0]} {case[1]}")
+    warm = max(group.warmest for group in groups), max(group.warmwait for group in groups)
+    print("| " + " | ".join([
+        lane, *case, "/".join(str(len(group.latency)) for group in groups), str(on.skipped), str(on.cancellations),
+        f"{on.tries():.1f}", "/".join(map(str, on.parts())) if lane != "peer" and case[0] not in STREAMS else "",
+        f"{a:.3f}/{b:.3f}/{c:.3f}", f"{on.p95(True):.3f}", f"{increase:.3f}/{limit:.3f}", f"{first:.1f} to {last:.1f}", over,
+        f"{m7.longest:.1f}/{off.longest:.1f}/{on.longest:.1f}", f"{warm[0]:.1f}, {warm[1]:.1f}",
+        str(dict(on.deliveries)), label]) + " |")
 
 
-def report(directory, rounds, also=()):
-    require(rounds in (3, 8, 9, 10), "invalid round count")
-    require(set(also) <= set(METHODS), "unknown scenario")
-    problems, groups, ids, fingerprints = [], {}, set(), set()
-    manifests = set(directory.glob("*.json"))
+def table(head):
+    print("| " + " | ".join(head) + " |")
+    print("|" + " --- |" * len(head))
+
+
+def sign_test(pairs):
+    """Pairs with a wait over 50 ms on one side only: with the graph off, with it on,
+    and the chance of so many or more with it on if it made no difference."""
+    off, on = sum(a and not b for a, b in pairs), sum(b and not a for a, b in pairs)
+    total = off + on
+    return off, on, sum(math.comb(total, i) for i in range(on, total + 1)) / 2 ** total
+
+
+def report(directory, plan=None):
+    """Judges the whole campaign. See the head of this file for the result."""
+    problems, shared = [], []
+    origin, steps, lanes, plan_problems = read_origin(directory, plan)
+    problems += plan_problems
+    groups, ids, fingerprints = {}, set(), set()
+    manifests = set(directory.glob("*.json")) - {directory / name for name in ("plan.json", "manifest.json")}
     for path in sorted(directory.iterdir()):
         if path.suffix in (".csv", ".log") and path.with_suffix(".json") not in manifests:
-            if path.name not in ("build-m7.log", "build-candidate.log", "trace-m7.log",
-                                 "trace-off.log", "trace-graph.log"):
+            if path.name not in ("trace-m7.log", "trace-off.log", "trace-graph.log"):
                 problems.append(f"orphan evidence {path.name}")
     for path in sorted(manifests):
         try:
-            lane, variant, n, run = load_run(path, rounds, ids, fingerprints, also)
+            lane, variant, n, run, slow = load_run(path, lanes, ids, fingerprints, origin)
+            shared += [f"{lane} round {n}, {text}" for text in slow]
             for (case, arm), stats in run.items():
                 key = lane, case, arm, n
                 require(key not in groups, f"duplicate round {key}")
                 groups[key] = stats
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
             problems.append(f"{path.name}: {error}")
-    print("| Lane | Scenario | Command | Qualified M7/off/on | Warmups | No overlap | Cancelled | "
-          "Tries per counted | Counted in each quarter | p95 M7/off/on | p95 of all tries | Increase/limit | Max stall M7/off/on | Delivery | Result |")
-    print("|" + " --- |" * 15)
-    failed = 0
+    print("## Commands\n")
+    table(HEAD)
+    results = {}
     for lane in LANES:
-        for case in cases(lane, scenarios_of(lane, also)):
+        rounds = lanes[lane][0]
+        for case in cases(lane, scenarios_of(lane)):
             arms = []
             for arm in ("m7", "off", "on"):
                 missing = [n for n in range(1, rounds + 1) if (lane, case, arm, n) not in groups]
                 if missing:
                     problems.append(f"{lane} {case} {arm} missing rounds {missing}")
                 else:
-                    arms.append(combine(groups[lane, case, arm, n] for n in range(1, rounds + 1)))
-            if len(arms) == 3:
-                failed += judge(lane, case, rounds, arms)
-    for problem in problems:
-        print(f"FAIL {problem}")
-    print(f"Evidence problems: {len(problems)}, failed comparisons: {failed}")
-    return int(bool(problems or failed))
+                    arms.append([groups[lane, case, arm, n] for n in range(1, rounds + 1)])
+            if len(arms) < 3:
+                continue
+            verdict, numbers, pooled = decide(lane, case, lanes[lane], arms)
+            print_row(lane, case, pooled, verdict, numbers)
+            results[lane, case] = verdict, pooled
+    print_waits(results)
+    repeat = print_methods(results, problems, shared)
+    for title, part in (("## Graph ticks, step by step", ticks), ("## Rename dialog without a graph", dialogs),
+                        ("## Memory of large replies", memory)):
+        folder = {ticks: "steps", dialogs: "dialog", memory: "memory"}[part]
+        print(f"\n{title}\n")
+        weak, failed = part(directory / folder, origin)
+        problems += [f"{folder}/{text}" for text in weak]
+        shared += [f"{folder}: {text}" for text in failed]
+    print_origin(origin, steps)
+    print("\n## Not covered by this campaign\n")
+    for text in NOT_COVERED:
+        print(f"- {text}")
+    print("\n## Verdict\n")
+    for text in problems:
+        print(f"FAIL {text}")
+    for text in shared:
+        print(f"FAIL {text}")
+    methods = sum(bool(v.method) for (lane, _), (v, _) in results.items() if lane != "peer")
+    print(f"\nEvidence problems: {len(problems)}, failed shared parts: {len(shared)}, failed rows of graph methods: {methods}")
+    if repeat:
+        print(f"Not decided yet: {', '.join(repeat)}. Repeat these lanes until they have 10 rounds:\n"
+              f"  qualify-isolation.ps1 -OutputDir <this folder> -Repeat {','.join(repeat)} ...")
+    if problems or shared or repeat:
+        print("Result 1: FAILED or not complete. The gate stays closed.")
+        return 1
+    if methods:
+        print("Result 3: the evidence is complete and all shared parts passed, but the table above names methods that are "
+              "not eligible.\n**This does not open the gate.** The contract requires a review of the architecture in this case.")
+        return 3
+    print("Result 0: every required row passed. This does not open the gate by itself: an independent review and the operator decide.")
+    return 0
+
+
+def print_waits(results):
+    """Facts for the operator. They change no verdict."""
+    found = [(lane, case, *sign_test(pooled[2].pairs), len(pooled[2].pairs), pooled) for (lane, case), (_, pooled) in results.items()
+             if max(pooled[1].worst, pooled[2].worst) > WAIT and case[0] not in DIAGNOSTIC]
+    if not found:
+        return
+    print(f"\n## Waits over {WAIT} ms\n\nEvery row here failed. The comparison is fixed beforehand and only informs the ruling: "
+          "pairs with such a wait on one side only, and the chance of so many or more under the graph if it made no "
+          "difference (exact sign test, one-sided).\n")
+    table(("Lane", "Scenario", "Command", "Pairs", "Only without the graph", "Only with it", "Chance", "Longest M7/off/on"))
+    for lane, case, off, on, chance, pairs, pooled in found:
+        print(f"| {lane} | {case[0]} | {case[1]} | {pairs} | {off} | {on} | {chance:.4f} | "
+              f"{pooled[0].longest:.1f}/{pooled[1].worst:.1f}/{pooled[2].worst:.1f} |")
+
+
+def print_methods(results, problems, shared):
+    """One line for each server and method. Returns the lanes that need more rounds."""
+    print("\n## Methods that a server may be asked for\n\nA method is eligible for a server only if every row passed.\n")
+    table(("Server", "Method", "Eligible", "Failing rows"))
+    repeat = []
+    for lane in LANES:
+        lines = defaultdict(list)
+        for (where, case), (verdict, _) in results.items():
+            if where != lane or case[0] in DIAGNOSTIC:
+                continue
+            name = f"{case[0]} {case[1]}"
+            if lane == "peer":
+                shared += [f"peer {name}: {text}" for text in verdict.method + verdict.shared]
+                problems += [f"peer {name}: {text}" for text in verdict.weak]
+                if verdict.near:
+                    problems.append(f"peer {name}: {verdict.label()}")
+                continue
+            shared += [f"{lane} {name}: {text}" for text in verdict.shared]
+            problems += [f"{lane} {name}: {text}" for text in verdict.weak]
+            lines[ASKED[case[0]]].append((name, verdict))
+        for method, found in lines.items():
+            # A row at its limit decides nothing if another one failed clearly.
+            clear = [f"{name} ({', '.join(v.method)})" for name, v in found if v.method and not v.near]
+            near = [f"{name} ({v.label()})" for name, v in found if v.near]
+            if near and (not clear or any(v.near and v.shared for _, v in found)) and lane not in repeat:
+                repeat.append(lane)
+            state = "not eligible" if clear else "undecided" if near else "eligible"
+            if any(v.weak or v.shared for _, v in found) and state == "eligible":
+                state = "undecided"
+            print(f"| {lane} | {method} | {state} | {'; '.join(clear + near) or '-'} |")
+    return repeat
+
+
+def read_origin(directory, plan):
+    """Plan, manifest and steps. All belong to the evidence, so each gap is a problem."""
+    problems, lanes = [], {lane: (*ENOUGH[lane], ENOUGH[lane][0]) for lane in LANES}
+    origin, steps, planned = None, [], []
+    try:
+        text = json.loads((plan or directory / "plan.json").read_text(encoding="utf-8-sig"))
+        planned = text["steps"]
+        for lane in LANES:
+            rounds, attempts, first = (text["lanes"][lane][name] for name in ("rounds", "attempts", "first"))
+            require(ENOUGH[lane][0] <= first <= rounds <= 10 and attempts >= ENOUGH[lane][1], f"the plan has too little of {lane}")
+            lanes[lane] = rounds, attempts, first
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        problems.append(f"plan.json: {type(error).__name__} {error}")
+    try:
+        origin = read_manifest(directory)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        problems.append(f"manifest.json: {type(error).__name__} {error}")
+    try:
+        steps, found = read_steps(directory, planned)
+        problems += found
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        problems.append(f"steps.jsonl: {type(error).__name__} {error}")
+    try:
+        traces = [(directory / f"trace-{name}.txt").read_bytes() for name in ("m7", "off", "graph")]
+        require(len(set(traces)) == 1 and traces[0].count(b"\n") > 100, "the editor's traffic differs")
+    except (OSError, ValueError) as error:
+        problems.append(f"traces: {error}")
+    return origin, steps, lanes, problems
+
+
+def read_manifest(directory):
+    raw = (directory / "manifest.json").read_bytes()
+    text = json.loads(raw.decode("utf-8-sig"))
+    for name in ("commit", "source_tree", "tests_tree", "scripts_tree", "m7_commit", "m7_tree", "windows", "processor", "power",
+                 "fpc", "python", "hidden_desktop"):
+        require(isinstance(text[name], str) and text[name], f"no {name}")
+    require(text["m7_commit"] == CONTROL, f"the control is {text['m7_commit']}, not the finished M7")
+    regressions = text["regressions"]
+    require(regressions["result"] == "ALL PASSED", f"regressions: {regressions['result']}")
+    require(regressions["trees"] == [text["source_tree"], text["tests_tree"], text["scripts_tree"]], "regressions of another state")
+    for name, value in text["benches"].items():
+        require(digest_of(directory / "bench" / f"{name}.exe") == value.lower(), f"bench/{name}.exe is not the one of the manifest")
+    require(set(text["benches"]) == {"m7", "candidate", "candidate-steps"}, "benches")
+    for name in ("clangd", "node", "pyright"):
+        require(all(text["servers"][name][key] for key in ("path", "version", "hash")), f"no {name}")
+    return {"text": text, "digest": hashlib.sha256(raw).hexdigest(),
+            "benches": {name: value.lower() for name, value in text["benches"].items()},
+            # The peer is the bench itself. Pyright is Node and a package.
+            "servers": {"clangd": text["servers"]["clangd"]["hash"].lower(), "pyright": text["servers"]["pyright"]["hash"].lower(),
+                        **{f"peer-{name}": value.lower() for name, value in text["benches"].items()}},
+            "paths": {"clangd": text["servers"]["clangd"]["path"].lower(), "pyright": text["servers"]["node"]["path"].lower()}}
+
+
+def read_steps(directory, planned):
+    """Every step of the plan ended once, in order, well, and on a machine that stayed
+    awake and on mains power. Its files are still the same. The last is this report."""
+    records, problems = [], []
+    for line in (directory / "steps.jsonl").read_text(encoding="utf-8-sig").splitlines():
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            records.append({"event": "torn"})  # power was lost while it was written
+    ends = {r["step"]: r for r in records if r["event"] == "end" and r["valid"]}
+    require(len(ends) == sum(r["event"] == "end" and r["valid"] for r in records), "a step ended twice")
+    require(list(ends) == sorted(ends), "steps out of order")
+    known = {}
+    for number_, step in enumerate([{"name": "preparation"}] + planned):
+        end = ends.get(number_)
+        if end is None:
+            if number_ < len(planned):
+                problems.append(f"step {number_} {step['name']} did not end")
+            continue
+        require(end["name"] == step["name"], f"step {number_} is not that of the plan")
+        if end["exit"] and not (step["name"].startswith("report") and end["exit"] in (1, 3)):
+            problems.append(f"step {number_} {step['name']} failed with exit code {end['exit']}")
+        known.update(end["files"])
+    require(planned, "no steps in the plan")
+    for name, value in known.items():
+        path = directory / name
+        if not path.is_file():
+            problems.append(f"{name} is missing")
+        elif digest_of(path) != value.lower():
+            problems.append(f"{name} changed after its step")
+    for path in directory.rglob("*"):
+        if path.suffix in (".csv", ".log", ".json") and path.is_file():
+            name = path.relative_to(directory).as_posix()
+            if name not in known and name not in ("plan.json", "manifest.json") and not name.startswith(("aside/", "logs/")) \
+                    and not any(part.startswith("cfg-") for part in name.split("/")):
+                problems.append(f"{name} belongs to no step")
+    return records, problems
+
+
+def print_origin(origin, steps):
+    print("\n## Origin and course\n")
+    if origin:
+        text = origin["text"]
+        print(f"Commit {text['commit']}, control {text['m7_commit']}. {text['windows']}, {text['processor']}, {text['power']}. "
+              f"clangd {text['servers']['clangd']['version']}, Pyright {text['servers']['pyright']['version']}, "
+              f"Node {text['servers']['node']['version']}, Free Pascal {text['fpc']}.\n")
+    for r in steps:
+        if r["event"] == "torn":
+            print("- A record of a step was cut off, probably by a loss of power.")
+        elif r["event"] == "aside":
+            print(f"- Step {r['step']} was run again because {r['why']}. What it had left, {r['count']} file(s), is kept in {r['folder']}.")
+        elif r["event"] == "end" and not r["valid"]:
+            print(f"- Step {r['step']} {r['name']} does not count: {r['why']}.")
+        elif r["event"] == "extended":
+            print(f"- {r['time']}: more rounds were planned for {r['lanes']}. All rounds count.")
+    loads = [r["load_mean"] for r in steps if r["event"] == "end" and r.get("load_mean") is not None]
+    if loads:
+        print(f"- Processor load during the steps: {min(loads)} to {max(loads)}% on average.")
+
+
+def runs_of(directory):
+    """The receipts of a folder, and what lies there without one."""
+    receipts = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    problems = [] if receipts else ["no runs"]
+    if directory.is_dir():
+        problems += [f"orphan evidence {p.name}" for p in sorted(directory.iterdir())
+                     if p.suffix in (".csv", ".log") and p.with_suffix(".json") not in receipts]
+    return receipts, problems
+
+
+ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
+
+
+def ticks(directory, origin=None):
+    """The peer matrix with a clock in each step of a graph tick."""
+    receipts, problems = runs_of(directory)
+    failed, ids, seen = [], set(), 0
+    for path in receipts:
+        try:
+            meta, data = load_meta(path, origin, ids)
+            require(meta["set"] == "peer" and meta["variant"] == "candidate" and not meta["scenarios"], "not the whole peer matrix")
+            slow, _ = verify_log(data["log"], True, PEER, len(data["csv"].splitlines()), steps=True)
+            require(data["log"].count("EXPERIMENT ") == len(PEER) and "\nstep " in data["log"], "no steps")
+            seen += 1
+            failed += slow
+            for line in data["log"].splitlines():
+                if line.startswith("slices "):
+                    print(f"- {line[7:]}")
+        except ERRORS as error:
+            problems.append(f"{path.name}: {error}")
+    if seen > 1:
+        problems.append("more than one run")
+    return problems, failed
 
 
 def upper_extra_rate(a, n, b, m):
@@ -448,117 +918,128 @@ def chance(a, n, b, m):
     return sum(math.comb(m, i) * math.comb(n, k - i) for i in range(b, min(m, k) + 1)) / math.comb(n + m, k)
 
 
-def dialogs(directory, rounds):
-    """Raw openings of the rename dialog without a graph. The limit of 50 ms was
-    fixed before the runs. Which extra rate is acceptable is for the operator."""
-    problems, openings, ids = [], defaultdict(dict), set()
-    for path in sorted(directory.glob("*.json")):
+def dialogs(directory, origin=None):
+    """Openings of the rename dialog without a graph. The candidate passes only if none
+    took over 50 ms. The comparison with M7 is for the operator."""
+    receipts, problems = runs_of(directory)
+    failed, openings, ids = [], defaultdict(dict), set()
+    for path in receipts:
         try:
-            meta = json.loads(path.read_text(encoding="utf-8-sig"))
-            run, lane, variant, n = meta["run"], meta["set"], meta["variant"], meta["round"]
-            require(meta["status"] == "complete", f"run {meta['status']}")
-            require(run not in ids and variant in VARIANTS and 1 <= n <= rounds
-                    and path.stem == f"{lane}-{variant}-r{n}-{run}", "invalid run identity")
-            ids.add(run)
-            for ext in ("csv", "log"):
-                require(hashlib.sha256(path.with_suffix("." + ext).read_bytes()).hexdigest() == meta[ext].lower(),
-                        f"{ext} digest mismatch")
-            log = path.with_suffix(".log").read_text(encoding="utf-8-sig").splitlines()
+            meta, files = load_meta(path, origin, ids)
+            lane, variant, n = meta["set"], meta["variant"], meta["round"]
+            require(lane in DIALOGS and variant in VARIANTS and 1 <= n <= DIALOGS[lane][0]
+                    and path.stem == f"{lane}-{variant}-r{n}-{meta['run']}", "invalid run identity")
+            require(meta["attempts"] == DIALOGS[lane][1], "another number of openings")
+            log = files["log"].splitlines()
             require("DONE" in log and not any(s.startswith(("FAIL", "TIMEOUT")) for s in log), "failed log")
-            data = list(rows(path.with_suffix(".csv").read_text(encoding="utf-8-sig"), meta, hashlib.sha256()))
+            data = list(rows(files["csv"], meta, hashlib.sha256()))
             require(len(data) == meta["attempts"] + 3, "missing openings")
             require(all(r[4:7] == ["rename-dialog", "off", "rename"] and r[7] == str(i)
                         for i, r in enumerate(data, 1)), "unexpected case")
             require(n not in openings[lane, variant], "duplicate round")
             openings[lane, variant][n] = [number(r[13]) for r in data[3:]]
-        except (OSError, ValueError, TypeError, KeyError) as error:
+        except ERRORS as error:
             problems.append(f"{path.name}: {error}")
-    print("| Lane | Build | Processes | Openings | Median | p95 | Longest | Over 40 ms | Over 50 ms | By process |")
-    print("|" + " --- |" * 10)
-    lanes = sorted({lane for lane, _ in openings})
-    for lane in lanes:
+    table(("Lane", "Build", "Processes", "Openings", "Median", "p95", "Longest", "Over 40 ms", "Over 50 ms", "By process"))
+    notes = []
+    for lane in DIALOGS:
         over = {}
         for variant in VARIANTS:
             byround = openings[lane, variant]
-            for n in range(1, rounds + 1):
-                if n not in byround:
-                    problems.append(f"{lane} {variant} missing round {n}")
+            missing = [n for n in range(1, DIALOGS[lane][0] + 1) if n not in byround]
+            if missing:
+                problems.append(f"{lane} {variant} missing rounds {missing}")
             values = sorted(v for part in byround.values() for v in part)
             if not values:
                 continue
-            over[variant] = [sum(v > limit for v in values) for limit in (40, 50)] + [len(values)]
-            each = " ".join(str(sum(v > 50 for v in byround[n])) for n in sorted(byround))
+            over[variant] = [sum(v > limit for v in values) for limit in (40, WAIT)] + [len(values)]
+            each = " ".join(str(sum(v > WAIT for v in byround[n])) for n in sorted(byround))
             print(f"| {lane} | {variant} | {len(byround)} | {len(values)} | {values[len(values) // 2]:.1f} | "
-                  f"{values[math.ceil(.95 * len(values)) - 1]:.1f} | {values[-1]:.1f} | {over[variant][0]} | "
-                  f"{over[variant][1]} | {each} |")
+                  f"{p95(values):.1f} | {values[-1]:.1f} | {over[variant][0]} | {over[variant][1]} | {each} |")
+            if variant == "candidate" and over[variant][1]:
+                failed.append(f"{lane}: {over[variant][1]} of {len(values)} openings over {WAIT} ms, longest {values[-1]:.1f}")
         if len(over) == 2:
             a, b = over["m7"], over["candidate"]
-            print(f"\n{lane}, over 50 ms: candidate minus M7 {100 * (b[1] / b[2] - a[1] / a[2]):+.2f} points, "
-                  f"upper 95% bound {100 * upper_extra_rate(a[1], a[2], b[1], b[2]):+.2f}, "
-                  f"chance of this or more if alike {chance(a[1], a[2], b[1], b[2]):.3f}\n")
-    if not lanes:
-        problems.append("no dialog runs")
-    for problem in problems:
-        print(f"FAIL {problem}")
-    return int(bool(problems))
+            notes.append(f"{lane}, over {WAIT} ms: candidate minus M7 {100 * (b[1] / b[2] - a[1] / a[2]):+.2f} points, "
+                         f"upper 95% bound {100 * upper_extra_rate(a[1], a[2], b[1], b[2]):+.2f}, "
+                         f"chance of this or more if alike {chance(a[1], a[2], b[1], b[2]):.3f}")
+    print("\n" + "\n".join(notes))
+    return problems, failed
 
 
-MESSAGE_LIMIT, GRAPH_BUDGET = 512, 24  # MiB: LspMessageCost, smallest budget in M8_ARCHITECTURE.md
-
-
-def memory(directory, rounds):
-    """What large replies really take. A table for the operator, without a verdict."""
-    problems, found = [], 0
-    print("| Case | Private before | Peak, sampled | Peak, system | Growth | Estimate of the reply | Growth / estimate | "
-          "Text | Graph text stored / at the peak | Large replies at once | Working set peak | After | Samples, longest gap | Outcome |")
-    print("|" + " --- |" * 14)
-    for path in sorted(directory.glob("*.log")):
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-        if "DONE" not in lines or any(s.startswith(("FAIL", "TIMEOUT")) for s in lines):
-            problems.append(f"{path.name}: failed run")
-            continue
-        fields, outcome = {}, ""
-        for line in lines:
-            if line.startswith(("memory ", "load ", "process ")):
-                fields.update(p.split("=", 1) for p in line.split()[1:])
-            elif line.startswith("outcome "):
-                outcome = line[8:]
+def memory(directory, origin=None):
+    """What large replies really take. Judged is the graph's part: the same editor reply
+    with and without two stored graph replies must differ by at most the budget."""
+    receipts, problems = runs_of(directory)
+    failed, found, ids = [], {}, set()
+    table(("Case", "Private before", "Peak, sampled", "Peak, system", "Growth", "Estimate of the reply", "Growth / estimate",
+           "Text", "Graph text stored / at the peak", "Large replies at once", "Working set peak", "After",
+           "Samples, longest gap", "Outcome"))
+    for path in receipts:
         try:
-            case = fields["case"]
-            v = {k: float(x) / 1048576 for k, x in fields.items() if k not in ("case", "gap_ms")}
+            meta, files = load_meta(path, origin, ids, ("log",))
+            lines = files["log"].splitlines()
+            require("DONE" in lines and not any(s.startswith(("FAIL", "TIMEOUT")) for s in lines), "failed run")
+            fields, outcome = {}, ""
+            for line in lines:
+                if line.startswith(("memory ", "load ", "process ")):
+                    fields.update(p.split("=", 1) for p in line.split()[1:])
+                elif line.startswith("outcome "):
+                    outcome = line[8:]
+            case = fields.pop("case")
+            require(case == meta["set"] and case not in found, "another or a second case")
+            require(fields.pop("sampler") == "outside", "sampled from within the measured process")
+            gap = number(fields.pop("gap_ms"))
+            v = {k: number(x) / 1048576 for k, x in fields.items()}
+            require(int(fields["samples"]) > 10, "too few samples")
             peak = max(v["peak"], v["private_peak"])
             growth, estimate = peak - v["before"], v["inbox_cost"]
-            gap = float(fields["gap_ms"])
-            require(int(fields["samples"]) > 10, "too few samples")
-        except (KeyError, ValueError) as error:
+            found[case] = growth, v["after"] - v["before"]
+        except ERRORS as error:
             problems.append(f"{path.name}: {error}")
             continue
-        found += 1
         ratio = f"{growth / estimate:.2f}" if estimate > 1 else "refused before parsing"
         print(f"| {case} | {v['before']:.1f} | {v['peak']:.1f} | {v['private_peak']:.1f} | {growth:.1f} | {estimate:.1f} | "
               f"{ratio} | {v['inbox_text']:.1f} | {v['stored']:.1f} / {v['stored_at_peak']:.1f} | {fields['large_most']} | "
               f"{v['working_set_peak']:.1f} | {v['after']:.1f} | {fields['samples']}, {gap:.1f} ms | {outcome} |")
         if gap > 20:
-            problems.append(f"{path.name}: {gap:.1f} ms without a sample, more than 20")
+            failed.append(f"{case}: {gap:.1f} ms without a sample, more than 20")
         if v["stored_peak"] > GRAPH_BUDGET:
-            problems.append(f"{path.name}: stored graph text exceeds the {GRAPH_BUDGET} MiB of the smallest budget")
-    print(f"\nAll values in MiB. The limit for the estimate of one message is {MESSAGE_LIMIT}, an emergency bound only. "
-          f"The smallest Spiderweb budget for extra private bytes is {GRAPH_BUDGET}.")
-    if not found:
-        problems.append("no memory runs")
-    for problem in problems:
-        print(f"FAIL {problem}")
-    return int(bool(problems))
+            failed.append(f"{case}: stored graph text exceeds the {GRAPH_BUDGET} MiB of the smallest budget")
+        if case.endswith("-graph") and v["stored"] < 16:
+            problems.append(f"{case}: the graph's replies were not stored")
+    missing = {*MEMORY, *(f"{case}-graph" for case in MEMORY), *MEMORY_ALONE} - set(found)
+    if missing:
+        problems.append("missing cases " + ", ".join(sorted(missing)))
+    print(f"\nAll values in MiB. The limit for the estimate of one message is {MESSAGE_LIMIT}, an emergency bound only.\n")
+    table(("Editor reply", "Added by the graph at the peak", "Left by the graph", f"Budget {GRAPH_BUDGET} MiB"))
+    for case in MEMORY:
+        if case in found and f"{case}-graph" in found:
+            extra = [b - a for a, b in zip(found[case], found[f"{case}-graph"])]
+            good = max(extra) <= GRAPH_BUDGET
+            print(f"| {case} | {extra[0]:.1f} | {extra[1]:.1f} | {'kept' if good else 'exceeded'} |")
+            if not good:
+                failed.append(f"{case}: the graph takes {extra[0]:.1f} MiB at the peak and leaves {extra[1]:.1f}, more than {GRAPH_BUDGET}")
+    return problems, failed
+
+
+def part_report(part, directory):
+    origin = None
+    if (directory.parent / "manifest.json").exists():
+        origin = read_manifest(directory.parent)
+    problems, failed = part(directory, origin)
+    for text in problems + failed:
+        print(f"FAIL {text}")
+    return int(bool(problems or failed))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("rounds", type=int, choices=(3, 8, 9, 10))
-    parser.add_argument("--dialog", action="store_true", help="openings of the rename dialog")
-    parser.add_argument("--memory", action="store_true", help="memory of large replies")
-    parser.add_argument("--also", default="", help="scenarios required besides the usual ones, with commas")
+    parser.add_argument("--plan", type=Path, help="default: plan.json in the folder")
+    parser.add_argument("--dialog", action="store_true", help="only openings of the rename dialog, folder dialog")
+    parser.add_argument("--memory", action="store_true", help="only memory of large replies, folder memory")
+    parser.add_argument("--ticks", action="store_true", help="only graph ticks step by step, folder steps")
     args = parser.parse_args()
-    if args.dialog or args.memory:
-        raise SystemExit((dialogs if args.dialog else memory)(args.directory, args.rounds))
-    raise SystemExit(report(args.directory, args.rounds, tuple(filter(None, args.also.split(",")))))
+    only = dialogs if args.dialog else memory if args.memory else ticks if args.ticks else None
+    raise SystemExit(part_report(only, args.directory) if only else report(args.directory, args.plan))
