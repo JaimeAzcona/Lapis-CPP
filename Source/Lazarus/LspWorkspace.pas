@@ -18,6 +18,8 @@ type
     function Folders: TJSONData;
   public
     OnSetting: TLspSettingReader;
+    // Tell the server that it may report the progress of its own work.
+    Progress: Boolean;
     constructor Create(const Root: String);
     function InitializeParams: TJSONObject;
     function Request(const Method: String; Params: TJSONData; out ErrorCode: Integer): TJSONData;
@@ -64,6 +66,7 @@ begin
   Caps := TJSONObject.Create(['textDocument',TextDoc,'workspace',
     TJSONObject.Create(['workspaceFolders',True,'configuration',True]),
     'general',TJSONObject.Create(['positionEncodings',TJSONArray.Create(['utf-16','utf-8','utf-32'])])]);
+  if Progress then Caps.Add('window', TJSONObject.Create(['workDoneProgress',True]));
   Result := TJSONObject.Create(['processId',Integer(GetCurrentProcessId),
     'clientInfo',TJSONObject.Create(['name','Lapis++']), 'capabilities',Caps,
     'workspaceFolders',Folders]);
@@ -76,6 +79,7 @@ var Items, Values: TJSONArray; Item, Value: TJSONData; I: Integer;
 begin
   ErrorCode := 0;
   if Method = 'workspace/workspaceFolders' then Exit(Folders);
+  if Progress and (Method = 'window/workDoneProgress/create') then Exit(TJSONNull.Create);
   Result := nil;
   if Method <> 'workspace/configuration' then begin
     ErrorCode := -32601;

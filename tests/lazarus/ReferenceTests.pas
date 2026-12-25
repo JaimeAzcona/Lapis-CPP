@@ -9,6 +9,8 @@ interface
 
 procedure TestPyright;
 procedure TestClangd;
+// What the editor says about a list of uses that is not complete.
+procedure TestNotes;
 
 implementation
 
@@ -300,6 +302,144 @@ begin
   finally
     H.Free;
     Q.Free;
+  end;
+end;
+
+type
+  TOpenSession = class(TLspSession);
+
+// Ends the server as a crash does.
+procedure End1(S: TLspSession);
+var P: THandle;
+begin
+  P := OpenProcess(PROCESS_TERMINATE, False, TOpenSession(S).Client.ProcessId);
+  TerminateProcess(P, 3);
+  CloseHandle(P);
+end;
+
+type
+  // Its first start fails for a reason that has nothing to do with the options.
+  TFlakyClangd = class(TRealClangd)
+    Starts: Integer;
+    LastArguments: String;
+  protected
+    function Arguments: String; override;
+  end;
+
+function TFlakyClangd.Arguments: String;
+begin
+  Result := inherited;
+  LastArguments := Result;
+  Inc(Starts);
+  if Starts = 1 then Result := Result + ' --an-option-that-nobody-knows';
+end;
+
+procedure TestNotes;
+const
+  Sources = 12;
+  Names: array[0..1] of String = ('some', 'many');
+var H: THost; S: TLspSession; Q: TSearch; I, J, K: Integer; B: TStringBuilder; Base, Mark, First, Note: String; T: QWord; Told: Boolean; Flaky: TFlakyClangd; Lease: Int64;
+  function Ready: Boolean; begin Result := S.State = csReady end;
+  function Recovered: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
+  function Uses1(Name, Source: Integer): Integer;
+  begin
+    if Name = 0 then Result := 40 else if Source = 0 then Result := 300 else Result := 173;
+  end;
+  function Source(Index, Many: Integer): String;
+  var J, K, N: Integer;
+  begin
+    B.Clear;
+    B.Append('#include "shared.h"'#10);
+    for J := 0 to 1 do begin
+      B.Append(Format('int %s%d() {'#10'  int s = 0;'#10, [Names[J], Index]));
+      if J = 0 then N := Uses1(0, Index) else N := Many;
+      for K := 1 to N do B.Append('  s += ' + Names[J] + ';'#10);
+      B.Append('  return s;'#10'}'#10);
+    end;
+    B.Append('// ' + Mark + #10); // no old index fits
+    Result := B.ToString;
+  end;
+  // The index is there once it knows a use in each file.
+  procedure Complete;
+  begin
+    T := GetTickCount64 + 120000;
+    repeat
+      if not Search(Q, Files + 'f0.cpp', 4, 8, 30000) then Break;
+      if Q.Count = Sources * 40 + 1 then Break;
+      if S.ReferencesScope = '' then Told := False;
+      PumpFor(100);
+    until GetTickCount64 > T;
+    Keep(Q.Count = Sources * 40 + 1, Format('the index covers all files, %d uses', [Q.Count]));
+  end;
+begin
+  ClangdExe := Root + 'third_party\toolchains\llvm-mingw\bin\clangd.exe';
+  if not FileExists(ClangdExe) then begin
+    Skip('clangd is not in third_party\toolchains');
+    Exit;
+  end;
+  Mark := IntToStr(GetTickCount64);
+  Store('shared.h', '#pragma once'#10'#include <map>'#10'extern int some;'#10'extern int many;'#10);
+  B := TStringBuilder.Create;
+  Q := nil;
+  H := nil;
+  try
+    B.Append('[');
+    Base := StringReplace(Files, '\', '/', [rfReplaceAll]);
+    for I := 0 to Sources - 1 do begin
+      if I > 0 then B.Append(',');
+      B.Append(Format('{"directory":"%s","command":"clang++ -std=c++17 -c f%d.cpp","file":"%sf%d.cpp"}'#10, [Base, I, Base, I]));
+    end;
+    B.Append(']');
+    Store('compile_commands.json', B.ToString);
+    for I := 0 to Sources - 1 do begin
+      First := Source(I, Uses1(1, I));
+      Store(Format('f%d.cpp', [I]), First);
+    end;
+    J := 4 + 40 + 4; // the first use of the second name
+
+    H := THost.Create;
+    S := Bound(H, 'f0.cpp', Source(0, 300), TRealClangd);
+    Keep(Await(Ready, 20000), 'clangd is ready');
+    Q := TSearch.Create(H, S);
+    Told := True;
+    Complete;
+    Must(Told, 'every list from before the index was complete says so');
+    PumpFor(1000);
+    Search(Q, Files + 'f0.cpp', 4, 8, 30000);
+    Keep(S.ReferencesScope = '', 'then nothing is said: "' + S.ReferencesScope + '"');
+    Search(Q, Files + 'f0.cpp', J, 8, 30000);
+    Note := S.ReferencesNote(Q.Count);
+    Keep(Pos('2000', Note) > 0, Format('%d of 2204 uses: "%s"', [Q.Count, Note]));
+    for K := 1 to 2 do begin
+      // Deleted, but clangd's index still has them and counts them.
+      if K = 1 then I := 100 else I := 5;
+      H.Edit('f0.cpp', Source(0, I));
+      Search(Q, Files + 'f0.cpp', J, 8, 30000);
+      Note := S.ReferencesNote(Q.Count);
+      Must((Q.Count = 1904 + I) or (Note <> ''), Format('%d uses deleted here, %d of %d: "%s"', [300 - I, Q.Count, 1904 + I, Note]));
+    end;
+    FreeAndNil(Q);
+    FreeAndNil(H);
+
+    // A clangd that failed once by accident has no --limit-references then.
+    H := THost.Create;
+    S := Bound(H, 'f0.cpp', Source(0, 300), TFlakyClangd);
+    Flaky := S as TFlakyClangd;
+    Keep(Await(Ready, 20000) and (Flaky.Starts = 2) and (Pos('--limit-references', Flaky.LastArguments) = 0), 'a clangd whose first start failed is ready');
+    Q := TSearch.Create(H, S);
+    Complete;
+    Note := S.ReferencesNote(Q.Count);
+    Must(Note = '', Format('all %d uses, and nothing is missing: "%s"', [Q.Count, Note]));
+    Search(Q, Files + 'f0.cpp', J, 8, 30000);
+    Note := S.ReferencesNote(Q.Count);
+    Must((Q.Count < 2204) and (Pos('1000', Note) > 0), Format('%d of 2204 uses, with the right limit: "%s"', [Q.Count, Note]));
+    Lease := S.Lease;
+    End1(S);
+    Must(Await(Recovered, 20000) and (Pos('--limit-references', Flaky.LastArguments) > 0), 'the next start has the option again');
+  finally
+    H.Free;
+    Q.Free;
+    B.Free;
   end;
 end;
 

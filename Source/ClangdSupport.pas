@@ -41,9 +41,18 @@ type
   TClangdSignaturesProc = TLspSignaturesProc;
   {$IFDEF FPC}TBufferReader = LspSession.TBufferReader;{$ENDIF}
 
+  {$IFDEF FPC}
+  // What clangd says about its background index. ixUnknown: nothing yet.
+  TIndexState = (ixOff, ixUnknown, ixBuilding, ixReady);
+  {$ENDIF}
+
   TClangd = class(TLspSession)
   private
     {$IFDEF FPC}FLaunched: Boolean; FLaunchedIndex: String;
+    FLimited: Boolean; // the running clangd has the reference limit
+    FMajor: Integer; // its version, 0 if unknown
+    FIndex: TIndexState;
+    FIndexed: String; // files so far, such as 3/13
     FNoReferenceLimit, FTriedWithout: Boolean; // the option is unknown to an old clangd
     function OwnDatabase: Boolean;{$ENDIF}
     function QueryDriverArg: String;
@@ -54,6 +63,9 @@ type
     {$IFDEF FPC}
     function OtherArguments: Boolean; override;
     function RestartHint: String; override;
+    function WantsProgress: Boolean; override;
+    procedure Progress(const Token: String; Value: TJSONValue); override;
+    procedure ServerVersion(const Version: String); override;
     {$ENDIF}
   public
     {$IFDEF FPC}
@@ -70,6 +82,9 @@ type
     // True once launched with another index database than IndexDatabase gives now
     // (profile changed, build configured or removed): the session must restart.
     function IndexMoved: Boolean;
+    // Of the running clangd. OnChange follows when it starts or ends to index.
+    property IndexState: TIndexState read FIndex;
+    property IndexProgress: String read FIndexed;
     function ReferencesNote(Count: Integer): String; override;
     function ReferencesScope: String; override;
     {$ENDIF}
@@ -89,6 +104,7 @@ const
   ClangdReferenceLimit = 2000;
   // As --limit-results in Arguments. Before 13.0.1 it applies to references too.
   ClangdResultLimit = 300;
+  ClangdOwnLimit = 1000; // of clangd 14 and later without --limit-references
 {$ENDIF}
 
 // The IDE-wide instance (nil when clangd support is switched off)
@@ -157,7 +173,11 @@ begin
   FLaunchedIndex := IndexDatabase;
   if FLaunchedIndex <> '' then
     Result := Result + ' "--compile-commands-dir=' + FLaunchedIndex + '"';
-  if not FNoReferenceLimit then Result := Result + ' --limit-references=' + IntToStr(ClangdReferenceLimit);
+  FLimited := not FNoReferenceLimit;
+  FMajor := 0;
+  FIndexed := '';
+  if BackgroundIndex then FIndex := ixUnknown else FIndex := ixOff;
+  if FLimited then Result := Result + ' --limit-references=' + IntToStr(ClangdReferenceLimit);
   {$ENDIF}
   Result := Result + ' --header-insertion=never --pch-storage=memory --log=error --limit-results=300 ' +
     QueryDriverArg;
@@ -173,16 +193,66 @@ begin
   FNoReferenceLimit := not FNoReferenceLimit;
 end;
 
+// The option was not the reason if a clangd that knows it runs without it: another
+// failure came first. The next start may use it again.
+procedure TClangd.ServerVersion(const Version: String);
+const Mark = 'clangd version ';
+var At, Stop: Integer;
+begin
+  At := Pos(Mark, Version);
+  if At = 0 then Exit;
+  Inc(At, Length(Mark));
+  Stop := At;
+  while (Stop <= Length(Version)) and (Version[Stop] in ['0'..'9']) do Inc(Stop);
+  FMajor := StrToIntDef(Copy(Version, At, Stop - At), 0);
+  if FMajor >= 14 then FNoReferenceLimit := False;
+end;
+
+function TClangd.WantsProgress: Boolean;
+begin
+  Result := BackgroundIndex;
+end;
+
+procedure TClangd.Progress(const Token: String; Value: TJSONValue);
+var Kind: String; Was: TIndexState;
+begin
+  if Token <> 'backgroundIndexProgress' then Exit;
+  Was := FIndex;
+  Kind := Value.GetValue<String>('kind', '');
+  if Kind = 'end' then begin
+    FIndex := ixReady;
+    FIndexed := '';
+    Learned;
+  end else if (Kind = 'begin') or (Kind = 'report') then begin
+    FIndex := ixBuilding;
+    FIndexed := Value.GetValue<String>('message', '');
+  end;
+  if (FIndex <> Was) and Assigned(OnChange) then OnChange(Self);
+end;
+
 // clangd does not say when it stops at the limit. It also counts the uses that its
 // index has for the asked file, and then replaces them by what it finds in the text
 // itself. So a list is cut if its length plus the uses in that file reach the limit.
-// Uses deleted but not saved still count for clangd. The margin covers some of them.
+// The index keeps the uses that the file had when clangd started, so once it was
+// changed any number of them can be gone from the text. Half the limit is allowed
+// for them: more uses of one name are hardly deleted from one file.
 function TClangd.ReferencesNote(Count: Integer): String;
-var Limit: Integer;
+var Limit, Margin: Integer; Known: Boolean;
 begin
   Result := '';
-  if FNoReferenceLimit then Limit := ClangdResultLimit else Limit := ClangdReferenceLimit;
-  if Count + ReferencesHere + Limit div 20 >= Limit then
+  Known := True;
+  if FLimited then Limit := ClangdReferenceLimit
+  else if FMajor >= 14 then Limit := ClangdOwnLimit
+  else begin
+    // The lower of the two that it may have.
+    Limit := ClangdResultLimit;
+    Known := False;
+  end;
+  if AskedFileChanged then Margin := Limit div 2 else Margin := Limit div 20;
+  if Count + ReferencesHere + Margin < Limit then Exit;
+  if not Known then
+    Result := Format('This list may be incomplete: %d uses shown. This clangd stops at a limit that it does not tell, so other uses may be missing.', [Count])
+  else
     Result := Format('This list may be incomplete: %d uses shown. clangd stops at its limit of %d, so other uses may be missing.',
       [Count, Limit]);
 end;
@@ -193,7 +263,15 @@ begin
   Result := '';
   if not BackgroundIndex then Result := 'Only open files and their headers were searched: the project index is off.'
   else if not OwnDatabase and (FLaunchedIndex = '') then
-    Result := 'Only open files and their headers were searched: there is no compilation database to index.';
+    Result := 'Only open files and their headers were searched: there is no compilation database to index.'
+  else if FIndex = ixBuilding then begin
+    Result := 'The project index is still being built';
+    if FIndexed <> '' then Result := Result + ' (' + FIndexed + ' files)';
+    Result := Result + ', so uses in other files may be missing.';
+  end else if FIndex = ixUnknown then
+    Result := 'clangd has not said whether its project index is complete, so uses in other files may be missing.'
+  else if LearnedSince then
+    Result := 'The project index was still being built when this search began. Search again to see all uses.';
 end;
 
 function TClangd.RestartHint: String;
