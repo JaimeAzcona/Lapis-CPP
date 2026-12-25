@@ -4,7 +4,7 @@ unit IsolationSteps;
 {$mode delphi}{$H+}
 interface
 procedure StepMark(Step: Integer);
-// What the UI thread waits for within the first step: 0 the lane's lock, 1 the receiver and the release.
+// Within the first step: 0 reading the lane, 1 the receiver and handing back its reply.
 procedure PartBegin(Part: Integer);
 procedure PartEnd(Part: Integer);
 procedure CompareWork;
@@ -22,7 +22,7 @@ type
     Part: array[0..1] of Int64;
   end;
 var
-  Pairs: array[0..65535] of TPair;
+  Pairs: array[0..262143] of TPair;
   Count: Integer;
   Base: QWord;
   PartStart: array[0..1] of Int64;

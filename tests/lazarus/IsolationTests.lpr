@@ -466,9 +466,26 @@ type
     class function ServerName: String; override;
   end;
 
+  // Stops the reader where it asks for room for a reply, and the decoder where it
+  // gives that room back, so that a tick meets them inside whatever they hold then.
+  TGateMeter = class(TInterfacedObject, IGraphMeter)
+    Inner: IGraphMeter;
+    Arrived, Resume: THandle;
+    Stop: LongBool; // one worker, then it clears itself
+    constructor Create(const Meter: IGraphMeter);
+    destructor Destroy; override;
+    procedure Halt;
+    function Reserve(Size: Integer): Boolean;
+    procedure Release(Size: Integer);
+    function Stored: Int64;
+    function Peak: Int64;
+  end;
+
   TTestBroker = class(TGraphBroker)
     Skew: QWord;
+    Gate: TGateMeter;
     function Clock: QWord; override;
+    function NewMeter: IGraphMeter; override;
   end;
 
   TBench = class
@@ -521,6 +538,39 @@ begin
 end;
 
 function TTestBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
+
+function TTestBroker.NewMeter: IGraphMeter;
+begin
+  Gate := TGateMeter.Create(inherited NewMeter);
+  Result := Gate;
+end;
+
+constructor TGateMeter.Create(const Meter: IGraphMeter);
+begin
+  Inner := Meter;
+  Arrived := CreateEvent(nil, False, False, nil);
+  Resume := CreateEvent(nil, False, False, nil);
+end;
+
+destructor TGateMeter.Destroy;
+begin
+  CloseHandle(Arrived);
+  CloseHandle(Resume);
+  inherited;
+end;
+
+procedure TGateMeter.Halt;
+begin
+  if not Stop or (GetCurrentThreadId = MainThreadID) then Exit;
+  Stop := False;
+  SetEvent(Arrived);
+  WaitForSingleObject(Resume, 20000);
+end;
+
+function TGateMeter.Reserve(Size: Integer): Boolean; begin Halt; Result := Inner.Reserve(Size) end;
+procedure TGateMeter.Release(Size: Integer); begin Halt; Inner.Release(Size) end;
+function TGateMeter.Stored: Int64; begin Result := Inner.Stored end;
+function TGateMeter.Peak: Int64; begin Result := Inner.Peak end;
 
 function Permit(Session: TLspSession; const Method: String): Boolean;
 begin
@@ -1421,6 +1471,264 @@ begin
   finally B.Free end;
 end;
 
+type
+  // Lets a stopped worker go on after some time, so that a UI thread that waits for
+  // it is found out instead of hanging.
+  TRelief = class(TThread)
+    Event: THandle;
+    Late: LongBool;
+    procedure Execute; override;
+  end;
+
+procedure TRelief.Execute;
+var I: Integer;
+begin
+  for I := 1 to 100 do begin
+    Sleep(10);
+    if Terminated then Exit;
+  end;
+  Late := True;
+  SetEvent(Event);
+end;
+
+// A worker stands still for a second while it holds what it needs for its step.
+// Nothing the UI thread does with the graph meanwhile may wait for it.
+procedure TestNoWait;
+var B: TBench; S: TLspSession; Main, Failed: String; I, Was: Integer; Relief: TRelief;
+
+  procedure Step(const What: String; Skip: Integer = 0);
+  begin
+    if Relief.Late then Exit;
+    Inc(B.Broker.Skew, Skip);
+    B.Broker.Tick;
+    if Relief.Late then Failed := Failed + What + '; ';
+  end;
+
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  try
+    S := B.Open(Main);
+    Failed := '';
+    for I := 0 to 7 do begin
+      B.Settle('no wait');
+      B.Broker.BeginBatch(2);
+      Was := B.Seen;
+      B.Ask('{"bytes":300000,"n":' + IntToStr(I) + '}');
+      if I < 4 then B.Broker.Gate.Stop := True; // the reader, before it stores the reply
+      B.Tick;
+      Check(B.Broker.InFlight = 1, 'started');
+      if I >= 4 then begin // the decoder, with the reply in its hands
+        while B.Broker.Stored.Stored = 0 do Sleep(0);
+        B.Broker.Gate.Stop := True;
+      end;
+      Check(WaitForSingleObject(B.Broker.Gate.Arrived, 5000) = WAIT_OBJECT_0, 'a worker stands still');
+      Relief := TRelief.Create(True);
+      try
+        Relief.Event := B.Broker.Gate.Resume;
+        Relief.Start;
+        Step('a tick');
+        Step('the next tick');
+        Check((B.Seen = Was) or Relief.Late, 'the ticket stays open');
+        case I mod 4 of
+          1: Step('a timeout', 5001);
+          2: begin B.Broker.CancelAll; if Relief.Late then Failed := Failed + 'a cancel; ' end;
+          3: begin B.Edit(Main, 'int typed' + IntToStr(I) + ';'); if Relief.Late then Failed := Failed + 'typing; ' end;
+        end;
+        Relief.Terminate;
+        SetEvent(Relief.Event);
+        Relief.WaitFor;
+      finally Relief.Free end;
+      ResetEvent(B.Broker.Gate.Resume);
+      Check(Failed = '', 'the UI thread never waits for a worker, case ' + IntToStr(I) + ': ' + Failed);
+      B.WaitFor(Was + 1, 'the outcome of a halted reply');
+      case I mod 4 of
+        0: Check(B.Last = goCapped, 'the reply arrives a tick later');
+        1: Check(B.Last = goTimedOut, 'timed out');
+        2: Check(B.Last = goCancelled, 'cancelled');
+        3: Check(B.Last = goStale, 'stale');
+      end;
+    end;
+    B.Settle('no wait at the end');
+    Check(B.Run('{"bytes":4000}') = goAnswered, 'and the next request works');
+    Check((S.SideOwed = 0) and (B.Broker.Stored.Stored = 0), 'nothing is left');
+  finally B.Free end;
+end;
+
+// Counts what the UI thread asks of the heap, whose locks all threads share.
+var
+  Plain: TMemoryManager;
+  HeapCalls: Integer;
+
+function CountGet(Size: PtrUInt): Pointer;
+begin
+  if GetCurrentThreadId = MainThreadID then Inc(HeapCalls);
+  Result := Plain.GetMem(Size);
+end;
+
+function CountFree(P: Pointer): PtrUInt;
+begin
+  if GetCurrentThreadId = MainThreadID then Inc(HeapCalls);
+  Result := Plain.FreeMem(P);
+end;
+
+function CountAll(Size: PtrUInt): Pointer;
+begin
+  if GetCurrentThreadId = MainThreadID then Inc(HeapCalls);
+  Result := Plain.AllocMem(Size);
+end;
+
+function CountResize(var P: Pointer; Size: PtrUInt): Pointer;
+begin
+  if GetCurrentThreadId = MainThreadID then Inc(HeapCalls);
+  Result := Plain.ReAllocMem(P, Size);
+end;
+
+procedure TestHeap;
+var B: TBench; S: TLspSession; Counting: TMemoryManager;
+
+  function Calls: Integer;
+  var I: Integer;
+  begin
+    GetMemoryManager(Plain);
+    Counting := Plain;
+    Counting.GetMem := CountGet;
+    Counting.FreeMem := CountFree;
+    Counting.AllocMem := CountAll;
+    Counting.ReAllocMem := CountResize;
+    B.Broker.Tick;
+    SetMemoryManager(Counting);
+    HeapCalls := 0;
+    try
+      for I := 1 to 50 do B.Broker.Tick;
+    finally SetMemoryManager(Plain) end;
+    Result := HeapCalls;
+  end;
+
+begin
+  B := TBench.Create;
+  try
+    S := B.Open(Files + 'one\main.cpp', Files + 'one');
+    B.Open(Files + 'two\main.cpp', Files + 'two');
+    B.Settle('heap');
+    Check(Calls = 0, 'an idle tick does not touch the heap');
+    B.Broker.BeginBatch(8);
+    B.Ask('{"mute":true}');
+    B.Ask('{"mute":true}', Files + 'two\main.cpp');
+    B.Ask('{"mute":true,"bytes":2}');
+    B.Tick;
+    B.Tick;
+    B.Written(S);
+    Check((B.Broker.InFlight = 2) and (B.Broker.Hold = ghInFlight) and (Calls = 0), 'nor one that waits for two replies');
+    B.Broker.CancelAll;
+    B.Ask('{"bytes":3}');
+    B.Broker.NoteInput;
+    Check((B.Broker.Hold = ghTyping) and (Calls = 0), 'nor one that waits for the typing to end');
+    B.Broker.CancelAll;
+  finally B.Free end;
+end;
+
+type
+  // The two threads that a lane meets: this one receives, the decoder decodes.
+  TReceiver = class(TThread)
+    Lane: TGraphLane;
+    Text: ILspText;
+    Current, Rounds: LongInt;
+    procedure Execute; override;
+  end;
+
+procedure TReceiver.Execute;
+var Id, Last: Integer;
+begin
+  Last := 0;
+  while not Terminated do begin
+    Id := Current;
+    if Id = Last then Continue;
+    Last := Id;
+    if Lane.Accept(Id, Text.Size) then
+      if Lane.Wanted(Id) and (Id mod 7 <> 0) then Lane.Receive(Id, Text) else Lane.Dropped(Id);
+    InterlockedIncrement(Rounds);
+  end;
+end;
+
+// Every request of a lane ends once, whatever the UI thread does to it while the
+// reader and the decoder change it.
+procedure TestLane;
+const Count = 60000; Reply = '{"id":1,"result":[1,[2],"three"]}';
+var Bench: TBench; Store: IGraphMeter; Tray: IGraphTray; Decoder: TGraphDecoder; Lane: TGraphLane; Hold: ILspSideLane; R: TReceiver;
+  Id, K, Bad: Integer; State: TLaneState; Got: TGraphReply; Ends: array[TLaneState] of Integer; T: QWord; Ended: Boolean; Text: ILspText;
+begin
+  Bench := TBench.Create;
+  Store := Bench.Broker.Stored;
+  Decoder := TGraphDecoder.Create(Store);
+  Tray := Decoder.Tray;
+  Lane := TGraphLane.Create(Store, Tray);
+  Hold := Lane;
+  R := TReceiver.Create(True);
+  R.Lane := Lane;
+  R.Text := NewLspText(Length(Reply));
+  Move(Reply[1], R.Text.Data^, Length(Reply));
+  FillChar(Ends, SizeOf(Ends), 0);
+  Bad := 0;
+  try
+    R.Start;
+    for Id := 1 to Count do begin
+      Lane.Expect(Id);
+      R.Current := Id;
+      T := GetTickCount64;
+      K := Random(600);
+      while (K > 0) and (Id mod 5 < 3) do Dec(K);
+      case Id mod 5 of
+        0: Lane.Abandon(Id);
+        1: begin Lane.Preempt; Lane.Poll(Id, State, Got) end;
+        2: begin Lane.Unsent(Id); Lane.Abandon(Id) end;
+      else
+        if Id mod 7 = 0 then while (R.Rounds < Id) do ThreadSwitch; // dropped, never answered
+        if Id mod 7 = 0 then Lane.Lost(Id);
+        repeat
+          Ended := Lane.Poll(Id, State, Got);
+          if not Ended then ThreadSwitch;
+        until Ended or (GetTickCount64 - T > 5000);
+        if not Ended then Inc(Bad);
+        Inc(Ends[State]);
+        if State = lnDone then begin
+          if (Length(Got.Items) <> 3) or (Got.Items[2] <> '"three"') then Inc(Bad);
+          Decoder.Tray.Discard(Got);
+        end else if Got <> nil then Inc(Bad);
+      end;
+      if Id mod 5 = 1 then begin
+        if (State = lnDone) then Decoder.Tray.Discard(Got) else if not (State in [lnPreempted, lnDecoding]) then Inc(Bad);
+        Lane.Abandon(Id);
+      end;
+      if not Lane.Poll(Id, State, Got) or (State <> lnDown) then Inc(Bad); // it has ended once
+      while R.Rounds < Id do ThreadSwitch;
+    end;
+    Check(Bad = 0, 'every request ends once');
+    Check((Ends[lnDone] > Count div 4) and (Ends[lnInvalid] > 0) and (Ends[lnDone] + Ends[lnInvalid] = 2 * (Count div 5)), 'by its own reply');
+    T := GetTickCount64 + 5000;
+    while (Store.Stored <> 0) and (GetTickCount64 < T) do Sleep(1);
+    Check(Store.Stored = 0, 'and all room is given back');
+    Lane.Expect(Count + 1);
+    Lane.Down;
+    Check(Lane.Poll(Count + 1, State, Got) and (State = lnDown) and not Lane.Accept(Count + 1, 5), 'a lane that is down takes nothing');
+  finally
+    R.Terminate;
+    R.WaitFor;
+    R.Free;
+    Decoder.Retire;
+  end;
+  // Text that arrives when the thread has ended is cleared away by who leaves it.
+  TGraphBroker.WaitForShutdown;
+  Lane := TGraphLane.Create(Store, Tray);
+  Hold := Lane;
+  Lane.Expect(1);
+  Text := NewLspText(9);
+  Check(Lane.Accept(1, 9) and (Store.Stored = 9), 'stored');
+  Lane.Receive(1, Text);
+  Check(Store.Stored = 0, 'given back after the end of the decoder');
+  Bench.Free;
+end;
+
 procedure Drain;
 var T: QWord;
 begin
@@ -1429,11 +1737,11 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..11] of TPart = (
+const Parts: array[0..14] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
-  (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
+  (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin
