@@ -101,7 +101,7 @@ begin
   Moved := Many;
   for C in Changes do begin
     if C.Folder then Any := True else Add(C.Path, C.Event);
-    if C.Event <> feChanged then Moved := True;
+    if (C.Event <> feChanged) and not C.Brief then Moved := True; // else it knows the file or does not care
   end;
   if Any then begin
     Add(WorkspaceRoot, feCreated);

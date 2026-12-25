@@ -18,6 +18,7 @@ type
     Path: String;
     Event: TLspFileEvent;
     Folder: Boolean; // or a name that is gone and may have been one
+    Brief: Boolean; // came and went since the last report. A server may have read it
   end;
   TLspFileChanges = TArray<TLspFileChange>;
 
@@ -311,7 +312,8 @@ type
   TNamedChanges = TList<TNamedChange>;
 
 // What is there now decides, whatever happened in between. A file that was replaced
-// has changed, and one that came and went is nothing.
+// has changed. One that came and went is told as well: a server that looked in
+// between still believes in it. A folder is not, as nobody knows what was in it.
 procedure TLspFileWatch.Publish;
 var
   Item: TPair<String, TSeen>;
@@ -326,9 +328,11 @@ begin
     for Item in FSeen do begin
       New.Path := FRoot + Item.Value.Name;
       New.Folder := Item.Value.Folder;
+      New.Brief := False;
       if not Attributes(New.Path, Data) then begin
-        if not Item.Value.Existed then Continue;
         New.Event := feDeleted;
+        New.Brief := not Item.Value.Existed;
+        if New.Brief and New.Folder then Continue;
       end else if New.Folder then begin
         Budget := 200;
         if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY = 0) or not HasFiles(New.Path, 4, Budget) then Continue;
@@ -347,10 +351,13 @@ begin
         New := P.Value;
         // The UI thread has not taken the last ones yet.
         if FReady.TryGetValue(P.Key, Old) then
-          if (Old.Event = feCreated) and (New.Event = feDeleted) then begin
-            FReady.Remove(P.Key);
-            Continue;
-          end else if (Old.Event = feCreated) and (New.Event = feChanged) then New.Event := feCreated
+          if New.Event = feDeleted then begin
+            New.Brief := Old.Brief or (Old.Event = feCreated);
+            if New.Brief and New.Folder then begin
+              FReady.Remove(P.Key);
+              Continue;
+            end;
+          end else if (Old.Event = feCreated) or Old.Brief then New.Event := feCreated
           else if (Old.Event = feDeleted) and (New.Event = feCreated) and not New.Folder then New.Event := feChanged;
         FReady.AddOrSetValue(P.Key, New);
         if FReady.Count > LspWatchFiles then FMany := True;

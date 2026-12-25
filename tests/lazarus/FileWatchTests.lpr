@@ -72,7 +72,7 @@ end;
 function IsPy(const Name: String): Boolean;
 begin Result := SameText(ExtractFileExt(Name), '.py') end;
 
-// What the watch reports within Limit ms, such as "+a.py ~b.py -sub/", or MANY.
+// What the watch reports within Limit ms, such as "a.py+ b.py~ c.py-! sub/-", or MANY.
 function Reported(Limit: Integer = 5000): String;
 const Sign: array[TLspFileEvent] of Char = ('+', '~', '-');
 var Changes: TLspFileChanges; C: TLspFileChange; Many: Boolean; T: QWord; L: TStringList;
@@ -86,7 +86,7 @@ begin
   if Many then Exit('MANY ' + IntToStr(Length(Changes)));
   L := TStringList.Create;
   try
-    for C in Changes do L.Add(StringReplace(Copy(C.Path, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]) + Copy('/', 1, Ord(C.Folder)) + Sign[C.Event]);
+    for C in Changes do L.Add(StringReplace(Copy(C.Path, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]) + Copy('/', 1, Ord(C.Folder)) + Sign[C.Event] + Copy('!', 1, Ord(C.Brief)));
     L.Sort;
     Result := StringReplace(Trim(L.Text), LineEnding, ' ', [rfReplaceAll]);
   finally L.Free end;
@@ -183,7 +183,11 @@ begin
   First := LspMutations;
   Store(Work + '\brief.py', '1');
   SysUtils.DeleteFile(Work + '\brief.py');
-  Expect('', 'a file that came and went is not reported');
+  Expect('brief.py-!', 'a file that came and went is reported as gone');
+  Store(Outside + '\pack2\x.py', '1');
+  Move(Outside + '\pack2', Work + '\pack2');
+  Move(Work + '\pack2', Outside + '\pack2');
+  Expect('', 'a folder that came and went is not');
   First := LspMutations;
   Store(Work + '\main.o', '1');
   Store(Work + '\program', '1');
@@ -234,7 +238,20 @@ begin
   Sleep(600);
   SysUtils.DeleteFile(Work + '\three.py');
   Sleep(600);
-  Expect('', 'or taken back');
+  Expect('three.py-!', 'or corrected');
+  Store(Work + '\three.py', '1');
+  SysUtils.DeleteFile(Work + '\three.py');
+  Sleep(600);
+  Store(Work + '\three.py', '1');
+  Sleep(600);
+  Expect('three.py+', 'also if the file is there after all');
+  SysUtils.DeleteFile(Work + '\three.py');
+  Sleep(600);
+  Store(Work + '\three.py', '2');
+  Sleep(600);
+  Expect('three.py~', 'and one that was deleted and written again has changed');
+  SysUtils.DeleteFile(Work + '\three.py');
+  Expect('three.py-', 'a deleted one that was known is not a short visit');
 
   // Whoever asks a server between two changes must learn of the second one too.
   Store(Work + '\old.py', 'a');
@@ -431,6 +448,25 @@ begin
     Change('a deleted module', 'could not be resolved');
     Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
     Change('a new module is found', '');
+
+    // Pyright looks for a module while it is there for a moment.
+    SysUtils.DeleteFile(Work + '\helper.py');
+    Change('deleted again', 'could not be resolved');
+    Pump(H, 1500);
+    LspWatchQuiet := 6000;
+    LspWatchLongest := 12000;
+    Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
+    TSessionAccess(S).Client.Notify(Told, TJSONObject.Create(['changes', TJSONArray.Create([
+      TJSONObject.Create(['uri', PathToUri(Work + '\helper.py'), 'type', 1])])]));
+    Check(Await(H, S, Main, '', 5000), 'and seen before the watch reports it');
+    N := Sent(Told);
+    SysUtils.DeleteFile(Work + '\helper.py');
+    Change('a module that came and went is not believed in', 'could not be resolved');
+    Check(Sent(Told) = N + 1, 'after one message');
+    LspWatchQuiet := 500;
+    LspWatchLongest := 3000;
+    Store(Work + '\helper.py', 'def size() -> str:'#10'    return "1"'#10);
+    Change('and the module can come back', '');
     Move(Work + '\helper.py', Work + '\away.txt');
     Store(Outside + '\helper\__init__.py', 'def size() -> int:'#10'    return 1'#10);
     Change('a renamed module', 'could not be resolved');
