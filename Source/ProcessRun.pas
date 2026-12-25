@@ -244,7 +244,7 @@ var
   Raw: TBytes;
   Avail, Got, Code, CreationFlags: DWORD;
   Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
-  Started, Done, Killed, Contained: Boolean;
+  Started, Done, Killed, Contained, OutputClosed: Boolean;
   I, Cut: integer;
   Lines: TArray<String>;
   {$IFNDEF FPC}
@@ -332,6 +332,7 @@ begin
         ResumeThread(PI.hThread);
         CloseHandle(PI.hThread);
         Done := False;
+        OutputClosed := NewConsole;
         repeat
           if fCancel and not Killed then begin
             Killed := True;
@@ -340,7 +341,7 @@ begin
             else
               TerminateProcess(PI.hProcess, 1);
           end;
-          if NewConsole then begin
+          if OutputClosed then begin
             Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
             Continue;
           end;
@@ -353,8 +354,10 @@ begin
           end;
           {$ENDIF}
           Avail := 0;
+          // A compiler can close both output streams and keep working. Only
+          // the process handle signals completion. Keep checking Cancel.
           if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
-            Done := True
+            OutputClosed := True
           else if Avail > 0 then begin
             if Windows.ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
               I := Length(Raw);
@@ -374,7 +377,6 @@ begin
           end;
         until Done;
         if Length(Raw) > 0 then EmitText(TEncoding.UTF8.GetString(Raw));
-        WaitForSingleObject(PI.hProcess, 5000);
         if not GetExitCodeProcess(PI.hProcess, Code) then Code := DWORD(-1);
         CloseHandle(PI.hProcess);
       end;

@@ -96,9 +96,17 @@ begin
     FILE_ATTRIBUTE_NORMAL, 0);
   if H = INVALID_HANDLE_VALUE then RaiseLastOSError;
   try
-    if (Length(Data) > 0) and (not WriteFile(H, Data[1], Length(Data), Written, nil) or
-      (Written <> DWORD(Length(Data)))) then RaiseLastOSError;
-  finally CloseHandle(H) end;
+    try
+      if Length(Data) > 0 then begin
+        if not WriteFile(H, Data[1], Length(Data), Written, nil) then RaiseLastOSError;
+        if Written <> DWORD(Length(Data)) then raise EWriteError.Create('Incomplete write to ' + Path);
+      end;
+    finally CloseHandle(H) end;
+  except
+    // CREATE_NEW succeeded, but this unit is not in the caller's rollback list yet.
+    SysUtils.DeleteFile(Path);
+    raise;
+  end;
 end;
 
 procedure CreateProjectFromTemplate(const Template, DevFile, ProjectName: String; UseCpp: Boolean;
@@ -128,8 +136,8 @@ begin
   Dev := TStringList.Create;
   Written := TStringList.Create;
   Texts := nil;
-  Ini := TMemIniFile.Create(Template);
   try
+  Ini := TMemIniFile.Create(Template);
   try
     if Ini.ReadInteger('Template', 'Ver', 2) <= 0 then raise Exception.Create('Old-format templates are not supported.');
     Count := Ini.ReadInteger('Project', 'UnitCount', 0);
@@ -157,6 +165,8 @@ begin
       end;
       if (ExtractFileName(Name) <> Name) or (Pos(':', Name) > 0) then
         raise Exception.Create('Template unit names must be plain file names: ' + Name);
+      if SameFileName(Name, ExtractFileName(DevFile)) then
+        raise Exception.Create('A template unit has the same name as the project file: ' + Name);
       if Names.IndexOf(Name) >= 0 then raise Exception.Create('Duplicate template unit ' + Name);
       Names.Add(Name);
       Texts := Texts + [TemplateText(TemplateDir, Text)];

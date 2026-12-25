@@ -25,6 +25,7 @@ type
     FFile, FRoot, FTarget, FOriginal, FName: String;
     FFolders: TStringList;
     function Resolve(const Name: String): String;
+    procedure CheckOutput(const Path: String);
     procedure Load;
     procedure WriteRaw(const Data: String);
     procedure RewriteUnits(const Remove: String; const Add: array of String; const Folder: String = '');
@@ -458,6 +459,10 @@ begin
       end;
       if Assigned(Body) then Body.Add(S) else Keep.Add(S);
     end;
+    // Load reads only Unit1..UnitCount. A rewrite must not silently activate
+    // stale sections and then fail to reload the newly saved project.
+    if Units.Count <> Length(FUnits) then
+      raise Exception.Create('UnitCount does not match the unit sections. Check the project file before editing units.');
     // Units in the order of their section numbers, like the reader's UnitN lookup.
     for I := 1 to Units.Count - 1 do
       for J := I downto 1 do
@@ -479,7 +484,7 @@ begin
     end;
     if not Removed then raise Exception.Create('The file is not part of the project: ' + Remove);
     for S in Add do begin
-      Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), ExpandFileName(S));
+      Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), S);
       Body := TStringList.Create;
       Units.Add(Body);
       N := AddedUnitFlags(S);
@@ -511,18 +516,24 @@ begin
 end;
 
 procedure TDevProject.AddUnits(const Paths: array of String; const Folder: String = '');
-var S: String; I: Integer;
+var S: String; I, J: Integer; Added: TArray<String>;
 begin
+  if Length(Paths) = 0 then Exit;
+  SetLength(Added, Length(Paths));
   for I := 0 to High(Paths) do begin
-    S := Paths[I];
+    S := Resolve(Paths[I]);
     if HasFile(S) then raise Exception.Create('The file is already part of the project: ' + S);
+    for J := 0 to I - 1 do
+      if SameFileName(S, Added[J]) then raise Exception.Create('The file is already in the selection: ' + S);
+    if not FileExists(S) then raise Exception.Create('Project file not found: ' + S);
+    Added[I] := S;
   end;
-  if Length(Paths) > 0 then RewriteUnits('', Paths, Folder);
+  RewriteUnits('', Added, Folder);
 end;
 
 procedure TDevProject.RemoveUnit(const Path: String);
 begin
-  RewriteUnits(ExpandFileName(Path), []);
+  RewriteUnits(Resolve(Path), []);
 end;
 
 constructor TDevProject.Create(const Path: String);
@@ -645,9 +656,11 @@ begin
 end;
 
 function TDevProject.HasFile(const Path: String): Boolean;
-var U: TUnitInfo;
+var U: TUnitInfo; FullPath: String;
 begin
-  for U in FUnits do if SameFilePath(Path, U.Path) then Exit(True);
+  if Path = '' then Exit(False);
+  FullPath := Resolve(Path);
+  for U in FUnits do if SameFileName(FullPath, U.Path) then Exit(True);
   Result := False;
 end;
 
@@ -660,9 +673,15 @@ begin
 end;
 
 function TDevProject.Source: String;
-var U: TUnitInfo;
+var U: TUnitInfo; Missing: String;
 begin
-  for U in FUnits do if IsSource(U.Path) and FileExists(U.Path) then Exit(U.Path);
+  Missing := '';
+  for U in FUnits do
+    if IsSource(U.Path) then begin
+      if FileExists(U.Path) then Exit(U.Path);
+      if Missing = '' then Missing := U.Path;
+    end;
+  if Missing <> '' then raise Exception.Create('Project source file not found: ' + Missing);
   raise Exception.Create('No readable source file in project.');
 end;
 
@@ -895,10 +914,17 @@ begin
   raise Exception.Create(ExtractFileName(Path) + ' is not a unit of this project.');
 end;
 
+procedure TDevProject.CheckOutput(const Path: String);
+begin
+  if SameFilePath(Path, FFile) or HasFile(Path) then
+    raise Exception.Create('Build output conflicts with a project input: ' + Path);
+end;
+
 function TDevProject.BuildOutputs(Profile: TdevCompilerSet): TArray<String>;
 var U: TUnitInfo; ObjDir, Rc, LibBase: String; Index: Integer;
 begin
   Result := nil;
+  CheckOutput(FTarget);
   ObjDir := ObjectFolder(Profile);
   Index := 0;
   for U in FUnits do begin
@@ -948,6 +974,8 @@ begin
     Exit;
   end;
 
+  // Static archives are replaced during planning, before any compiler starts.
+  CheckOutput(FTarget);
   CFlags := IncludeFlags(Profile, LibFlags);
   if FOptions.useGPP then Link := Quote(Profile.CXX) else Link := Quote(Profile.CC);
   if FOptions.typ = dptGUI then Link := Link + ' -mwindows';

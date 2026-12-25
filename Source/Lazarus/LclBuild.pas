@@ -67,6 +67,11 @@ begin
     Result := FRoot;
 end;
 
+function IsSingleSource(const Name: String): Boolean;
+begin
+  Result := MatchText(ExtractFileExt(Name), ['.c', '.cpp', '.cc', '.cxx']);
+end;
+
 function Q(const S: String): String;
 begin
   Result := '"' + S + '"';
@@ -214,9 +219,7 @@ begin
   FWork := ExtractFileDir(FFile);
   if FRoot = '' then begin
     FExe := ChangeFileExt(FFile, '.exe');
-    if SameFilePath(FExe, FFile) or
-       not (SameText(ExtractFileExt(FFile), '.c') or SameText(ExtractFileExt(FFile), '.cpp') or
-            SameText(ExtractFileExt(FFile), '.cc') or SameText(ExtractFileExt(FFile), '.cxx')) then
+    if SameFilePath(FExe, FFile) or not IsSingleSource(FFile) then
       raise Exception.Create('Select a C or C++ source file to compile.');
     if Action = baRun then Run else Build;
     Exit;
@@ -260,7 +263,7 @@ begin
       StartTool(bsCompile, FProject.SyntaxCommand(FProfile, FFile));
       Exit;
     end;
-    if (Ext <> '.c') and (Ext <> '.cpp') and (Ext <> '.cc') and (Ext <> '.cxx') then
+    if not IsSingleSource(FFile) then
       raise Exception.Create('Select a C or C++ source file to check.');
     if UseCMake and (FindCMakeRoot(FFile) <> '') then
       raise Exception.Create('Syntax Check works on single files and .dev projects. Compile the CMake project instead.');
@@ -281,7 +284,8 @@ begin
       end;
   end else begin
     Path := ChangeFileExt(FFile, '.exe');
-    if SameFilePath(Path, FFile) then raise Exception.Create('Select a C or C++ source file to clean.');
+    if SameFilePath(Path, FFile) or not IsSingleSource(FFile) then
+      raise Exception.Create('Select a C or C++ source file to clean.');
     if FileExists(Path) then begin
       if not SysUtils.DeleteFile(Path) then raise Exception.Create('Could not delete ' + Path);
       FLog('Deleted ' + Path);

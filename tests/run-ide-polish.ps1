@@ -7,8 +7,14 @@ if (!(Test-Path -LiteralPath "$bin\fpc.cfg")) { throw 'Run scripts\fetch-lazarus
 $out = Join-Path $root 'third_party\out\IdePolish'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $oldPath = $env:Path
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$scratch = Join-Path $out 'scratch'
+New-Item -ItemType Directory -Force -Path $scratch | Out-Null
 Push-Location -LiteralPath $root
 try {
+    $env:TEMP = $scratch
+    $env:TMP = $scratch
     $env:Path = "$bin;$oldPath"
     & "$bin\windres.exe" --preprocessor=cpp.exe -I Source/Lazarus -O res -o third_party/out/LapisPalette.res Source/Lazarus/LapisPalette.rc
     if ($LASTEXITCODE) { throw 'Palette resource compilation failed' }
@@ -21,4 +27,6 @@ try {
 } finally {
     Pop-Location
     $env:Path = $oldPath
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
 }

@@ -3,7 +3,8 @@ program IdePolishTests;
 {$mode delphi}{$H+}
 
 uses Interfaces, Forms, ConsoleTestRunner,
-  IdePolishGitTests, IdePolishTerminalTests, IdePolishThemeTests, IdePolishOptionsTests;
+  IdePolishGitTests, IdePolishTerminalTests, IdePolishThemeTests, IdePolishOptionsTests,
+  IdePolishBuildTests, IdePolishProjectTests;
 
 var Runner: TTestRunner;
 begin
