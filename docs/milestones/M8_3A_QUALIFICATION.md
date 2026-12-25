@@ -19,7 +19,7 @@ State on 2026-12-24, after the development round. **The isolation gate is closed
 
 ## Before the campaign
 
-1. Have the [open decisions](#decisions-for-the-operator) made. Any change of `Source` or `tests/lazarus` afterwards means starting again.
+1. Complete the audits of 2026-12-25 and their corrections, see the [baton](M8_3A_BATON.md). Any change of `Source` or `tests/lazarus` afterwards means starting again.
 2. Check out the commit to qualify, with nothing uncommitted in `Source`, `tests` and `scripts`.
 3. Run all regressions with Git Bash, about 25 minutes. The last line must be `ALL PASSED`:
 
@@ -62,15 +62,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolat
 
 **What may well fail.** The memory report rejected both earlier runs because the sampler paused for more than 20 ms (20.8 to 28.0). The rule is unchanged, and the trial stayed below it. The column that compares growth with the estimate says little for references now, because they no longer build a tree. In Pyright rows the graph sends fewer requests than before, so watch the number of overlapping attempts.
 
-## Decisions for the operator
+## Decisions of the operator
 
-| Question | Recommendation |
+All made on 2026-12-25, recorded in the [architecture](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24). None is open.
+
+| Question | Decision |
 |---|---|
-| **New pauses for Pyright**, 400 ms and 3 s | Approve provisionally, like the other values |
-| **May a text count refuse a request?** Callers of very common names would show "too many callers, not searched" | Yes. It hides nothing, it says so |
-| **The 512 MiB estimate** also refuses references replies that would now fit, such as 32 MiB of short ones | Leave it. clangd is asked for at most 2,000 |
-
-**Decided on 2026-12-24:** the servers are told about files that other programs change (I13). It is built, see the [remediation page](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13).
+| **Pauses for Pyright**, 400 ms and 3 s | Approved provisionally, subject to qualification |
+| **May a text count refuse a request?** | Yes, if the gap is reported explicitly. A text match never establishes a fact or an edge |
+| **The 512 MiB estimate** | Kept |
+| **Monitoring of files that other programs change** (I13) | Approved, subject to verification of correctness and performance. See the [remediation page](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13) |
 
 ## Known limits
 

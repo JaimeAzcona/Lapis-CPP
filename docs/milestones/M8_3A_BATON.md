@@ -2,7 +2,7 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · all branches merged, qualification to be run, gate closed
+## State · 2026-12-25 · six independent audits before the qualification, gate closed
 
 **Start with the [handoff](M8_3A_QUALIFICATION.md).** It has the exact procedure for the qualification and the open decisions. The [remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) says what was changed and why.
 
@@ -12,9 +12,17 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 - **I13** is fixed: the servers hear of files that other programs change. The operator ordered it on 2026-12-24.
 - The operator authorized the harness-only experiments (Phase 3) and performance measurements.
 
+### Audits of 2026-12-25
+
+The operator [decided all open questions](M8_3A_QUALIFICATION.md#decisions-of-the-operator) and ordered six independent audits: memory and parsing, concurrency, transport, file monitoring, semantics, and the integrity of the qualification. **The full campaign does not start before their findings are corrected and a verdict on readiness is given.**
+
+- Reviewers report first and change nothing. The lead then assigns each file to one worker.
+- Each works in its own worktree below `C:\Users\jazco\.codex\worktrees\m83a-audit`, branch `m83a-audit-<name>`.
+- Reports are in `third_party/out/m83/audit` of the `m8-wip` worktree. Git ignores them, so the results also go into the remediation page.
+
 ### For the next session
 
-1. Get the operator's [decisions](M8_3A_QUALIFICATION.md#decisions-for-the-operator).
+1. See where the audits and corrections stand, and finish them.
 2. Run `tests/lazarus/test-all.sh final`, then the [campaign](M8_3A_QUALIFICATION.md#the-campaign) from step 1. The two earlier campaigns were made with older code and do not count.
 3. Judge it, fix what failed, keep every failed measurement, and measure the fix again in a new folder.
 4. Have the result reviewed independently, then ask the operator about the gate.

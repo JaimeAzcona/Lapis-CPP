@@ -326,6 +326,14 @@ Made after the [independent review](M8_3A_INDEPENDENT_REVIEW.md), which is accep
 
 Also authorized: taking over the unfinished work of the parallel team, the harness-only experiments, and performance measurements while the machine is otherwise idle, one at a time. The gate stays closed until qualification, independent review and operator approval.
 
+**Third decision, 2026-12-25.** The gate stays closed, and every limit is unchanged.
+
+- **Pauses for Pyright** · 400 ms after each background request (`RestMs`) and the window of 3 s in which diagnostics come first (`DiagnosticsMs`) are approved provisionally, subject to qualification.
+- **Text counts** · A bounded text count may refuse a semantic request whose reply could be too large, provided that the incomplete coverage is reported explicitly. A text match still never establishes a semantic fact or an edge.
+- **512 MiB estimate for one parsed message** · Kept as it is, although it also refuses some replies that would now fit.
+- **Files that other programs change** · The monitoring is approved, subject to verification of its correctness and performance.
+- **Before the campaign** · Six independent audits, then the corrections. The full campaign does not start until they are complete and a verdict on readiness is given.
+
 ## 10. Verification and regression strategy
 
 Use [CoreTests](../../tests/lazarus/CoreTests.lpr), [EditorTests](../../tests/lazarus/EditorTests.lpr) and [LspTestPeer](../../tests/lazarus/LspTestPeer.pas), plus disposable live fixtures. Assert exact normalized tuples, spans, absence of false edges and stop reasons. An initialized tab, successful exit or nonempty graph alone fails the test design.
