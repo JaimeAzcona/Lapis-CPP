@@ -14,6 +14,9 @@ procedure TestAlone;
 procedure TestEnding;
 procedure TestRests;
 procedure TestVersion;
+procedure TestWake;
+procedure TestCrash;
+procedure TestSpoiled;
 
 implementation
 
@@ -23,7 +26,7 @@ uses Windows, Messages, SysUtils, Classes, Generics.Collections, Forms, fpjson, 
 const Many = 900; Note = '{"method":"n#","params":[]}';
 
 type
-  TDeed = (dNothing, dPump, dFree, dStop, dAsk, dPumpOften, dClose, dFreeInside, dExit, dRaise);
+  TDeed = (dNothing, dPump, dFree, dStop, dAsk, dPumpOften, dClose, dFreeInside, dExit, dRaise, dSlow);
   // allPaint: the window needs painting after each callback, so every delivery
   // has a reason to stop. noTimer: Windows gives none. loseTimer: the first one works.
   THow = (allFree, allPaint, noTimer, loseTimer);
@@ -73,6 +76,7 @@ begin
       if Always then InvalidateRect(W, nil, False);
       if (Sink <> nil) and (PaintAt < 0) then PaintAt := Sink.Notes;
     end;
+    WM_USER: Abort;
     WM_TIMER: if (Sink <> nil) and (TimerAt < 0) then TimerAt := Sink.Notes;
   else Result := DefWindowProc(W, Msg, A, B);
   end;
@@ -187,6 +191,7 @@ begin
       dPumpOften: if Notes mod 25 = 0 then Loop(1);
       dClose: if Notes = 300 then Client.BeginClose;
       dFreeInside: if Notes = 10 then Loop(20000, @Notes, 400) else if Notes = 400 then Drop;
+      dSlow: Sleep(20);
       dRaise: if Notes mod 100 = 0 then begin
         Thrown := True;
         raise Exception.Create('late');
@@ -240,13 +245,13 @@ end;
 procedure TestOrder;
 const
   Title: array[TDeed] of String = ('a plain burst', 'a message loop in callback 10', 'Free in callback 300', 'Stop in callback 300',
-    'requests from callbacks', 'short message loops', 'BeginClose in callback 300', 'Free inside a nested loop', 'the end behind the burst', 'exceptions');
+    'requests from callbacks', 'short message loops', 'BeginClose in callback 300', 'Free inside a nested loop', 'the end behind the burst', 'exceptions', '');
   Under: array[THow] of String = ('nothing else waits', 'painting always waits', 'and there is no timer', 'and the timer is lost');
 var S: TSink; Deed: TDeed; How: THow; Want: Integer; Ok: Boolean; Was: Cardinal; Late: Integer;
 begin
   OpenWindow;
   Was := LspLateMs;
-  for Deed := Low(Deed) to High(Deed) do for How := Low(How) to High(How) do begin
+  for Deed := Low(Deed) to dRaise do for How := Low(How) to High(How) do begin
     LspLateMs := Was;
     S := TSink.Create(Deed);
     try
@@ -375,6 +380,182 @@ begin
     S.Free;
     CloseHandle(Lane.Gate);
     Hold := nil;
+  end;
+end;
+
+{ Wake }
+
+// An exception of the editor leaves the message loop of the LCL while the timer is
+// due, and Windows does not report the timer again.
+procedure TestWake;
+var S: TSink; M: TMsg; T: QWord; How, Held, Posted: Integer; Was: Cardinal; Answer: DWORD; Waits: Boolean;
+  // As the LCL: all that is there, but not what our own wake-ups post.
+  procedure Empty;
+  begin
+    while PeekMessage(M, 0, 0, 0, PM_REMOVE) do if M.message <> WM_NULL then DispatchMessage(M);
+  end;
+begin
+  OpenWindow;
+  Was := LspLateMs;
+  for How := 0 to 1 do begin
+    S := TSink.Create;
+    try
+      S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+      S.Hold(Many);
+      Sleep(30);
+      Empty;
+      InvalidateRect(Wnd, nil, False);
+      CheckSynchronize;
+      Sleep(60);
+      Held := S.Notes;
+      if How = 1 then PostMessage(Wnd, WM_USER, 0, 0);
+      T := GetTickCount64 + 5000;
+      while (GetTickCount64 < T) and (S.Notes < Many) do begin
+        try Application.ProcessMessages except on EAbort do end;
+        Sleep(5);
+      end;
+      Must((Held < Many) and (S.Notes = Many) and (S.Bad = 0), Format('%d exceptions of the editor while messages wait: %d before, %d after', [How, Held, S.Notes]));
+    finally S.Free end;
+  end;
+
+  // Without a timer. Painting waits, and the message loop is about to sleep.
+  S := TSink.Create;
+  try
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    S.Hold(Many);
+    Sleep(30);
+    LspLateMs := 0;
+    Empty;
+    InvalidateRect(Wnd, nil, False);
+    CheckSynchronize;
+    Answer := MsgWaitForMultipleObjects(0, nil, False, 1000, QS_ALLINPUT);
+    Waits := GetQueueStatus(QS_PAINT) shr 16 <> 0;
+    Must((S.Notes = Many) and Waits and (Answer <> WAIT_TIMEOUT), 'without a timer all come at once, and the message loop does not sleep while painting waits');
+  finally
+    LspLateMs := Was;
+    S.Free;
+  end;
+
+  // A UI thread that is busy for long.
+  S := TSink.Create;
+  try
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    S.Hold(Many);
+    Sleep(30);
+    Empty;
+    InvalidateRect(Wnd, nil, False);
+    CheckSynchronize;
+    Held := S.Notes;
+    Sleep(3000);
+    Posted := 0;
+    // The timer of Windows is one more.
+    while PeekMessage(M, HWND(-1), WM_TIMER, WM_TIMER, PM_REMOVE) do begin
+      Inc(Posted);
+      if Posted > 200 then Break;
+    end;
+    Must((Held < Many) and (Posted > 0) and (Posted <= 4), Format('the wake-ups do not pile up, %d in 3 s', [Posted]));
+    S.Loop(5000, @S.Notes, Many);
+    Keep((S.Notes = Many) and (S.Bad = 0), 'and losing them loses no message');
+  finally S.Free end;
+end;
+
+{ Crash }
+
+// More than the inbox takes, and callbacks that take longer than the client waits.
+procedure TestCrash;
+var S: TSink; P: THandle; Next: QWord; T: QWord; On_: Boolean; Left: Integer;
+begin
+  OpenWindow;
+  S := TSink.Create(dSlow);
+  try
+    S.How := allPaint;
+    S.Client.Notify('t/burst', TJSONObject.Create(['count', 6000, 'text', Note]));
+    Keep(S.Hold(LspInboxCount), 'the inbox is full and the reader waits');
+    P := OpenProcess(PROCESS_TERMINATE or SYNCHRONIZE, False, S.Client.ProcessId);
+    TerminateProcess(P, 3);
+    WaitForSingleObject(P, 5000);
+    CloseHandle(P);
+    T := GetTickCount64 + 100000;
+    Next := 0;
+    On_ := True;
+    while (S.Exits = 0) and (GetTickCount64 < T) do begin
+      if On_ and (GetTickCount64 >= Next) then begin
+        On_ := S.Client.Poll;
+        Next := GetTickCount64 + LspPollMs;
+      end;
+      S.Loop(5);
+    end;
+    Left := S.Client.Load.InboxCount;
+    S.Loop(100);
+    Must((S.Exits = 1) and (Left = 0) and (S.ExitAt >= LspInboxCount) and (S.Notes = S.ExitAt),
+      Format('a crashed server: %d messages, then the end, %d dropped', [S.ExitAt, Left]));
+    Keep(S.Bad = 0, 'all in order');
+    Keep(not S.Client.Poll and not S.Client.Running, 'and nothing keeps the dead connection');
+  finally S.Free end;
+end;
+
+{ Spoiled }
+
+var
+  Whole: TMemoryManager;
+  Poor: DWORD; // the thread that gets no memory once
+
+procedure Allow;
+begin
+  if (Poor = 0) or (GetCurrentThreadId <> Poor) then Exit;
+  Poor := 0;
+  raise EOutOfMemory.Create('no memory, on purpose');
+end;
+
+function LackGet(Size: PtrUInt): Pointer; begin Allow; Result := Whole.GetMem(Size) end;
+function LackAll(Size: PtrUInt): Pointer; begin Allow; Result := Whole.AllocMem(Size) end;
+function LackMore(var P: Pointer; Size: PtrUInt): Pointer; begin if Size > 0 then Allow; Result := Whole.ReAllocMem(P, Size) end;
+
+type
+  TPoorLane = class(TPlainLane, ILspSideLane)
+    Taken: Integer;
+    function Accept(Id, Size: Integer): Boolean;
+    procedure Receive(Id: Integer; const Text: ILspText);
+  end;
+
+// From here to Receive the reader gets no memory.
+function TPoorLane.Accept(Id, Size: Integer): Boolean;
+begin
+  Poor := GetCurrentThreadId;
+  Result := True;
+end;
+
+procedure TPoorLane.Receive(Id: Integer; const Text: ILspText);
+begin
+  Poor := 0;
+  if (Text <> nil) and (Text.Size = 0) then Inc(Taken);
+end;
+
+procedure TestSpoiled;
+var W: TWire; Lane: TPoorLane; Hold: ILspSideLane; Lack: TMemoryManager; Id: Integer;
+  function Ended: Boolean; begin Result := (Lane.Taken > 0) or (W.Exits > 0) end;
+begin
+  GetMemoryManager(Whole);
+  Lack := Whole;
+  Lack.GetMem := LackGet;
+  Lack.AllocMem := LackAll;
+  Lack.ReAllocMem := LackMore;
+  SetMemoryManager(Lack);
+  W := TWire.Create;
+  Lane := TPoorLane.Create;
+  Hold := Lane;
+  try
+    W.Client.SideLane := Hold;
+    Id := W.Client.SideRequest('t/mute', '{}');
+    // An ID that only the parser takes for one of the graph's.
+    W.Tell('t/raw', TJSONObject.Create(['text', Framed(Format('{"id":%d.0,"result":[]}', [Id]))]).AsJSON);
+    Await(Ended, 5000);
+    Must((Lane.Taken = 1) and (W.Exits = 0), 'a spoiled reply for the graph takes no memory');
+    Keep(W.Works and (W.Client.SideOwed = 0), 'and the connection goes on');
+  finally
+    W.Free;
+    Hold := nil;
+    SetMemoryManager(Whole);
   end;
 end;
 

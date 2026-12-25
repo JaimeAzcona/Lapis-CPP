@@ -18,11 +18,11 @@ program TransportTests;
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker, ReferenceTests
-  {$IFNDEF BASE}, TransportAttack, TransportGuards, TransportTurns{$ENDIF};
+  {$IFNDEF BASE}, TransportAttack, TransportGuards, TransportTurns, SideLaneTests{$ENDIF};
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..{$IFDEF BASE}21{$ELSE}44{$ENDIF}] of TTest = (
+const Tests: array[0..{$IFDEF BASE}21{$ELSE}51{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -68,7 +68,14 @@ const Tests: array[0..{$IFDEF BASE}21{$ELSE}44{$ENDIF}] of TTest = (
     (Name: 'alone'; Run: TestAlone; Seconds: 60; About: 'no delay by the timer while nothing else waits'),
     (Name: 'ending'; Run: TestEnding; Seconds: 90; About: 'what was sent before the end of a connection, and a timer that must stop'),
     (Name: 'rests'; Run: TestRests; Seconds: 60; About: 'a server that works and rests in turn keeps its request'),
-    (Name: 'version'; Run: TestVersion; Seconds: 60; About: 'diagnostics with a version out of range')
+    (Name: 'version'; Run: TestVersion; Seconds: 60; About: 'diagnostics with a version out of range'),
+    (Name: 'wake'; Run: TestWake; Seconds: 60; About: 'late messages when the message loop sleeps, aborts or is busy'),
+    (Name: 'crash'; Run: TestCrash; Seconds: 120; About: 'a crash while the reader waits for room'),
+    (Name: 'spoiled'; Run: TestSpoiled; Seconds: 60; About: 'a graph reply of no use while there is no memory'),
+    (Name: 'sidewait'; Run: TestSideWait; Seconds: 240; About: 'the UI thread and a suspended reader'),
+    (Name: 'siderace'; Run: TestSideRace; Seconds: 120; About: 'reader and UI thread at the same graph request'),
+    (Name: 'sidefull'; Run: TestSideFull; Seconds: 120; About: 'a server that never answers the graph'),
+    (Name: 'sidememory'; Run: TestSideMemory; Seconds: 180; About: 'allocations that fail in graph work')
   {$ENDIF});
 
 type
