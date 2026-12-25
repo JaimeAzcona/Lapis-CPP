@@ -13,7 +13,7 @@ M8.3a is the isolation gate. It proves that graph requests can share the editor'
 
 ### For the next session
 
-1. All three Phase 2 branches are merged. Let the [campaign](M8_3A_REMEDIATION.md#phase-2) finish, or resume it. Run nothing else meanwhile.
+1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) is stopped after step 4. Explain the tick of 15.10 ms first (`third_party/out/m83/tick-diagnosis`), fix it if the product causes it, then move the files of step 5 away and run `campaign.sh 5`. If the product or the harness changed, start again at step 1 in a new folder. Run nothing else meanwhile.
 2. Judge it with `measure-isolation.ps1 -Report`. Repeat rows near a limit with 8 rounds of 50 attempts in a new folder.
 3. Fix what failed, keep every failed measurement, and measure the fix again.
 4. Have the result reviewed independently, then ask the operator about the gate.
