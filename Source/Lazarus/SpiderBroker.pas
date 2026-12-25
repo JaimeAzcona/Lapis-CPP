@@ -28,9 +28,15 @@ type
   // Where an item came from. It is only usable while both values still hold.
   TGraphOrigin = record Lease, Stamp: Int64 end;
 
+  // Work for the decoder thread. It is its own place in the list, so that leaving it
+  // there takes no memory and cannot fail.
+  TGraphParcel = class
+    Next: TGraphParcel;
+  end;
+
   // Items are the exact JSON text of each element, unknown fields included, so
   // a hierarchy item can be sent back as the server wrote it.
-  TGraphReply = class
+  TGraphReply = class(TGraphParcel)
     Items: array of String;
     Seen, Skipped: Integer;
     Bytes: Int64;
@@ -88,12 +94,10 @@ type
   // Idle: no request. Down: no more requests either.
   TLaneState = (lnIdle, lnWaiting, lnDecoding, lnDone, lnInvalid, lnOversized, lnOverloaded, lnPreempted, lnDown);
 
-  TGraphLane = class;
-
   // What the decoder thread has to do. Any thread leaves work here, and nobody
   // waits. Once it is stopped, whoever leaves something clears it away.
   IGraphTray = interface
-    procedure Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
+    procedure Push(Parcel: TGraphParcel);
     // Frees the reply, which can be thousands of blocks, on the thread that made it.
     procedure Discard(Reply: TGraphReply);
     procedure Stop;
@@ -426,39 +430,31 @@ end;
 
 type
   // Text to decode for a lane, or a reply to free.
-  TJob = class
-    Next: TJob;
+  // Reply text. Any other parcel is only freed.
+  TJob = class(TGraphParcel)
     Id: Integer;
     Text: ILspText;
     Lane: TGraphLane;
     Hold: ILspSideLane;
-    Reply: TGraphReply;
-    destructor Destroy; override;
   end;
 
   TGraphTray = class(TInterfacedObject, IGraphTray)
   private
     FMeter: IGraphMeter;
     FWake: THandle;
-    FJobs: TJob; // latest first
+    FJobs: TGraphParcel; // latest first
     FStop: Boolean;
-    procedure Push(Job: TJob);
-    function Take: TJob;
-    procedure Drop(Job: TJob);
+    function Take: TGraphParcel;
+    procedure Drop(Parcel: TGraphParcel);
+    procedure Read(Job: TJob);
     procedure Clear;
   public
     constructor Create(const Meter: IGraphMeter);
     destructor Destroy; override;
-    procedure Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
+    procedure Push(Parcel: TGraphParcel);
     procedure Discard(Reply: TGraphReply);
     procedure Stop;
   end;
-
-destructor TJob.Destroy;
-begin
-  Reply.Free;
-  inherited;
-end;
 
 constructor TGraphTray.Create(const Meter: IGraphMeter);
 begin
@@ -475,23 +471,23 @@ begin
   inherited;
 end;
 
-procedure TGraphTray.Push(Job: TJob);
+procedure TGraphTray.Push(Parcel: TGraphParcel);
 var Was: Pointer;
 begin
   repeat
     Was := FJobs;
-    Job.Next := TJob(Was);
-  until System.InterlockedCompareExchange(Pointer(FJobs), Pointer(Job), Was) = Was;
+    Parcel.Next := TGraphParcel(Was);
+  until System.InterlockedCompareExchange(Pointer(FJobs), Pointer(Parcel), Was) = Was;
   // Either this thread sees the stop, or the decoder sees the job when it ends.
   if FStop then Clear else SetEvent(FWake);
 end;
 
 // All jobs, the oldest first.
-function TGraphTray.Take: TJob;
-var Job, Next: TJob;
+function TGraphTray.Take: TGraphParcel;
+var Job, Next: TGraphParcel;
 begin
   Result := nil;
-  Job := TJob(System.InterlockedExchange(Pointer(FJobs), nil));
+  Job := TGraphParcel(System.InterlockedExchange(Pointer(FJobs), nil));
   while Job <> nil do begin
     Next := Job.Next;
     Job.Next := Result;
@@ -500,18 +496,18 @@ begin
   end;
 end;
 
-// Frees a job and gives back the room of its text.
-procedure TGraphTray.Drop(Job: TJob);
+// Frees it and gives back the room of its text.
+procedure TGraphTray.Drop(Parcel: TGraphParcel);
 var Size: Integer;
 begin
   Size := 0;
-  if Job.Text <> nil then Size := Job.Text.Size;
-  Job.Free;
+  if (Parcel is TJob) and (TJob(Parcel).Text <> nil) then Size := TJob(Parcel).Text.Size;
+  Parcel.Free;
   if Size > 0 then FMeter.Release(Size);
 end;
 
 procedure TGraphTray.Clear;
-var Job, Next: TJob;
+var Job, Next: TGraphParcel;
 begin
   Job := Take;
   while Job <> nil do begin
@@ -521,24 +517,9 @@ begin
   end;
 end;
 
-procedure TGraphTray.Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
-var Job: TJob;
-begin
-  Job := TJob.Create;
-  Job.Id := Id;
-  Job.Text := Text;
-  Job.Lane := Lane;
-  Job.Hold := Lane;
-  Push(Job);
-end;
-
 procedure TGraphTray.Discard(Reply: TGraphReply);
-var Job: TJob;
 begin
-  if Reply = nil then Exit;
-  Job := TJob.Create;
-  Job.Reply := Reply;
-  Push(Job);
+  if Reply <> nil then Push(Reply);
 end;
 
 procedure TGraphTray.Stop;
@@ -638,12 +619,31 @@ begin
   Unhold(Id);
 end;
 
+// Without memory only this request ends. The editor's messages come the same way.
 procedure TGraphLane.Receive(Id: Integer; const Text: ILspText);
+var Job: TJob;
 begin
+  Job := nil;
+  try
+    Job := TJob.Create;
+  except
+    on Exception do begin
+      Unhold(Id);
+      Move(Id, lnWaiting, lnOverloaded);
+      Exit;
+    end;
+  end;
+  Job.Id := Id;
+  Job.Text := Text;
+  Job.Lane := Self;
+  Job.Hold := Self;
   if Move(Id, lnWaiting, lnDecoding) then begin
     FHeld := 0; // the decoder releases it
-    FTray.Decode(Self, Id, Text);
-  end else Unhold(Id);
+    FTray.Push(Job);
+  end else begin
+    Job.Free;
+    Unhold(Id);
+  end;
 end;
 
 procedure TGraphLane.Decoded(Id: Integer; Reply: TGraphReply);
@@ -722,8 +722,31 @@ begin
   Retired.Add(Self);
 end;
 
+// Decoder thread. Whatever fails, such as an allocation, only this reply is lost.
+procedure TGraphTray.Read(Job: TJob);
+var Reply: TGraphReply; Scan: TReplyScan; Good: Boolean; Thread: TThread;
+begin
+  Thread := TThread.CurrentThread;
+  Reply := nil;
+  Good := False;
+  try
+    Reply := TGraphReply.Create;
+    Thread.Priority := tpLower;
+    try
+      Good := ScanReply(Job.Text.Data, Job.Text.Size, Scan, @FStop);
+    finally Thread.Priority := tpNormal end;
+    Good := Good and KeepReply(Scan, Reply);
+  except
+    on Exception do Good := False;
+  end;
+  if not Good then FreeAndNil(Reply);
+  FMeter.Release(Job.Text.Size);
+  Job.Text := nil;
+  Job.Lane.Decoded(Job.Id, Reply);
+end;
+
 procedure TGraphDecoder.Execute;
-var Tray: TGraphTray; Job, Next: TJob; Reply: TGraphReply; Scan: TReplyScan; Good: Boolean;
+var Tray: TGraphTray; Job, Next: TGraphParcel;
 begin
   Tray := FTray as TGraphTray;
   while not Tray.FStop do begin
@@ -735,21 +758,7 @@ begin
     end;
     while Job <> nil do begin
       Next := Job.Next;
-      if (Job.Text <> nil) and not Tray.FStop then begin
-        Reply := TGraphReply.Create;
-        Priority := tpLower;
-        Good := ScanReply(Job.Text.Data, Job.Text.Size, Scan, @Tray.FStop);
-        Priority := tpNormal;
-        try
-          Good := Good and KeepReply(Scan, Reply);
-        except
-          on Exception do Good := False;
-        end;
-        if not Good then FreeAndNil(Reply);
-        Tray.FMeter.Release(Job.Text.Size);
-        Job.Text := nil;
-        Job.Lane.Decoded(Job.Id, Reply);
-      end;
+      if (Job is TJob) and not Tray.FStop then Tray.Read(TJob(Job));
       Tray.Drop(Job);
       Job := Next;
     end;

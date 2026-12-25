@@ -3,7 +3,7 @@ program EditorTests;
 
 {$mode delphi}{$H+}{$codepage utf8}{$modeswitch nestedprocvars}
 
-uses Interfaces, LazUTF8, Math, Variants, ComObj, ActiveX, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests, LanguageGuardTests, ResultListTests;
+uses Interfaces, AskTests, LazUTF8, Math, Variants, ComObj, ActiveX, PythonDebugEditorTests, PythonDebugRunner, PythonFolderWatch, LclPythonOptions, CMakeSupport, CompilerProfile, Windows, ShellApi, JwaTlHelp32, Process, ExtCtrls, LclPrompt, PyrightSupport, PythonEnvironment, PythonProject, LclPythonFold, SynEditTypes, SyncBenchmark, LspTestPeer, LspManager, LspSession, LspLifecycle, Forms, SysUtils, Classes, ComCtrls, StdCtrls, Controls, LCLType, SynEditKeyCmds, Graphics, LclPalette, LapisTheme, LclEditor, FpcFiles, ClangdSupport, FormatSupport, FolderSearch, LclMain, GitPanel, LclOptions, DevProject, ProjectTypes, LclSearch, Menus, LclDebugState, Recovery, SynEditHighlighterFoldBase, SynGutterCodeFolding, LclCppFold, SynEdit, LclDarkPaint, LclCPU, DebugReader, StrUtils, LclHistory, IniFiles, LclCodeIns, SynHighlighterCpp, LspEditPlan, LclEditPreview, LclLanguage, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LMessages, fpjson, jsonparser, EditorPositions, LclSpiderweb, SpiderWorker, SpiderStructure, SyncObjs, LclTerminal, SpiderLifecycleTests, LanguageGuardTests, ResultListTests;
 
 var
   Host: TForm;
@@ -7694,6 +7694,7 @@ begin
   end;
   Application.Initialize;
   if ParamStr(1) = '--language-guards' then begin
+    TestAskText(@Check);
     TestLanguageGuards(ExtractFilePath(ParamStr(0)) + 'guards\', @Check);
     Exit;
   end;
@@ -7816,6 +7817,7 @@ begin
     TestPythonEnvironment(False);
     MatchingBrackets;
     PythonEditing;
+    TestAskText(@Check);
     TestLanguageGuards(ExtractFilePath(ParamStr(0)) + 'guards\', @Check);
     TestResultLists(ExtractFilePath(ParamStr(0)) + 'results\', @Check);
     if ParamStr(1) = '--toolchains' then Formatting;

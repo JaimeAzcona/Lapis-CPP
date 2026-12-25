@@ -20,6 +20,18 @@ The operator [decided all open questions](M8_3A_QUALIFICATION.md#decisions-of-th
 - Each works in its own worktree below `C:\Users\jazco\.codex\worktrees\m83a-audit`, branch `m83a-audit-<name>`.
 - Reports are in `third_party/out/m83/audit` of the `m8-wip` worktree. Git ignores them, so the results also go into the remediation page.
 
+State at 09:03 on 2026-12-25. Only the corrections with a commit in the last column are merged.
+
+| Audit | Findings | Correction |
+|---|---|---|
+| Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Two P3 | In work: at most 64 messages or 12 ms, then input and painting get their turn. The order stays. **Not merged:** a second reviewer found that delivery can stop while something always waits to be painted, and three more defects |
+| Memory | A damaged message of 100 KB can end the IDE, past the depth guard (rated P1). The memory estimate is up to 11% too low. Four P3 | Merged, `e960319`. Isolation, core and location tests pass, and the IDE builds |
+| File monitoring | Six P2, no P0 or P1 | In work, three commits on its branch |
+| Qualification | 13, five of them P1. For example, three rounds could never pass, and the verdict ignored failed steps | In work |
+| Semantics | The prover accepted 15 false edges in new fixtures | In work, one commit on its branch |
+| Concurrency | Three P2: the UI thread could wait for a suspended reader, also without a graph; a failed allocation ended the graph decoder, or restarted the editor's connection. Four P3 | `2b6efa2`, `551bcb9`, `58818a7`. Isolation tests pass (1,617) and the IDE builds. `SideLaneTests` is not yet called by `TransportTests.lpr`, and the real servers were not run |
+| Rename prompt, found by the qualification audit | It opened in more than 50 ms, in M7 too | `70a8136`: plain buttons. `EditorTests` 626 of 626. The gain is only a diagnostic value so far |
+
 ### For the next session
 
 1. See where the audits and corrections stand, and finish them.

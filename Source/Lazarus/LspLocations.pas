@@ -80,6 +80,7 @@ type
     FNameCount: Integer;
     FSpellings: array of TSpelling;
     FBuckets: array of Integer;
+    FRounded: Boolean; // the number just read was a fraction
     FLast: Integer; // the spelling of the element before, -1 if none
     List: TLspLocationList;
     Count, Files: Integer;
@@ -206,6 +207,7 @@ function TPlaceReader.Number(out Value: Integer; Needed: Boolean): Boolean;
 var Start: PAnsiChar; Text: String; Data: TJSONData; Minus: Boolean;
 begin
   Value := 0;
+  FRounded := False;
   Result := P^ in ['-', '0'..'9'];
   if not Result then begin
     Skip(1);
@@ -234,6 +236,7 @@ begin
     if not Needed then Exit;
     if not FitsInteger(Data) then Odd;
     Value := Data.AsInteger;
+    FRounded := Data.AsFloat <> Value;
   finally Data.Free end;
 end;
 
@@ -466,7 +469,8 @@ begin
       Elements;
       HasList := True;
     end else if Named('id') then begin
-      if not Number(Result) then Odd;
+      // 7.0 is 7, but 7.5 is nobody's ID.
+      if not Number(Result) or FRounded then Odd;
     end else if Named('method') or Named('error') then Odd
     else Skip(1);
   while P < Stop do begin
