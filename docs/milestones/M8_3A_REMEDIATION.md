@@ -92,6 +92,7 @@ None is measured in the IDE yet. Also approved: the note about missing clangd re
 | clangd references | 2,000, with a fallback for versions without the option |
 | Pauses per graph reply | At most 32 while it is stored (about 0.5 s), 8 while it is dropped (about 0.13 s) |
 | Pyright references | One at a time, the next waits up to 60 s |
+| Graph and Pyright, **new, not approved yet** | Waits for diagnostics up to 3 s after an edit, and 400 ms after every answer |
 
 ## Ownership
 
@@ -148,6 +149,50 @@ Accepted consequences and gaps: a server that works or sends forever without rea
 
 All regressions pass on `bf7fbcf`: isolation 1,431, core 2,221, Spiderweb core 1,793, editor 620, documents 94, Spiderweb host 179 and Python 13, Python 190, IDE views 39, transport 154 must and 349 keep. Recovery, diagnostics and Spiderweb debugger exit with 0.
 
+**Memory of large replies (merged with `7f5a140`).** A references reply no longer builds a JSON tree. `LspLocations.pas` reads it straight from its text on the reader thread, and anything unusual still goes to the JSON parser. Large texts are kept outside the heap and go back to Windows at once. One diagnostic run each, no evidence for the gate:
+
+| Accepted reply | Peak growth before | After | Kept before | Kept after |
+|---|---|---|---|---|
+| 8 MiB | 203 MiB | 11 | 202 | 4 |
+| 32 MiB, long paths | 235 MiB | 35 | 233 | 4 |
+| 63 MiB, long paths | 462 MiB | 67 | 455 | 6 |
+
+Definitions, symbols and other replies still use a tree. The limit of 512 MiB is unchanged and still estimates a tree. So 32 MiB of short references are refused although they would now fit.
+
+**Slow graph ticks (merged with `bdc37c4`).** The tick of 12.77 ms waited for the lane's lock. The lane, the meter and the decoder's queue now work without locks, and a tick that finds nothing new takes nothing from the heap. A new test stops a worker inside the lane, and the tick no longer waits for it. The other slow tick (13.26 ms) probably waited for the lock of the heap. **That is not proven.** Diagnostic run: 312,339 ticks, longest 1.11 ms.
+
+**Pyright diagnostics (merged with `bdc37c4`).** Pyright waits 250 ms after a definition, a symbol list, a code action or an edit before it analyses. Each new one starts the wait again. For Pyright only, the graph now waits after an edit until the open files have diagnostics, at most 3 s (`DiagnosticsMs`), and 400 ms after every answer (`RestMs`). That leaves about 2.5 requests a second instead of 4. In the diagnostic run diagnostics came after all 24 edits, the slowest after 2.1 s. **Both values are new and provisional.**
+
+**Transport defects (merged with `84888d0`).**
+
+| Defect | Now |
+|---|---|
+| A server exits with 0 while a child holds its pipes | Waiting requests end with an error, and the session restarts |
+| A reply was lost and its owner is not clear | Only requests that were really sent can end. If several are possible, the client waits until the server has been quiet for 1 s |
+| A length that cannot be read | Its request ends with an error instead of waiting for ever |
+| A request that is never answered | Ends after 120 s in which the server did nothing at all |
+| A server that writes without a pause | Held the UI thread for up to 20.5 s. The reader now pauses, longest wait 0.66 s in the test. This was also the hang at the end of the program |
+| The note about missing references | Uses the real limit of the running clangd, and says when the index is still being built |
+| A wrongly encoded path, or a number out of range, in a reply | Raised an exception, and the command got no answer. The path is now taken literally, and a place with such a number is left out (`eead26c`) |
+
+**Still open there:** files that change on disk without the editor (I13) need a decision, see the [handoff](M8_3A_HANDOFF.md). Up to 1,024 waiting messages are still delivered in one go.
+
+**What the servers really report (merged with `759c98e`).** Tests with hand-written truth for C, C++ and Python are described in [their own page](M8_3A_SEMANTICS.md). No false edge passed the new check. It confirms that a place names a symbol, never that it calls it.
+
+**Hangs of the editor tests.** Two full runs stopped without a failed check. Both causes were in the tests: the answer to the rename dialog could come before the dialog, and an ended run left copies of unsaved files, so that the next one asked whether to restore them.
+
+**A correction.** The check that `devcpp.exe` contains no graph broker used a tool that is not installed here, so for some builds it always said 0. `test-all.sh` now searches the file itself, with a class that must be found as control.
+
+| Regressions on `eead26c`, all branches merged | Result |
+|---|---|
+| Isolation / core / Spiderweb core | 1,618 / 2,222 / 1,793 checks passed |
+| Editor / documents / Spiderweb host and Python / language guards | 620 / 94 / 179 and 13 / 35 passed |
+| Python / IDE views / locations | 190 / 39 / 159 passed |
+| Recovery, diagnostics, Spiderweb debugger | exit 0 |
+| Transport | 184 must and 378 keep passed, **1 keep failed** |
+
+The failed check was a fault of the test: clangd had given all uses before it said that its index was complete, and the note said so correctly. The test now waits for that. @@TRANSPORT@@
+
 **Results of the methods work.** Functional only, nothing was measured. `tests/lazarus/test-methods.ps1` passes 507 checks in the lead's run.
 
 - **Size check:** complete references are no usable check, because their reply is large for exactly the hubs it should catch. Counting the name in the text first is cheaper: at 200 hits or a predicted 100 KB nothing is sent. Calls that a macro hides from the text still cause a references reply of up to about 400 KB. **Whether a text count may also refuse a request needs the operator's ruling.** The present one covers choosing files.
@@ -181,6 +226,8 @@ All regressions pass on `bf7fbcf`: isolation 1,431, core 2,221, Spiderweb core 1
 | 6 to 44 | Not run |
 
 **The slow ticks are a defect to fix, not noise.** One of the two waited 12.72 ms in the call that reads the lane under its lock (`TGraphLane.Poll`). The other waited 13.2 ms elsewhere in `Collect`, neither at that lock nor in the hand-over. Both used less than 0.1 ms of processor time. The paired work of equal size never took more than 4.34 ms. The remark above that it points to Windows was wrong.
+
+**This campaign is superseded.** The code has changed since, so the qualification begins again at step 1, see the [handoff](M8_3A_HANDOFF.md). Its files are kept as they are.
 
 **Restart of this campaign**, only with product and harness exactly as in `a72bc5b`: check out that commit, run `measure-isolation.ps1 -Build` with `-OutputDir third_party/out/m83/campaign2`, then `bash third_party/out/m83/campaign2.sh 5`. With any later product or harness, use a new folder and begin at step 1. Results of different builds are never put together.
 

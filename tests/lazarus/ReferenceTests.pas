@@ -272,11 +272,12 @@ begin
     S := Bound(H, 'f0.cpp', Note, TRealClangd);
     Keep(Await(Ready, 20000), 'clangd is ready');
     Q := TSearch.Create(H, S);
-    // The index is complete once it knows one use in each file.
+    // The index is complete once it knows one use in each file, and clangd says so
+    // a moment later. Until then the user is told that uses may be missing.
     T := GetTickCount64 + 120000;
     repeat
       if not Search(Q, Files + 'f0.cpp', 4, 8, 30000) then Break;
-      if Q.Count = Sources + 1 then Break;
+      if (Q.Count = Sources + 1) and (S.ReferencesScope = '') then Break;
       PumpFor(300);
     until GetTickCount64 > T;
     Keep((Q.Count = Sources + 1) and (Q.Files.Count = Sources + 1), Format('the index covers all files, %d uses in %d files', [Q.Count, Q.Files.Count]));

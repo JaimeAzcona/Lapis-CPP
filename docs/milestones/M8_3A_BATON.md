@@ -2,26 +2,20 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
-## State · 2026-12-24 · Phase 1 merged, Phase 2 in progress, gate closed
+## State · 2026-12-24 · all branches merged, qualification to be run, gate closed
 
-**Start with [the remediation page](M8_3A_REMEDIATION.md#phase-2).** It has the branches, worktrees and open points.
+**Start with the [handoff](M8_3A_HANDOFF.md).** It has the exact procedure for the qualification and the open decisions. The [remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) says what was changed and why.
 
 - The [independent review](M8_3A_INDEPENDENT_REVIEW.md) is accepted: NO-GO, 6 P1, 29 P2 and 10 P3 findings.
 - **Phase 1**, the transport and editor fixes, is on `m8-wip`. The operator approved its values provisionally, with [conditions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24).
-- **Phase 2**, the evidence repair, was taken over from the parallel team. Its commits are merged, its unfinished harness continues on `m83a-harness`.
+- **Phase 2**, the evidence repair, was taken over from the parallel team. Its commits and the finished harness are merged.
 - The operator authorized the harness-only experiments (Phase 3) and performance measurements.
 
 ### For the next session
 
-1. All three Phase 2 branches are merged. The [campaign](M8_3A_REMEDIATION.md#phase-2) was suspended at step 5 by the operator on 2026-12-24. **Development comes first now.** State of the five branches on 2026-12-24, 21:50:
-   - Merged: `m83a-lists` (pushed), `m83a-ticks` (`bdc37c4`), `m83a-memory` (`7f5a140`), `m83a-semantics` (`759c98e`).
-   - Open: `m83a-transport` (`w2-lifecycle`, `f2459ba`), finished by its worker. Review and merge it, delete `WIP-NOTES.md` before. Then put the line for `EndHeader` in `LspFrames.pas` in: `if (Size > High(Integer)) or ((Size < 0) and Seen) then TooLong else if (Size < 0) and Strict then Malformed;` and make the `Observe` in `TestI3` a `Must`. **I13 needs the operator:** the servers are not told about files changed on disk, options in those notes.
-   - The hangs of the editor suite are explained, both in the tests: the answer to the rename dialog came before the dialog, and the run that was then ended left copies of unsaved files, so the next runs asked whether to restore them. Fixed, three runs with 542 checks pass.
-   - Then fix: a reply with a wrongly encoded path (`%zz`) raises in `UriToPath`, and the command gets neither a result nor an error.
-   - Run `tests/lazarus/test-all.sh <folder>` after each merge. Record the results in the [remediation page](M8_3A_REMEDIATION.md), which knows only the results list so far.
-   - Last: the campaign from step 1 on the final code with `tests/lazarus/qualify-isolation.ps1`. The script is untested beyond `-List`: try the preparation, an interruption and `-From` once.
-2. Judge it with `measure-isolation.ps1 -Report`. Repeat rows near a limit with 8 rounds of 50 attempts in a new folder.
-3. Fix what failed, keep every failed measurement, and measure the fix again.
+1. Get the operator's [decisions](M8_3A_HANDOFF.md#decisions-for-the-operator).
+2. Run `tests/lazarus/test-all.sh final`, then the [campaign](M8_3A_HANDOFF.md#the-campaign) from step 1. The two earlier campaigns were made with older code and do not count.
+3. Judge it, fix what failed, keep every failed measurement, and measure the fix again in a new folder.
 4. Have the result reviewed independently, then ask the operator about the gate.
 
 ### Rules
