@@ -1,0 +1,126 @@
+# Written by hand from the rules of C, never from the output of a server. The words
+# are explained in c/truth.txt. Here are places that look like calls and are none,
+# calls in unusual clothes, and places where both servers' answers could agree on
+# something false.
+
+fn l.helper
+fn l.other
+fn l.third
+fn one.report
+fn one.start
+fn two.report
+fn two.start
+fn a.callee
+fn a.chosen
+fn a.compared
+fn a.arguments
+fn a.given
+fn a.passed
+fn a.macros
+fn a.generic
+fn a.sizes
+fn a.block
+fn a.branches
+fn a.tidy
+fn a.cleaned
+fn a.included
+fn a.long_sum
+fn a.members
+fn a.main
+
+decl h.helper = l.helper
+decl h.other = l.other
+decl h.third = l.third
+decl h.report
+
+other h.renamed
+other h.wrapped
+other a.table
+
+call one.start > one.report @ o1
+call two.start > two.report @ t1
+call a.callee > l.helper @ c1
+call a.callee > l.helper @ c2
+call a.callee > l.helper @ c3
+call a.callee > l.other @ c4
+call a.callee > l.helper @ c5
+call a.callee > l.helper @ c6
+use  a.chosen > l.helper @ u1
+use  a.chosen > l.other @ u2
+call a.chosen > l.other @ c7
+use  a.chosen > l.helper @ u3
+call a.chosen > l.other @ c8
+use  a.compared > l.helper @ u4
+use  a.compared > l.other @ u5
+use  a.compared > l.helper @ u6
+use  a.compared > l.helper @ u7
+call a.arguments > l.helper @ c9
+call a.arguments > l.other @ c10
+call a.arguments > l.helper @ c11
+call a.passed > a.given @ c12
+use  a.passed > l.helper @ u8
+call a.passed > l.helper @ c13
+call a.passed > a.given @ c14
+use  a.passed > l.other @ u9
+use  a.macros > l.helper @ u11
+call a.macros > l.helper @ c15
+call a.macros > l.helper @ c16
+call a.macros > l.other @ c17
+call a.macros > l.helper @ c18
+call a.macros > l.other @ c19
+call a.generic > l.helper @ c20
+# The other branch is never evaluated.
+use  a.generic > l.other @ u12
+use  a.sizes > l.helper @ u13
+use  a.sizes > l.helper @ u14
+# The size of an array whose length is computed is computed too.
+call a.sizes > l.helper @ c21
+use  a.sizes > l.other @ u15
+use  a.sizes > l.other @ u16
+call a.block > l.helper @ c22
+call a.block > l.other @ c23
+call a.branches > l.helper @ c24
+call a.branches > l.other @ c25
+call a.branches > l.helper @ c26
+call a.branches > l.helper @ c27
+call a.branches > l.other @ c28
+call a.branches > l.helper @ c29
+call a.branches > l.other @ c30
+call a.branches > l.helper @ c31
+call a.branches > l.other @ c32
+call a.branches > l.helper @ c33
+use  a.cleaned > a.tidy @ u17
+call a.included > l.third @ i1
+call a.long_sum > l.helper @ c34
+use  - > l.helper @ u18
+use  a.main > l.helper @ u19
+call a.main > a.callee @ d1
+call a.main > a.chosen @ d2
+call a.main > a.compared @ d3
+call a.main > a.arguments @ d4
+call a.main > a.passed @ d5
+call a.main > a.macros @ d6
+call a.main > a.generic @ d7
+call a.main > a.sizes @ d8
+call a.main > a.block @ d9
+call a.main > a.branches @ d10
+call a.main > a.cleaned @ d11
+call a.main > a.included @ d12
+call a.main > a.long_sum @ d13
+call a.main > a.members @ d14
+
+open a.given @ o1x : a parameter
+open a.sizes @ o2 : a pointer in a variable
+open a.members @ o3 : a pointer in a member
+
+silent a.cleaned > a.tidy : the variable ends
+
+not one.start > two.report @ o1 : the other program
+not two.start > one.report @ t1 : the other program
+not a.given > l.helper @ o1x : only one of the callers passes it
+not a.members > l.helper @ o3 : a member of the same name
+not a.members > l.other @ n1 : a member of the same name
+not a.members > l.other @ n2 : a variable of the same name
+not a.macros > l.helper @ u10 : the macro, not its argument
+
+unchecked u13 u16 u17 : inside a type, an attribute or a branch that the printed tree leaves out

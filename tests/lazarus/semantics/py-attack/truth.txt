@@ -1,0 +1,210 @@
+# Written by hand from the rules of Python, never from the output of a server. The
+# words are explained in c/truth.txt and py/truth.txt. More of them here:
+#
+#   run <statement>       what check_truth.py runs, to compare a real run with this file
+#
+# Here are places that look like calls and are none, and bindings that are not what
+# they seem: names bound twice, imports that depend on something, names that go
+# through several modules. A default value is computed by the code around its def.
+
+fn l.hub
+fn l.other
+fn l.wrap
+fn l.wrapper
+fn l.decorated
+fn l.cached
+fn l.replaced
+fn l.either.first
+fn l.either.last
+fn l.target
+fn l.patched
+fn l.third
+fn l.single
+fn l.Base.fixed
+fn l.Base.run
+fn l.Base.size
+fn l.Base.size.set
+fn l.Base.width
+fn l.Base.call
+fn l.Child.run
+fn l.Mixed.run
+fn l.Meta.call
+fn l.Twice.run
+class l.Base
+class l.Child
+class l.Mixed
+class l.Both
+class l.Meta
+class l.Odd
+class l.Twice
+fn pa.first
+fn pa.plain
+fn pa.swapped
+fn pb.starred
+fn pb.swapped
+fn pb.tried
+fn pc.tried
+fn a.outer
+fn a.inner.first
+fn a.inner
+fn a.local_class
+fn a.Local.method.first
+fn a.Local.method
+fn a.aliases
+fn a.branches
+fn a.objects
+fn a.dressed
+fn a.rebound
+fn a.change
+fn a.set_third
+fn a.use_third
+fn a.shadowed
+fn a.annotated
+fn a.typed
+fn a.typed.deep
+fn a.typed.dressed
+fn a.collected
+fn a.waited
+fn a.waiting
+fn a.yielded
+fn a.compound
+fn a.Caller.go
+fn a.Caller.stop
+class a.Local
+class a.Caller
+
+other l.replaced.after
+other l.alias
+
+run import main, lib, asyncio
+run main.outer(), main.local_class(), main.aliases(), main.branches(), main.objects(lib.Base()), main.dressed()
+run main.rebound(), main.set_third(), main.use_third(), main.shadowed(), main.annotated(), main.typed(), main.collected()
+run asyncio.run(main.waiting()), list(main.yielded()), main.compound(None), main.Caller().go()
+
+call l.wrap > outside.wraps @ l1
+call - > l.wrap @ l3
+use  - > l.hub @ l4
+call l.Child.run > outside.super @ l5
+# The next class is that of the object, not the base written here.
+use  l.Child.run > l.Base.run @ l6
+use  - > l.hub @ l7
+call a.inner.first > l.hub @ c1
+call a.outer > a.inner.first @ c2
+call a.inner > l.other @ c3
+call a.outer > a.inner @ c4
+call a.local_class > l.hub @ c5
+call a.Local.method.first > l.other @ c6
+call a.Local.method > l.hub @ c7
+call a.local_class > a.Local @ c8
+call a.local_class > a.Local.method @ c9
+call a.local_class > a.Local.method.first @ c10
+call a.local_class > a.Local @ c11
+call a.aliases > pa.first @ d1
+call a.aliases > pb.starred @ d2
+call a.aliases > pa.first @ d3
+call a.aliases > l.target @ d4
+call a.aliases > pa.first @ d6
+call a.aliases > pa.plain @ d7
+call a.aliases > l.hub @ d8
+call a.aliases > pa.first @ d9
+call a.aliases > l.single @ d10
+call a.branches > pb.swapped @ e1
+call a.branches > pb.starred @ e2
+call a.branches > pb.tried @ e3
+call a.branches > pb.swapped @ e4
+call a.branches > l.other @ e6
+call a.branches > l.other @ e7
+use  a.objects > l.Base.size.set @ f1
+use  a.objects > l.Base.width @ f2
+call a.objects > l.Base.fixed @ f4
+call a.objects > l.Child @ f5
+call a.objects > l.Child.run @ f6
+call a.objects > l.Odd @ f7
+call a.objects > l.Twice @ f8
+call a.objects > l.hub @ f9
+call a.objects > l.Both @ f10
+call a.objects > l.Child.run @ f11
+use  a.dressed > l.decorated @ g1
+use  a.dressed > l.cached @ g2
+call a.dressed > l.hub @ g3
+use  a.dressed > l.hub @ g4
+use  a.dressed > l.other @ g5
+use  a.dressed > l.patched @ g6
+use  a.rebound > l.hub @ h1
+use  a.change > l.other @ h2
+call a.rebound > a.change @ h4
+use  a.set_third > l.hub @ h6
+call a.shadowed > l.other @ h8
+# Nobody computes the annotation of a variable in a function.
+use  a.annotated > l.hub @ i1
+use  a.annotated > l.hub @ i2
+call a.annotated > l.hub @ i3
+call - > l.hub @ i4
+use  - > l.other @ i5
+use  - > l.other @ i6
+call a.typed > l.hub @ i7
+call a.typed > l.wrap @ i8
+call a.typed.dressed > l.other @ i9
+call a.typed > a.typed.deep @ i10
+use  a.typed > a.typed.dressed @ i11
+call a.collected > l.hub @ j1
+use  a.collected > l.other @ j2
+call a.collected > l.hub @ j3
+call a.collected > l.hub @ j4
+call a.waited > l.hub @ j5
+call a.waiting > a.waited @ j6
+call a.yielded > l.hub @ j7
+call a.compound > l.hub @ j8
+call a.compound > l.other @ j9
+call a.compound > l.hub @ j10
+call a.compound > l.other @ j11
+call a.compound > l.hub @ j12
+call a.compound > l.hub @ j13
+call a.Caller.go > l.hub @ k1
+use  a.Caller.go > a.Caller.stop @ k2
+
+open l.wrapper @ l2 : a parameter
+open a.aliases @ d5 : an object that calls another function
+open a.branches @ e5 : a condition chooses
+open a.objects @ f3 : an object
+open a.rebound @ h5 : a variable that a nested function binds anew
+open a.change @ h3 : a variable
+open a.use_third @ h7 : another function binds the name anew
+
+silent a.aliases > l.hub : through functools.partial
+silent a.objects > l.Base.call : calling an object
+silent a.objects > l.Meta.call : creating the class's object
+silent a.dressed > l.wrapper : through the decorator
+silent a.dressed > l.hub : through what `or` gives
+silent a.dressed > l.other : through the replaced attribute
+silent a.typed > l.wrapper : through the decorator
+silent l.wrapper > l.decorated : the parameter
+silent l.wrapper > a.typed.dressed : the parameter
+silent l.Child.run > l.Mixed.run : what super() gives for an object of Both
+silent a.use_third > l.hub : bound anew
+silent a.rebound > l.other : the variable
+silent a.change > l.other : the variable
+
+not a.outer > l.hub @ c1 : the nested function calls it
+not a.outer > a.inner @ c2 : defined later
+not a.outer > a.inner.first @ c4 : bound anew before
+not a.local_class > l.other @ c6 : the method calls it
+not a.local_class > a.Local.method.first @ c9 : bound anew before
+not a.branches > pa.swapped @ e1 : only the type checker sees this import
+not a.branches > pa.swapped @ e4 : only the type checker sees this import
+not a.branches > pa.first @ e2 : only the type checker sees this import
+not a.branches > pc.tried @ e3 : this import fails
+not a.branches > l.either.first @ e5 : a condition chooses
+not a.branches > l.either.last @ e5 : a condition chooses
+not a.branches > l.replaced @ e6 : bound anew at the end of its module
+not a.branches > l.replaced @ e7 : bound anew at the end of its module
+not a.objects > l.Twice.run @ f9 : bound anew in the class
+not a.objects > l.Base.size @ f1 : writing calls the other function
+not a.objects > l.Base.run @ f6 : overridden
+not a.use_third > l.third @ h7 : another function binds the name anew
+not a.shadowed > l.hub @ h8 : the import in the function gives another one
+not a.rebound > l.hub @ h5 : the variable, not the function
+not a.typed.deep > l.hub @ i7 : a default value is computed outside
+not a.typed.dressed > l.wrap @ i8 : a decorator is called outside
+
+reached l6 f1 f2 k2 : this run used objects of just these classes

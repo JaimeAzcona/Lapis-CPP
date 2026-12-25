@@ -246,6 +246,8 @@ begin
         SetLength(Text, A - 1);
       end;
       Word := Next;
+      // For check_truth.py, which compares this file with a compiler and a real run.
+      if MatchStr(Word, ['run', 'unchecked', 'reached']) then Continue;
       if Word = 'fn' then Functions.Add(Next)
       else if Word = 'class' then Classes.Add(Next)
       else if Word = 'other' then Others.Add(Next)

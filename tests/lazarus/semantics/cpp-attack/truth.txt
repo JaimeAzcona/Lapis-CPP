@@ -1,0 +1,177 @@
+# Written by hand from the rules of C++, never from the output of a server. The
+# words are explained in c/truth.txt and cpp/truth.txt. Here are places that look
+# like calls and are none, calls in unusual clothes, and places where the servers'
+# answers could agree on something false.
+#
+# A virtual function is called for certain if its class is final or the object is
+# there by value. What only the compiler evaluates is named, not called.
+
+fn a.local
+fn a.local.go
+fn a.lambdas
+fn a.quiet
+fn a.trailing
+fn a.defaults
+fn a.virtuals
+fn a.numbers
+fn a.compiled
+fn a.dependent
+fn a.Runs.run
+fn a.instance
+fn a.typed
+fn a.aliases
+fn a.apply
+fn a.passing
+fn a.Holder.ctor
+fn a.Holder.ctor.int
+fn a.main
+fn h.constant
+fn h.Base.dtor
+fn h.Number.as
+fn l.helper
+fn l.other
+fn l.Base.run
+fn l.Base.plain
+fn l.Middle.run
+fn l.Middle.pure
+fn l.Middle.plain
+fn l.Last.run
+fn l.Number.ctor
+fn l.Number.dtor
+fn l.Number.convert
+fn l.Number.step
+fn l.Number.index
+fn l.Number.arrow
+fn l.Number.make
+fn l.literal
+fn l.take
+fn l.far
+fn l.deep.helper
+
+decl h.helper = l.helper
+decl h.other = l.other
+decl h.Base.run = l.Base.run
+decl h.Base.pure
+decl h.Base.plain = l.Base.plain
+decl h.Middle.run = l.Middle.run
+decl h.Middle.pure = l.Middle.pure
+decl h.Middle.plain = l.Middle.plain
+decl h.Last.run = l.Last.run
+decl h.Number.ctor = l.Number.ctor
+decl h.Number.dtor = l.Number.dtor
+decl h.Number.convert = l.Number.convert
+decl h.Number.step = l.Number.step
+decl h.Number.index = l.Number.index
+decl h.Number.arrow = l.Number.arrow
+decl h.Number.make = l.Number.make
+decl h.literal = l.literal
+decl h.take = l.take
+decl h.far = l.far
+decl h.deep.helper = l.deep.helper
+
+other h.Number
+other h.using.far
+
+call h.Number.as > l.Number.make @ h1
+use  l.Base.plain > l.Base.run @ l1
+use  l.Base.plain > h.Base.pure @ l2
+call l.Base.plain > l.Base.run @ l3
+call l.Middle.plain > l.Base.plain @ l4
+call l.Number.ctor > l.helper @ l5
+call l.literal > l.Number.ctor @ l6
+call a.local.go > l.helper @ a1
+call a.local > a.local.go @ a2
+call a.local > l.other @ a3
+call a.lambdas > l.helper @ a4
+call a.lambdas > l.other @ a5
+call a.lambdas > l.other @ a6
+use  - > l.helper @ b1
+use  - > l.other @ b2
+call - > l.helper @ b3
+call - > l.other @ b4
+use  a.virtuals > l.Base.run @ v1
+use  a.virtuals > l.Middle.run @ v2
+call a.virtuals > l.Middle.run @ v3
+call a.virtuals > l.Base.plain @ v4
+call a.virtuals > l.Middle.plain @ v5
+use  a.virtuals > h.Base.pure @ v6
+call a.virtuals > l.Last.run @ v7
+call a.virtuals > l.Middle.run @ v8
+call a.numbers > l.Number.ctor @ k1
+call a.numbers > l.Number.ctor @ k2
+call a.numbers > l.Number.ctor @ k3
+call a.numbers > l.Number.step @ k4
+call a.numbers > l.Number.convert @ k5
+call a.numbers > l.Number.index @ k6
+call a.numbers > l.Number.arrow @ k7
+call a.numbers > l.take @ k8
+call a.numbers > l.Number.make @ k9
+call a.numbers > l.Number.make @ k10
+call a.numbers > h.Number.as @ k11
+call a.numbers > l.take @ k12
+call a.numbers > l.literal @ k13
+use  a.compiled > h.constant @ e1
+use  a.compiled > h.constant @ e2
+use  a.compiled > h.constant @ e3
+use  a.compiled > h.constant @ e4
+use  a.compiled > l.helper @ e5
+call a.compiled > l.other @ e6
+call a.dependent > l.other @ t2
+call a.instance > a.dependent @ t4
+use  a.typed > l.helper @ y1
+use  a.aliases > l.helper @ s1
+use  a.aliases > l.other @ s2
+call a.aliases > l.Number.ctor @ s5
+call a.aliases > l.Number.ctor @ s6
+call a.aliases > l.far @ s7
+call a.aliases > l.far @ s8
+call a.aliases > l.far @ s9
+call a.passing > a.apply @ p2
+use  a.passing > l.helper @ p3
+call a.passing > a.apply @ p4
+use  a.passing > l.other @ p5
+call a.Holder.ctor > l.helper @ i1
+call a.Holder.ctor.int > l.other @ i2
+call a.main > l.Number.ctor @ m1
+call a.main > a.local @ m2
+call a.main > a.lambdas @ m3
+call a.main > a.quiet @ m4
+call a.main > a.trailing @ m5
+call a.main > a.defaults @ m6
+call a.main > a.virtuals @ m7
+call a.main > a.numbers @ m8
+call a.main > a.compiled @ m9
+call a.main > a.instance @ m10
+call a.main > a.typed @ m11
+call a.main > a.aliases @ m12
+call a.main > a.passing @ m13
+call a.main > a.Holder.ctor @ m14
+call a.main > a.Holder.ctor.int @ m15
+
+open a.dependent @ t1 : depends on the type of value, also through its namespace
+open a.dependent @ t3 : depends on the type of value
+open a.lambdas @ a7 : a lambda, which is no named function
+open a.lambdas @ a8 : a lambda, which is no named function
+open a.aliases @ s3 : a reference to a function
+open a.aliases @ s4 : a constant that holds a function
+open a.apply @ p1 : a parameter
+
+silent a.numbers > l.Number.dtor : the variables end
+silent a.numbers > l.Number.ctor : an argument that is converted
+silent l.literal > l.Number.dtor : when something goes wrong
+silent a.aliases > l.Number.dtor : the temporary objects end
+silent a.main > l.Number.dtor : delete
+
+not a.local > l.helper @ a1 : the method of the local class calls it
+not a.quiet > l.helper @ b1 : in the head, and never evaluated
+not a.trailing > l.other @ b2 : in the head, and never evaluated
+not a.defaults > l.helper @ b3 : computed by whoever leaves the argument out
+not a.defaults > l.other @ b4 : computed by whoever leaves the argument out
+not a.virtuals > l.Last.run @ v1 : may run, but nothing here names it
+not a.virtuals > l.Middle.run @ v1 : may run, but nothing here names it
+not a.dependent > l.helper @ t1 : an instance calls another one, found by the namespace of its type
+not a.dependent > a.Runs.run @ t3 : only one of the types
+not a.aliases > l.helper @ s3 : the reference, not the function
+not a.apply > l.helper @ p1 : only one of the callers passes it
+
+unchecked b1 b2 e2 : inside a type, which the printed tree leaves out
