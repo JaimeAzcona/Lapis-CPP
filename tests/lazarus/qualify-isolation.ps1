@@ -379,6 +379,8 @@ try {
         $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
         # measure-files.ps1 takes both from one folder, as the IDE does.
         if ($Pyright -ne "$(Split-Path $Node)\package\langserver.index.js") { throw 'Pyright must be in the folder package beside node.exe' }
+        & python -c 'import sys; sys.exit(sys.version_info < (3, 12))'
+        if ($LASTEXITCODE) { throw 'Python 3.12 or newer is missing, the regressions need it' }
         # A preparation that did not end measured nothing. It is kept beside the new one.
         if (Test-Path -LiteralPath $OutputDir) {
             if (!$records -and (Get-ChildItem -LiteralPath $OutputDir)) { throw 'The folder holds other files. Use a new one' }

@@ -25,14 +25,14 @@ State on 2026-12-24, after the development round. **The isolation gate is closed
 
 ## The campaign
 
-61 steps and a preparation, on a hidden desktop, roughly 27 to 32 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. Up to 4 hours of it are the diagnostics at the pace of the product with clangd, see below, and 6 to 8 hours the files that other programs change. In PowerShell, from the worktree:
+61 steps and a preparation, on a hidden desktop, roughly 29 to 34 hours, 2 to 3 of them for the preparation. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. Up to 4 hours of it are the diagnostics at the pace of the product with clangd, see below, and 6 to 8 hours the files that other programs change. In PowerShell, from the worktree:
 
 ```powershell
 $kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5ddbfb478ca7428cd076c4f34a\Tools\Python"
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolation.ps1 -OutputDir third_party\out\m83\qualify1 -Node "$kit\node.exe" -Pyright "$kit\package\langserver.index.js"
 ```
 
-- **It prepares by itself:** all regressions (`test-all.sh`, the last line must be `ALL PASSED`), the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
+- **It prepares by itself:** all regressions (`test-all.sh`, up to 2.5 hours, needs Python 3.12 or newer; the last line must be `ALL PASSED`), the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
 - **The plan is written first**, into `plan.json`, and the manifest contains its hash: 10 rounds of 40 attempts for the test peer, 3 of 40 for each language server. `manifest.json` names the commit, the programs and the servers with their hashes. Each receipt names the manifest.
 - **Everything is in the one folder:** `progress.txt` with one line per step, `steps.jsonl` with the records and the hashes of all files, `logs`, copies of the programs in `bench`, and `report.md`.
 - **A failed step does not stop it.** It is recorded, never repeated, and the next one runs.
