@@ -124,7 +124,7 @@ The parallel team stopped at its usage limit. Its eight commits (`f607930`) were
 
 | Branch | Worktree | Work |
 |---|---|---|
-| `m83a-harness` | `w3-broker` | Finish the harness: findings M1 to M8 and M11, memory, tick steps |
+| `m83a-harness` | `w3-broker` | Finish the harness: findings M1 to M8 and M11, memory, tick steps. **Merged** with `cf8355f` |
 | `m83a-safeguards` | `w2-lifecycle` | The operator's conditions on the values. **Merged** with `3bd0d86` |
 | `m83a-methods` | `w1-framing` | Harness only: candidate search, short requests, size check for clangd callers. **Merged** with `0ba02f0` |
 
@@ -150,7 +150,9 @@ Accepted consequences and gaps: a server that works or sends forever without rea
 - **Discovery on 1,000 Python files:** 108 requests, 15 of 25 callers agreed. Module-level and class-level calls are missed. All gaps are recorded.
 - For M8.3b, not now: do not cancel short Pyright requests, keep a pause of about 400 ms for Pyright, and declare hierarchical symbols and work progress to the servers.
 
-**Still to do for the harness:** add `IsolationMethods` to the uses clause of `IsolationBench.lpr` and its five records to `report_isolation.py`.
+**Harness.** 1,431 isolation checks, the harness's own tests (26 + 6 + 14) and the trace comparison (137 identical lines) pass on `cf8355f`. Rules fixed before measuring: a diagnostic that does not come within 10 s is a failure, not a discard. Its 10% allowance is taken without the 400 ms that the editor waits before it sends an edit.
+
+**Campaign**, started on 2026-12-24 at `cf8355f`. `third_party/out/m83/campaign.sh [first step]` runs every step alone, one after another, about 13 hours. Progress is in `campaign-progress.txt`, logs in `campaign-logs`, raw data in `campaign`. Resume it with the number of the step that was cut off, after moving that step's files away. **Run nothing else on the machine meanwhile.** Seen in smoke runs, to be confirmed: a message of 63 MiB took 668 MiB against 445 estimated, one graph tick took 8.53 ms, and the rename dialog took more than 50 ms in both builds.
 
 **Checks on the merged branch.** One random transport test (seed 5) failed once, and again in 1 of 9 repeats. It was a race in the test: it read the number of owed replies at once, although a cancelled request stays owed until its late reply arrives. It now waits up to 3 s for the same conditions, and 12 of 12 repeats pass under load.
 
