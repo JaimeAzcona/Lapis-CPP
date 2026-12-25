@@ -48,7 +48,8 @@ type
     procedure Settle;
     procedure Noticed;
     function Listen(Folder: THandle; Buffer: PByte; var Overlap: TOverlapped): Boolean;
-    function Note(const Name: String; Action: DWORD; Kind: TKind): Boolean;
+    function LongName(const Name: String): String;
+    function Note(Name: String; Action: DWORD; Kind: TKind): Boolean;
     function Read(Buffer: PByte; Size: DWORD): Boolean;
     procedure Flood;
     procedure Publish;
@@ -98,6 +99,7 @@ const
 function ReadDirectoryChanges(Directory: THandle; Buffer: Pointer; Size: DWORD; Subtree: BOOL; Filter: DWORD;
   Bytes: PDWORD; Overlapped: POverlapped; Completion: Pointer): BOOL; stdcall; external 'kernel32' name 'ReadDirectoryChangesW';
 function CancelIoOf(Handle: THandle; Overlapped: POverlapped): BOOL; stdcall; external 'kernel32' name 'CancelIoEx';
+function GetLongPathNameW(Short, Long: PWideChar; Size: DWORD): DWORD; stdcall; external 'kernel32';
 
 type
   TNotice = packed record NextOffset, Action, NameBytes: DWORD end;
@@ -124,9 +126,18 @@ begin
   Result := InterlockedExchangeAdd(Watches, 0);
 end;
 
+// The program does not declare that it knows long paths. Then Windows wants this form.
+function Whole(const Path: String; Always: Boolean = False): UnicodeString;
+begin
+  Result := UTF8Decode(Path);
+  if StartsStr('\\?\', Path) or not Always and (Length(Result) < 240) then Exit;
+  Result := UTF8Decode(ExpandFileName(Path));
+  if StartsStr('\\', Path) then Result := '\\?\UNC' + Copy(Result, 2, MaxInt) else Result := '\\?\' + Result;
+end;
+
 function Attributes(const Path: String; out Data: TWin32FileAttributeData): Boolean;
 begin
-  Result := GetFileAttributesExW(PWideChar(UTF8Decode(Path)), GetFileExInfoStandard, @Data);
+  Result := GetFileAttributesExW(PWideChar(Whole(Path)), GetFileExInfoStandard, @Data);
 end;
 
 function LspFileStamp(const Path: String): Int64;
@@ -246,23 +257,48 @@ end;
 
 // Files of tools and packages, which nobody edits and which come by the thousand.
 function TLspFileWatch.Skipped(const Name: String): Boolean;
-var Part, Folder: String;
+var Part, Folder: String; Data: TWin32FileAttributeData;
 begin
   Folder := FRoot;
   for Part in Name.Split(['\']) do begin
     if Part = '' then Continue;
     if (Part[1] = '.') or MatchText(Part, ['__pycache__', 'node_modules', 'CMakeFiles']) then Exit(True);
     Folder := Folder + Part + '\';
-    if MatchText(Part, ['venv', 'env']) and FileExists(Folder + 'pyvenv.cfg') then Exit(True);
+    if MatchText(Part, ['venv', 'env']) and Attributes(Folder + 'pyvenv.cfg', Data) then Exit(True);
   end;
   Result := False;
 end;
 
+// Some programs use the short form of a name, such as PYPROJ~1.TOM. The same name if it
+// has no other form, or if the file is gone.
+function TLspFileWatch.LongName(const Name: String): String;
+  function Full(const Path: String): String;
+  var Wide: UnicodeString; Size: DWORD;
+  begin
+    Result := '';
+    Size := GetLongPathNameW(PWideChar(Whole(Path, True)), nil, 0);
+    if Size = 0 then Exit;
+    SetLength(Wide, Size);
+    Size := GetLongPathNameW(PWideChar(Whole(Path, True)), PWideChar(Wide), Size);
+    if (Size > 0) and (Size < DWORD(Length(Wide))) then Result := UTF8Encode(Copy(Wide, 1, Size));
+  end;
+var Root, Path: String;
+begin
+  Root := Full(FRoot);
+  Path := Full(FRoot + Name);
+  if (Root <> '') and (Length(Path) > Length(Root)) and StartsText(Root, Path) then Result := Copy(Path, Length(Root) + 1, MaxInt)
+  else if (Path = '') and (ExtractFileDir(Name) <> '') and (Pos('~', ExtractFileDir(Name)) > 0) then
+    Result := LongName(ExtractFileDir(Name)) + '\' + ExtractFileName(Name)
+  else Result := Name;
+end;
+
 // True if the change matters.
-function TLspFileWatch.Note(const Name: String; Action: DWORD; Kind: TKind): Boolean;
-var Seen: TSeen; Known: Boolean; Key: String; Data: TWin32FileAttributeData;
+function TLspFileWatch.Note(Name: String; Action: DWORD; Kind: TKind): Boolean;
+var Seen: TSeen; Known: Boolean; Key: String; Data: TWin32FileAttributeData; I: Integer;
 begin
   Result := False;
+  I := Pos('~', Name);
+  if (I > 0) and (I < Length(Name)) and (Name[I + 1] in ['0'..'9']) then Name := LongName(Name);
   Known := (Kind <> nkFolder) and FFilter(ExtractFileName(Name));
   if FFlood then begin
     if Known then Noticed;
@@ -280,6 +316,11 @@ begin
   end;
   if Skipped(Name) then Exit;
   Result := True;
+  if (I > 0) and Known and (Action in [ActionRemoved, ActionOldName]) and (Length(ExtractFileName(Name)) <= 12) and
+    (Pos('~', ExtractFileName(Name)) in [2..7]) then begin
+    Flood; // deleted by its short name, and nobody can say any more what the long one was
+    Exit;
+  end;
   Key := AnsiLowerCase(Name);
   if not FSeen.TryGetValue(Key, Seen) then begin
     if FSeen.Count = LspWatchFiles then begin
@@ -303,7 +344,7 @@ function TLspFileWatch.HasFiles(const Folder: String; Depth: Integer; var Budget
 var Find: TSearchRec;
 begin
   Result := False;
-  if SysUtils.FindFirst(Folder + '\*', faAnyFile, Find) <> 0 then Exit;
+  if SysUtils.FindFirst(UTF8Encode(Whole(Folder + '\*')), faAnyFile, Find) <> 0 then Exit;
   try
     repeat
       if (Find.Name = '.') or (Find.Name = '..') then Continue;
@@ -445,7 +486,7 @@ end;
 function TLspFileWatch.SameRoot(Folder: THandle): Boolean;
 var Now: THandle; A, B: TByHandleFileInformation;
 begin
-  Now := CreateFileW(PWideChar(UTF8Decode(FRoot)), 0, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+  Now := CreateFileW(PWideChar(Whole(FRoot)), 0, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
     nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
   if Now = INVALID_HANDLE_VALUE then Exit(not (GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]));
   try
@@ -537,7 +578,7 @@ begin
   if Signal = 0 then Exit;
   try
     repeat
-      Folder := CreateFileW(PWideChar(UTF8Decode(FRoot)), FILE_LIST_DIRECTORY, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+      Folder := CreateFileW(PWideChar(Whole(FRoot)), FILE_LIST_DIRECTORY, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
         nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OVERLAPPED, 0);
       if Folder <> INVALID_HANDLE_VALUE then
         try

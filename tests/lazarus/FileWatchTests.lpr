@@ -55,9 +55,10 @@ begin
   if not SysUtils.RenameFile(Old, New) then RaiseLastOSError;
 end;
 
-procedure Empty(const Folder: String);
+procedure Empty(Folder: String);
 var Find: TSearchRec;
 begin
+  if Copy(Folder, 1, 2) <> '\\' then Folder := '\\?\' + Folder; // also long paths
   if SysUtils.FindFirst(Folder + '\*', faAnyFile, Find) = 0 then begin
     repeat
       if (Find.Name = '.') or (Find.Name = '..') then Continue;
@@ -140,6 +141,62 @@ begin
   Expect('sub/- sub/a.py-', 'and both deleted');
   Watch.Stop;
   LspWatchPlain := False;
+end;
+
+function ShortForm(const Path: String): String;
+var S: UnicodeString;
+begin
+  SetLength(S, 1024);
+  SetLength(S, GetShortPathNameW(PWideChar(UTF8Decode(Path)), PWideChar(S), 1024));
+  Result := UTF8Encode(S);
+end;
+
+procedure TestNames;
+var Deep, Short: String; I: Integer;
+
+  procedure Put(const Path, Text: String);
+  var F: THandle; Done: DWORD;
+  begin
+    F := CreateFileW(PWideChar(UTF8Decode('\\?\' + Path)), GENERIC_WRITE, 0, nil, CREATE_ALWAYS, 0, 0);
+    if F = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    WriteFile(F, Text[1], Length(Text), Done, nil);
+    CloseHandle(F);
+  end;
+
+begin
+  WriteLn('== names');
+  LspWatchQuiet := 200;
+  Empty(Work);
+  Deep := Work;
+  ForceDirectories(Work);
+  for I := 1 to 3 do begin
+    Deep := Deep + '\' + StringOfChar(Chr(Ord('a') + I), 100);
+    if not CreateDirectoryW(PWideChar(UTF8Decode('\\?\' + Deep)), nil) then RaiseLastOSError;
+  end;
+  Store(Work + '\a long folder name\a long file name.py', '1');
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  Short := StringReplace(Copy(Deep, Length(Work) + 2, 999), '\', '/', [rfReplaceAll]);
+  Put(Deep + '\x.py', '1');
+  Expect(Short + '/x.py+', 'a new file with a path of more than 300 characters');
+  Put(Deep + '\x.py', '2');
+  Expect(Short + '/x.py~', 'and a changed one');
+  CreateDirectoryW(PWideChar(UTF8Decode('\\?\' + Deep + '\sub')), nil);
+  Put(Deep + '\sub\y.py', '1');
+  Expect(Short + '/sub/+ ' + Short + '/sub/y.py+', 'and a folder there');
+  DeleteFileW(PWideChar(UTF8Decode('\\?\' + Deep + '\x.py')));
+  Expect(Short + '/x.py-', 'and a deleted one');
+  Short := ShortForm(Work + '\a long folder name\a long file name.py');
+  if Pos('~', ExtractFileName(Short)) = 0 then WriteLn('  skip: this drive has no short names')
+  else begin
+    TFile.WriteAllText(Short, '2');
+    Expect('a long folder name/a long file name.py~', 'a file written by its short name');
+    SysUtils.DeleteFile(Short);
+    Expect('MANY 0', 'deleted by it, nobody knows which one it was');
+  end;
+  Watch.Stop;
+  Watch := nil;
+  Empty(Work);
 end;
 
 procedure TestWatch;
@@ -917,6 +974,10 @@ begin
     if Chosen('folders') then begin
       TestFolders(False);
       TestFolders(True);
+      LspWatchQuiet := 500;
+    end;
+    if Chosen('names') then begin
+      TestNames;
       LspWatchQuiet := 500;
     end;
     if Chosen('clangd') then TestClangd;
