@@ -2,9 +2,10 @@
 # clangd and the rules for Pyright, against the real servers. Shows no window and
 # writes only below third_party/out/<Out>. Exit code 0 means that every check passed.
 #   powershell -File tests/lazarus/test-methods.ps1 [-Only scan,size] [-NoBuild] [-BuildOnly]
-# Parts: scan, checkers, size, python, native, discovery, callers, header, pace,
+# Parts: truth (the hand-written truths against clang and a real run of Python), scan, checkers, size, python, native, discovery, callers, header, pace,
 # semantics-c, semantics-cpp, semantics-py (relations against the hand-written truths in
-# tests/lazarus/semantics, about ten minutes together), live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
+# tests/lazarus/semantics, about ten minutes together), attack-c, attack-cpp, attack-py (the same with
+# sources made to deceive the servers, about five minutes), spoiled (bad answers and few requests), live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
 param([string[]]$Only = @(), [string]$Out = 'methods', [string]$Clangd, [string]$PythonTools, [string]$Scenarios = 'tests\lazarus', [int]$Seconds = 3000,
     [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,14 @@ try {
         if ($code) { throw "MethodTests does not compile, see $target\build.log" }
     }
     if ($BuildOnly) { return }
+    $names = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+    if (!$names -or $names -contains 'truth') {
+        New-Item -ItemType Directory -Force "$target\truth" | Out-Null
+        & python -I -B tests\lazarus\semantics\check_truth.py (Join-Path (Split-Path $Clangd) 'clang.exe') "$target\truth"
+        if ($LASTEXITCODE) { throw 'A truth is wrong' }
+        $names = @($names | Where-Object { $_ -ne 'truth' })
+        if ($Only -and !$names) { return }
+    }
     foreach ($file in $Clangd, "$PythonTools\node.exe", "$PythonTools\package\langserver.index.js") {
         if (!(Test-Path -LiteralPath $file)) { throw "Missing server file $file" }
     }
@@ -48,7 +57,7 @@ try {
     $env:LAPIS_ISO_NODE = "$PythonTools\node.exe"
     $env:LAPIS_ISO_PYRIGHT = "$PythonTools\package\langserver.index.js"
     $log = "$target\run.log"
-    $names = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) -join ','
+    $names = $names -join ','
     $child = Start-Process "$target\MethodTests.exe" -ArgumentList "`"$matrix`" $names" -NoNewWindow -PassThru -RedirectStandardOutput $log
     $null = $child.Handle # Windows PowerShell 5.1 reports ExitCode only with a cached handle
     $done = $child.WaitForExit(1000 * $Seconds)
