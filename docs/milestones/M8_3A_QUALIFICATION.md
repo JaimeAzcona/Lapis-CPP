@@ -21,46 +21,49 @@ State on 2026-12-24, after the development round. **The isolation gate is closed
 
 1. Complete the audits of 2026-12-25 and their corrections, see the [baton](M8_3A_BATON.md). Any change of `Source` or `tests/lazarus` afterwards means starting again.
 2. Check out the commit to qualify, with nothing uncommitted in `Source`, `tests` and `scripts`.
-3. Run all regressions with Git Bash, about 25 minutes. The last line must be `ALL PASSED`:
-
-   ```
-   bash tests/lazarus/test-all.sh final
-   ```
-4. Close all programs, also other Claude or Codex sessions. Plug the machine in, switch off sleep, and use nothing on it until the end.
+3. Close all programs, also other Claude or Codex sessions. Plug the machine in, set sleep on mains power to never, and use nothing on it until the end. The script refuses to start on battery, on a machine that sleeps by itself, or beside other work. It changes no setting.
 
 ## The campaign
 
-About 13 hours, 44 steps, on a hidden desktop. In PowerShell, from the worktree:
+48 steps and a preparation, on a hidden desktop, roughly 17 to 20 hours. That is an estimate: with a real server only commands count that come before the answer begins, and how many tries that needs is not known for every row. In PowerShell, from the worktree:
 
 ```powershell
 $kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5ddbfb478ca7428cd076c4f34a\Tools\Python"
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolation.ps1 -OutputDir third_party\out\m83\qualify1 -Node "$kit\node.exe" -Pyright "$kit\package\langserver.index.js"
 ```
 
-- **It prepares by itself:** the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
-- **Progress** is in `third_party\out\m83\qualify1-logs\progress.txt`, one line per step with its exit code and the load before it. Each step has its own log beside it.
-- **A failed step does not stop it.** It is recorded, and the next one runs. Never delete or repeat a failed step inside the folder.
-- **After an interruption**, run the same command with `-From <the step after the last line in progress.txt>`. What the interrupted step left is moved to `qualify1-logs\interrupted-…` and does not count. The script refuses to go on if the code changed.
-  If the last line says `exit -1`, that step was cut off and not finished: go on with that step itself.
-- `-List` shows the steps and runs nothing.
+- **It prepares by itself:** all regressions (`test-all.sh`, the last line must be `ALL PASSED`), the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
+- **The plan is written first**, into `plan.json`: 10 rounds of 40 attempts for the test peer, 3 of 40 for each language server. `manifest.json` names the commit, the programs and the servers with their hashes. Each receipt names the manifest.
+- **Everything is in the one folder:** `progress.txt` with one line per step, `steps.jsonl` with the records and the hashes of all files, `logs`, copies of the programs in `bench`, and `report.md`.
+- **A failed step does not stop it.** It is recorded, never repeated, and the next one runs.
+- **After an interruption**, run it with `-OutputDir <the folder> -Continue`. It finds the step itself. What the cut off step left is moved to `aside` and does not count. Without `-Continue` it only says which step is next. It refuses to go on if Source, tests, scripts, a program or a server changed.
+- **A step in which the machine slept or changed its power source** does not count. It runs again by itself, at most three times.
+- `-List` shows the steps and runs nothing. `-Trial` runs a few attempts of everything and can never pass.
 
-**The script was tried** on 2026-12-24 in `third_party/out/m83/qualify-trial`: preparation, an interruption in step 3, the refusal of a step that was never begun, and going on. That folder is no evidence. The interrupted files are in `qualify-trial-logs`.
-
-**Short diagnostics on the merged code**, no evidence for the gate either (`diag-final`):
-
-- The memory report accepted all 10 cases. The longest time without a sample was 8.7 ms. The largest accepted reply, 63 MiB, added 69 MiB, or 77 with two graph replies stored.
-- The longest graph tick against the test peer was 1.24 ms.
-- With Pyright, the rows still collect overlapping attempts at the slower pace. The run was stopped after ten minutes.
+A step for files that other programs change is still missing. Its place is marked in `New-Plan`, before the report.
 
 ## Judging it
 
-1. The verdict is `third_party\out\m83\qualify1\report.md`, with the reasons in `qualify1-logs\44-report.log`. The memory report is step 2, the dialogs step 43.
-2. **The limits are fixed.** p95 at most 20 ms or 10% slower than both controls, whichever is more. For diagnostics the 10% leave out the editor's own wait of 400 ms. Typing at most 2 ms, a graph tick 8 ms, no wait over 50 ms caused by the graph, at least 100 overlapping attempts per row.
-3. A row within 5 ms of its limit needs a second campaign in a new folder with `-Rounds 8 -Attempts 50`, about 34 hours.
-4. If something fails: keep it, find the cause, correct it, and begin again in a new folder.
-5. Then have the result reviewed by somebody who did not write the code, and ask the operator about the gate.
+The last step is the report. Its exit code is that of the campaign. **No code opens the gate.**
 
-**What may well fail.** The memory report rejected both earlier runs because the sampler paused for more than 20 ms (20.8 to 28.0). The rule is unchanged, and the trial stayed below it. The column that compares growth with the estimate says little for references now, because they no longer build a tree. In Pyright rows the graph sends fewer requests than before, so watch the number of overlapping attempts.
+| Code | Meaning |
+|---|---|
+| 0 | Everything passed |
+| 3 | The evidence is complete and all shared parts passed, but the table of methods names some that are not eligible for a server. The [contract](M8_CONTRACT_TESTS.md#isolation-gate) then requires a review of the architecture |
+| 1 | Anything else: missing or invalid evidence, a failed shared part, or a row that is not decided |
+
+1. **The limits are fixed.** p95 at most 20 ms or 10% slower than both controls, whichever is more. For diagnostics the 10% leave out the editor's own wait of 400 ms. Typing at most 2 ms, a graph tick 8 ms, no wait over 50 ms, at least 100 overlapping attempts per row. The same p95 limit holds for all attempts, also those that met no graph request.
+2. **Shared parts:** the test peer, the graph ticks, the memory, the dialogs, the preparation, and every row in which the candidate is worse than M7 already without the graph.
+3. **A wait over 50 ms fails its row.** Only one kind is left out: a wait that ended before the graph gave the broker its request, if nothing of an earlier attempt was under way. For the others the report prints how often they come with and without the graph.
+4. **The dialog passes only if no opening of the candidate took over 50 ms.** The comparison with M7 is printed for the operator.
+5. **Memory:** ten cases, sampled by a second process with no gap over 20 ms. Two stored graph replies may add at most 24 MiB, at the peak and afterwards.
+6. **A row within 5 ms of its limit is not decided.** The report names the lane. `-Repeat live-cpp-0` (or several, with commas) adds rounds up to 10 to the same folder and reports again. All rounds count. What failed clearly in the first three stays failed.
+7. If something fails: keep it, find the cause, correct it, and begin again in a new folder.
+8. Then have the result reviewed by somebody who did not write the code, and ask the operator about the gate.
+
+**What the report says about itself.** It lists what the campaign does not cover, the steps that were run again, the processor load, and a 95% range for each increase. Three rounds are not balanced: M7 runs first in two of them.
+
+**Diagnostics at the pace of the product (`stream`).** With Pyright an attempt counts only if a graph request came between the change and the diagnostic, because each request puts Pyright's analysis off. With clangd that hardly ever happens: its diagnostics come before the graph's next request. There all attempts count, and the report says in how many a request came between.
 
 ## Decisions of the operator
 
@@ -77,7 +80,7 @@ All made on 2026-12-25, recorded in the [architecture](M8_ARCHITECTURE.md#m83a-o
 
 - **Files changed by other programs** reach the servers up to about 1.5 s after the last change, at most about 4 s during steady writing, and up to 13 s when more than 200 change at once. Not watched: headers and packages outside the project folder, virtual environments, and the folders below a drive or below the user's own folder if that is the project. clangd does not index a closed source file again.
 - While a project is open, Windows may refuse to rename a folder **above** it.
-- The campaign's harness does not ask for these changes, so it does not measure their cost. The comparison of the traffic does not contain them either.
+- The campaign does not make such changes yet, so it does not measure their cost. The comparison of the traffic does not contain them either.
 - Up to 1,024 waiting messages are delivered in one go. A slow receiver can hold the window that long.
 - A server that works or sends for ever is shown as busy and never restarted by itself.
 - The cause of one slow graph tick (13.26 ms) is probable, not proven.
