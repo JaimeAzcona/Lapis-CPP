@@ -69,7 +69,15 @@ begin
   if S.WholeWord then Include(Options, ssoWholeWord);
   if S.Backward then Include(Options, ssoBackwards);
   if S.EntireScope then Include(Options, ssoEntireScope);
-  if S.SelectedOnly and Ed.SelAvail then Include(Options, ssoSelectedOnly);
+  if S.SelectedOnly then begin
+    if not Ed.SelAvail then raise Exception.Create('Select text before using Selected only.');
+    Include(Options, ssoSelectedOnly);
+  end;
+  // Save the original position before replace moves the caret to a selection boundary.
+  Caret := Ed.LogicalCaretXY;
+  First := Ed.BlockBegin;
+  Last := Ed.BlockEnd;
+  Top := Ed.TopLine;
   if DoReplace then begin
     Include(Options, ssoReplace);
     if ReplaceAll then Include(Options, ssoReplaceAll);
@@ -82,10 +90,6 @@ begin
     Include(Options, ssoFindContinue);
   Prompter := nil;
   Saved := Ed.OnReplaceText;
-  Caret := Ed.LogicalCaretXY;
-  First := Ed.BlockBegin;
-  Last := Ed.BlockEnd;
-  Top := Ed.TopLine;
   try
     if ssoPrompt in Options then begin
       Prompter := TPrompter.Create;

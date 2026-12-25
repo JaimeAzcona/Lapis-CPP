@@ -55,7 +55,7 @@ procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevComp
 
 implementation
 
-uses Windows, IniFiles, Dialogs, LclPrompt;
+uses Windows, IniFiles, Dialogs, LclPrompt, FpcFiles;
 
 function ExeDir: String;
 begin
@@ -179,11 +179,9 @@ begin
 end;
 
 procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet);
-var Tmp: String; ID: TGUID; Ini: TMemIniFile; S: TdevCompilerSet;
+var Tmp: String; Ini: TMemIniFile; S: TdevCompilerSet;
 begin
-  ForceDirectories(ExtractFileDir(FileName));
-  CreateGUID(ID);
-  Tmp := FileName + GUIDToString(ID) + '.tmp';
+  Tmp := TFile.SettingsTempName(FileName);
   try
     if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;

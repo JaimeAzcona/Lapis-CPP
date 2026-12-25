@@ -43,7 +43,11 @@ type
     fHashes: TDictionary<TEditor, integer>; // editor -> hash of the text last written
     procedure Tick(Sender: TObject);
     function EnsureSession: boolean;
-    procedure WriteCopy(E: TEditor; const Text: String);
+    function WriteCopy(E: TEditor; const Text: String): Boolean;
+    {$IFDEF FPC}
+  protected
+    function RestoreCopy(E: TEditor; const Txt: String): Boolean;
+    {$ENDIF}
   public
     constructor Create(IntervalSeconds: integer);
     destructor Destroy; override;
@@ -69,7 +73,7 @@ implementation
 
 uses
   Windows, Dialogs,
-  {$IFDEF FPC}Controls, FpcFiles, md5, LclMain;{$ELSE}UITypes, IOUtils, System.Hash, devCFG, main;{$ENDIF}
+  {$IFDEF FPC}Controls, FpcFiles, md5, LclMain, PythonProject;{$ELSE}UITypes, IOUtils, System.Hash, devCFG, main;{$ENDIF}
 
 {$IFDEF FPC}
 // Remove only files produced by this unit. Never follow a directory link.
@@ -134,32 +138,33 @@ begin
   end;
 end;
 
-procedure TRecovery.WriteCopy(E: TEditor; const Text: String);
+function TRecovery.WriteCopy(E: TEditor; const Text: String): Boolean;
 var
   Id, Tmp: String;
   G: TGUID;
 begin
+  Result := False;
   if not fIds.TryGetValue(E, Id) then begin
     CreateGUID(G);
     Id := Copy(GUIDToString(G), 2, 36);
     fIds.Add(E, Id);
   end;
+  Tmp := fDir + Id + '.tmp';
   try
     TFile.WriteAllText(fDir + Id + '.info', E.FileName + sLineBreak, TEncoding.UTF8);
-    Tmp := fDir + Id + '.tmp';
     TFile.WriteAllText(Tmp, Text, TEncoding.UTF8);
     {$IFDEF FPC}
-    if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(fDir + Id + '.txt')),
-      MOVEFILE_REPLACE_EXISTING) then begin
-      SysUtils.DeleteFile(Tmp);
-      RaiseLastOSError;
-    end;
+    Result := MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(fDir + Id + '.txt')),
+      MOVEFILE_REPLACE_EXISTING);
     {$ELSE}
-    if not MoveFileEx(PChar(Tmp), PChar(fDir + Id + '.txt'), MOVEFILE_REPLACE_EXISTING) then
-      SysUtils.DeleteFile(Tmp);
+    Result := MoveFileEx(PChar(Tmp), PChar(fDir + Id + '.txt'), MOVEFILE_REPLACE_EXISTING);
     {$ENDIF}
   except
-    // disk trouble: try again at the next tick
+    // Disk trouble: keep the previous copy and retry on the next tick.
+    Result := False;
+  end;
+  if not Result then begin
+    SysUtils.DeleteFile(Tmp);
     fHashes.Remove(E);
   end;
 end;
@@ -170,6 +175,27 @@ var Digest: TMD5Digest;
 begin
   Digest := MD5String(S);
   Move(Digest[0], Result, SizeOf(Result));
+end;
+
+// Only retire the old session after this editor has its own replacement.
+function TRecovery.RestoreCopy(E: TEditor; const Txt: String): Boolean;
+var Bytes: TBytes; Content: String;
+begin
+  Result := False;
+  if not Assigned(E) or E.Text.Modified then Exit;
+  try
+    // Snapshots are raw buffer bytes. A leading U+FEFF belongs to the text.
+    Bytes := TFile.ReadAllBytes(Txt);
+  except
+    on EStreamError do Exit;
+  end;
+  SetLength(Content, Length(Bytes));
+  if Length(Bytes) > 0 then Move(Bytes[0], Content[1], Length(Bytes));
+  E.RestoreText(Content);
+  if (E.BufferText <> Content) or not EnsureSession then Exit;
+  if not WriteCopy(E, Content) then Exit;
+  fHashes.AddOrSetValue(E, BufferHash(Content));
+  Result := True;
 end;
 {$ENDIF}
 
@@ -208,13 +234,7 @@ begin
       Continue; // unchanged since the last copy
     if not EnsureSession then
       Exit;
-    {$IFDEF FPC}
-    fHashes.AddOrSetValue(E, H);
-    WriteCopy(E, Text);
-    {$ELSE}
-    WriteCopy(E, Text);
-    fHashes.AddOrSetValue(E, H);
-    {$ENDIF}
+    if WriteCopy(E, Text) then fHashes.AddOrSetValue(E, H);
   end;
 end;
 
@@ -269,7 +289,8 @@ type
 var
   Items: TList<TItem>;
   Orphans: TStringList;
-  D, F, Names, Msg, Content: String;
+  D, F, Names, Msg: String;
+  {$IFDEF FPC}Restored: Boolean;{$ELSE}Content: String;{$ENDIF}
   Item: TItem;
   Lock: TFileStream;
   Info: TStringList;
@@ -338,20 +359,28 @@ begin
       if Answer = mrCancel then
         Exit;
       if Answer = mrYes then begin
+        {$IFDEF FPC}Restored := True;{$ENDIF}
         for Item in Items do begin
-          try
-            Content := TFile.ReadAllText(Item.Txt, TEncoding.UTF8);
-          except
-            {$IFDEF FPC}Exit;{$ELSE}Continue;{$ENDIF}
-          end;
           {$IFDEF FPC}
+          // Project descriptors route to another document when opened.
           E := MainForm.FindEditor(Item.FileName);
           if (Item.FileName <> '') and FileExists(Item.FileName) and
             not SameText(ExtractFileExt(Item.FileName), '.dev') and
-            ((E = nil) or not E.Text.Modified) then MainForm.OpenFile(Item.FileName)
-          else MainForm.OpenFile('');
-          E := MainForm.Editor;
+            not SameText(ExtractFileName(Item.FileName), PythonProjectFile) and
+            ((E = nil) or not E.Text.Modified) then begin
+            MainForm.OpenFile(Item.FileName);
+            E := MainForm.FindEditor(Item.FileName);
+          end else begin
+            MainForm.OpenFile('');
+            E := MainForm.Editor;
+          end;
+          if not RestoreCopy(E, Item.Txt) then Restored := False;
           {$ELSE}
+          try
+            Content := TFile.ReadAllText(Item.Txt, TEncoding.UTF8);
+          except
+            Continue;
+          end;
           E := nil;
           if (Item.FileName <> '') and FileExists(Item.FileName) then begin
             MainForm.OpenFile(Item.FileName);
@@ -359,20 +388,17 @@ begin
           end;
           if not Assigned(E) then
             E := MainForm.EditorList.NewEditor('', False, True);
-          {$ENDIF}
           // one undoable step: Ctrl+Z gives back the text on disk
           E.Text.SelectAll;
           E.Text.SelText := Content;
           E.Text.Modified := True;
-          {$IFDEF FPC}
-          if E.BufferText <> Content then Exit;
-          {$ELSE}
           E.Activate;
           {$ENDIF}
         end;
-        Snapshot; // the restored text is kept by this session from now on
         {$IFDEF FPC}
-        if fHashes.Count < Items.Count then Exit;
+        if not Restored then Exit;
+        {$ELSE}
+        Snapshot;
         {$ENDIF}
       end;
     end;

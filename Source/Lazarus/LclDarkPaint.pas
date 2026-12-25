@@ -233,6 +233,19 @@ begin
   DeleteObject(P);
 end;
 
+type
+  TClientPainter = procedure(Wnd: HWND; DC: HDC);
+
+// WM_PRINTCLIENT borrows a DC. Other controls may use its colours, background
+// mode and drawing position immediately after the message returns.
+procedure PrintDarkClient(Wnd: HWND; DC: HDC; Paint: TClientPainter);
+var Saved: Integer;
+begin
+  Saved := SaveDC(DC);
+  if Saved = 0 then Exit;
+  try Paint(Wnd, DC) finally RestoreDC(DC, Saved) end;
+end;
+
 { Tab controls }
 
 // The two arrows shown when the tabs do not fit.
@@ -268,7 +281,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintArrows(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintArrows);
       Exit(0);
     end;
     WM_ERASEBKGND: Exit(1);
@@ -359,6 +372,7 @@ var
   Hot: Integer;
   Track: TTrackMouseEvent;
   State: PTabState;
+  Saved: Integer;
 begin
   State := PTabState(Data);
   case Msg of
@@ -372,10 +386,15 @@ begin
       Exit(1);
     end;
     WM_PRINTCLIENT: begin
-      DefSubclass(Wnd, Msg, WP, LP);
-      GetClipBox(HDC(WP), R);
-      Fill(HDC(WP), R, DarkColors.Surface);
-      if LP and PRF_CLIENT <> 0 then PaintTabs(Wnd, HDC(WP), State);
+      DC := HDC(WP);
+      Saved := SaveDC(DC);
+      if Saved = 0 then Exit(0);
+      try
+        DefSubclass(Wnd, Msg, WP, LP);
+        GetClipBox(DC, R);
+        Fill(DC, R, DarkColors.Surface);
+        if LP and PRF_CLIENT <> 0 then PaintTabs(Wnd, DC, State);
+      finally RestoreDC(DC, Saved) end;
       Exit(0);
     end;
     WM_PAINT: begin
@@ -523,15 +542,11 @@ begin
 end;
 
 function ComboProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
-var PS: TPaintStruct; DC: HDC; Saved: Integer;
+var PS: TPaintStruct; DC: HDC;
 begin
   case Msg of
     WM_PRINTCLIENT: begin
-      DC := HDC(WP);
-      Saved := SaveDC(DC);
-      try PaintCombo(Wnd, DC) finally
-        if Saved <> 0 then RestoreDC(DC, Saved);
-      end;
+      PrintDarkClient(Wnd, HDC(WP), PaintCombo);
       Exit(0);
     end;
     WM_PAINT: begin
@@ -670,7 +685,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintCheck(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintCheck);
       Exit(0);
     end;
     WM_ERASEBKGND: begin
@@ -747,7 +762,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintGroup(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintGroup);
       Exit(0);
     end;
     WM_ERASEBKGND: begin
@@ -846,7 +861,7 @@ begin
 end;
 
 function FrameProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
-var DC: HDC;
+var DC: HDC; Saved: Integer;
 begin
   case Msg of
     WM_PAINT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
@@ -858,8 +873,13 @@ begin
       Exit;
     end;
     WM_PRINTCLIENT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
-      Result := DefSubclass(Wnd, Msg, WP, LP);
-      PaintHint(Wnd, HDC(WP));
+      DC := HDC(WP);
+      Saved := SaveDC(DC);
+      if Saved = 0 then Exit(0);
+      try
+        Result := DefSubclass(Wnd, Msg, WP, LP);
+        PaintHint(Wnd, DC);
+      finally RestoreDC(DC, Saved) end;
       Exit;
     end;
     WM_NCPAINT, WM_NCACTIVATE: begin

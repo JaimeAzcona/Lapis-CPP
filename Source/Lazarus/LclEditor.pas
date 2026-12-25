@@ -43,6 +43,7 @@ type
     OnEdit: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
     procedure OpenFile(const Path: String);
+    procedure RestoreText(const Content: String);
     procedure SetPython(Value: Boolean);
     property IsPython: Boolean read GetPython;
     function BufferText: String;
@@ -165,6 +166,23 @@ begin
   if Assigned(OnEdit) and (FName <> '') then OnEdit(Self);
 end;
 
+function DetectLineEnding(const S: String): String;
+begin
+  Result := #13#10;
+  if Pos(#13#10, S) > 0 then Exit;
+  if Pos(#10, S) > 0 then Result := #10
+  else if Pos(#13, S) > 0 then Result := #13;
+end;
+
+procedure TEditor.RestoreText(const Content: String);
+begin
+  // An untitled replacement for a missing file has no disk line ending to keep.
+  if FName = '' then FEol := DetectLineEnding(Content);
+  FText.SelectAll;
+  FText.SelText := Content;
+  FText.Modified := True;
+end;
+
 procedure TEditor.OpenFile(const Path: String);
 var
   Data: TBytes;
@@ -175,7 +193,9 @@ begin
   Data := TFile.ReadAllBytes(Path);
   SetLength(S, Length(Data));
   if Length(Data) > 0 then Move(Data[0], S[1], Length(Data));
-  if Pos(#0, S) <> 0 then raise Exception.Create('Binary or UTF-16 file. Cannot open safely.');
+  // UTF-16 text outside the Latin range need not contain any zero bytes.
+  if (Pos(#0, S) <> 0) or (Copy(S, 1, 2) = #$FF#$FE) or (Copy(S, 1, 2) = #$FE#$FF) then
+    raise Exception.Create('Binary or UTF-16 file. Cannot open safely.');
   Hash := MD5Print(MD5String(S));
   Bom := Copy(S, 1, 3) = #$EF#$BB#$BF;
   if Bom then Delete(S, 1, 3);
@@ -189,10 +209,7 @@ begin
   FMissingSeen := False;
   FBom := Bom;
   FAnsi := Ansi;
-  FEol := #13#10;
-  if Pos(#13#10, S) > 0 then FEol := #13#10
-  else if Pos(#10, S) > 0 then FEol := #10
-  else if Pos(#13, S) > 0 then FEol := #13;
+  FEol := DetectLineEnding(S);
   FName := ExpandFileName(Path);
   SetPython(PythonFile(FName));
   Stamp;
