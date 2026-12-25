@@ -2265,7 +2265,10 @@ procedure TMainForm.DiskTimer(Sender: TObject);
 begin
   TSpiderWorker.ReapRetired;
   CheckDiskChanges;
-  if Sender = FDiskTimer then RefreshPythonFolder;
+  if Sender = FDiskTimer then begin
+    RefreshPythonFolder;
+    if FLanguage.Servers.TakeFileChanges then LspFilesChanged;
+  end;
 end;
 
 {$IFDEF SPIDER_MEMORY_AUDIT}

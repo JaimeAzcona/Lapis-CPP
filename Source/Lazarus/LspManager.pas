@@ -28,6 +28,9 @@ type
     procedure Close(const Path: String);
     procedure Clear;
     procedure SettingsChanged(Kind: TLspSessionClass; const Root: String = '');
+    // Changes on disk since the last call, for every server. True if there were any
+    // that the editor did not make. Call it now and then.
+    function TakeFileChanges: Boolean;
     procedure Retire(Kind: TLspSessionClass; const Root: String = '');
     function Sessions(Kind: TLspSessionClass; const Root: String = ''): TArray<TLspSession>;
     function All: TArray<TLspSession>;
@@ -107,6 +110,7 @@ begin
       Result.WorkspaceRoot := Workspace;
       FSetup(Result);
       FSessions.Add(Result);
+      Result.WatchFiles;
     except
       Result.Free;
       raise;
@@ -150,6 +154,13 @@ begin
     FSetup(Session);
     Session.SettingsChanged;
   end;
+end;
+
+function TLspManager.TakeFileChanges: Boolean;
+var Session: TLspSession;
+begin
+  Result := False;
+  for Session in FSessions do if Session.TakeFileChanges then Result := True;
 end;
 
 procedure TLspManager.Clear;

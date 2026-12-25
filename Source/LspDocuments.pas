@@ -66,6 +66,11 @@ type
     // The server has the current text of every document.
     function Synchronized: Boolean;
     function Count: Integer;
+    // For a server that looks at the disk again only when a document was saved: tells
+    // it so for one open document. Its text and the revisions stay as they are.
+    procedure Refresh;
+    // One that the server has open, or ''.
+    function AnyOpen: String;
     {$ENDIF}
     function AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
   end;
@@ -78,16 +83,23 @@ function LspMutations: Int64;
 // The IDE learned that files changed on disk. DocumentSaved counts by itself.
 // Only graph results depend on it: the revisions that rename checks stay.
 procedure LspFilesChanged;
+// The same as soon as Windows reports a change that nobody has looked at. Any thread.
+procedure LspDiskTouched;
 {$ENDIF}
 
 implementation
 
 {$IFDEF FPC}
-var Mutations: Int64;
+var Mutations, Touches: Int64;
 
 function LspMutations: Int64;
 begin
-  Result := Mutations;
+  Result := Mutations + InterlockedExchangeAdd64(Touches, 0);
+end;
+
+procedure LspDiskTouched;
+begin
+  InterlockedIncrement64(Touches);
 end;
 
 procedure Mutated;
@@ -358,6 +370,26 @@ begin
   FClient.Notify('textDocument/didSave', Params);
   {$IFDEF FPC}FClient.HurrySide;{$ENDIF}
 end;
+
+{$IFDEF FPC}
+procedure TLspDocuments.Refresh;
+var Params: TJSONObject; Path, Text: String;
+begin
+  Path := AnyOpen;
+  if (Path = '') or not FSync.Save or FSync.IncludeText and not FRead(Path, Text) then Exit;
+  Params := DocumentId(Path);
+  if FSync.IncludeText then Params.AddPair('text', Text);
+  FClient.Notify('textDocument/didSave', Params);
+end;
+
+function TLspDocuments.AnyOpen: String;
+var D: TDocument;
+begin
+  if FClient <> nil then
+    for D in FItems.Values do if D.Version > 0 then Exit(D.Path);
+  Result := '';
+end;
+{$ENDIF}
 
 function TLspDocuments.AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
 var D: TDocument;

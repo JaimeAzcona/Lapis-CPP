@@ -18,6 +18,7 @@ for m in documents spider-host spider-python language-guards; do mkdir -p $O/cfg
 for s in test-python test-recovery test-diagnostics test-spider-debug; do "$H" 1900 "$PS $W\\tests\\lazarus\\$s.ps1" > $O/$s.log 2>&1; told $s $?; done
 $PS tests/lazarus/test-ide-views.ps1 > $O/test-ide-views.log 2>&1; told test-ide-views $?
 $PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 > $O/locations.log 2>&1; told locations $?
+$PS tests/lazarus/test-file-watch.ps1 > $O/file-watch.log 2>&1; told file-watch $?
 $PS tests/lazarus/test-transport.ps1 -Out TransportTests > $O/transport.log 2>&1; told transport $?
 grep -a "^  FAIL" $O/transport.log
 # The gate is closed: the program must not contain the graph's requests. The other

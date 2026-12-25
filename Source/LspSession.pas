@@ -21,7 +21,7 @@ interface
 uses
   SysUtils, Classes, LspClient, LspDocuments,
   {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, Generics.Defaults, LspCapabilities, EditorPositions, LspSync, LspWorkspace, LspLocations,
-    ExtCtrls, LspLifecycle;
+    ExtCtrls, LspLifecycle, LspFileWatch;
   {$ELSE}System.JSON, System.Generics.Collections;{$ENDIF}
 
 type
@@ -120,6 +120,9 @@ type
     fLease: Int64;
     fReferencesHere: Integer;
     fTouched: TDictionary<String, Boolean>; // files edited or saved since this server started
+    fWatch: TLspFileWatch;
+    fSaved: TDictionary<String, Int64>; // what the editor wrote, by LspFileStamp
+    fMissed: Boolean; // changes on disk that the server could not be told yet
     fEpoch, fReplyEpoch: Integer;
     fReplyTouched: Boolean;
     fGiveUp: TTimer; // runs while an abandoned request is still with the server
@@ -168,6 +171,12 @@ type
     procedure Learned;
     // Before the server starts. True declares window.workDoneProgress.
     function WantsProgress: Boolean; virtual;
+    // The files whose changes on disk matter to this server; nil if none do.
+    class function WatchedFiles: TLspFileFilter; virtual;
+    // Tells the server what other programs changed. Many: anything may have changed.
+    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); virtual;
+    procedure RefreshDocuments;
+    function AnyOpen: String;
     procedure Progress(const Token: String; Value: TJSONValue); virtual;
     // From the reply to initialize, '' if the server does not say.
     procedure ServerVersion(const Version: String); virtual;
@@ -209,6 +218,11 @@ type
     function FindDefinitions(const FileName: String; Line, Char: Integer; Declaration: Boolean;
       const OnResult: TLspLocationsProc; RequestId: PLspId = nil): Boolean;
     procedure InitializeReply(Value: TJSONValue; const Error: String);
+    // Begins to watch the files below the root, once.
+    procedure WatchFiles;
+    // Passes on what has been seen since the last call. Never waits. True if files
+    // changed that the editor did not write itself.
+    function TakeFileChanges: Boolean;
 
     // The narrow surface a graph request broker uses. None of it sends or
     // changes documents, and nothing in the product calls it yet.
@@ -386,6 +400,7 @@ begin
   fTimer.Enabled := False;
   fTimer.OnTimer := Tick;
   fTouched := TDictionary<String, Boolean>.Create;
+  fSaved := TDictionary<String, Int64>.Create;
   {$ENDIF}
   fDocuments := TLspDocuments.Create(Snapshot, PrepareOpen);
   fDiags := TDictionary<String, TLspDiagnostics>.Create;
@@ -396,8 +411,10 @@ destructor TLspSession.Destroy;
 begin
   Shutdown;
   {$IFDEF FPC}
+  if Assigned(fWatch) then fWatch.Stop; // frees itself
   fTimer.Free;
   fTouched.Free;
+  fSaved.Free;
   {$ENDIF}
   FreeAndNil(fDiags);
   FreeAndNil(fDocuments);
@@ -572,6 +589,63 @@ end;
 
 procedure TLspSession.ServerVersion(const Version: String);
 begin
+end;
+
+class function TLspSession.WatchedFiles: TLspFileFilter;
+begin
+  Result := nil;
+end;
+
+procedure TLspSession.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+begin
+end;
+
+procedure TLspSession.RefreshDocuments;
+begin
+  fDocuments.Refresh;
+end;
+
+function TLspSession.AnyOpen: String;
+begin
+  Result := fDocuments.AnyOpen;
+end;
+
+procedure TLspSession.WatchFiles;
+begin
+  if not Assigned(fWatch) and (WorkspaceRoot <> '') and Assigned(WatchedFiles()) then
+    fWatch := TLspFileWatch.Create(WorkspaceRoot, WatchedFiles());
+end;
+
+function TLspSession.TakeFileChanges: Boolean;
+var Changes: TLspFileChanges; C: TLspFileChange; Many: Boolean; I, N: Integer; Stamp: Int64;
+begin
+  Result := False;
+  if not Assigned(fWatch) then Exit;
+  N := 0;
+  if fWatch.Take(Changes, Many) then begin
+    for I := 0 to High(Changes) do begin
+      C := Changes[I];
+      if (C.Event <> feDeleted) and fSaved.TryGetValue(Key(C.Path), Stamp) and (Stamp = LspFileStamp(C.Path)) then begin
+        // The editor wrote it. The server knows the text, but not that a new file is there.
+        if C.Event = feChanged then Continue;
+      end else Result := True;
+      Changes[N] := C;
+      Inc(N);
+    end;
+    SetLength(Changes, N);
+    Result := Result or Many;
+  end else begin
+    Changes := nil;
+    Many := False;
+  end;
+  if fState <> csReady then begin
+    fMissed := False; // a server that starts reads the files as they are
+    Exit;
+  end;
+  if not fMissed and not Many and (N = 0) then Exit;
+  Many := Many or fMissed;
+  fMissed := fClient.Congested;
+  if not fMissed then TellChanges(Changes, Many);
 end;
 
 function TLspSession.ReferencesNote(Count: Integer): String;
@@ -829,7 +903,10 @@ end;
 
 procedure TLspSession.DocumentSaved(const FileName: String);
 begin
-  {$IFDEF FPC}fTouched.AddOrSetValue(Key(FileName), True);{$ENDIF}
+  {$IFDEF FPC}
+  fTouched.AddOrSetValue(Key(FileName), True);
+  if Assigned(fWatch) then fSaved.AddOrSetValue(Key(FileName), LspFileStamp(FileName));
+  {$ENDIF}
   if not fDocuments.Save(FileName) then DocumentOpened(FileName);
 end;
 

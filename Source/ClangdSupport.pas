@@ -19,7 +19,7 @@ unit ClangdSupport;
 interface
 
 uses SysUtils, Classes, LspClient, LspSession,
-  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, CompilerProfile;
+  {$IFDEF FPC}fpjson, FpcJsonAccess, Generics.Collections, CompilerProfile, LspFileWatch;
   {$ELSE}System.JSON;{$ENDIF}
 
 type
@@ -64,6 +64,8 @@ type
     function OtherArguments: Boolean; override;
     function RestartHint: String; override;
     function WantsProgress: Boolean; override;
+    class function WatchedFiles: TLspFileFilter; override;
+    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
     procedure Progress(const Token: String; Value: TJSONValue); override;
     procedure ServerVersion(const Version: String); override;
     {$ENDIF}
@@ -206,6 +208,32 @@ begin
   while (Stop <= Length(Version)) and (Version[Stop] in ['0'..'9']) do Inc(Stop);
   FMajor := StrToIntDef(Copy(Version, At, Stop - At), 0);
   if FMajor >= 14 then FNoReferenceLimit := False;
+end;
+
+function HeaderName(const Name: String): Boolean;
+begin
+  Result := MatchText(ExtractFileExt(Name), ['.h','.hh','.hpp','.hxx','.h++','.inc','.inl','.ipp','.tpp','.txx','.def']);
+end;
+
+function CppFile(const Name: String): Boolean;
+begin
+  Result := HeaderName(Name) or MatchText(ExtractFileExt(Name), ['.c','.cc','.cpp','.cxx','.c++']);
+end;
+
+class function TClangd.WatchedFiles: TLspFileFilter;
+begin
+  Result := CppFile;
+end;
+
+// clangd ignores workspace/didChangeWatchedFiles. It looks at the headers of all open
+// files again when one document was saved, and does nothing if they are the same.
+// A closed source file changes no open one, so it is not worth that.
+procedure TClangd.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+var C: TLspFileChange; Needed: Boolean;
+begin
+  Needed := Many;
+  for C in Changes do Needed := Needed or C.Folder or HeaderName(C.Path);
+  if Needed then RefreshDocuments;
 end;
 
 function TClangd.WantsProgress: Boolean;

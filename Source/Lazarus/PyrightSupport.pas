@@ -2,7 +2,7 @@
 unit PyrightSupport;
 {$mode delphi}{$H+}
 interface
-uses SysUtils, Classes, fpjson, LspSession;
+uses SysUtils, Classes, fpjson, LspFileWatch, LspSession;
 
 type
   TPyright = class(TLspSession)
@@ -14,6 +14,8 @@ type
     function FindServer: String; override;
     function Arguments: String; override;
     function RestartHint: String; override;
+    class function WatchedFiles: TLspFileFilter; override;
+    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
   public
     ScriptPath, Interpreter: String;
     constructor Create; override;
@@ -28,7 +30,7 @@ type
   end;
 
 implementation
-uses LclPythonFold, StrUtils, PythonEnvironment;
+uses LclPythonFold, StrUtils, PythonEnvironment, LspClient, LspDocuments;
 
 // Without pythonPath Pyright runs a bare "python" with the workspace as its current
 // directory, which on Windows can execute a project-local python.exe. When nothing
@@ -68,6 +70,47 @@ end;
 function TPyright.NeedsPauses: Boolean;
 begin
   Result := True;
+end;
+
+const ConfigFiles: array[0..1] of String = ('pyrightconfig.json', 'pyproject.toml');
+
+function PythonName(const Name: String): Boolean;
+begin
+  Result := PythonFile(Name) or MatchText(Name, ConfigFiles);
+end;
+
+class function TPyright.WatchedFiles: TLspFileFilter;
+begin
+  Result := PythonName;
+end;
+
+// Pyright compares the text of a changed file itself and reads only that one again.
+// It ignores many folders, but never an open file that is new, so that one stands for
+// "anything may have changed". If the configuration does not include a file, Pyright
+// sees that it came or went only when it reads the configuration again. None of
+// these messages needs a capability or a registration.
+procedure TPyright.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+var List: TJSONArray; C: TLspFileChange; Name: String; Any, Moved: Boolean;
+  procedure Add(const Path: String; Event: TLspFileEvent);
+  begin
+    List.Add(TJSONObject.Create(['uri', PathToUri(Path), 'type', Ord(Event)]));
+  end;
+begin
+  List := TJSONArray.Create;
+  Any := Many;
+  Moved := Many;
+  for C in Changes do begin
+    if C.Folder then Any := True else Add(C.Path, C.Event);
+    if C.Event <> feChanged then Moved := True;
+  end;
+  if Any then begin
+    Add(WorkspaceRoot, feCreated);
+    if AnyOpen <> '' then Add(AnyOpen, feCreated);
+  end;
+  if Moved then
+    for Name in ConfigFiles do
+      if FileExists(WorkspaceRoot + '\' + Name) then Add(WorkspaceRoot + '\' + Name, feChanged);
+  Client.Notify('workspace/didChangeWatchedFiles', TJSONObject.Create(['changes', List]));
 end;
 
 function TPyright.RestartHint: String;
