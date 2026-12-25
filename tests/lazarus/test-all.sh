@@ -1,0 +1,30 @@
+#!/bin/bash
+# All regressions of the Lazarus version, one after another, about 25 minutes. Run it
+# with Git Bash from anywhere:  tests/lazarus/test-all.sh <name of an output folder>
+# Windows open on a hidden desktop only. Logs are in third_party/out/<name>.
+# Ends with exit code 1 if anything failed.
+export MSYS2_ARG_CONV_EXCL='*'
+cd "$(dirname "$0")/../.." || exit 9
+W=$(cygpath -w "$PWD"); O=third_party/out/${1:?name of an output folder}; mkdir -p "$O"; WO="$W\\third_party\\out\\$1"
+PS="powershell -NoProfile -ExecutionPolicy Bypass -File"
+H=$O/HiddenDesktop.exe; E="$W\\third_party\\out\\EditorTests\\EditorTests.exe"
+[ -f "$H" ] || powershell -NoProfile -Command "Add-Type -Path '$W\\tests\\lazarus\\HiddenDesktop.cs' -OutputAssembly '$WO\\HiddenDesktop.exe' -OutputType ConsoleApplication" || exit 9
+BAD=0
+told() { [ "$2" = 0 ] || BAD=1; echo "$1 exit $2, pass $(grep -ac '^ *PASS\|^  pass' "$O/$1.log"), fail $(grep -ac '^ *FAIL' "$O/$1.log")  $(grep -aE 'checks passed|not passed' "$O/$1.log" | tail -2 | tr -d '\r' | tr '\n' ' ')"; }
+echo "at $(git log --oneline -1)"
+for t in Isolation "Core -Toolchains" IDE; do n=${t%% *}; $PS scripts/build-lazarus.ps1 -Target $t > $O/$n.log 2>&1; told $n $?; done
+"$H" 1700 "$PS $W\\scripts\\build-lazarus.ps1 -Target EditorTests -Toolchains" > $O/editor.log 2>&1; told editor $?
+for m in documents spider-host spider-python language-guards; do mkdir -p $O/cfg-$m; "$H" 900 "\"$E\" --$m -c \"$WO\\cfg-$m\"" > $O/$m.log 2>&1; told $m $?; done
+for s in test-python test-recovery test-diagnostics test-spider-debug; do "$H" 1900 "$PS $W\\tests\\lazarus\\$s.ps1" > $O/$s.log 2>&1; told $s $?; done
+$PS tests/lazarus/test-ide-views.ps1 > $O/test-ide-views.log 2>&1; told test-ide-views $?
+$PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 > $O/locations.log 2>&1; told locations $?
+$PS tests/lazarus/test-transport.ps1 -Out TransportTests > $O/transport.log 2>&1; told transport $?
+grep -a "^  FAIL" $O/transport.log
+# The gate is closed: the program must not contain the graph's requests. The other
+# name is a control, which shows that the search itself works.
+X=third_party/out/IDE/devcpp.exe
+G=$(grep -a -o 'TGraphBroker\|TGraphLane' $X | wc -l); K=$(grep -a -o TGitWorker $X | wc -l)
+echo "graph names in the program: $G, control: $K"
+[ "$G" = 0 ] && [ "$K" -gt 0 ] || BAD=1
+[ $BAD = 0 ] && echo "ALL PASSED" || echo "SOMETHING FAILED"
+exit $BAD
