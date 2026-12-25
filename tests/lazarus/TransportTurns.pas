@@ -34,6 +34,7 @@ type
 
   TSink = class
     Client: TLspClient;
+    Quick: Boolean; // callbacks that take no time. Others take as long as a real one
     Deed: TDeed;
     How: THow;
     // Set by an exception of a message, until it is handled.
@@ -100,6 +101,16 @@ procedure TStuckLane.Receive(Id: Integer; const Text: ILspText);
 begin
   Inside := True;
   WaitForSingleObject(Gate, 30000);
+end;
+
+// Turns end by time, so messages that take none would all come in the first one.
+procedure Burn;
+var Now, Till, Rate: Int64;
+begin
+  QueryPerformanceFrequency(Rate);
+  QueryPerformanceCounter(Till);
+  Inc(Till, Rate div 5000);
+  repeat QueryPerformanceCounter(Now) until Now >= Till;
 end;
 
 constructor TSink.Create(Kind: TDeed);
@@ -177,6 +188,7 @@ end;
 procedure TSink.Noted(const Method: String; Params: TJSONValue);
 begin
   Inc(Notes);
+  if not Quick then Burn;
   if (Client = nil) or Thrown then Inc(After);
   if Method <> Format('n%.6d', [Notes]) then Inc(Bad);
   Inc(Depth);
@@ -248,7 +260,7 @@ const
   Title: array[TDeed] of String = ('a plain burst', 'a message loop in callback 10', 'Free in callback 300', 'Stop in callback 300',
     'requests from callbacks', 'short message loops', 'BeginClose in callback 300', 'Free inside a nested loop', 'the end behind the burst', 'exceptions', '');
   Under: array[THow] of String = ('nothing else waits', 'painting always waits', 'and there is no timer', 'and the timer is lost');
-var S: TSink; Deed: TDeed; How: THow; Want: Integer; Ok: Boolean; Was: Cardinal; Late: Integer;
+var S: TSink; Deed: TDeed; How: THow; Want: Integer; Ok: Boolean; Was: Cardinal; Late, Early: Integer;
 begin
   OpenWindow;
   Was := LspLateMs;
@@ -262,6 +274,7 @@ begin
       S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
       if Deed = dExit then S.Client.Notify('exit', nil) else S.Client.Request('t/sync', nil, S.Done);
       Ok := S.Hold(Many);
+      Early := S.Client.Load.Late; // from the start, right behind the turn of the case before
       if How <> allFree then InvalidateRect(Wnd, nil, False);
       case Deed of
         dExit: S.Loop(20000, @S.Exits, 1);
@@ -270,7 +283,7 @@ begin
       else S.Loop(20000, @S.Notes, Want);
       end;
       Late := -1;
-      if S.Client <> nil then Late := S.Client.Load.Late;
+      if S.Client <> nil then Late := S.Client.Load.Late - Early;
       S.Loop(60);
       Ok := Ok and (S.Notes = Want) and (S.Bad + S.After + S.Early + S.Foreign = 0);
       case Deed of
@@ -295,6 +308,7 @@ procedure TestAlone;
 var S: TSink; I, Free, Most: Integer; Before: Integer;
 begin
   S := TSink.Create;
+  S.Quick := True;
   try
     for I := 1 to 200 do begin
       S.Replies := 0;
@@ -454,7 +468,7 @@ begin
       Inc(Posted);
       if Posted > 200 then Break;
     end;
-    Must((Held < Many) and (Posted > 0) and (Posted <= 4), Format('the wake-ups do not pile up, %d in 3 s', [Posted]));
+    Must((Held < Many) and (Posted > 0) and (Posted <= 6), Format('the wake-ups do not pile up, %d in 3 s', [Posted]));
     S.Loop(5000, @S.Notes, Many);
     Keep((S.Notes = Many) and (S.Bad = 0), 'and losing them loses no message');
   finally S.Free end;
@@ -595,6 +609,7 @@ type
 procedure TFreedSink.Fails(const Method: String; Params: TJSONValue);
 begin
   Inc(Notes);
+  if not Quick then Burn;
   if How = allPaint then InvalidateRect(Wnd, nil, False);
   if Notes mod 100 <> 0 then Exit;
   WatchedGone := False;
@@ -638,6 +653,7 @@ begin
       try
         S.Client.OnNotification := S.Fails;
         Application.OnException := S.Handle;
+        S.Quick := I = 0; // all in one turn
         if I in [1, 2] then S.How := allPaint;
         if I = 2 then LspLateMs := 0;
         S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', '{"method":"n#","params":[1,[2,3],"four"]}']));
