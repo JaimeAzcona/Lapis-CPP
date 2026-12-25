@@ -8,7 +8,11 @@ Tests: `ended`, `exact` in TransportGuards.pas. On the source of 67b3ee0 they fa
    Then the note in TestI3 says yes and can become a Must.
    I11: an editor reply that never comes ends after 120 s in which the server did nothing at all. A server that goes on working is never given up, by design.
 5 (I13): not implemented, see below.
-Found: a process that writes small messages without a pause keeps the UI thread in CheckSynchronize for as long as it writes. Also on 67b3ee0 (over 1.5 s in 13 of 132 runs there, 12 of 132 here). It fails `i5` "the process ends when the program does" now and then.
+Exit cases 7 and 8 of `i5`: not the program end. Stage marks (`TRANSPORT_STAGES=<file>`) show up to 20.5 s in the 300 ms pump before it, 32 to 47 ms to free and 43 to 99 ms to end. A process that writes without a pause kept the UI thread in CheckSynchronize and in the wake-up messages of the LCL for as long as it wrote. The reader now pauses (TReaderThread.Breathe) after 32 messages in at least 100 ms without a break.
+   Over 1.5 s: 13 of 132 calls and 4 of 80 on 67b3ee0, 0 of 120 with the fix. Test `flood`: longest wait 9172 ms before, 343 to 656 ms after.
+   A backlog of up to 1024 messages is still delivered in one go, so slow receivers can hold the UI thread that long.
+`SideOwed` reads the count without the lock, `OutboxIdle` never waits. Poll still waits for the lock: a False by chance there could end a server.
+The first version used ExtCtrls in LspClient.pas and broke the Core build. The timer after a lost reply is one of Windows now.
 
 ## I13: files that change on disk without the editor
 Seen with real servers, a helper file rewritten outside: Pyright 1.1.414 keeps the old text, also after an edit of the open file, until `workspace/didChangeWatchedFiles` names the file. clangd 23.1.7 ignores that message; a save or an edit of an open file makes it read the header again.
