@@ -141,7 +141,7 @@ type
 
 implementation
 
-uses StrUtils, Math, FpcFiles, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
+uses StrUtils, Math, FpcFiles, LclAsk, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;
 
 constructor TLanguageActions.Create(const Tools: String; Profile: TdevCompilerSet);
 var Base: String;
@@ -514,7 +514,7 @@ begin
     // Workspace symbols come from the server of the active file (clangd or Pyright for its root).
     11: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
-      if not InputQuery('Workspace Symbols', 'Name or part of a name (' + Server.ServerName + ')', FOld) or
+      if not AskText('Workspace Symbols', 'Name or part of a name (' + Server.ServerName + ')', FOld) or
          (Trim(FOld) = '') then Exit;
       if not Current or (FManager.Find(FRequested) <> Server) then Exit;
       FBusy := Server.WorkspaceSymbols(FRequested, Trim(FOld), SymbolsArrived, @FRequestId);
@@ -532,7 +532,7 @@ begin
     5: begin
       FOld := E.Text.GetWordAtRowCol(FCaret);
       FNew := FOld;
-      if (FOld = '') or not InputQuery('Rename Symbol', 'New name for ' + FOld, FNew) or
+      if (FOld = '') or not AskText('Rename Symbol', 'New name for ' + FOld, FNew) or
          (FNew = '') or (FNew = FOld) then Exit;
       if not Current or (FManager.Find(FRequested) <> Server) then Exit;
       FBusy := Server.Rename(FRequested, L, C, FNew, Rename, @FRequestId);
