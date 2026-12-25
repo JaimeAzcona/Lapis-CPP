@@ -52,7 +52,7 @@ if ($From -gt $steps.Count) { throw "There are only $($steps.Count) steps" }
 function Invoke-Runner([object[]]$Arguments, [string]$Log) {
     # A process of its own, so that one failure cannot end the campaign.
     $all = @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-isolation.ps1") + $Arguments +
-        @('-M7Source',"$logs\m7\Source",'-Hidden',"$logs\HiddenDesktop.exe",'-OutputDir',$OutputDir)
+        @('-M7Source',"$m7\Source",'-Hidden',"$logs\HiddenDesktop.exe",'-OutputDir',$OutputDir)
     $line = ($all | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) -join ' '
     & cmd.exe /d /c "powershell.exe $line > `"$Log`" 2>&1"
     $LASTEXITCODE
@@ -62,7 +62,7 @@ function Get-Files { @(Get-ChildItem $OutputDir -Recurse -File | ForEach-Object 
 Push-Location $root
 try {
     $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir).TrimEnd('\')
-    $logs = "$OutputDir-logs"; $progress = "$logs\progress.txt"
+    $m7 = "$root\third_party\out\m7-control"; $logs = "$OutputDir-logs"; $progress = "$logs\progress.txt"
     foreach ($file in $Node,$Pyright) { if (!(Test-Path -LiteralPath $file)) { throw "Not found: $file" } }
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
     $commit = "$(git rev-parse HEAD)"
@@ -73,11 +73,19 @@ try {
 
     if (!(Test-Path "$logs\state.txt")) {
         if ($From -ne 1) { throw 'Nothing to go on with. Begin without -From.' }
-        if (Test-Path $OutputDir) { throw 'Use a new output folder' }
+        if (Test-Path "$logs\files-before-1.txt") { throw 'Use a new output folder' }
+        # A preparation that did not end measured nothing. It is kept aside.
+        foreach ($folder in $OutputDir,$logs) {
+            if (Test-Path $folder) { Move-Item -LiteralPath $folder "$folder-unprepared-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+        }
         New-Item -ItemType Directory $OutputDir,$logs | Out-Null
+        # Near the root, because some paths in it are long. Always written anew.
+        if (Test-Path $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
+        New-Item -ItemType Directory $m7 | Out-Null
         git archive --format=zip "--output=$logs\m7.zip" $M7Commit Source
         if ($LASTEXITCODE) { throw "Cannot read the control $M7Commit" }
-        Expand-Archive "$logs\m7.zip" "$logs\m7"
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory("$logs\m7.zip", $m7)
         Add-Type -Path "$PSScriptRoot\HiddenDesktop.cs" -OutputAssembly "$logs\HiddenDesktop.exe" -OutputType ConsoleApplication
         foreach ($part in 'Build','SelfTest','Trace') {
             if (Invoke-Runner @("-$part") "$logs\0-$part.log") { throw "$part failed, see $logs\0-$part.log" }
