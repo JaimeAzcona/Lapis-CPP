@@ -223,12 +223,12 @@ begin
     try
       C := W.Ask('t/mute');
       W.Write(Framed('{"jsonrpc":"2.0","id":900000,"result":"x"}'));
-      Catch.Await(Ended, 1500);
-      Observe(C.Failed, 'a reply with an ID that was never given out ends the requests that may have lost theirs');
+      Catch.Await(Ended, 5000);
+      Must(C.Failed, 'a reply with an ID that was never given out ends the requests that may have lost theirs');
       C := W.Ask('t/mute');
       W.Write(Framed('{"jsonrpc":"2.0","id":0,"result":[1,,]}'));
-      Catch.Await(Ended, 1500);
-      Observe(C.Failed, 'and so does a malformed one with the ID 0');
+      Catch.Await(Ended, 5000);
+      Must(C.Failed, 'and so does a malformed one with the ID 0');
     finally W.Free end;
     Keep(Threads <= Baseline, 'no thread is left');
     Keep(Children = 0, 'no server is left');
