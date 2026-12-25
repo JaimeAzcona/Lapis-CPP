@@ -7822,7 +7822,23 @@ begin
   finally Host.Free end;
 end;
 
+// A run that was ended leaves copies of unsaved files. The next one would ask whether
+// to restore them, and nobody answers. Only without -c, in the folder of the tests.
+procedure ForgetEndedRuns;
+var Folder, Name: String;
 begin
+  if ParamStr(2) = '-c' then Exit;
+  Folder := ExtractFilePath(ParamStr(0)) + 'config-lazarus\recovery';
+  if not DirectoryExists(Folder) then Exit;
+  for Folder in TDirectory.GetDirectories(Folder) do begin
+    if not StartsText('session-', ExtractFileName(Folder)) then Continue;
+    for Name in TDirectory.GetFiles(Folder, '*') do SysUtils.DeleteFile(Name);
+    RemoveDir(Folder);
+  end;
+end;
+
+begin
+  ForgetEndedRuns;
   try
     RunSuite;
   except
