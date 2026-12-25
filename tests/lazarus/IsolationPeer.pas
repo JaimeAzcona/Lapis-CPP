@@ -21,7 +21,9 @@
 // lapis/raw {text}, lapis/references {bytes, shape}: answer the editor's next
 // references with that many bytes of 'locations' or, with long paths, 'wide'. Requests: lapis/sync, lapis/huge {bytes}, lapis/deep {depth}.
 // LAPIS_PEER_LOG names a folder for one log per process, LAPIS_PEER_SYNC
-// chooses the change mode (0, 1 or 2).
+// chooses the change mode (0, 1 or 2). LAPIS_PEER_PAUSE models a server that puts
+// its analysis off: diagnostics come once no request and no edit has been read for
+// that many ms, or never if it is -1.
 unit IsolationPeer;
 
 {$mode delphi}{$H+}
@@ -42,7 +44,19 @@ type
     destructor Destroy; override;
   end;
 
+  // One version of one document whose diagnostics wait for a pause.
+  TAnalysis = class(TThread)
+    Lock: TCriticalSection;
+    Due: TStringList; // uri=body
+    Last: QWord;
+    procedure Execute; override;
+    procedure Request;
+    procedure Add(const Uri, Body: String);
+  end;
+
 var
+  Analysis: TAnalysis;
+  Rest: Integer;
   Input, Output: THandle;
   OutLock: TCriticalSection;
   Log: TFileStream;
@@ -175,6 +189,38 @@ begin
   for I := 0 to Ord(P.Get('twice', False)) do SendText(Body, Piece, P.Get('drip', 0));
 end;
 
+procedure TAnalysis.Request;
+begin
+  Lock.Enter;
+  Last := GetTickCount64;
+  Lock.Leave;
+end;
+
+procedure TAnalysis.Add(const Uri, Body: String);
+begin
+  Lock.Enter;
+  Due.Values[Uri] := Body;
+  Last := GetTickCount64;
+  Lock.Leave;
+end;
+
+procedure TAnalysis.Execute;
+var Body: String;
+begin
+  repeat
+    Sleep(5);
+    Body := '';
+    Lock.Enter;
+    try
+      if (Due.Count > 0) and (Rest >= 0) and (GetTickCount64 >= Last + QWord(Rest)) then begin
+        Body := Due.ValueFromIndex[0];
+        Due.Delete(0);
+      end;
+    finally Lock.Leave end;
+    if Body <> '' then SendText(Body);
+  until False;
+end;
+
 destructor TLate.Destroy;
 begin
   Pressure.Free;
@@ -265,10 +311,16 @@ var
   end;
 
   procedure Publish(const Target, Message: String; V: Integer);
+  var News: TJSONObject;
   begin
-    Send(TJSONObject.Create(['jsonrpc', '2.0', 'method', 'textDocument/publishDiagnostics', 'params',
+    News := TJSONObject.Create(['jsonrpc', '2.0', 'method', 'textDocument/publishDiagnostics', 'params',
       TJSONObject.Create(['uri', Target, 'version', V, 'diagnostics',
-        TJSONArray.Create([TJSONObject.Create(['range', Range(0, 0, 1), 'severity', 2, 'message', Message])])])]));
+        TJSONArray.Create([TJSONObject.Create(['range', Range(0, 0, 1), 'severity', 2, 'message', Message])])])]);
+    if Analysis = nil then Send(News)
+    else begin
+      Analysis.Add(Target, News.AsJSON);
+      News.Free;
+    end;
   end;
 
   function RenameEdit(Line, First, Last: Integer): TJSONObject;
@@ -346,6 +398,13 @@ begin
   ListBytes := 0;
   Used := 0;
   Sync := StrToIntDef(SysUtils.GetEnvironmentVariable('LAPIS_PEER_SYNC'), 1);
+  Rest := StrToIntDef(SysUtils.GetEnvironmentVariable('LAPIS_PEER_PAUSE'), 0);
+  if Rest <> 0 then begin
+    Analysis := TAnalysis.Create(True);
+    Analysis.Lock := TCriticalSection.Create;
+    Analysis.Due := TStringList.Create;
+    Analysis.Start;
+  end;
   Log := nil;
   Row := SysUtils.GetEnvironmentVariable('LAPIS_PEER_LOG');
   if Row <> '' then
@@ -368,6 +427,7 @@ begin
       end;
       I := LastDelimiter('/', Uri);
       Other := Copy(Uri, 1, I) + 'other.cpp';
+      if (Id <> 0) and (Analysis <> nil) then Analysis.Request;
       if (P <> nil) and (P.Find('pressure') is TJSONObject) then begin
         Note('G ' + Method + ' #' + IntToStr(Id));
         Doc := TJSONObject(P.Find('pressure'));

@@ -10,7 +10,7 @@ unit SpiderBroker;
 
 interface
 
-uses Windows, Classes, SysUtils, SyncObjs, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames;
+uses Windows, Classes, SysUtils, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames;
 
 const
   GraphReplyLimit = 8 * 1024 * 1024; // a larger reply is read and dropped
@@ -58,10 +58,15 @@ type
     InFlight, Queued, StartsPerSecond: Integer;
     Owed: Integer; // replies a server may still owe, cancelled ones included
     QuietMs, RequestMs, BatchMs: Integer;
+    // Only for a server that computes diagnostics in pauses (NeedsPauses). Rest: from
+    // its last answer to the next request, 0 for none. Diagnostics: the longest wait
+    // for those of changed documents, since not every change gets some.
+    RestMs, DiagnosticsMs: Integer;
   end;
 
   // Why nothing starts now.
-  TGraphHold = (ghNone, ghIdle, ghHidden, ghBatch, ghInFlight, ghRate, ghTyping, ghEditor, ghUnsynchronized, ghOwed);
+  TGraphHold = (ghNone, ghIdle, ghHidden, ghBatch, ghInFlight, ghRate, ghTyping, ghEditor, ghUnsynchronized, ghOwed,
+    ghResting, ghDiagnostics);
 
   TGraphStats = record
     Started, Finished: Integer;
@@ -72,6 +77,7 @@ type
   end;
 
   // Counts reply text from the first stored byte until the decoder frees it.
+  // Any thread, and nobody waits.
   IGraphMeter = interface
     function Reserve(Size: Integer): Boolean;
     procedure Release(Size: Integer);
@@ -79,29 +85,35 @@ type
     function Peak: Int64;
   end;
 
-  TLaneState = (lnWaiting, lnDecoding, lnDone, lnInvalid, lnOversized, lnOverloaded, lnPreempted, lnDown);
+  // Idle: no request. Down: no more requests either.
+  TLaneState = (lnIdle, lnWaiting, lnDecoding, lnDone, lnInvalid, lnOversized, lnOverloaded, lnPreempted, lnDown);
 
-  TGraphDecoder = class;
+  TGraphLane = class;
+
+  // What the decoder thread has to do. Any thread leaves work here, and nobody
+  // waits. Once it is stopped, whoever leaves something clears it away.
+  IGraphTray = interface
+    procedure Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
+    // Frees the reply, which can be thousands of blocks, on the thread that made it.
+    procedure Discard(Reply: TGraphReply);
+    procedure Stop;
+  end;
 
   // One connection. Outlives the broker while the client's reader needs it.
+  // It has one request at a time. FWord holds the ID and the state of that request
+  // and changes in one processor instruction, so the UI thread never waits for the
+  // reader or the decoder, which Windows can suspend at any point for many ms.
   TGraphLane = class(TInterfacedObject, ILspSideLane, ILspSideLoss)
-  private type
-    TEntry = class
-      State: TLaneState;
-      Reply: TGraphReply;
-      Reserved: Integer;
-      destructor Destroy; override;
-    end;
   private
-    FLock: TCriticalSection;
-    FEntries: TObjectDictionary<Integer, TEntry>;
-    FHeld: TDictionary<Integer, Integer>; // reserved bytes of the body being read
-    FDown: Boolean;
+    FWord: Int64;
+    FReply: TGraphReply; // written before lnDone, then the UI thread's
+    FHeldId, FHeld: Integer; // bytes reserved for the body being read. Reader thread
     FMeter: IGraphMeter;
-    FDecoder: TGraphDecoder; // used only under FLock while not FDown
-    procedure Free1(Id: Integer);
+    FTray: IGraphTray;
+    function Move(Id: Integer; Before, After: TLaneState): Boolean;
+    procedure Unhold(Id: Integer);
   public
-    constructor Create(const Meter: IGraphMeter; Decoder: TGraphDecoder);
+    constructor Create(const Meter: IGraphMeter; const Tray: IGraphTray);
     destructor Destroy; override;
     function Accept(Id, Size: Integer): Boolean;
     function Wanted(Id: Integer): Boolean;
@@ -114,28 +126,24 @@ type
     procedure Down;
     // Decoder thread
     procedure Decoded(Id: Integer; Reply: TGraphReply);
-    // UI thread. True once the request has ended; the entry is then gone.
+    // UI thread. True once the request has ended; the lane then forgets it.
     function Poll(Id: Integer; out State: TLaneState; out Reply: TGraphReply): Boolean;
     procedure Abandon(Id: Integer);
   end;
 
-  // One low-priority thread turns reply text into bounded items.
+  // One thread turns reply text into bounded items. It reads the text at a low
+  // priority. Whatever takes the locks of the heap, which the UI thread needs as
+  // well, runs at the normal one: a thread that waits for the processor behind all
+  // others must not hold them.
   TGraphDecoder = class(TThread)
-  private type
-    TJob = record Id, Size: Integer; Text: ILspText; Lane: TGraphLane; Hold: ILspSideLane end;
   private
-    FLock: TCriticalSection;
-    FWake: TEvent;
-    FJobs: TQueue<TJob>;
-    FMeter: IGraphMeter;
-    FStop: Boolean;
+    FTray: IGraphTray;
     procedure Execute; override;
   public
     constructor Create(const Meter: IGraphMeter);
-    destructor Destroy; override;
-    procedure Push(Lane: TGraphLane; Id: Integer; const Text: ILspText);
     // Returns at once. The thread drops its jobs and ends by itself.
     procedure Retire;
+    property Tray: IGraphTray read FTray;
   end;
 
   TGraphBroker = class
@@ -144,7 +152,6 @@ type
       Ticket: Int64;
       Intent: TGraphIntent;
       Origin: TGraphOrigin;
-      Revision: Int64;
       Sent, Doomed: Boolean;
       Verdict: TGraphOutcome; // when Doomed
       Id: Integer;
@@ -152,12 +159,18 @@ type
       Lane: TGraphLane;
       Hold: ILspSideLane;
     end;
+    TTurn = record
+      Served: Int64; // number of its last start
+      Started, Busy: QWord; // its last start, and when it last had a request to answer
+    end;
   private
     FServers: TLspManager;
     FPermit: TGraphPermit;
     FWork: TList<TWork>;
     FLanes: TDictionary<Int64, ILspSideLane>;
-    FServed: TDictionary<Int64, Int64>;
+    FTurns: TDictionary<Int64, TTurn>; // by lease
+    FStamp: Int64; // the last change seen
+    FChanged: QWord; // and when it was
     FMeter: IGraphMeter;
     FDecoder: TGraphDecoder;
     FTimer: TTimer;
@@ -178,6 +191,10 @@ type
     // The session that still has this work's connection and document, or nil.
     function Holder(Work: TWork): TLspSession;
     function Leased(Lease: Int64): TLspSession;
+    procedure Discard(var Reply: TGraphReply);
+    function Turn(Lease: Int64): TTurn;
+    procedure NoteBusy(Lease: Int64);
+    function Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
     procedure StopRequest(Work: TWork);
     function Collect: Boolean;
     function Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
@@ -186,6 +203,7 @@ type
     function GetStats: TGraphStats;
   protected
     function Clock: QWord; virtual;
+    function NewMeter: IGraphMeter; virtual;
   public
     Limits: TGraphLimits;
     // Without a timer the owner calls Tick, as the tests do.
@@ -232,20 +250,32 @@ var Retired: TList<TGraphDecoder>; // UI thread only
 
 { Reply text }
 
-function SliceReply(Data: PAnsiChar; Size: Integer; Reply: TGraphReply; Stop: PBoolean): Boolean;
-var P, Last, First, ErrorAt, ErrorEnd: PAnsiChar; Name: ShortString; Found: Boolean; V: TJSONData; Text: String;
+type
+  TSpan = record At: PAnsiChar; Size: Integer end;
+  // Where the kept items stand in the text.
+  TReplyScan = record
+    Items: array[0..GraphItemLimit - 1] of TSpan;
+    Count, Seen, Skipped: Integer;
+    Bytes: Int64;
+    Error: TSpan;
+  end;
+
+// Reads the whole text, but takes no memory.
+function ScanReply(Data: PAnsiChar; Size: Integer; out Scan: TReplyScan; Stop: PBoolean): Boolean;
+var P, Last, First: PAnsiChar; Name: ShortString; Found: Boolean;
 
   procedure Keep(Item: PAnsiChar);
   var Size: Integer;
   begin
-    Inc(Reply.Seen);
+    Inc(Scan.Seen);
     Size := P - Item;
-    if (Length(Reply.Items) >= GraphItemLimit) or (Reply.Bytes + Size > GraphRetainLimit) then
-      Inc(Reply.Skipped)
+    if (Scan.Count >= GraphItemLimit) or (Scan.Bytes + Size > GraphRetainLimit) then
+      Inc(Scan.Skipped)
     else begin
-      SetLength(Reply.Items, Length(Reply.Items) + 1);
-      SetString(Reply.Items[High(Reply.Items)], Item, Size);
-      Inc(Reply.Bytes, Size);
+      Scan.Items[Scan.Count].At := Item;
+      Scan.Items[Scan.Count].Size := Size;
+      Inc(Scan.Count);
+      Inc(Scan.Bytes, Size);
     end;
   end;
 
@@ -272,11 +302,14 @@ var P, Last, First, ErrorAt, ErrorEnd: PAnsiChar; Name: ShortString; Found: Bool
 
 begin
   Result := False;
+  Scan.Count := 0;
+  Scan.Seen := 0;
+  Scan.Skipped := 0;
+  Scan.Bytes := 0;
+  Scan.Error.At := nil;
   P := Data;
   Last := P + Size;
   Found := False;
-  ErrorAt := nil;
-  ErrorEnd := nil;
   SkipBlank(P, Last);
   if (P >= Last) or (P^ <> '{') then Exit;
   Inc(P);
@@ -296,7 +329,10 @@ begin
       end;
     end else begin
       if SkipJson(P, Last, GraphDepthLimit) <> jsOk then Exit;
-      if Name = 'error' then begin ErrorAt := First; ErrorEnd := P end;
+      if Name = 'error' then begin
+        Scan.Error.At := First;
+        Scan.Error.Size := P - First;
+      end;
     end;
     SkipBlank(P, Last);
     if P >= Last then Exit;
@@ -307,10 +343,24 @@ begin
   Inc(P);
   SkipBlank(P, Last);
   if P <> Last then Exit;
-  if (ErrorAt <> nil) and (ErrorAt^ <> 'n') then begin
+  if (Scan.Error.At <> nil) and (Scan.Error.At^ = 'n') then Scan.Error.At := nil;
+  Result := Found or (Scan.Error.At <> nil);
+end;
+
+// Copies what the scan found. False if the error is unreadable.
+function KeepReply(const Scan: TReplyScan; Reply: TGraphReply): Boolean;
+var I: Integer; V: TJSONData; Text: String;
+begin
+  Result := False;
+  Reply.Seen := Scan.Seen;
+  Reply.Skipped := Scan.Skipped;
+  Reply.Bytes := Scan.Bytes;
+  SetLength(Reply.Items, Scan.Count);
+  for I := 0 to Scan.Count - 1 do SetString(Reply.Items[I], Scan.Items[I].At, Scan.Items[I].Size);
+  if Scan.Error.At <> nil then begin
     Reply.Error := 'The server refused the request.';
-    if ErrorEnd - ErrorAt <= 64 * 1024 then begin
-      SetString(Text, ErrorAt, ErrorEnd - ErrorAt);
+    if Scan.Error.Size <= 64 * 1024 then begin
+      SetString(Text, Scan.Error.At, Scan.Error.Size);
       V := nil;
       try
         try
@@ -321,9 +371,14 @@ begin
         on Exception do Exit;
       end;
     end;
-    Exit(True);
   end;
-  Result := Found;
+  Result := True;
+end;
+
+function SliceReply(Data: PAnsiChar; Size: Integer; Reply: TGraphReply; Stop: PBoolean): Boolean;
+var Scan: TReplyScan;
+begin
+  Result := ScanReply(Data, Size, Scan, Stop) and KeepReply(Scan, Reply);
 end;
 
 { Meter }
@@ -331,226 +386,325 @@ end;
 type
   TGraphMeter = class(TInterfacedObject, IGraphMeter)
   private
-    FLock: TCriticalSection;
     FStored, FPeak: Int64;
   public
-    constructor Create;
-    destructor Destroy; override;
     function Reserve(Size: Integer): Boolean;
     procedure Release(Size: Integer);
     function Stored: Int64;
     function Peak: Int64;
   end;
 
-constructor TGraphMeter.Create;
-begin
-  inherited;
-  FLock := TCriticalSection.Create;
-end;
-
-destructor TGraphMeter.Destroy;
-begin
-  FLock.Free;
-  inherited;
-end;
-
 function TGraphMeter.Reserve(Size: Integer): Boolean;
+var Was, Top: Int64;
 begin
-  FLock.Enter;
-  try
-    Result := FStored + Size <= GraphReservation;
-    if Result then Inc(FStored, Size);
-    if FStored > FPeak then FPeak := FStored;
-  finally FLock.Leave end;
+  repeat
+    Was := FStored;
+    if Was + Size > GraphReservation then Exit(False);
+  until InterlockedCompareExchange64(FStored, Was + Size, Was) = Was;
+  repeat
+    Top := FPeak;
+  until (Was + Size <= Top) or (InterlockedCompareExchange64(FPeak, Was + Size, Top) = Top);
+  Result := True;
 end;
 
 procedure TGraphMeter.Release(Size: Integer);
 begin
-  FLock.Enter;
-  try Dec(FStored, Size) finally FLock.Leave end;
+  InterlockedExchangeAdd64(FStored, -Int64(Size));
 end;
 
 function TGraphMeter.Stored: Int64;
 begin
-  FLock.Enter;
-  try Result := FStored finally FLock.Leave end;
+  Result := FStored;
 end;
 
 function TGraphMeter.Peak: Int64;
 begin
-  FLock.Enter;
-  try Result := FPeak finally FLock.Leave end;
+  Result := FPeak;
+end;
+
+{ Tray }
+
+type
+  // Text to decode for a lane, or a reply to free.
+  TJob = class
+    Next: TJob;
+    Id: Integer;
+    Text: ILspText;
+    Lane: TGraphLane;
+    Hold: ILspSideLane;
+    Reply: TGraphReply;
+    destructor Destroy; override;
+  end;
+
+  TGraphTray = class(TInterfacedObject, IGraphTray)
+  private
+    FMeter: IGraphMeter;
+    FWake: THandle;
+    FJobs: TJob; // latest first
+    FStop: Boolean;
+    procedure Push(Job: TJob);
+    function Take: TJob;
+    procedure Drop(Job: TJob);
+    procedure Clear;
+  public
+    constructor Create(const Meter: IGraphMeter);
+    destructor Destroy; override;
+    procedure Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
+    procedure Discard(Reply: TGraphReply);
+    procedure Stop;
+  end;
+
+destructor TJob.Destroy;
+begin
+  Reply.Free;
+  inherited;
+end;
+
+constructor TGraphTray.Create(const Meter: IGraphMeter);
+begin
+  inherited Create;
+  FMeter := Meter;
+  FWake := CreateEvent(nil, False, False, nil);
+  if FWake = 0 then RaiseLastOSError;
+end;
+
+destructor TGraphTray.Destroy;
+begin
+  if FMeter <> nil then Clear;
+  if FWake <> 0 then CloseHandle(FWake);
+  inherited;
+end;
+
+procedure TGraphTray.Push(Job: TJob);
+var Was: Pointer;
+begin
+  repeat
+    Was := FJobs;
+    Job.Next := TJob(Was);
+  until System.InterlockedCompareExchange(Pointer(FJobs), Pointer(Job), Was) = Was;
+  // Either this thread sees the stop, or the decoder sees the job when it ends.
+  if FStop then Clear else SetEvent(FWake);
+end;
+
+// All jobs, the oldest first.
+function TGraphTray.Take: TJob;
+var Job, Next: TJob;
+begin
+  Result := nil;
+  Job := TJob(System.InterlockedExchange(Pointer(FJobs), nil));
+  while Job <> nil do begin
+    Next := Job.Next;
+    Job.Next := Result;
+    Result := Job;
+    Job := Next;
+  end;
+end;
+
+// Frees a job and gives back the room of its text.
+procedure TGraphTray.Drop(Job: TJob);
+var Size: Integer;
+begin
+  Size := 0;
+  if Job.Text <> nil then Size := Job.Text.Size;
+  Job.Free;
+  if Size > 0 then FMeter.Release(Size);
+end;
+
+procedure TGraphTray.Clear;
+var Job, Next: TJob;
+begin
+  Job := Take;
+  while Job <> nil do begin
+    Next := Job.Next;
+    Drop(Job);
+    Job := Next;
+  end;
+end;
+
+procedure TGraphTray.Decode(Lane: TGraphLane; Id: Integer; const Text: ILspText);
+var Job: TJob;
+begin
+  Job := TJob.Create;
+  Job.Id := Id;
+  Job.Text := Text;
+  Job.Lane := Lane;
+  Job.Hold := Lane;
+  Push(Job);
+end;
+
+procedure TGraphTray.Discard(Reply: TGraphReply);
+var Job: TJob;
+begin
+  if Reply = nil then Exit;
+  Job := TJob.Create;
+  Job.Reply := Reply;
+  Push(Job);
+end;
+
+procedure TGraphTray.Stop;
+begin
+  FStop := True;
+  SetEvent(FWake);
 end;
 
 { TGraphLane }
 
-destructor TGraphLane.TEntry.Destroy;
+function LaneWord(Id: Integer; State: TLaneState): Int64;
 begin
-  Reply.Free;
-  inherited;
+  Result := Int64(Id) shl 8 or Ord(State);
 end;
 
-constructor TGraphLane.Create(const Meter: IGraphMeter; Decoder: TGraphDecoder);
+function WordState(Value: Int64): TLaneState;
+begin
+  Result := TLaneState(Value and $FF);
+end;
+
+constructor TGraphLane.Create(const Meter: IGraphMeter; const Tray: IGraphTray);
 begin
   inherited Create;
   FMeter := Meter;
-  FDecoder := Decoder;
-  FLock := TCriticalSection.Create;
-  FEntries := TObjectDictionary<Integer, TEntry>.Create([doOwnsValues]);
-  FHeld := TDictionary<Integer, Integer>.Create;
+  FTray := Tray;
 end;
 
 destructor TGraphLane.Destroy;
-var Size: Integer;
 begin
-  for Size in FHeld.Values do FMeter.Release(Size);
-  FHeld.Free;
-  FEntries.Free;
-  FLock.Free;
+  Unhold(FHeldId);
+  FReply.Free;
   inherited;
 end;
 
-procedure TGraphLane.Free1(Id: Integer);
-var Size: Integer;
+function TGraphLane.Move(Id: Integer; Before, After: TLaneState): Boolean;
+var Old: Int64;
 begin
-  if not FHeld.TryGetValue(Id, Size) then Exit;
-  FHeld.Remove(Id);
-  FMeter.Release(Size);
+  Old := LaneWord(Id, Before);
+  Result := InterlockedCompareExchange64(FWord, LaneWord(Id, After), Old) = Old;
+end;
+
+procedure TGraphLane.Unhold(Id: Integer);
+begin
+  if (FHeld = 0) or (Id <> FHeldId) then Exit;
+  FMeter.Release(FHeld);
+  FHeld := 0;
 end;
 
 procedure TGraphLane.Expect(Id: Integer);
+var Was: Int64;
 begin
-  FLock.Enter;
-  try if not FDown then FEntries.Add(Id, TEntry.Create) finally FLock.Leave end;
+  repeat
+    Was := FWord;
+    if WordState(Was) = lnDown then Exit;
+    Abandon(Was shr 8);
+    Was := FWord;
+  until (WordState(Was) = lnIdle) and (InterlockedCompareExchange64(FWord, LaneWord(Id, lnWaiting), Was) = Was);
 end;
 
 procedure TGraphLane.Unsent(Id: Integer);
-var E: TEntry;
 begin
-  FLock.Enter;
-  try
-    // After Preempt the entry stays, because it holds the outcome.
-    if FEntries.TryGetValue(Id, E) and (E.State = lnWaiting) then FEntries.Remove(Id);
-  finally FLock.Leave end;
+  // After Preempt the request stays, because its state is the outcome.
+  Move(Id, lnWaiting, lnIdle);
 end;
 
 // The ticket ends in the next tick. A reply that has already arrived counts.
 procedure TGraphLane.Lost(Id: Integer);
-var E: TEntry;
 begin
-  FLock.Enter;
-  try
-    if FEntries.TryGetValue(Id, E) and (E.State = lnWaiting) then E.State := lnInvalid;
-  finally FLock.Leave end;
+  Move(Id, lnWaiting, lnInvalid);
 end;
 
 function TGraphLane.Accept(Id, Size: Integer): Boolean;
-var E: TEntry;
 begin
-  FLock.Enter;
-  try
-    // Also refuses a second reply to one request, and one nobody asked for.
-    Result := not FDown and FEntries.TryGetValue(Id, E) and (E.State = lnWaiting);
-    if not Result then Exit;
-    if Size > GraphReplyLimit then E.State := lnOversized
-    else if not FMeter.Reserve(Size) then E.State := lnOverloaded
-    else FHeld.AddOrSetValue(Id, Size);
-    Result := E.State = lnWaiting;
-  finally FLock.Leave end;
+  // Also refuses a second reply to one request, and one nobody asked for.
+  Result := Wanted(Id);
+  if not Result then Exit;
+  if Size > GraphReplyLimit then begin
+    Move(Id, lnWaiting, lnOversized);
+    Exit(False);
+  end;
+  if not FMeter.Reserve(Size) then begin
+    Move(Id, lnWaiting, lnOverloaded);
+    Exit(False);
+  end;
+  Unhold(FHeldId);
+  FHeldId := Id;
+  FHeld := Size;
 end;
 
 function TGraphLane.Wanted(Id: Integer): Boolean;
-var E: TEntry;
 begin
-  FLock.Enter;
-  try Result := not FDown and FEntries.TryGetValue(Id, E) and (E.State = lnWaiting) finally FLock.Leave end;
+  Result := FWord = LaneWord(Id, lnWaiting);
 end;
 
 procedure TGraphLane.Dropped(Id: Integer);
 begin
-  FLock.Enter;
-  try Free1(Id) finally FLock.Leave end;
+  Unhold(Id);
 end;
 
 procedure TGraphLane.Receive(Id: Integer; const Text: ILspText);
-var E: TEntry;
 begin
-  FLock.Enter;
-  try
-    if FDown or not FEntries.TryGetValue(Id, E) or (E.State <> lnWaiting) then begin
-      Free1(Id);
-      Exit;
-    end;
-    E.State := lnDecoding;
-    FHeld.Remove(Id); // the decoder releases it
-    FDecoder.Push(Self, Id, Text);
-  finally FLock.Leave end;
+  if Move(Id, lnWaiting, lnDecoding) then begin
+    FHeld := 0; // the decoder releases it
+    FTray.Decode(Self, Id, Text);
+  end else Unhold(Id);
 end;
 
 procedure TGraphLane.Decoded(Id: Integer; Reply: TGraphReply);
-var E: TEntry;
 begin
-  FLock.Enter;
-  try
-    if not FDown and FEntries.TryGetValue(Id, E) and (E.State = lnDecoding) then begin
-      if Reply = nil then E.State := lnInvalid else E.State := lnDone;
-      E.Reply := Reply;
-      Reply := nil;
-    end;
-  finally FLock.Leave end;
-  Reply.Free;
+  // Nobody else touches FReply before the state is lnDone. One thread decodes for
+  // the lane, one reply after the other.
+  FReply := Reply;
+  if Reply = nil then Move(Id, lnDecoding, lnInvalid)
+  else if not Move(Id, lnDecoding, lnDone) then begin
+    FReply := nil;
+    Reply.Free;
+  end;
 end;
 
 function TGraphLane.Preempt: TArray<Integer>;
-var Id: Integer; E: TEntry;
+var Id: Integer;
 begin
+  // A reply that has already arrived costs the server nothing more.
   Result := nil;
-  FLock.Enter;
-  try
-    // A reply that has already arrived costs the server nothing more.
-    for Id in FEntries.Keys do begin
-      E := FEntries[Id];
-      if E.State = lnWaiting then begin
-        E.State := lnPreempted;
-        Result := Result + [Id];
-      end;
-    end;
-  finally FLock.Leave end;
+  Id := FWord shr 8;
+  if Move(Id, lnWaiting, lnPreempted) then Result := [Id];
 end;
 
 procedure TGraphLane.Down;
+var Reply: TGraphReply;
 begin
-  FLock.Enter;
-  try
-    FDown := True;
-    FDecoder := nil;
-    FEntries.Clear;
-  finally FLock.Leave end;
+  if WordState(InterlockedExchange64(FWord, LaneWord(0, lnDown))) <> lnDone then Exit;
+  Reply := FReply;
+  FReply := nil;
+  FTray.Discard(Reply);
 end;
 
 function TGraphLane.Poll(Id: Integer; out State: TLaneState; out Reply: TGraphReply): Boolean;
-var E: TEntry;
+var Now: Int64;
 begin
   Reply := nil;
-  FLock.Enter;
-  try
-    if FDown or not FEntries.TryGetValue(Id, E) then begin
-      State := lnDown;
-      Exit(True);
-    end;
-    State := E.State;
-    Result := not (State in [lnWaiting, lnDecoding]);
-    if not Result then Exit;
-    Reply := E.Reply;
-    E.Reply := nil;
-    FEntries.Remove(Id);
-  finally FLock.Leave end;
+  Now := FWord;
+  State := WordState(Now);
+  if (Now shr 8 <> Id) or (State = lnIdle) then State := lnDown;
+  if State = lnDown then Exit(True);
+  Result := not (State in [lnWaiting, lnDecoding]);
+  if not Result then Exit;
+  // Only the UI thread changes a final state.
+  if State = lnDone then begin
+    Reply := FReply;
+    FReply := nil;
+  end;
+  InterlockedExchange64(FWord, LaneWord(0, lnIdle));
 end;
 
 procedure TGraphLane.Abandon(Id: Integer);
+var Was: Int64; Reply: TGraphReply;
 begin
-  FLock.Enter;
-  try FEntries.Remove(Id) finally FLock.Leave end;
+  repeat
+    Was := FWord;
+    if (Was shr 8 <> Id) or (WordState(Was) in [lnIdle, lnDown]) then Exit;
+  until InterlockedCompareExchange64(FWord, LaneWord(0, lnIdle), Was) = Was;
+  if WordState(Was) <> lnDone then Exit;
+  Reply := FReply;
+  FReply := nil;
+  FTray.Discard(Reply);
 end;
 
 { TGraphDecoder }
@@ -558,79 +712,49 @@ end;
 constructor TGraphDecoder.Create(const Meter: IGraphMeter);
 begin
   inherited Create(True);
-  FMeter := Meter;
-  FLock := TCriticalSection.Create;
-  FWake := TEvent.Create(nil, False, False, '');
-  FJobs := TQueue<TJob>.Create;
-  Priority := tpLower;
+  FTray := TGraphTray.Create(Meter);
   Start;
-end;
-
-destructor TGraphDecoder.Destroy;
-begin
-  FJobs.Free;
-  FWake.Free;
-  FLock.Free;
-  inherited;
-end;
-
-procedure TGraphDecoder.Push(Lane: TGraphLane; Id: Integer; const Text: ILspText);
-var Job: TJob;
-begin
-  Job.Id := Id;
-  Job.Size := Text.Size;
-  Job.Text := Text;
-  Job.Lane := Lane;
-  Job.Hold := Lane;
-  FLock.Enter;
-  try FJobs.Enqueue(Job) finally FLock.Leave end;
-  FWake.SetEvent;
 end;
 
 procedure TGraphDecoder.Retire;
 begin
-  FLock.Enter;
-  try
-    FStop := True;
-    while FJobs.Count > 0 do FMeter.Release(FJobs.Dequeue.Size);
-  finally FLock.Leave end;
-  FWake.SetEvent;
+  FTray.Stop;
   Retired.Add(Self);
 end;
 
 procedure TGraphDecoder.Execute;
-var Job: TJob; Have, Ending: Boolean; Reply: TGraphReply; Good: Boolean;
+var Tray: TGraphTray; Job, Next: TJob; Reply: TGraphReply; Scan: TReplyScan; Good: Boolean;
 begin
-  repeat
-    Have := False;
-    FLock.Enter;
-    try
-      Ending := FStop;
-      if not Ending and (FJobs.Count > 0) then begin
-        Job := FJobs.Dequeue;
-        Have := True;
-      end;
-    finally FLock.Leave end;
-    if Ending then Exit;
-    if not Have then begin
-      FWake.WaitFor(INFINITE);
-      Continue;
+  Tray := FTray as TGraphTray;
+  while not Tray.FStop do begin
+    Job := Tray.Take;
+    if Job = nil then begin
+      Priority := tpLower; // waking it must not cost the UI thread its processor
+      WaitForSingleObject(Tray.FWake, INFINITE);
+      Priority := tpNormal;
     end;
-    Reply := TGraphReply.Create;
-    try
-      try
-        Good := SliceReply(Job.Text.Data, Job.Size, Reply, @FStop);
-      except
-        on Exception do Good := False;
+    while Job <> nil do begin
+      Next := Job.Next;
+      if (Job.Text <> nil) and not Tray.FStop then begin
+        Reply := TGraphReply.Create;
+        Priority := tpLower;
+        Good := ScanReply(Job.Text.Data, Job.Text.Size, Scan, @Tray.FStop);
+        Priority := tpNormal;
+        try
+          Good := Good and KeepReply(Scan, Reply);
+        except
+          on Exception do Good := False;
+        end;
+        if not Good then FreeAndNil(Reply);
+        Tray.FMeter.Release(Job.Text.Size);
+        Job.Text := nil;
+        Job.Lane.Decoded(Job.Id, Reply);
       end;
-      if not Good then FreeAndNil(Reply);
-    finally
-      Job.Text := nil;
-      FMeter.Release(Job.Size);
+      Tray.Drop(Job);
+      Job := Next;
     end;
-    Job.Lane.Decoded(Job.Id, Reply);
-    Job.Hold := nil;
-  until False;
+  end;
+  Tray.Clear;
 end;
 
 { TGraphBroker }
@@ -649,11 +773,14 @@ begin
   Limits.QuietMs := 500;
   Limits.RequestMs := 5000;
   Limits.BatchMs := 10000;
+  // Pyright needs 250 ms. The rest is for a machine that is busy. Provisional.
+  Limits.RestMs := 400;
+  Limits.DiagnosticsMs := 3000;
   FWork := TList<TWork>.Create;
   FLanes := TDictionary<Int64, ILspSideLane>.Create;
-  FServed := TDictionary<Int64, Int64>.Create;
+  FTurns := TDictionary<Int64, TTurn>.Create;
   FStarts := TQueue<QWord>.Create;
-  FMeter := TGraphMeter.Create;
+  FMeter := NewMeter;
   if WithTimer then begin
     FTimer := TTimer.Create(nil);
     FTimer.Enabled := False;
@@ -685,7 +812,7 @@ begin
   FLanes.Free;
   if FDecoder <> nil then FDecoder.Retire;
   FTimer.Free;
-  FServed.Free;
+  FTurns.Free;
   FStarts.Free;
   FWork.Free;
   ReapRetired;
@@ -720,6 +847,11 @@ begin
   Result := GetTickCount64;
 end;
 
+function TGraphBroker.NewMeter: IGraphMeter;
+begin
+  Result := TGraphMeter.Create;
+end;
+
 function TGraphBroker.GetStats: TGraphStats;
 begin
   Result := FStats;
@@ -742,41 +874,55 @@ end;
 // Removes the work before the receiver runs, so a receiver can cancel, submit,
 // pump messages or free the broker. False if the broker is gone.
 function TGraphBroker.Finish(Work: TWork; Outcome: TGraphOutcome; Reply: TGraphReply): Boolean;
-var Alive: Boolean; Outer: PBoolean;
+var Alive: Boolean; Outer: PBoolean; Tray: IGraphTray;
 begin
   FWork.Remove(Work);
   Inc(FStats.Finished);
   Inc(FStats.Outcomes[Outcome]);
+  if Work.Sent then NoteBusy(Work.Origin.Lease);
+  if Reply <> nil then Tray := FDecoder.Tray; // the receiver may free the broker
   Guard(Alive, Outer);
   try
     if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);
   finally
-    Reply.Free;
+    if Reply <> nil then Tray.Discard(Reply);
     Work.Free;
     Unguard(Alive, Outer);
   end;
   Result := Alive;
 end;
 
+procedure TGraphBroker.Discard(var Reply: TGraphReply);
+begin
+  if Reply <> nil then FDecoder.Tray.Discard(Reply);
+  Reply := nil;
+end;
+
+// While nothing has changed, the document is still bound to the session that it
+// had, and only that session's connection can have ended. So a tick that finds
+// nothing new needs neither the path nor the heap.
 function TGraphBroker.Holder(Work: TWork): TLspSession;
 begin
+  if LspMutations = Work.Origin.Stamp then Exit(Leased(Work.Origin.Lease));
   Result := FServers.Find(Work.Intent.Path);
   if (Result <> nil) and ((Work.Origin.Lease = 0) or (Result.Lease <> Work.Origin.Lease)) then Result := nil;
 end;
 
 function TGraphBroker.Leased(Lease: Int64): TLspSession;
+var I: Integer;
 begin
   if Lease <> 0 then
-    for Result in FServers.All do if Result.Lease = Lease then Exit;
+    for I := 0 to FServers.Count - 1 do begin
+      Result := FServers.Items[I];
+      if Result.Lease = Lease then Exit;
+    end;
   Result := nil;
 end;
 
 function TGraphBroker.Current(Work: TWork): Boolean;
-var Session: TLspSession;
 begin
-  Session := Holder(Work);
-  Result := (Session <> nil) and (LspMutations = Work.Origin.Stamp) and
-    (Session.DocumentRevision(Work.Intent.Path) = Work.Revision);
+  // The stamp counts every change of any document's revision too.
+  Result := (LspMutations = Work.Origin.Stamp) and (Leased(Work.Origin.Lease) <> nil);
 end;
 
 function TGraphBroker.Submit(const Intent: TGraphIntent): Int64;
@@ -810,7 +956,6 @@ begin
   if (Session = nil) or (Session.Lease = 0) then Doom(goUnavailable)
   else begin
     Work.Origin.Lease := Session.Lease;
-    Work.Revision := Session.DocumentRevision(Intent.Path);
     if (Intent.Origin.Lease <> 0) and ((Intent.Origin.Lease <> Work.Origin.Lease) or
        (Intent.Origin.Stamp <> Work.Origin.Stamp)) then Doom(goStale);
     if not Permitted or (Intent.Needs - Session.Features <> []) then
@@ -887,10 +1032,10 @@ begin
 end;
 
 function TGraphBroker.Waiting: Integer;
-var Work: TWork;
+var I: Integer;
 begin
   Result := 0;
-  for Work in FWork do if not Work.Sent then Inc(Result);
+  for I := 0 to FWork.Count - 1 do if not FWork[I].Sent then Inc(Result);
 end;
 
 function TGraphBroker.InFlight: Integer;
@@ -930,7 +1075,7 @@ begin
       // Nothing about text that has changed since is ever published.
       if (State <> lnDown) and not Current(Work) then begin
         if Leased(Work.Origin.Lease) = nil then Outcome := goDisconnected else Outcome := goStale;
-        FreeAndNil(Reply);
+        Discard(Reply);
       end;
       if Reply <> nil then Reply.Origin := Work.Origin;
     end else if Leased(Work.Origin.Lease) = nil then Outcome := goDisconnected
@@ -951,8 +1096,44 @@ begin
   end;
 end;
 
+function TGraphBroker.Turn(Lease: Int64): TTurn;
+begin
+  if not FTurns.TryGetValue(Lease, Result) then Result := Default(TTurn);
+end;
+
+procedure TGraphBroker.NoteBusy(Lease: Int64);
+var Latest: TTurn;
+begin
+  Latest := Turn(Lease);
+  Latest.Busy := Clock;
+  FTurns.AddOrSetValue(Lease, Latest);
+end;
+
+// Whether this server must be left alone, so that diagnostics can come. The wait
+// for those of a change is bounded, and after every request comes a rest in which
+// the server gets on with them. So neither side can keep the other from its work.
+function TGraphBroker.Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
+var Latest: TTurn; Now: QWord;
+begin
+  Now := Clock;
+  Latest := Turn(Session.Lease);
+  Hold := ghResting;
+  if Now < Latest.Busy + QWord(Limits.RestMs) then Exit(True);
+  // A cancelled request still takes its turn at the server.
+  if (Limits.RestMs > 0) and (Session.SideOwed > 0) and (Now < Latest.Started + QWord(Limits.RequestMs)) then begin
+    NoteBusy(Session.Lease);
+    Exit(True);
+  end;
+  Hold := ghDiagnostics;
+  if LspMutations <> FStamp then begin
+    FStamp := LspMutations;
+    FChanged := LspActivity;
+  end;
+  Result := (Now < FChanged + QWord(Limits.DiagnosticsMs)) and (Session.Undiagnosed > 0);
+end;
+
 function TGraphBroker.Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
-var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; Mine: TWork;
+var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer;
 begin
   Result := nil;
   Session := nil;
@@ -967,25 +1148,33 @@ begin
     Hold := ghTyping;
     Exit;
   end;
-  for S in FServers.All do
-    if S.Pending > 0 then begin Hold := ghEditor; Exit end;
+  for I := 0 to FServers.Count - 1 do
+    if FServers.Items[I].Pending > 0 then begin
+      NoteBusy(FServers.Items[I].Lease);
+      Hold := ghEditor;
+      Exit;
+    end;
   Hold := ghIdle;
   Best := 0;
-  for Work in FWork do begin
+  for I := 0 to FWork.Count - 1 do begin
+    Work := FWork[I];
     if Work.Sent or Work.Doomed then Continue;
     S := Holder(Work);
     if S = nil then Continue;
     Busy := False;
-    for Mine in FWork do Busy := Busy or (Mine.Sent and (Mine.Origin.Lease = S.Lease));
+    for K := 0 to FWork.Count - 1 do Busy := Busy or (FWork[K].Sent and (FWork[K].Origin.Lease = S.Lease));
     if Busy then begin Hold := ghInFlight; Continue end;
+    if S.NeedsPauses and Resting(S, Hold) then Continue;
     if S.SideOwed >= Limits.Owed then begin Hold := ghOwed; Continue end;
     // A header can be open in another root, so every server of the language
     // must have seen every buffer. The broker waits; it never sends them.
     Clean := S.Quiet;
-    for Other in FServers.All do
-      if Other.ClassType = S.ClassType then Clean := Clean and Other.Synchronized;
+    for K := 0 to FServers.Count - 1 do begin
+      Other := FServers.Items[K];
+      if Clean and (Other.ClassType = S.ClassType) then Clean := Other.Synchronized;
+    end;
     if not Clean then begin Hold := ghUnsynchronized; Continue end;
-    if not FServed.TryGetValue(S.Lease, Served) then Served := 0;
+    Served := Turn(S.Lease).Served;
     if (Result = nil) or (Work.Intent.Focus and not Result.Intent.Focus) or
        ((Work.Intent.Focus = Result.Intent.Focus) and (Served < Best)) then begin
       Result := Work;
@@ -997,13 +1186,16 @@ begin
 end;
 
 procedure TGraphBroker.Start(Work: TWork; Session: TLspSession);
-var Lane: ILspSideLane; Now: QWord; Lease: Int64;
+var Lane: ILspSideLane; Now: QWord; Lease: Int64; Latest: TTurn;
 begin
   Now := Clock;
   Dec(FBatchLeft);
   FStarts.Enqueue(Now);
   Inc(FServedCount);
-  FServed.AddOrSetValue(Session.Lease, FServedCount);
+  Latest := Turn(Session.Lease);
+  Latest.Served := FServedCount;
+  Latest.Started := Now;
+  FTurns.AddOrSetValue(Session.Lease, Latest);
   if FDecoder = nil then FDecoder := TGraphDecoder.Create(FMeter);
   if not FLanes.TryGetValue(Session.Lease, Lane) then begin
     // Forget connections that have ended.
@@ -1011,9 +1203,10 @@ begin
       if Leased(Lease) = nil then begin
         FLanes[Lease].Down;
         FLanes.Remove(Lease);
-        FServed.Remove(Lease);
       end;
-    Lane := TGraphLane.Create(FMeter, FDecoder);
+    for Lease in FTurns.Keys.ToArray do
+      if Leased(Lease) = nil then FTurns.Remove(Lease);
+    Lane := TGraphLane.Create(FMeter, FDecoder.Tray);
     FLanes.Add(Session.Lease, Lane);
   end;
   Session.AttachSide(Lane);

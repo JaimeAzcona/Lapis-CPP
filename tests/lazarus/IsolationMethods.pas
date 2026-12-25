@@ -561,6 +561,8 @@ begin
   FBroker := TGraphBroker.Create(FManager, MethodPermit, False);
   // Functional runs. Only the lead's measurements use the real pace.
   FBroker.Limits.StartsPerSecond := 1000000;
+  FBroker.Limits.RestMs := 0;
+  FBroker.Limits.DiagnosticsMs := 0;
 end;
 
 procedure TMethodRunner.Setup(Session: TLspSession);

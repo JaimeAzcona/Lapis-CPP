@@ -367,6 +367,8 @@ begin
   Broker.Limits.QuietMs := 0;
   Broker.Limits.StartsPerSecond := 1000000;
   Broker.Limits.RequestMs := 30000;
+  Broker.Limits.RestMs := 0;
+  Broker.Limits.DiagnosticsMs := 0;
   Broker.Limits.BatchMs := 3600000;
   Harsh := Broker.Limits;
   Broker.BeginBatch(MaxInt);

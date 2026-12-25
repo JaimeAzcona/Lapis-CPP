@@ -19,6 +19,7 @@ type
     FBindings: TDictionary<String, TLspSession>;
     FSetup: TLspSetup;
     function GetCount: Integer;
+    function GetItem(Index: Integer): TLspSession;
   public
     constructor Create(Setup: TLspSetup);
     destructor Destroy; override;
@@ -32,6 +33,8 @@ type
     function All: TArray<TLspSession>;
     class function Matches(Session: TLspSession; Kind: TLspSessionClass; const Root: String): Boolean; static;
     property Count: Integer read GetCount;
+    // The same sessions as All, without a copy.
+    property Items[Index: Integer]: TLspSession read GetItem;
   end;
 
 implementation
@@ -54,6 +57,11 @@ end;
 function TLspManager.GetCount: Integer;
 begin
   Result := FSessions.Count;
+end;
+
+function TLspManager.GetItem(Index: Integer): TLspSession;
+begin
+  Result := FSessions[Index];
 end;
 
 function TLspManager.Find(const Path: String): TLspSession;

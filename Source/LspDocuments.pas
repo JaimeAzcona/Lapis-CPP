@@ -65,6 +65,7 @@ type
     {$IFDEF FPC}
     // The server has the current text of every document.
     function Synchronized: Boolean;
+    function Count: Integer;
     {$ENDIF}
     function AcceptDiagnostics(const Path: String; Version: TJSONValue): Boolean;
   end;
@@ -252,6 +253,11 @@ begin
 end;
 
 {$IFDEF FPC}
+function TLspDocuments.Count: Integer;
+begin
+  Result := FItems.Count;
+end;
+
 function TLspDocuments.Synchronized: Boolean;
 var D: TDocument;
 begin
