@@ -6,6 +6,8 @@ Checked on 2026-12-25 with clangd 23.1.7, Pyright 1.1.414 and Python 3.14.3. Thi
 
 The first version of the check was wrong. An audit wrote sources made to deceive the servers, and 15 false edges passed it: 1 in C, 4 in C++ and 10 in Python. The numbers below are from the corrected check.
 
+**"0 false edges" is no general proof.** The corrected check was written after its author had seen the sources that deceived the old one, and it was changed until these tests passed. The same person wrote the sources, the truths and the check. No part of the tests was kept back. The result says that the known cases are closed, not that there are no others. A fair test needs sources from somebody else, or real projects with a truth of their own, which the check has not seen.
+
 ## How it is tested
 
 - `tests/lazarus/semantics` holds one small project per language and a `truth.txt`, written by hand from the language rules. It lists every call and use with its exact place, and tempting non-edges.
@@ -79,7 +81,7 @@ Each of these passed the first version of the check. In each both answers agree.
 2. The place is in the body of the caller, not in a function nested in it.
 3. The caller's outgoing calls contain this target at this place, compared by file and position, and with the same name.
 4. The definition at the place is this one target.
-5. The server finds a function of this name at the place of the target.
+5. The server finds a function of this name at the place of the target. For clangd it must also have the same symbol number, because an overload may stand at the old place.
 6. Python: the name is bound once, followed through at most eight imports to the target (`SemanticBinding.pas`).
 7. C++: the syntax tree names a settled function there (`SemanticAst.pas`).
 8. None of the cases in the tables above applies.
@@ -116,6 +118,22 @@ Text is used only to refuse an edge, to find where to ask next, and to say where
 | Place ranges in outgoing calls | Do not help. clangd reports each naming, Pyright reports properties and annotations too |
 
 The compiler and Python's `ast` could settle more, but for the product they would be a second index. That is for the operator to decide.
+
+## Aliases, re-exports and nested scopes
+
+| Case | Result |
+|---|---|
+| Python `import x as y`, `from x import a as b`, a chain of re-exports | Passes, also as a call, while each step binds the name once |
+| Python `from x import *` | Undecided. The server does not show the binding |
+| Python `alias = target` | The server names the variable, not the function. No edge |
+| Python nested function or class with a name of its own | Passes |
+| Python nested functions or methods of one name in one scope | Undecided |
+| Python `global` and `nonlocal` that bind a name anew | Undecided |
+| C++ namespace alias | Passes |
+| C++ `using` declaration that names a function | Undecided. The definition gives two targets |
+| C++ class alias before a constructor | Undecided. The definition is the class |
+| C++ code in a method of a local class | Refused. The outline does not have the method |
+| C++ code in a lambda | Counts for the function around it, and only as a use. Undecided in a generic lambda |
 
 ## Under other conditions
 
