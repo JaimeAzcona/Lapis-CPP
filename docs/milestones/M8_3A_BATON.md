@@ -20,15 +20,15 @@ The operator [decided all open questions](M8_3A_QUALIFICATION.md#decisions-of-th
 - Each works in its own worktree below `C:\Users\jazco\.codex\worktrees\m83a-audit`, branch `m83a-audit-<name>`.
 - Reports are in `third_party/out/m83/audit` of the `m8-wip` worktree. Git ignores them, so the results also go into the remediation page.
 
-State at 09:03 on 2026-12-25. Only the corrections with a commit in the last column are merged.
+State at 15:07 on 2026-12-25. Only the corrections named as merged are on `m8-wip`. The others are committed on their branches.
 
 | Audit | Findings | Correction |
 |---|---|---|
-| Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Two P3 | In work: at most 64 messages or 12 ms, then input and painting get their turn. The order stays. **Not merged:** a second reviewer found that delivery can stop while something always waits to be painted, and three more defects |
+| Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Two P3 | **Not merged.** Delivery in turns is written. A second reviewer found four defects, which are fixed. That version made editor replies slower under constant painting and under load, so its values were changed again. Open: the figures for them, and the final review |
 | Memory | A damaged message of 100 KB can end the IDE, past the depth guard (rated P1). The memory estimate is up to 11% too low. Four P3 | Merged, `e960319`. Isolation, core and location tests pass, and the IDE builds |
-| File monitoring | Six P2, no P0 or P1 | In work, three commits on its branch |
-| Qualification | 13, five of them P1. For example, three rounds could never pass, and the verdict ignored failed steps | In work |
-| Semantics | The prover accepted 15 false edges in new fixtures | In work, one commit on its branch |
+| File monitoring | Six P2, no P0 or P1. The review of the corrections found eight more, three of them P2 | **Not merged.** All corrections are committed. Open: the test runs, the check of the last corrections, and the measurement of the cost, which has never run |
+| Qualification | 13, five of them P1. The review of the new harness found that it could still say "passed" wrongly, for example by repeating rounds | **Not merged.** Corrections are committed. Open: the check by the same reviewer. The operator will have to rule on `delay40`, and perhaps on clangd `stream` |
+| Semantics | The prover accepted 15 false edges in new fixtures | Merged, `dfa8ff3`, harness only. No known false edge passes, but the author of the check also wrote its tests. A blind test by another reviewer is under way |
 | Concurrency | Three P2: the UI thread could wait for a suspended reader, also without a graph; a failed allocation ended the graph decoder, or restarted the editor's connection. Four P3 | `2b6efa2`, `551bcb9`, `58818a7`. Isolation tests pass (1,617) and the IDE builds. `SideLaneTests` is not yet called by `TransportTests.lpr`, and the real servers were not run |
 | Rename prompt, found by the qualification audit | It opened in more than 50 ms, in M7 too | `70a8136`: plain buttons. `EditorTests` 626 of 626. The gain is only a diagnostic value so far |
 
