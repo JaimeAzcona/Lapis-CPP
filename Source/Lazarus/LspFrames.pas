@@ -67,12 +67,24 @@ type
     function IdNumber(out Id: Int64): Boolean;
   end;
 
-  // The text of one graph reply, taken straight from the system. The FPC heap
-  // returns a block to the thread that allocated it, and the reader could keep
-  // megabytes that way until the server's next message.
+  // The text of one reply, taken straight from the system. The FPC heap returns a
+  // block to the thread that allocated it, and the reader could keep megabytes
+  // that way until the server's next message.
   ILspText = interface
     function Data: PAnsiChar;
     function Size: Integer;
+  end;
+
+  TLspText = class(TInterfacedObject, ILspText)
+  private
+    FData: PAnsiChar;
+    FSize, FReady: Integer; // FReady: how much of it has memory
+  public
+    destructor Destroy; override;
+    function Data: PAnsiChar;
+    function Size: Integer;
+    // Gives memory to the first Count bytes. False if there is none.
+    function Reach(Count: Integer): Boolean;
   end;
 
   // Feed takes pipe data in any fragmentation. At most one body and one header
@@ -82,7 +94,8 @@ type
     FHead: String;
     FHeadLen: Integer;
     FBody: String;
-    FText: ILspText; // in place of FBody for a graph reply
+    FText: ILspText; // in place of FBody for a graph reply or an apart body
+    FApart: TLspText; // the same object, if its memory grows with the body
     FHave, FNeed, FPeekAt: Integer;
     FRoute: TFrameRoute;
     FInBody, FResync: Boolean;
@@ -103,7 +116,12 @@ type
     function Wanted: Boolean; virtual;
     // The same for any other body.
     function Keep: Boolean; virtual;
+    // Asked for a body of more than ApartSize bytes that is frMain, or still
+    // frUnknown after the second look. True: ApartFrame gets it, not Frame. Its text
+    // takes no more memory than its length and goes back to the system at once.
+    function Apart: Boolean; virtual;
     procedure Frame(var Body: String); virtual; abstract;
+    procedure ApartFrame(var Text: ILspText); virtual;
     procedure SideFrame(const Text: ILspText); virtual; abstract;
     // A frSkip body has been read to its end.
     procedure Skipped(Size: Integer); virtual;
@@ -148,17 +166,6 @@ const
   CostName = 40;         // and the name twice, since its store grows in steps
   MostName = 255;        // that the hash list stores of a name
 
-type
-  TLspText = class(TInterfacedObject, ILspText)
-  private
-    FData: Pointer;
-    FSize: Integer;
-  public
-    destructor Destroy; override;
-    function Data: PAnsiChar;
-    function Size: Integer;
-  end;
-
 destructor TLspText.Destroy;
 begin
   if FData <> nil then VirtualFree(FData, 0, MEM_RELEASE);
@@ -175,15 +182,35 @@ begin
   Result := FSize;
 end;
 
+function TLspText.Reach(Count: Integer): Boolean;
+const Step = 1024 * 1024;
+var More: Integer;
+begin
+  if Count <= FReady then Exit(True);
+  More := Count - FReady;
+  if More < Step then More := Step;
+  if More > FSize - FReady then More := FSize - FReady;
+  // Windows takes whole pages, and does not mind one it already gave.
+  Result := VirtualAlloc(FData + FReady, More, MEM_COMMIT, PAGE_READWRITE) <> nil;
+  if Result then Inc(FReady, More);
+end;
+
+// Address space for Size bytes, without memory yet.
+function NewSpace(Size: Integer): TLspText;
+begin
+  Result := TLspText.Create;
+  Result.FSize := Size;
+  if Size = 0 then Exit;
+  Result.FData := VirtualAlloc(nil, Size, MEM_RESERVE, PAGE_READWRITE);
+  if Result.FData = nil then FreeAndNil(Result);
+end;
+
 function NewLspText(Size: Integer): ILspText;
 var Text: TLspText;
 begin
-  Text := TLspText.Create;
+  Text := NewSpace(Size);
   Result := Text;
-  Text.FSize := Size;
-  if Size = 0 then Exit;
-  Text.FData := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
-  if Text.FData = nil then Result := nil;
+  if (Text <> nil) and not Text.Reach(Size) then Result := nil;
 end;
 
 procedure SkipBlank(var P: PAnsiChar; Stop: PAnsiChar);
@@ -520,6 +547,7 @@ const
   // every message; the second allows for a server that writes more before it.
   FirstPeek = 256;
   SecondPeek = LspLastPeek;
+  ApartSize = 64 * 1024;
 
 constructor TLspFramer.Create;
 begin
@@ -535,6 +563,15 @@ end;
 function TLspFramer.Keep: Boolean;
 begin
   Result := True;
+end;
+
+function TLspFramer.Apart: Boolean;
+begin
+  Result := False;
+end;
+
+procedure TLspFramer.ApartFrame(var Text: ILspText);
+begin
 end;
 
 procedure TLspFramer.Started;
@@ -562,7 +599,8 @@ end;
 function TLspFramer.Held: Integer;
 begin
   Result := FHeadLen + Length(FBody);
-  if FText <> nil then Inc(Result, FText.Size);
+  if FApart <> nil then Inc(Result, FApart.FReady)
+  else if FText <> nil then Inc(Result, FText.Size);
 end;
 
 // A blank line stands at the end of FHead[1..FHeadLen]. Lines may end in CR LF, LF
@@ -651,10 +689,13 @@ begin
   FBody := '';
   Text := FText;
   FText := nil;
+  FApart := nil;
   case Done of
     frSkip: Skipped(FNeed);
     frSide: SideFrame(Text);
-  else Frame(Body); // or an empty body, which has no owner
+  else
+    if Text <> nil then ApartFrame(Text)
+    else Frame(Body); // or an empty body, which has no owner
   end;
 end;
 
@@ -686,8 +727,18 @@ begin
     else if (FRoute in [frUnknown, frMain]) and not Keep then FRoute := frSkip;
     if FRoute = frSkip then begin
       FBody := '';
+      FApart := nil;
       FText := nil;
     end else if FRoute = frSide then Move(P^, FText.Data[FHave], N)
+    else if FApart <> nil then begin
+      if FApart.Reach(FHave + N) then Move(P^, FText.Data[FHave], N)
+      else begin
+        Starved := True;
+        FRoute := frSkip;
+        FApart := nil;
+        FText := nil;
+      end;
+    end
     else begin
       if (FRoute = frUnknown) and (N > FPeekAt - FHave) then N := FPeekAt - FHave;
       if Reserve(FHave + N) then Move(P^, FBody[FHave + 1], N)
@@ -702,19 +753,34 @@ begin
     Inc(P, N);
     Dec(Count, N);
     if (FRoute = frUnknown) and ((FHave = FNeed) or (FHave = FPeekAt)) then begin
-      FRoute := Route(PAnsiChar(FBody), FHave, FNeed);
+      if FApart <> nil then FRoute := Route(FText.Data, FHave, FNeed)
+      else FRoute := Route(PAnsiChar(FBody), FHave, FNeed);
       if FRoute = frUnknown then
         if FPeekAt = FirstPeek then FPeekAt := SecondPeek else FPeekAt := FNeed;
       if FRoute = frSide then begin
         // Its size was accepted, so it gets the whole block at once.
-        FText := NewLspText(FNeed);
-        if FText <> nil then Move(FBody[1], FText.Data^, FHave)
+        if FApart <> nil then FApart := nil // it is complete
         else begin
-          Starved := True;
-          FRoute := frSkip;
+          FText := NewLspText(FNeed);
+          if FText <> nil then Move(FBody[1], FText.Data^, FHave)
+          else begin
+            Starved := True;
+            FRoute := frSkip;
+          end;
         end;
         Watching := False;
         FBody := '';
+      end else if (FNeed > ApartSize) and (FHave < FNeed) and
+         ((FRoute = frMain) or ((FRoute = frUnknown) and (FPeekAt = FNeed))) and Apart then begin
+        FApart := NewSpace(FNeed);
+        FText := FApart;
+        if (FApart <> nil) and FApart.Reach(FHave) then begin
+          Move(FBody[1], FText.Data^, FHave);
+          FBody := '';
+        end else begin
+          FApart := nil;
+          FText := nil; // then it is stored like any other
+        end;
       end;
     end;
     if FHave = FNeed then EndBody;

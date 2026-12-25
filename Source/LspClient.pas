@@ -478,7 +478,10 @@ type
     function Route(P: PAnsiChar; Have, Need: Integer): TFrameRoute; override;
     function Wanted: Boolean; override;
     function Keep: Boolean; override;
+    function Apart: Boolean; override;
     procedure Frame(var Body: String); override;
+    procedure ApartFrame(var Text: ILspText); override;
+    procedure Take(var Body: String; var Text: ILspText); // one of them
     procedure SideFrame(const Text: ILspText); override;
     procedure Skipped(Size: Integer); override;
     procedure Malformed; override;
@@ -840,10 +843,48 @@ begin
   TReaderThread(fReader).fClient.Settle(fId);
 end;
 
-procedure TClientFramer.Frame(var Body: String);
-var Item: TInboxItem; Size, Id: Integer; Kind: TParsed; Why: String;
+function TClientFramer.Apart: Boolean;
 begin
-  Size := Length(Body);
+  with TReaderThread(fReader).fClient do
+    if fKnown then Result := fPlaces.Has(fId) else Result := not fCall and fPlaces.Any;
+end;
+
+procedure TClientFramer.Frame(var Body: String);
+var None: ILspText;
+begin
+  Take(Body, None);
+end;
+
+procedure TClientFramer.ApartFrame(var Text: ILspText);
+var Body: String;
+begin
+  Body := '';
+  Take(Body, Text);
+end;
+
+procedure TClientFramer.Take(var Body: String; var Text: ILspText);
+var Item: TInboxItem; Size, Id: Integer; Kind: TParsed; Why: String; Start: PAnsiChar;
+
+  procedure Read;
+  begin
+    if TReaderThread(fReader).fClient.fPlaces.Take(fId) then Item.Value := ReadLocationReply(Start, Size, fId);
+    if Item.Value <> nil then Item.Cost := SmallCost + TLspLocationList(TJSONObject(Item.Value).Find('result')).Cost
+    else begin
+      if Text <> nil then SetString(Body, Start, Size);
+      Text := nil;
+      Item.Value := TJSONObject.ParseJSONValue(Body);
+    end;
+  end;
+
+begin
+  if Text <> nil then begin
+    Start := Text.Data;
+    Size := Text.Size;
+    if LogFile <> '' then SetString(Body, Start, Size);
+  end else begin
+    Start := PAnsiChar(Body);
+    Size := Length(Body);
+  end;
   if Assigned(LspProbe) then LspProbe(lsFrame, fId, Size);
   LogMessage('<-', Body);
   Why := '';
@@ -865,9 +906,7 @@ begin
   // The tree is built only when there is room for it.
   if not TReaderThread(fReader).Admit(Item.Bytes, Item.Cost) then Exit;
   try
-    if TReaderThread(fReader).fClient.fPlaces.Take(fId) then Item.Value := ReadLocationReply(Body, fId);
-    if Item.Value <> nil then Item.Cost := SmallCost + TLspLocationList(TJSONObject(Item.Value).Find('result')).Cost
-    else Item.Value := TJSONObject.ParseJSONValue(Body);
+    Read;
   except
     on E: Exception do begin
       LogMessage('invalid', E.Message);
@@ -876,6 +915,7 @@ begin
     end;
   end;
   Body := '';
+  Text := nil;
   if Assigned(LspProbe) then LspProbe(lsParsed, fId, Size);
   Kind := Addressee(Item.Value, Id);
   if (Kind = paReply) and (Id >= LspSideIds) then begin

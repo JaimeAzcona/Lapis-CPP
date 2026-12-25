@@ -303,7 +303,7 @@ begin
       Plain[I] := Usual and (Kind = 0);
       if Kind = 1 then Bodies[I] := Damaged(Bodies[I]);
       Copy_ := StringReplace(Bodies[I], '@', '7', [rfReplaceAll]);
-      Tree := ReadLocationReply(Copy_, 7);
+      Tree := ReadLocationReply(PChar(Copy_), Length(Copy_), 7);
       if Tree <> nil then Inc(Direct)
       else if Plain[I] then begin
         Inc(Missed);
@@ -348,8 +348,8 @@ const Loc = '{"uri":"file:///C:/x.cpp","range":{"start":{"line":1,"character":2}
   var Old, New_, S: String; Tree: TJSONObject;
   begin
     S := StringReplace(Body, '@', '7', [rfReplaceAll]);
-    Tree := ReadLocationReply(S, 7);
-    Must(((Tree <> nil) = Direct) and ((S = '') = Direct), What + ': read by the side that should');
+    Tree := ReadLocationReply(PChar(S), Length(S), 7);
+    Must((Tree <> nil) = Direct, What + ': read by the side that should');
     Tree.Free;
     LspLocationTrees := True;
     Close;
@@ -378,6 +378,14 @@ begin
   S := '';
   for I := 1 to 3000 do S := S + StringReplace(StringReplace(Loc, 'x.cpp', IntToStr(I * 7919 mod 3001) + '.cpp', []), ':1,', ':' + IntToStr(I mod 7) + ',', []) + ',';
   Same('3,000 files', '{"id":@,"result":[' + S + Loc + ']}', True);
+  // Text of more than 64 KiB is stored apart, whoever it turns out to belong to.
+  S := '"result":[' + S + Loc + ']';
+  Same('a large one, damaged', '{"id":@,' + S + ',}', False);
+  Same('a large one, damaged, the ID last', '{' + S + ',"id":@,}', False);
+  Same('a large one, the ID last', '{' + S + ',"id":@}', True);
+  Same('a large one with an unusual ID', '{' + S + ',"id":@.0}', True);
+  Same('a large one without an ID', '{' + S + '}', False);
+  Same('a large error, the ID last', '{"error":{"message":"' + StringOfChar('e', 200000) + '"},"id":@}', False);
   Close;
   Ids := Default(TLspLocationIds);
   for I := 1 to 70 do Ids.Add(I);

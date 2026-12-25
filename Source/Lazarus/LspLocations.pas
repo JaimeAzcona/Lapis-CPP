@@ -37,6 +37,8 @@ type
     FNext: Integer;
   public
     procedure Add(Id: Integer);
+    function Has(Id: Integer): Boolean;
+    function Any: Boolean;
     function Take(Id: Integer): Boolean;
   end;
 
@@ -44,10 +46,9 @@ type
 procedure SortLocations(var List: TLspLocations);
 
 // Text is a whole message. If it is the reply to request Id and has an array as its
-// result, returns the message with a TLspLocationList and releases the text. Returns
-// nil and leaves the text alone if anything in it is unusual: the JSON parser then
-// decides what it means or what is wrong with it.
-function ReadLocationReply(var Text: String; Id: Integer): TJSONObject;
+// result, returns the message with a TLspLocationList. Returns nil if anything in it
+// is unusual: the JSON parser then decides what it means or what is wrong with it.
+function ReadLocationReply(Text: PAnsiChar; Size, Id: Integer): TJSONObject;
 
 // True: every reply becomes a tree. Only for tests, which compare both ways.
 var LspLocationTrees: Boolean = False;
@@ -118,6 +119,20 @@ procedure TLspLocationIds.Add(Id: Integer);
 begin
   InterlockedExchange(FIds[FNext], Id);
   FNext := (FNext + 1) mod Length(FIds);
+end;
+
+function TLspLocationIds.Has(Id: Integer): Boolean;
+var Known: LongInt;
+begin
+  Result := False;
+  if Id > 0 then for Known in FIds do if Known = Id then Exit(True);
+end;
+
+function TLspLocationIds.Any: Boolean;
+var Known: LongInt;
+begin
+  Result := False;
+  for Known in FIds do if Known > 0 then Exit(True);
 end;
 
 function TLspLocationIds.Take(Id: Integer): Boolean;
@@ -462,7 +477,7 @@ begin
   if not HasList then Odd;
 end;
 
-function ReadLocationReply(var Text: String; Id: Integer): TJSONObject;
+function ReadLocationReply(Text: PAnsiChar; Size, Id: Integer): TJSONObject;
 var Reader: TPlaceReader; List: TLspLocationList;
 begin
   Result := nil;
@@ -474,9 +489,9 @@ begin
     try
       Reader.List := List;
       Reader.FLast := -1;
-      Reader.FText := PAnsiChar(Text);
-      Reader.P := Reader.FText;
-      Reader.Stop := Reader.P + Length(Text);
+      Reader.FText := Text;
+      Reader.P := Text;
+      Reader.Stop := Text + Size;
       if Reader.Message <> Id then Exit;
       SetLength(List.Items, Reader.Count);
       SetLength(List.Files, Reader.Files);
@@ -485,7 +500,6 @@ begin
       SortLocations(List.Items);
       Result := TJSONObject.Create(['id', Id, 'result', List]);
       List := nil;
-      Text := '';
     except
       // Whatever is wrong, the parser will say it in its own words.
       on Exception do ;
