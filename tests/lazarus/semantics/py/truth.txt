@@ -178,5 +178,13 @@ gap outgoing * kind p3 p4 p5 m14 m15 m20 x1 : the function the name is declared 
 gap outgoing * missing m33 : nothing is reported for a call through a variable
 gap outgoing * twice m40 m42 : one target for each overload in the library
 
+gap proof * missing x1 : an assignment to this attribute in the file may have replaced it
 gap proof * missing m29 : the definition has two targets
 gap proof * missing p9 m40 m42 m43 : a file outside the project, which nobody watches
+
+# True calls that are not confirmed as calls. Most of them still pass as uses.
+gap calls closed,open,edited missing m10 m13 m11 m12 m19 : a method, so the class of the object decides
+gap calls closed,open,edited missing m40 m42 m43 p9 : a file outside the project, which nobody watches
+gap calls closed,open,edited missing m22 : a lambda is around it, and who runs that is open
+gap calls closed,open,edited missing m29 : the definition has two targets
+gap silence open,edited missing into:m33 into:m34 : the file has it under another name, and only the general sentences of each answer cover that

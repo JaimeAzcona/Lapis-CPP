@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Harness only. What a reported edge has to pass before it could ever be shown.
-// Text is never evidence here. The strongest result is "the code at this place, in
-// this function, names that symbol". That it is a call is never confirmed: no
-// planned method tells a call from taking an address, and none knows what a
-// virtual call, a pointer or a rebound Python name reaches.
+// Text is never evidence here, it can only stop an edge. There are two results:
+// "the code at this place, in this function, names that symbol", and more than that
+// "it calls it". The second needs clangd's syntax tree, see SemanticAst, or in
+// Python a name that is bound once, see SemanticBinding.
 unit SemanticProof;
 
 {$mode delphi}{$H+}
 
 interface
 
-uses SysUtils, Generics.Collections, IsolationMethods;
+uses SysUtils, Generics.Collections, IsolationMethods, SemanticAst, SemanticBinding;
 
 type
   TEdgeClaim = record
@@ -22,7 +22,8 @@ type
   end;
 
   // Undecided: it may be true, but here it cannot be checked. Not shown either.
-  TProofResult = (prUse, prRejected, prUndecided);
+  // Call: a use, and it is called there.
+  TProofResult = (prUse, prRejected, prUndecided, prCall);
 
   TProver = class
   private
@@ -33,22 +34,32 @@ type
     FOutlines, FCalls: TDictionary<String, TReplyItems>;
     FWhys: TDictionary<String, String>;
     FTargets: TDictionary<String, TReplyItems>;
+    FPresent: TDictionary<String, String>;
+    FTrees: TCallTrees;
+    FBinding: TBinding;
     function Functions(const Path: String; out Items: TReplyItems; out Why: String): Boolean;
     function Calls(const Claim: TEdgeClaim; out Items: TReplyItems; out Why: String): TProofResult;
     function Current(const Path: String; out Why: String): Boolean;
     function OwnBody(const Claim: TEdgeClaim; out Why: String): TProofResult;
     function OneProgram(const Claim: TEdgeClaim; out Why: String): TProofResult;
+    function Present(const Claim: TEdgeClaim; out Why: String): TProofResult;
   public
     Sources: TArray<String>; // all files of the project, for the search for equal names
     // Via is an open file whose server is asked, or '' to ask the one of each claim.
     constructor Create(Runner: TMethodRunner; const Via: String = '');
     destructor Destroy; override;
     function TextsOf(const From, Target: TPlace): String;
+    // For a use, Why says what keeps it from being a call.
     function Prove(const Claim: TEdgeClaim; out Why: String): TProofResult;
+    // Says of each call in the function around At that is at none of the places why
+    // it is missing, or that nobody could look.
+    procedure Explain(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
+    property Trees: TCallTrees read FTrees;
   end;
 
 const
-  ProofName: array[TProofResult] of String = ('use', 'rejected', 'undecided');
+  ProofName: array[TProofResult] of String = ('use', 'rejected', 'undecided', 'call');
+  Shown = [prUse, prCall];
 
 implementation
 
@@ -68,6 +79,9 @@ begin
   FCalls := TDictionary<String, TReplyItems>.Create;
   FWhys := TDictionary<String, String>.Create;
   FTargets := TDictionary<String, TReplyItems>.Create;
+  FPresent := TDictionary<String, String>.Create;
+  FTrees := TCallTrees.Create(Runner);
+  FBinding := TBinding.Create(Runner, Via);
 end;
 
 destructor TProver.Destroy;
@@ -76,6 +90,9 @@ begin
   FCalls.Free;
   FWhys.Free;
   FTargets.Free;
+  FPresent.Free;
+  FTrees.Free;
+  FBinding.Free;
 end;
 
 function PlaceKey(const At: TPlace): String;
@@ -123,10 +140,11 @@ begin
 end;
 
 // Whether the place comes after the head of the function. Default values stand in
-// the head, and they are computed by whoever calls or by the module. Quotes and
+// the head, and they are computed by whoever calls or by the module. In C++ also
+// noexcept(...) and the type of the result, which are never computed. Quotes and
 // comments in the head are not read, then the answer is no.
 function InBody(const Text: String; const Name, Site: TPlace; NameLength: Integer; Python: Boolean): Boolean;
-var I, Line, Col, Depth: Integer;
+var I, Line, Col, Depth: Integer; Closed: Boolean;
 begin
   Result := False;
   I := 1;
@@ -138,17 +156,26 @@ begin
   Col := Name.Col + NameLength;
   Inc(I, Col);
   Depth := 0;
+  Closed := False; // the parameters of a C++ function
   while I <= Length(Text) do begin
     if (Line > Site.Line) or (Line = Site.Line) and (Col >= Site.Col) then Exit(False);
     case Text[I] of
-      '(', '[', '{': if Python or (Text[I] = '(') then Inc(Depth);
-      ')', ']', '}': if Python or (Text[I] = ')') then begin
+      '(', '[': Inc(Depth);
+      ')', ']': begin
         Dec(Depth);
-        if not Python and (Depth = 0) then Exit(True);
+        if Depth < 0 then Exit(False); // the name itself is in brackets
+        if Depth = 0 then Closed := True;
       end;
-      ':': if Python and (Depth = 0) then Exit(True);
+      '{': if Python then Inc(Depth) else if Depth = 0 then Exit(Closed);
+      '}': if Python then Dec(Depth) else if Depth = 0 then Exit(False);
+      ':': if Depth = 0 then
+        if Python then Exit(True)
+        // The members that a constructor sets.
+        else if (Copy(Text, I, 2) = '::') or (I > 1) and (Text[I - 1] = ':') then else Exit(Closed);
+      ';': if not Python and (Depth = 0) then Exit(False);
       '"', '''', '#': Exit(False);
       '/': if not Python then Exit(False);
+      'r': if not Python and (Copy(Text, I, 8) = 'requires') then Exit(False);
       #10: begin Inc(Line); Col := -1 end;
     end;
     Inc(I);
@@ -171,6 +198,12 @@ begin
   if (Around.Line <> Named.Line) or (Around.Col <> Named.Col) then Exit;
   Why := 'the caller has another name';
   if SimpleName(Named.Name) <> SimpleName(Claim.FromName) then Exit;
+  // Of functions with the same name Pyright lists only the last. The code of an
+  // earlier one then seems to belong to the function around it.
+  Result := prUndecided;
+  Why := 'a function that the outline does not have is in between';
+  if (TPyright.LanguageId(Claim.From.Path) <> '') and
+     FBinding.TextOf(Claim.From.Path).HiddenDef(Claim.From.Line, Claim.Site.Line, Items) then Exit;
   // The columns count bytes here, so a head outside ASCII may cost an edge.
   Result := prUndecided;
   Why := 'the place may be in the head of the function';
@@ -220,9 +253,10 @@ var All, Used: TReplyItems; R, U: TReplyItem; F: TScanItem; Key: String; Known: 
     if Result then Items := ReadItems(A);
   end;
 
-  // Whether a brace comes before a semicolon after the place.
+  // Whether a brace comes before a semicolon after the place. A macro can hide the
+  // body, so only the usual end of a declaration says that there is none.
   function HasBody(const At: TPlace): Boolean;
-  var Text: String; I, Line: Integer;
+  var Text: String; I, Line: Integer; Last: Char;
   begin
     Text := FRunner.TextOf(At.Path);
     Line := 0;
@@ -232,8 +266,19 @@ var All, Used: TReplyItems; R, U: TReplyItem; F: TScanItem; Key: String; Known: 
       Inc(I);
     end;
     Inc(I, At.Col);
-    while (I <= Length(Text)) and not (Text[I] in [';', '{']) do Inc(I);
-    Result := (I > Length(Text)) or (Text[I] = '{');
+    Line := 0;
+    Last := ',';
+    // report(void); but not DEFINE(report, 1);
+    while (I <= Length(Text)) and not (Text[I] in [';', '{']) do begin
+      case Text[I] of
+        '(': Inc(Line);
+        ')': Dec(Line);
+      end;
+      if Line < 0 then Exit(True);
+      if Text[I] > ' ' then Last := Text[I];
+      Inc(I);
+    end;
+    Result := (I > Length(Text)) or (Text[I] = '{') or (Last = ',');
   end;
 
 begin
@@ -274,8 +319,36 @@ begin
   Result := (TPyright.LanguageId(Path) <> '') and FRunner.SameOnDisk(Path);
 end;
 
+// Both witnesses can come from the same old index. So the server is asked at the
+// target itself, where it answers from the text that is there now.
+function TProver.Present(const Claim: TEdgeClaim; out Why: String): TProofResult;
+var A: TAnswer; Got: TReplyItems; Key, Via, Name: String;
+begin
+  Name := SimpleName(Claim.TargetName);
+  // Of an import under another name Pyright reports that name.
+  if TPyright.LanguageId(Claim.Site.Path) <> '' then
+    if UTF8Encode(FBinding.TextOf(Claim.Site.Path).NameAt(Claim.Site.Line, Claim.Site.Col)) = Name then
+      Name := UTF8Encode(FBinding.TextOf(Claim.Target.Path).NameAt(Claim.Target.Line, Claim.Target.Col));
+  Key := PlaceKey(Claim.Target) + ' ' + Name;
+  if not FPresent.TryGetValue(Key, Why) then begin
+    Via := FVia;
+    if Via = '' then Via := Claim.Target.Path;
+    A := FRunner.Ask(PrepareMethod, PositionParams(Claim.Target), Via);
+    Why := '';
+    if A.Outcome <> goAnswered then Why := 'at the target: ' + Trim(OutcomeText[A.Outcome] + ' ' + A.Error)
+    else begin
+      Got := ReadItems(A);
+      if (Length(Got) <> 1) or not Got[0].At.Same(Claim.Target) or (SimpleName(Got[0].Name) <> Name) then
+        Why := 'the target is not there';
+    end;
+    FPresent.Add(Key, Why);
+  end;
+  Result := prUse;
+  if Why <> '' then Result := prUndecided;
+end;
+
 function TProver.Prove(const Claim: TEdgeClaim; out Why: String): TProofResult;
-var Items, Targets: TReplyItems; Item: TReplyItem; Site: TPlace; A: TAnswer; Via: String; Reported, Named: Boolean;
+var Items, Targets: TReplyItems; Item: TReplyItem; Site: TPlace; A: TAnswer; Via: String; Reported, Named, Loose: Boolean; InTree: TInTree;
 begin
   Result := prRejected;
   if FRevision <> FRunner.Revision then raise Exception.Create('FAIL a prover serves one revision');
@@ -330,7 +403,29 @@ begin
   if Length(Targets) <> 1 then Exit;
   Why := 'the definition is ' + Targets[0].At.Text;
   if not Targets[0].At.Same(Claim.Target) then Exit;
+  Result := Present(Claim, Why);
+  if Result <> prUse then Exit;
+  if TPyright.LanguageId(Claim.Site.Path) <> '' then begin
+    FBinding.Sources := Sources;
+    Result := prUndecided;
+    if not FBinding.Settled(Claim.Site, Claim.Target, Loose, Why) then Exit;
+    if FBinding.IsCall(Claim.Site, Claim.Target, Loose, Why) then Result := prCall else Result := prUse;
+    Exit;
+  end;
   Result := OneProgram(Claim, Why);
+  if (Result <> prUse) or not Functions(Claim.Site.Path, Items, Why) or not Innermost(Items, Claim.Site, Item) then Exit;
+  if FTrees.IsCall(Item, Claim.Site, SimpleName(Claim.TargetName), InTree, Why) then Exit(prCall);
+  // In a template clangd names the function it can see, and an instance may call
+  // another one. Only the tree tells, so C++ gets no edge without it.
+  if (InTree = itAbsent) or (InTree = itNoTree) and not SameText(ExtractFileExt(Claim.Site.Path), '.c') then Result := prUndecided;
+end;
+
+procedure TProver.Explain(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
+var Items: TReplyItems; F: TReplyItem; Why: String;
+begin
+  if not Functions(At.Path, Items, Why) then begin D.Gap(gpNotReported, At.Path, 'not checked, outline: ' + Why); Exit end;
+  if not Innermost(Items, At, F) then begin D.Gap(gpNotReported, At.Path, 'not checked, no function at ' + At.Text); Exit end;
+  if TPyright.LanguageId(At.Path) <> '' then FBinding.Explain(F, At.Path, Sites, D) else FTrees.Explain(F, At.Path, Sites, D);
 end;
 
 end.

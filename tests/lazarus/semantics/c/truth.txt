@@ -169,3 +169,11 @@ gap proof * missing o1 t1 : two bodies for one external name
 gap proof single,bodies missing m2 m3 m11 m13 m19 m22 m25 m26 m28 m29 m40 : the file of the target is not open
 gap proof indexed missing m3 m26 m28 : the header of the target is not open
 gap proof closed missing m2 m11 m13 m19 m22 m25 m29 m40 : the file of the caller is not open
+
+# True calls that are not confirmed as calls. Most of them still pass as uses.
+gap calls open,edited,single,indexed,closed,bodies missing main.get_size m20 m23 : the definition names the macro, not the function
+gap calls open,edited,indexed missing o1 : two bodies for one external name
+gap calls open,edited missing t1 : two bodies for one external name
+gap calls single,bodies missing m19 m3 m2 m29 m22 m13 m28 : the file of the target is not open
+gap calls closed missing m19 m2 m29 m22 m13 : the file of the caller is not open
+gap calls indexed missing m3 m28 : the header of the target is not open

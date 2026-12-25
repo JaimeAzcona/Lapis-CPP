@@ -208,3 +208,85 @@ not a.typed.deep > l.hub @ i7 : a default value is computed outside
 not a.typed.dressed > l.wrap @ i8 : a decorator is called outside
 
 reached l6 f1 f2 k2 : this run used objects of just these classes
+
+# Differences of the servers, and what the prover leaves open.
+gap outline * missing a.inner.first a.Local.method.first l.Base.size l.either.first : of two functions of one name in one scope Pyright names the last
+
+gap prepare * missing a.inner.first a.Local.method.first l.Base.size l.either.first : of two functions of one name in one scope Pyright names the last
+gap prepare * twice a.inner a.Local.method l.Base.size.set l.either.last : of two functions of one name in one scope Pyright names the last
+
+gap definition * extra a.aliases > l.alias @ d4 : the variable that holds the function is the definition
+gap definition * extra a.branches > l.either.last @ e5 : a condition chooses, and Pyright takes the last
+gap definition * extra a.branches > l.replaced @ e6 : bound anew at the end of its module, which Pyright does not see from outside
+gap definition * extra a.branches > l.replaced @ e7 : bound anew at the end of its module, which Pyright does not see from outside
+gap definition * extra a.branches > pa.first @ e2 : only the type checker sees this import
+gap definition * extra a.branches > pa.swapped @ e1 : only the type checker sees this import
+gap definition * extra a.branches > pa.swapped @ e4 : only the type checker sees this import
+gap definition * extra a.branches > pc.tried @ e3 : the import fails when it runs, so the other one counts
+gap definition * extra a.local_class > a.Local.method.first @ c9 : of two functions of one name in one scope Pyright names the last
+gap definition * extra a.local_class > main.py:34:8 @ c10 : of two functions of one name in one scope Pyright names the last
+gap definition * extra a.objects > l.Base.size @ f1 : reading and writing a property are two functions, and Pyright names both
+gap definition * extra a.objects > l.Twice.run @ f9 : bound anew in the class, which Pyright does not see
+gap definition * extra a.outer > a.inner @ c2 : of two functions of one name in one scope Pyright names the last
+gap definition * extra a.outer > a.inner.first @ c4 : of two functions of one name in one scope Pyright names the last
+gap definition * extra a.use_third > l.third @ h7 : another function binds the name anew
+gap definition * missing d4 : the variable that holds the function is the definition
+gap definition * missing e6 e7 : bound anew at the end of its module, which Pyright does not see from outside
+gap definition * missing e2 e1 e4 : only the type checker sees this import
+gap definition * missing e3 : the import fails when it runs, so the other one counts
+gap definition * missing c10 : of two functions of one name in one scope Pyright names the last
+gap definition * missing f9 : bound anew in the class, which Pyright does not see
+
+gap outgoing * extra a.branches > l.either.last @ e5 : a condition chooses, and Pyright takes the last
+gap outgoing * extra a.branches > l.replaced @ e6 : bound anew at the end of its module, which Pyright does not see from outside
+gap outgoing * extra a.branches > l.replaced @ e7 : bound anew at the end of its module, which Pyright does not see from outside
+gap outgoing * extra a.branches > pa.first @ e2 : only the type checker sees this import
+gap outgoing * extra a.branches > pa.swapped @ e1 : only the type checker sees this import
+gap outgoing * extra a.branches > pa.swapped @ e4 : only the type checker sees this import
+gap outgoing * extra a.branches > pc.tried @ e3 : the import fails when it runs, so the other one counts
+gap outgoing * extra a.local_class > a.Local.method.first @ c9 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.local_class > l.hub @ c7 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.local_class > l.other @ c6 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.objects > l.Base.size @ f1 : reading and writing a property are two functions, and Pyright names both
+gap outgoing * extra a.objects > l.Twice.run @ f9 : bound anew in the class, which Pyright does not see
+gap outgoing * extra a.outer > a.inner @ c2 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.outer > a.inner.first @ c4 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.outer > l.hub @ c1 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.outer > l.other @ c3 : of two functions of one name in one scope Pyright names the last
+gap outgoing * extra a.typed > l.hub @ i4 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * extra a.typed > l.other @ i5 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * extra a.typed > l.other @ i6 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * extra a.typed > l.other @ i9 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * extra a.typed.deep > l.hub @ i7 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * extra a.use_third > l.third @ h7 : another function binds the name anew
+gap outgoing * extra l.wrapper > outside.wraps @ l1 : the function of a library, which is no file of the project
+gap outgoing * kind i1 i2 k2 g2 g1 g6 f1 f2 i11 l6 : Pyright reports an attribute, or a call whose target only a run decides, as a call
+gap outgoing * missing d4 : the variable that holds the function is the definition
+gap outgoing * missing e6 e7 : bound anew at the end of its module, which Pyright does not see from outside
+gap outgoing * missing e2 e1 e4 : only the type checker sees this import
+gap outgoing * missing e3 : the import fails when it runs, so the other one counts
+gap outgoing * missing c1 c6 c10 : of two functions of one name in one scope Pyright names the last
+gap outgoing * missing f9 : bound anew in the class, which Pyright does not see
+gap outgoing * missing i8 : a head or a decorator is computed outside, but counts for the function
+gap outgoing * twice c3 c7 : of two functions of one name in one scope Pyright names the last
+
+gap proof * missing d2 : the module gets the name through a star, which the marks of the server do not show
+gap proof * missing i2 : the name is in a string
+gap proof * missing j4 : the name is in a string, which the scan of the text does not read
+gap proof * missing g3 : the place is the bracket, not the name
+gap proof * missing g6 : setattr in the file may have replaced it
+gap proof * missing c11 c8 c9 c4 c2 : a class or function of the same name twice in the scope, so the outline does not show all
+gap proof * missing f1 : reading and writing a property are two functions, and Pyright names both
+gap proof * missing i7 : a head or a decorator is computed outside, but counts for the function
+gap proof * missing l5 l1 : the function of a library, which is no file of the project
+
+gap calls * missing d2 : the module gets the name through a star, which the marks of the server do not show
+gap calls * missing j3 : a lambda is around it, and who runs that is open
+gap calls * missing j4 : the name is in a string, which the scan of the text does not read
+gap calls * missing g3 : the place is the bracket, not the name
+gap calls * missing c11 c8 c9 c4 c2 : a class or function of the same name twice in the scope, so the outline does not show all
+gap calls * missing f11 f6 : a method, so the class of the object decides
+gap calls * missing i7 : a head or a decorator is computed outside, but counts for the function
+gap calls * missing l5 l1 : the function of a library, which is no file of the project
+
+gap silence * missing into:d4 : called through a variable of another name. Only the general sentence of each answer, that other names were not searched, covers it

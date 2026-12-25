@@ -124,3 +124,34 @@ not a.members > l.other @ n2 : a variable of the same name
 not a.macros > l.helper @ u10 : the macro, not its argument
 
 unchecked u13 u16 u17 : inside a type, an attribute or a branch that the printed tree leaves out
+
+# Differences of the servers, and what the prover leaves open.
+gap definition * extra a.cleaned > main.c:54:31 @ u17 : the variable is reported in place of the function that its attribute names
+gap definition * extra a.macros > h.renamed @ c18 : the definition is the macro that stands for the function
+gap definition * extra a.macros > h.wrapped @ c19 : the definition is the macro that stands for the function
+gap definition * extra two.start > one.report @ t1 : another program has a function of this name, and clangd merges the two
+gap definition * missing u17 : the variable is reported in place of the function that its attribute names
+gap definition * missing i1 : the text of an included file counts for no function here
+gap definition * missing c18 c19 : the definition is the macro that stands for the function
+gap definition * missing t1 : another program has a function of this name, and clangd merges the two
+
+gap outgoing * extra two.start > one.report @ t1 : another program has a function of this name, and clangd merges the two
+gap outgoing * kind u1 u3 u2 u4 u6 u7 u5 u12 u11 u19 u8 u9 u13 u14 u15 u16 : clangd reports each naming of a function as a call
+gap outgoing * missing i1 : the text of an included file counts for no function here
+gap outgoing * missing t1 : another program has a function of this name, and clangd merges the two
+
+gap incoming * extra a.table > l.helper @ u18 : the table counts as the caller
+gap incoming * extra one.start > two.report @ o1 : another program has a function of this name, and clangd merges the two
+gap incoming * extra two.start > one.report @ t1 : another program has a function of this name, and clangd merges the two
+gap incoming * kind u1 u3 u2 u4 u6 u7 u5 u12 u11 u19 u8 u9 u13 u14 u15 u16 : clangd reports each naming of a function as a call
+gap incoming * missing i1 : the text of an included file counts for no function here
+
+gap proof * missing c18 c19 : the definition is the macro that stands for the function
+gap proof * missing o1 t1 : two programs have a function of this name, and nothing tells which body is meant
+
+gap calls * missing c7 c8 : the value is thrown away, and the tree of a cast or a comma is not on the list of plain ones
+gap calls * missing c20 c21 : a _Generic or a sizeof is around it, which often computes nothing
+gap calls * missing c34 : the tree is deeper than the JSON limit of the broker
+gap calls * missing c18 c19 : the definition is the macro that stands for the function
+gap calls * missing c17 : the macro names it a second time in a sizeof, at the same place
+gap calls * missing o1 t1 : two programs have a function of this name, and nothing tells which body is meant

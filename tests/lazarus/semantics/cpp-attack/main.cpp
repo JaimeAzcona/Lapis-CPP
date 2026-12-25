@@ -1,6 +1,6 @@
 #include "lib.h"
 
-namespace std { class type_info { public: const char *name() const; virtual ~type_info(); }; }
+namespace std { class type_info { public: const char *@[a.type_info.name]name() const; virtual @[a.type_info.dtor]~type_info(); }; }
 
 int @[a.local]local() {
     struct L { int @[a.local.go]go() const { return @[a1]helper(1); } };
@@ -21,7 +21,7 @@ int (@[a.defaults]defaults)(int a = @[b3]helper(1), int b = @[b4]other(2)) { ret
 int @[a.virtuals]virtuals(const Base &base, const Middle &middle, const Last &last) {
     Middle known;
     return base.@[v1]run() + middle.@[v2]run() + middle.Middle::@[v3]run() + base.@[v4]plain() + middle.@[v5]plain() +
-        base.@[v6]pure() + last.@[v7]run() + known.@[v8]run();
+        base.@[v6]pure() + last.@[v7]run() + known.@[v8]run() + @[v9=operator~]~base;
 }
 
 int @[a.numbers]numbers() {
@@ -46,7 +46,7 @@ template <class T> int @[a.dependent]dependent(T value) { return @[t1]helper(val
 struct Runs : deep::Thing { int @[a.Runs.run]run() const { return 1; } };
 int @[a.instance]instance() { return @[t4]dependent(Runs()); }
 
-int @[a.typed]typed() { return typeid(@[y1]helper(1)).name() != nullptr; }
+int @[a.typed]typed() { return typeid(@[y1]helper(1)).@[y2]name() != nullptr; }
 
 int @[a.aliases]aliases() {
     int (&reference)(int) = @[s1]helper;
@@ -68,7 +68,7 @@ struct Holder {
 
 int @[a.main]main() {
     Last last;
-    delete @[m1=]new Number(1);
+    delete new @[m1]Number(1);
     return @[m2]local() + @[m3]lambdas() + @[m4]quiet() + @[m5]trailing() + @[m6]defaults() + @[m7]virtuals(last, last, last) + @[m8]numbers() +
         @[m9]compiled() + @[m10]instance() + @[m11]typed() + @[m12]aliases() + @[m13]passing() + @[m14=]Holder().value + @[m15=]Holder(1).value;
 }

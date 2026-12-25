@@ -8,6 +8,7 @@ struct Base {
     virtual int @[h.Base.run]run() const;
     virtual int @[h.Base.pure]pure() const = 0;
     int @[h.Base.plain]plain() const;
+    virtual int @[h.Base.flip]operator~() const { return 1; }
     virtual @[h.Base.dtor]~Base() = default;
 };
 // The word virtual is not repeated, but the functions are.

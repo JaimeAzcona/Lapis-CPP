@@ -27,6 +27,7 @@ fn a.Holder.ctor.int
 fn a.main
 fn h.constant
 fn h.Base.dtor
+fn h.Base.flip
 fn h.Number.as
 fn l.helper
 fn l.other
@@ -48,6 +49,8 @@ fn l.take
 fn l.far
 fn l.deep.helper
 
+decl a.type_info.name
+decl a.type_info.dtor
 decl h.helper = l.helper
 decl h.other = l.other
 decl h.Base.run = l.Base.run
@@ -97,6 +100,7 @@ call a.virtuals > l.Middle.plain @ v5
 use  a.virtuals > h.Base.pure @ v6
 call a.virtuals > l.Last.run @ v7
 call a.virtuals > l.Middle.run @ v8
+use  a.virtuals > h.Base.flip @ v9
 call a.numbers > l.Number.ctor @ k1
 call a.numbers > l.Number.ctor @ k2
 call a.numbers > l.Number.ctor @ k3
@@ -119,6 +123,7 @@ call a.compiled > l.other @ e6
 call a.dependent > l.other @ t2
 call a.instance > a.dependent @ t4
 use  a.typed > l.helper @ y1
+call a.typed > a.type_info.name @ y2
 use  a.aliases > l.helper @ s1
 use  a.aliases > l.other @ s2
 call a.aliases > l.Number.ctor @ s5
@@ -175,3 +180,79 @@ not a.aliases > l.helper @ s3 : the reference, not the function
 not a.apply > l.helper @ p1 : only one of the callers passes it
 
 unchecked b1 b2 e2 : inside a type, which the printed tree leaves out
+
+# Differences of the servers, and what the prover leaves open.
+gap outline * missing a.local.go : clangd leaves out what is inside a function
+
+gap definition * extra a.aliases > h.using.far @ s7 : the using-declaration is named beside the function
+gap definition * extra a.aliases > h.using.far @ s9 : the using-declaration is named beside the function
+gap definition * extra a.aliases > main.cpp:53:10 @ s5 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.aliases > main.cpp:54:19 @ s6 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.dependent > a.Runs.run @ t3 : clangd guesses from the types it has seen in the file
+gap definition * extra a.dependent > l.Base.run @ t3 : clangd guesses from the types it has seen in the file
+gap definition * extra a.dependent > l.helper @ t1 : clangd guesses from the types it has seen in the file
+gap definition * extra a.dependent > l.Last.run @ t3 : clangd guesses from the types it has seen in the file
+gap definition * extra a.dependent > l.Middle.run @ t3 : clangd guesses from the types it has seen in the file
+gap definition * extra a.main > h.Number @ m1 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.main > main.cpp:62:7 @ m14 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.main > main.cpp:62:7 @ m15 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.numbers > k1 @ k1 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.numbers > k2 @ k2 : the name at the place is the class or the variable, not the constructor
+gap definition * extra a.numbers > k2 @ k5 : the variable is there, and the conversion has no name
+gap definition * extra a.typed > outside.name @ y2 : clangd takes the function of the same class in the C++ library
+gap definition * extra l.literal > h.Number @ l6 : the name at the place is the class or the variable, not the constructor
+gap definition * missing s5 s6 m14 m15 m1 k1 k2 k3 l6 : the name at the place is the class or the variable, not the constructor
+gap definition * missing k5 : the variable is there, and the conversion has no name
+gap definition * missing y2 : clangd takes the function of the same class in the C++ library
+
+gap outgoing * extra a.defaults > l.helper @ b3 : a default value counts for the function that has it
+gap outgoing * extra a.defaults > l.other @ b4 : a default value counts for the function that has it
+gap outgoing * extra a.dependent > l.helper @ t1 : clangd guesses from the types it has seen in the file
+gap outgoing * extra a.quiet > l.helper @ b1 : what is in the head and never computed counts as a call of the function
+gap outgoing * extra a.trailing > l.other @ b2 : what is in the head and never computed counts as a call of the function
+gap outgoing * extra a.typed > outside.name @ y2 : clangd takes the function of the same class in the C++ library
+gap outgoing * kind s1 s2 e1 e2 e3 e4 e5 p3 p5 y1 v9 v6 v1 v2 l2 l1 : clangd reports each naming of a function as a call
+gap outgoing * missing i1 : a member has the call as its default value, which each constructor runs
+gap outgoing * missing y2 : clangd takes the function of the same class in the C++ library
+
+gap incoming * extra a.defaults > l.helper @ b3 : a default value counts for the function that has it
+gap incoming * extra a.defaults > l.other @ b4 : a default value counts for the function that has it
+gap incoming * extra a.dependent > l.helper @ t1 : clangd guesses from the types it has seen in the file
+gap incoming * extra a.quiet > l.helper @ b1 : what is in the head and never computed counts as a call of the function
+gap incoming * extra a.trailing > l.other @ b2 : what is in the head and never computed counts as a call of the function
+gap incoming * extra a.virtuals > l.Last.run @ v2 : uses of a method count for those that override it
+gap incoming * extra a.virtuals > l.Last.run @ v3 : uses of a method count for those that override it
+gap incoming * extra a.virtuals > l.Last.run @ v8 : uses of a method count for those that override it
+gap incoming * extra a.virtuals > l.Middle.pure @ v6 : uses of a method count for those that override it
+gap incoming * extra a.virtuals > l.Middle.run @ v1 : uses of a method count for those that override it
+gap incoming * extra l.Base.plain > l.Middle.pure @ l2 : uses of a method count for those that override it
+gap incoming * extra l.Base.plain > l.Middle.run @ l1 : uses of a method count for those that override it
+gap incoming * extra l.Base.plain > l.Middle.run @ l3 : uses of a method count for those that override it
+gap incoming * extra lib.h:37:10 > l.far @ h.using.far : the using-declaration counts as a use
+gap incoming * extra main.cpp:63:8 > l.helper @ i1 : a member has the call as its default value, which each constructor runs
+gap incoming * kind s1 s2 e1 e2 e3 e4 e5 p3 p5 y1 v9 v1 v2 l1 : clangd reports each naming of a function as a call
+gap incoming * missing b3 b4 : a default value counts for the function that has it
+gap incoming * missing i1 : a member has the call as its default value, which each constructor runs
+
+gap proof * missing s7 s9 : the definition gives two targets, the using-declaration and the function
+gap proof * missing s5 s6 m14 m15 m1 k1 k2 k3 l6 : the name at the place is the class or the variable, not the constructor
+gap proof * missing a5 : the tree of a generic lambda does not settle the name
+gap proof * missing a1 : the outline does not have what is inside a function
+gap proof * missing k13 : the tree gives the operator of a literal another place
+gap proof * missing k5 : the variable is there, and the conversion has no name
+gap proof * missing v6 v1 v2 v3 v8 l2 : other classes override the method, and clangd merges what calls them
+
+gap calls * missing s7 s9 : the definition gives two targets, the using-declaration and the function
+gap calls * missing s5 s6 m14 m15 m1 k1 k2 k3 l6 : the name at the place is the class or the variable, not the constructor
+gap calls * missing e6 : an if is around it whose condition the tree does not decide
+gap calls * missing a4 a6 : a lambda is around it, and the tree does not show who runs that
+gap calls * missing a5 : the tree of a generic lambda does not settle the name
+gap calls * missing a1 : the outline does not have what is inside a function
+gap calls * missing k13 : the tree gives the operator of a literal another place
+gap calls * missing k7 k6 k4 : the tokens do not tell whether an operator is virtual
+gap calls * missing k5 : the variable is there, and the conversion has no name
+gap calls * missing v7 : a virtual method, and the tokens do not tell that the class is final
+gap calls * missing v3 v8 : other classes override the method, and clangd merges what calls them
+gap calls * missing h1 : the type of the conversion depends on the template
+
+gap silence * missing i1 : a member has the call as its default value, and the constructor does not show it

@@ -18,6 +18,10 @@ const
   OutlineMethod = 'textDocument/documentSymbol';
   SymbolsMethod = 'workspace/symbol';
   ReferencesMethod = 'textDocument/references';
+  // Only to check edges, see SemanticAst and SemanticBinding.
+  TreeMethod = 'textDocument/ast';
+  TokensMethod = 'textDocument/semanticTokens/full';
+  HighlightMethod = 'textDocument/documentHighlight';
 
 type
   TPlace = record
@@ -96,6 +100,8 @@ type
     Revision: Integer;   // grows with every file opened, edited or closed
     QuietMs, BatchMs: Integer;
     OnAnswer: procedure(const Method: String) of object;
+    // Tests only: spoils an answer before anybody sees it.
+    OnReply: procedure(const Method, Params: String; var Answer: TAnswer) of object;
     constructor Create(const ARoot: String);
     destructor Destroy; override;
     procedure Pump;
@@ -151,7 +157,7 @@ type
   { Discovery from one symbol }
 
   TGapKind = (gpCallersNotSearched, gpOtherNames, gpModuleLevel, gpIndirect, gpTooManyCallers, gpFileNotRead, gpFileUnexplained,
-    gpNoAnswer, gpNotAgreed, gpUnsavedHeader, gpRequestLimit, gpStopped);
+    gpNoAnswer, gpNotAgreed, gpUnsavedHeader, gpRequestLimit, gpStopped, gpNotReported);
   TGap = record Kind: TGapKind; Path, Detail: String end;
 
   TFoundCall = record
@@ -202,7 +208,7 @@ type
 const
   GapName: array[TGapKind] of String = ('callers not searched', 'callers by other names not searched',
     'calls outside functions not reported', 'calls through values not reported', 'too many callers', 'file not read', 'name in the file not explained',
-    'no answer', 'definition does not agree', 'unsaved header', 'request limit', 'stopped');
+    'no answer', 'definition does not agree', 'unsaved header', 'request limit', 'stopped', 'calls in the text not reported');
   VerdictName: array[TVerdict] of String = ('right', 'incomplete', 'wrong', 'no answer');
   OutcomeText: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized',
     'overloaded', 'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected');
@@ -320,8 +326,8 @@ end;
 
 function MethodPermit(Session: TLspSession; const Method: String): Boolean;
 begin
-  Result := MatchStr(Method, [DefinitionMethod, PrepareMethod, OutgoingMethod, OutlineMethod, SymbolsMethod]) or
-    (Session is TClangd) and MatchStr(Method, [ReferencesMethod, IncomingMethod]);
+  Result := MatchStr(Method, [DefinitionMethod, PrepareMethod, OutgoingMethod, OutlineMethod, SymbolsMethod, HighlightMethod]) or
+    (Session is TClangd) and MatchStr(Method, [ReferencesMethod, IncomingMethod, TreeMethod, TokensMethod]);
 end;
 
 { Method units }
@@ -728,6 +734,7 @@ begin
   while not FArrived do Pump;
   Inc(Asked, FBroker.Stats.Started - Before);
   if Measure then FAnswer.Bytes := FBroker.Stored.Peak;
+  if Assigned(OnReply) then OnReply(Method, Params, FAnswer);
   Result := FAnswer;
   if Assigned(OnAnswer) then OnAnswer(Method);
 end;
@@ -1090,8 +1097,9 @@ begin
       end;
     end;
   end;
-  // A comment, a call outside functions, or something the server did not say.
-  if Found = 0 then Gap(gpFileUnexplained, Item.Path, Format('%d occurrences', [Item.Hits]));
+  // A comment, a call outside functions, or something the server did not say. The
+  // count says only that something is left, never what.
+  if Found < Item.Hits then Gap(gpFileUnexplained, Item.Path, Format('%d of %d occurrences', [Item.Hits - Found, Item.Hits]));
 end;
 
 procedure TDiscovery.SearchCallers(const Sources: TArray<String>; const Limits: TScanLimits);
@@ -1138,6 +1146,9 @@ begin
       Call.TargetName := FocusName;
       Callers.Add(Call); // one answer only, so nothing to agree with
     end;
+  // Declarations, addresses and calls that the server left out, without a word which.
+  if Callers.Count < Check.References then
+    Gap(gpFileUnexplained, '', Format('%d of %d references', [Check.References - Callers.Count, Check.References]));
   if FRunner.UnsavedHeader <> '' then Gap(gpUnsavedHeader, FRunner.UnsavedHeader, '');
 end;
 

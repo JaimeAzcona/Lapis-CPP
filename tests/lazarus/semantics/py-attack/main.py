@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 from chain import onward, plain
 from lib import Base, Both, Child, Odd, Twice, alias, cached, decorated, either, hub, other, partial, replaced, third, wrap
 from pack import a as letters
-from pack import public, starred, swapped, tried
+from pack import public, swapped, tried
+from pack.stars import starred
 
 if TYPE_CHECKING:
     from pack.a import first as chosen
