@@ -1,0 +1,27 @@
+[Template]
+Ver=1
+Name=Multi-file Console Application
+Description=Call a function from a second source file using a shared header.
+Category=Basic
+
+[Project]
+UnitCount=3
+Type=1
+
+[Unit0]
+CName=main.c
+CppName=main.cpp
+C=MultiMain_c.txt
+Cpp=MultiMain_cpp.txt
+
+[Unit1]
+CName=greeting.c
+CppName=greeting.cpp
+C=MultiGreeting.txt
+Cpp=MultiGreeting.txt
+
+[Unit2]
+CName=greeting.h
+CppName=greeting.h
+C=MultiGreeting_h.txt
+Cpp=MultiGreeting_h.txt

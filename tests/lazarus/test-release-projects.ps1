@@ -1,0 +1,41 @@
+# No downloads or GUI. Use the SDK and toolchains already present under ThirdParty.
+param([string]$ThirdParty, [switch]$Toolchains)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path (Split-Path $PSScriptRoot)
+if (!$ThirdParty) { $ThirdParty = Join-Path $repo third_party }
+$sdk = (Resolve-Path -LiteralPath "$ThirdParty\lazarus\sdk\{app}").Path
+$bin = "$sdk\fpc\3.2.2\bin\x86_64-win64"
+$out = (New-Item -ItemType Directory -Path "$repo\third_party\out\projects-$([guid]::NewGuid().ToString('N').Substring(0,8))").FullName
+$app = (New-Item -ItemType Directory -Path "$out\Portable Lapis").FullName
+$oldPath = $env:Path
+Push-Location $repo
+try {
+    $env:Path = "$bin;$sdk;$oldPath"
+    $options = @('-n','-Mdelphi','-FcUTF8','-B','-gl','-Cr','-Co','-Ci','-FuSource','-FuSource\Lazarus',
+        "-Fu$sdk\components\lazutils\lib\x86_64-win64","-Fu$sdk\lcl\units\x86_64-win64",
+        "-Fu$sdk\lcl\units\x86_64-win64\win32","-Fu$sdk\packager\units\x86_64-win64",
+        "-Fu$sdk\fpc\3.2.2\units\x86_64-win64\*","-FU$out","-FE$out")
+    & "$bin\fpc.exe" @options Source/Lazarus/LclNewProject.pas
+    if ($LASTEXITCODE) { throw 'Dialog compilation failed' }
+    & "$bin\fpc.exe" @options tests/lazarus/ReleaseProjectTests.lpr
+    if ($LASTEXITCODE) { throw 'Project test compilation failed' }
+    Copy-Item "$out\ReleaseProjectTests.exe" $app
+    New-Item -ItemType File "$app\lapis-portable.txt" | Out-Null
+    & "$app\ReleaseProjectTests.exe" --missing
+    if ($LASTEXITCODE) { throw 'Missing-template test failed' }
+    Copy-Item -LiteralPath "$repo\Templates" -Destination $app -Recurse
+    & "$app\ReleaseProjectTests.exe"
+    if ($LASTEXITCODE) { throw 'New Project tests failed' }
+    if ($Toolchains) {
+        foreach ($tool in 'winlibs-gcc','llvm-mingw') {
+            $tools = (Resolve-Path -LiteralPath "$ThirdParty\toolchains\$tool\bin").Path
+            $env:Path = "$tools;$oldPath"
+            & "$app\ReleaseProjectTests.exe" $tool $tools
+            if ($LASTEXITCODE) { throw "Generated project build failed with $tool" }
+        }
+    }
+    Write-Host "Disposable projects in $out"
+} finally {
+    Pop-Location
+    $env:Path = $oldPath
+}

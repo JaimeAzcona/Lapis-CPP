@@ -18,6 +18,14 @@ CppName=resource.rc
 C=WinAnim_rc.txt
 Cpp=WinAnim_rc.txt
 
+[Unit2]
+CName=ball.bmp
+C=ball.bmp
+
+[Unit3]
+CName=ballmask.bmp
+C=ballmask.bmp
+
 [Project]
-UnitCount=2
+UnitCount=4
 Type=0

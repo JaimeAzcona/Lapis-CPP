@@ -20,11 +20,14 @@ type
     FAction: TBuildAction;
     FProfile: TdevCompilerSet;
     FFile, FRoot, FBuild, FExe, FCMake, FTools, FWork: String;
+    FStagedExe: String;
     FProject: TDevProject;
     FCommands: TStringList;
     FManifest, FInstallDir, FVcpkg: String;
     FLog: TRunLineEvent;
     FDone: TRunDoneEvent;
+    function LinkOutput: String;
+    procedure DiscardStagedExe(Published: Boolean = False);
     procedure StartTool(Stage: TBuildStage; const Command: String);
     procedure StartProcess(Stage: TBuildStage; const Command, PathPrefix: String; const Env: array of String);
     function Paused(const Command: String): String;
@@ -103,15 +106,47 @@ begin
     Result := FindVcpkgRoot(ExtractFileDir(ExcludeTrailingPathDelimiter(FTools)) + '\vcpkg');
 end;
 
+// WinLibs ld can silently create a different file when passed a non-ASCII
+// output name. Use a relative argument in Unicode folders. For a Unicode
+// executable name, link privately then publish it with a wide Windows call.
+function TBuild.LinkOutput: String;
+var Id: TGUID; Dir, Name: String;
+begin
+  Result := FExe;
+  if FProfile.IsClang or (Length(FExe) = Length(UTF8Decode(FExe))) or
+    not SameFileName(ExtractFileDir(FExe), FWork) or not SameText(ExtractFileExt(FExe), '.exe') then Exit;
+  Name := ExtractFileName(FExe);
+  if Length(Name) = Length(UTF8Decode(Name)) then Exit('.\' + Name);
+  CreateGUID(Id);
+  Name := 'lapis-' + GUIDToString(Id);
+  Dir := IncludeTrailingPathDelimiter(FWork) + Name;
+  if not CreateDirectoryW(PWideChar(UTF8Decode(Dir)), nil) then RaiseLastOSError;
+  FStagedExe := Dir + '\program.exe';
+  Result := '.\' + Name + '\program.exe';
+end;
+
+procedure TBuild.DiscardStagedExe(Published: Boolean);
+begin
+  if FStagedExe = '' then Exit;
+  if not Published then SysUtils.DeleteFile(FStagedExe);
+  RemoveDir(ExtractFileDir(FStagedExe));
+  FStagedExe := '';
+end;
+
 procedure TBuild.ProjectBuild;
 var Logs: TStringList; S: String;
 begin
   Logs := TStringList.Create;
   try
     FCommands.Clear;
-    FProject.Plan(FProfile, FCommands, Logs, FAction = baDebug);
-    for S in Logs do FLog(S);
-    StartTool(bsProject, FCommands[0]);
+    try
+      FProject.Plan(FProfile, FCommands, Logs, FAction = baDebug, LinkOutput);
+      for S in Logs do FLog(S);
+      StartTool(bsProject, FCommands[0]);
+    except
+      DiscardStagedExe;
+      raise;
+    end;
   finally Logs.Free end;
 end;
 
@@ -309,10 +344,15 @@ begin
     else Command := Q(FProfile.CXX);
     if FAction = baDebug then Command := Command + ' -g3 -O0 -D__DEBUG__';
     Command := Command + FProfile.CompileExtras(ExtractFileExt(FFile) = '.c');
-    Command := Command + ' ' + Q(FFile) + ' -o ' + Q(FExe);
+    Command := Command + ' ' + Q(FFile) + ' -o ' + Q(LinkOutput);
     Command := Command + FProfile.LinkExtras;
   end;
-  StartTool(bsCompile, Command);
+  try
+    StartTool(bsCompile, Command);
+  except
+    DiscardStagedExe;
+    raise;
+  end;
 end;
 
 // As in Utils.ProgramHasConsole, read the subsystem. The field offset is
@@ -382,6 +422,11 @@ begin
         Build;
         Exit;
       end;
+      if (Previous = bsCompile) and (FStagedExe <> '') then begin
+        if not MoveFileExW(PWideChar(UTF8Decode(FStagedExe)), PWideChar(UTF8Decode(FExe)),
+          MOVEFILE_REPLACE_EXISTING or $8 {write through}) then RaiseLastOSError;
+        DiscardStagedExe(True);
+      end;
       if (Previous = bsCompile) and (FAction in [baCompileRun, baDebug]) then begin
         if FRoot <> '' then FExe := CMakeExecutableFor(FBuild, FFile);
         if FAction = baCompileRun then begin Run; Exit end;
@@ -392,6 +437,7 @@ begin
         Code := 1;
       end;
     end;
+  DiscardStagedExe;
   FDone(Code, Cancelled);
 end;
 

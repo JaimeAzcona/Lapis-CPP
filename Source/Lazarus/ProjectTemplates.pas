@@ -14,12 +14,18 @@ type
   TProjectTemplate = record
     FileName, Name, Description, Category: String;
     ProjectType, UnitCount: Integer;
+    CanStandAlone, CppOnly: Boolean;
   end;
 
 // Templates folder next to the executable, or the repository's for development builds.
 function TemplateDirectory: String;
 // All *.template files with at least one unit, ordered by file name like the Delphi dialog.
 function ListTemplates(const Dir: String): TArray<TProjectTemplate>;
+// Empty for a valid Windows leaf name. The UI and writer use the same rules.
+function ProjectNameProblem(const Name: String): String;
+// New Project never replaces existing files, even if the target appears after the dialog.
+procedure CreateNewProject(const Template, Path, ProjectName: String; UseCpp: Boolean;
+  const CompilerSettings: String; Created: TStrings; SourceOnly: Boolean);
 // Writes the template's units next to DevFile and then DevFile itself. Existing unit files are
 // never replaced: if any exists, nothing is written and an exception lists them. An existing
 // DevFile is replaced atomically; the caller's save dialog must have asked first. Created
@@ -37,10 +43,13 @@ const
     'ProductVersion');
 
 function TemplateDirectory: String;
+var Base: String;
 begin
-  Result := ExtractFilePath(ParamStr(0)) + 'Templates';
-  if not DirectoryExists(Result) then
-    Result := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\..\Templates');
+  Base := ExtractFilePath(ParamStr(0));
+  Result := Base + 'Templates';
+  if not DirectoryExists(Result) and not FileExists(Base + 'lapis-portable.txt') and
+    not FileExists(Base + 'lapis-installed.txt') then
+    Result := ExpandFileName(Base + '..\..\..\Templates');
   Result := IncludeTrailingPathDelimiter(Result);
 end;
 
@@ -56,6 +65,8 @@ begin
     if T.Category = '' then T.Category := Ini.ReadString('Template', 'Catagory', '');
     T.ProjectType := Ini.ReadInteger('Project', 'Type', 0);
     T.UnitCount := Ini.ReadInteger('Project', 'UnitCount', 0);
+    T.CanStandAlone := (T.UnitCount = 1) and Ini.ReadBool('Template', 'Standalone', False);
+    T.CppOnly := Ini.ReadBool('Template', 'CppOnly', False);
     // Old-format (Ver <= 0) templates carry no unit list; none ship with Lapis++.
     Result := (Ini.ReadInteger('Template', 'Ver', 2) > 0) and (T.UnitCount > 0);
   finally Ini.Free end;
@@ -74,13 +85,44 @@ begin
   finally Files.Free end;
 end;
 
+function ProjectNameProblem(const Name: String): String;
+var Ch: Char; Base: String;
+begin
+  if Trim(Name) = '' then Exit('Enter a name.');
+  if (Trim(Name) <> Name) or (Name[Length(Name)] = '.') then
+    Exit('Remove leading or trailing spaces and trailing periods.');
+  for Ch in Name do
+    if (Ch in ['\', '/', ':', '*', '?', '"', '<', '>', '|']) or (Ch < ' ') then
+      Exit('Remove \ / : * ? " < > | and control characters.');
+  Base := UpperCase(TrimRight(Copy(Name, 1, Pos('.', Name + '.') - 1)));
+  if MatchStr(Base, ['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']) or
+     (MatchStr(Copy(Base, 1, 3), ['COM', 'LPT']) and
+      MatchStr(Copy(Base, 4, MaxInt), ['1','2','3','4','5','6','7','8','9',
+        #$C2#$B9, #$C2#$B2, #$C2#$B3])) then
+    Exit('Windows reserves that device name. Choose another name.');
+  if Length(UTF8Decode(Name)) > 255 then Exit('Choose a shorter name.');
+  Result := '';
+end;
+
+procedure RequireName(const Name: String);
+var Problem: String;
+begin
+  Problem := ProjectNameProblem(Name);
+  if Problem <> '' then raise Exception.Create(Name + ': ' + Problem);
+end;
+
 function TemplateText(const Dir, Value: String): RawByteString;
 var Path: String; Data: TBytes;
 begin
   Result := '';
   if Value = '' then Exit;
   Path := Dir + Value;
-  if FileExists(Path) then begin
+  if MatchText(ExtractFileExt(Value), ['.txt', '.bmp']) then begin
+    RequireName(Value);
+    if not FileExists(Path) then
+      raise Exception.Create('Missing template file ' + Path + '. Restore the Templates folder.');
+  end;
+  if (ExtractFileName(Value) = Value) and (Pos(':', Value) = 0) and FileExists(Path) then begin
     Data := TFile.ReadAllBytes(Path);
     SetLength(Result, Length(Data));
     if Length(Data) > 0 then Move(Data[0], Result[1], Length(Data));
@@ -109,8 +151,8 @@ begin
   end;
 end;
 
-procedure CreateProjectFromTemplate(const Template, DevFile, ProjectName: String; UseCpp: Boolean;
-  const CompilerSettings: String; Created: TStrings);
+procedure WriteProject(const Template, DevFile, ProjectName: String; UseCpp: Boolean;
+  const CompilerSettings: String; Created: TStrings; SourceOnly, ReplaceConfirmed: Boolean);
 var
   Ini: TMemIniFile;
   Dir, TemplateDir, Section, Name, Text, Tmp, Conflicts: String;
@@ -118,6 +160,7 @@ var
   Texts: array of RawByteString;
   I, J, Count: Integer;
   Id: TGUID;
+  MoveFlags: DWORD;
   procedure Add(const Key, Value: String);
   begin
     Dev.Add(Key + '=' + Value);
@@ -127,10 +170,18 @@ var
     Result := IntToStr(Ord(B));
   end;
 begin
-  if not SameText(ExtractFileExt(DevFile), '.dev') then raise Exception.Create('A project file must end in .dev.');
-  if (Pos(#13, ProjectName) > 0) or (Pos(#10, ProjectName) > 0) then
-    raise Exception.Create('The project name must be on one line.');
+  RequireName(ProjectName);
+  RequireName(ExtractFileName(DevFile));
+  RequireName(ChangeFileExt(ExtractFileName(DevFile), ''));
+  if SourceOnly then begin
+    if not SameText(ExtractFileExt(DevFile), IfThen(UseCpp, '.cpp', '.c')) then
+      raise Exception.Create('Save the source file with the selected language extension.');
+  end else if not SameText(ExtractFileExt(DevFile), '.dev') then
+    raise Exception.Create('A project file must end in .dev.');
   Dir := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(DevFile)));
+  if not DirectoryExists(Dir) then raise Exception.Create('Choose an existing folder: ' + Dir);
+  if DirectoryExists(DevFile) or (not ReplaceConfirmed and FileExists(DevFile)) then
+    raise Exception.Create('Choose a new name or folder. This path already exists: ' + DevFile);
   TemplateDir := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(Template)));
   Names := TStringList.Create;
   Dev := TStringList.Create;
@@ -142,6 +193,20 @@ begin
     if Ini.ReadInteger('Template', 'Ver', 2) <= 0 then raise Exception.Create('Old-format templates are not supported.');
     Count := Ini.ReadInteger('Project', 'UnitCount', 0);
     if (Count < 1) or (Count > 1000) then raise Exception.Create('The template has no units.');
+    if SourceOnly and ((Count <> 1) or not Ini.ReadBool('Template', 'Standalone', False)) then
+      raise Exception.Create('This template needs a .dev project.');
+    if not UseCpp and Ini.ReadBool('Template', 'CppOnly', False) then
+      raise Exception.Create('This template requires C++.');
+    // The first build would overwrite a same-named program or library.
+    if not ReplaceConfirmed and (SourceOnly or (Ini.ReadString('Project', 'ExeOutput', '') = '')) then begin
+      case Ini.ReadInteger('Project', 'Type', 0) of
+        2: Name := ChangeFileExt(DevFile, '.a');
+        3: Name := ChangeFileExt(DevFile, '.dll');
+      else Name := ChangeFileExt(DevFile, '.exe');
+      end;
+      if FileExists(Name) or DirectoryExists(Name) then
+        raise Exception.Create('Choose a different name. The build target already exists: ' + Name);
+    end;
     for I := 0 to Count - 1 do begin
       Section := 'Unit' + IntToStr(I);
       Name := Ini.ReadString(Section, 'CName', '');
@@ -163,13 +228,17 @@ begin
         end;
         Name := Name + IfThen(UseCpp, '.cpp', '.c');
       end;
-      if (ExtractFileName(Name) <> Name) or (Pos(':', Name) > 0) then
-        raise Exception.Create('Template unit names must be plain file names: ' + Name);
-      if SameFileName(Name, ExtractFileName(DevFile)) then
+      RequireName(Name);
+      if not SourceOnly and SameFileName(Name, ExtractFileName(DevFile)) then
         raise Exception.Create('A template unit has the same name as the project file: ' + Name);
       if Names.IndexOf(Name) >= 0 then raise Exception.Create('Duplicate template unit ' + Name);
       Names.Add(Name);
       Texts := Texts + [TemplateText(TemplateDir, Text)];
+    end;
+    if SourceOnly then begin
+      WriteNew(DevFile, Texts[0]);
+      Created.Add(ExpandFileName(DevFile));
+      Exit;
     end;
     Conflicts := '';
     for Name in Names do
@@ -227,8 +296,8 @@ begin
       Add('FileName', Names[I]);
       Add('CompileCpp', Flag(UseCpp));
       Add('Folder', '');
-      Add('Compile', '1');
-      Add('Link', '1');
+      Add('Compile', Flag(not SameText(ExtractFileExt(Names[I]), '.bmp')));
+      Add('Link', Flag(not MatchText(ExtractFileExt(Names[I]), ['.rc', '.bmp'])));
       Add('Priority', '1000');
       Add('OverrideBuildCmd', '0');
       Add('BuildCmd', '');
@@ -241,14 +310,17 @@ begin
       Written.Add(Dir + Names[I]);
     end;
     CreateGUID(Id);
-    Tmp := DevFile + GUIDToString(Id) + '.tmp';
+    Tmp := Dir + GUIDToString(Id) + '.tmp';
+    Dev.LineBreak := #13#10;
+    WriteNew(Tmp, Dev.Text);
     try
-      Dev.LineBreak := #13#10;
-      WriteNew(Tmp, Dev.Text);
+      MoveFlags := $8; // MOVEFILE_WRITE_THROUGH
+      if ReplaceConfirmed then MoveFlags := MoveFlags or MOVEFILE_REPLACE_EXISTING;
       if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(DevFile)),
-        MOVEFILE_REPLACE_EXISTING or $8 {write through}) then RaiseLastOSError;
-    finally
-      if FileExists(Tmp) then SysUtils.DeleteFile(Tmp);
+        MoveFlags) then RaiseLastOSError;
+    except
+      SysUtils.DeleteFile(Tmp);
+      raise;
     end;
   except
     // Remove only the units this call wrote. The checks above ensure none existed before.
@@ -262,6 +334,18 @@ begin
     Dev.Free;
     Written.Free;
   end;
+end;
+
+procedure CreateNewProject(const Template, Path, ProjectName: String; UseCpp: Boolean;
+  const CompilerSettings: String; Created: TStrings; SourceOnly: Boolean);
+begin
+  WriteProject(Template, Path, ProjectName, UseCpp, CompilerSettings, Created, SourceOnly, False);
+end;
+
+procedure CreateProjectFromTemplate(const Template, DevFile, ProjectName: String; UseCpp: Boolean;
+  const CompilerSettings: String; Created: TStrings);
+begin
+  WriteProject(Template, DevFile, ProjectName, UseCpp, CompilerSettings, Created, False, True);
 end;
 
 end.

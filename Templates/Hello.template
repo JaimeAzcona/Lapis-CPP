@@ -4,6 +4,7 @@ Name=Hello World
 Icon=Communication.ico
 svg=Communication.svg
 Description=A classic Hello World program
+Standalone=1
 Category=Console
 
 [Unit0]

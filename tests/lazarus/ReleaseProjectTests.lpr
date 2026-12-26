@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+program ReleaseProjectTests;
+{$mode delphi}{$H+}{$codepage utf8}
+uses SysUtils, Classes, StrUtils, FpcFiles, CompilerProfile, DevProject, ProjectTemplates, LclBuild;
+
+var
+  Root, Templates: String;
+  Created: TStringList;
+  Checks: Integer;
+
+procedure Check(Ok: Boolean; const Msg: String);
+begin
+  if not Ok then raise Exception.Create(Msg);
+  Inc(Checks);
+end;
+
+procedure Reject(const Template, Path, Name: String; Cpp, SourceOnly: Boolean);
+begin
+  Created.Clear;
+  try
+    CreateNewProject(Template, Path, Name, Cpp, '', Created, SourceOnly);
+  except
+    on E: Exception do begin
+      Check((E.Message <> '') and (Created.Count = 0), 'Failure reported output files');
+      Exit;
+    end;
+  end;
+  raise Exception.Create('Accepted invalid input: ' + Path + ' / ' + Name);
+end;
+
+procedure Safety;
+const
+  Invalid: array[0..18] of String = ('', ' ', '..', 'Ab.', 'NUL.txt', 'LPT9', 'com2.c', 'a/b', 'a\b', 'a:b',
+    'x'#13'y', 'a?', 'a*', ' x', 'aux ', 'COM¹', 'a|b', 'a"b', 'a<b');
+  InvalidUnits: array[0..2] of String = ('..\escape.c', 'NUL.c', 'main.c');
+var Name, Good, Multi, Path, Bad, Dir: String;
+begin
+  Good := Templates + 'Hello.template';
+  Multi := Templates + '2-MultiFile.template';
+  Path := Root + 'test.dev';
+  for Name in Invalid do
+    Reject(Good, Path, Name, True, False);
+  Reject(Good, Root + 'a\missing.dev', 'test', True, False);
+  Reject(Good, Root + 'CON.dev', 'test', True, False);
+  Reject(Good, Root + 'x.c', 'test', True, True);
+  Reject(Multi, Root + 'x.cpp', 'test', True, True);
+  Reject(Templates + 'Jackpot.template', Path, 'test', False, False);
+  Check(Length(TDirectory.GetFiles(Root)) = 0, 'Validation wrote files');
+  TFile.WriteAllText(Root + 'kept.exe', 'existing program');
+  Reject(Good, Root + 'kept.dev', 'kept', True, False);
+  Reject(Good, Root + 'kept.cpp', 'kept', True, True);
+  Check(TFile.ReadAllText(Root + 'kept.exe') = 'existing program', 'Existing binary');
+  TFile.WriteAllText(Path, 'keep');
+  Reject(Good, Path, 'test', True, False);
+  Check((TFile.ReadAllText(Path) = 'keep') and not FileExists(Root + 'main.cpp'), 'Existing .dev');
+  TFile.WriteAllText(Root + 'single.c', 'keep');
+  Reject(Good, Root + 'single.c', 'test', False, True);
+  Check(TFile.ReadAllText(Root + 'single.c') = 'keep', 'Existing .c');
+  Dir := Root + 'another.dev';
+  ForceDirectories(Dir);
+  Reject(Good, Dir, 'test', True, False);
+  Path := Root + 'other.dev';
+  ForceDirectories(Root + 'greeting.h');
+  Reject(Multi, Path, 'test', True, False);
+  Check(DirectoryExists(Dir) and DirectoryExists(Root + 'greeting.h') and
+    not FileExists(Root + 'main.cpp') and not FileExists(Path), 'Directory collision');
+  Bad := Root + 'broken.template';
+  for Name in InvalidUnits do begin
+    TFile.WriteAllText(Bad, '[Project]'#13#10'UnitCount=1'#13#10'[Unit0]'#13#10'CName=' +
+      Name + #13#10'C=' + IfThen(Name = 'main.c', 'missing.txt', 'int x;'));
+    Reject(Bad, Path, 'test', False, False);
+  end;
+  Check(not FileExists(Path) and not FileExists(Root + 'main.c'), 'Broken template');
+end;
+
+procedure GenerateAll;
+var T: TProjectTemplate; Cpp: Boolean; P: TDevProject; Folder, Path: String; I: Integer;
+begin
+  I := 0;
+  for T in ListTemplates(Templates) do
+    for Cpp := False to True do begin
+      if T.CppOnly and not Cpp then Continue;
+      Inc(I);
+      Folder := Root + 'niño 東京 ' + IntToStr(I) + '\';
+      ForceDirectories(Folder);
+      Path := Folder + 'María 世界.dev';
+      Created.Clear;
+      CreateNewProject(T.FileName, Path, 'María 世界', Cpp, '0;0;0', Created, False);
+      P := TDevProject.Create(Path);
+      try
+        if SameText(ExtractFileName(T.FileName), 'WinAnim.template') then
+          Check((TFile.ReadAllText(Folder + 'ball.bmp') = TFile.ReadAllText(Templates + 'ball.bmp')) and
+            (TFile.ReadAllText(Folder + 'ballmask.bmp') = TFile.ReadAllText(Templates + 'ballmask.bmp')),
+            'Bitmap resources changed');
+        Check((P.Name = 'María 世界') and (P.UnitCount = T.UnitCount) and
+          (Created.Count = T.UnitCount + 1) and (P.Options.useGPP = Cpp) and
+          (Length(P.Options.CompilerOptions) = 3) and FileExists(P.Source), T.Name + ' did not reopen');
+      finally P.Free end;
+    end;
+  Check(I >= 29, 'Some bundled templates missing');
+end;
+
+type
+  TBuildLog = class
+    Done, Success: Boolean;
+    Output: String;
+    procedure Line(const Text: String);
+    procedure Finish(Code: DWORD; Cancelled: Boolean);
+  end;
+
+procedure TBuildLog.Line(const Text: String);
+begin
+  Output := Output + Text + LineEnding;
+end;
+
+procedure TBuildLog.Finish(Code: DWORD; Cancelled: Boolean);
+begin
+  Done := True;
+  Success := (Code = 0) and not Cancelled;
+end;
+
+procedure Build(Cpp, Single: Boolean; Profile: TdevCompilerSet);
+var Folder, Name, Path, Expected, Original: String;
+  P: TDevProject; Log: TBuildLog; B: TBuild; Deadline: QWord;
+  procedure WaitForBuild;
+  begin
+    Deadline := GetTickCount64 + 45000;
+    while not Log.Done and (GetTickCount64 < Deadline) do CheckSynchronize(10);
+    if not Log.Done then begin
+      B.Cancel;
+      while not Log.Done do CheckSynchronize(10);
+      raise Exception.Create('Build timeout');
+    end;
+  end;
+begin
+  Name := 'C' + IfThen(Cpp, 'pp', '') + IfThen(Single, ' single', ' project');
+  Folder := Root + Name + ' niño 東京\';
+  ForceDirectories(Folder);
+  Created.Clear;
+  Log := TBuildLog.Create;
+  P := nil;
+  B := TBuild.Create(ExtractFileDir(Profile.BinDir[0]), Log.Line, Log.Finish);
+  B.UseCMake := False;
+  B.CaptureOutput := True;
+  try
+    if Single then begin
+      Path := Folder + 'Ejemplo 世界' + IfThen(Cpp, '.cpp', '.c');
+      CreateNewProject(Templates + 'Hello.template', Path, Name, Cpp, '', Created, True);
+      Check((Created.Count = 1) and (Length(TDirectory.GetFiles(Folder)) = 1), 'Expected one source');
+      Expected := 'Hello world!';
+    end else begin
+      Path := Folder + 'Ejemplo 世界.dev';
+      CreateNewProject(Templates + '2-MultiFile.template', Path, Name, Cpp, '', Created, False);
+      P := TDevProject.Create(Path);
+      Path := P.Source;
+      Expected := 'Hello from another file!';
+    end;
+    B.Start(Profile, Path, baCompileRun, P);
+    WaitForBuild;
+    Check(Log.Success and (B.LastStage = bsRun) and EndsStr(Expected, Trim(Log.Output)), Name + ': ' + Log.Output);
+    if not Single then Check(FileExists(Folder + 'compile_commands.json'), 'Compilation database');
+    WriteLn('[PASS] ', ParamStr(1), ' ', Name, ' ', Expected);
+    if not Profile.IsClang and not Cpp then begin
+      Original := TFile.ReadAllText(B.Target);
+      TFile.WriteAllText(Path, '#error forced failure');
+      Log.Done := False;
+      B.Start(Profile, Path, baCompile, P);
+      WaitForBuild;
+      Check(not Log.Success and (Original = TFile.ReadAllText(B.Target)), 'Failed build changed program');
+      Check(Length(TDirectory.GetDirectories(Folder)) = Ord(not Single), 'Temporary target directory leaked');
+    end;
+  finally P.Free; B.Free; Log.Free end;
+end;
+
+var Profile: TdevCompilerSet; Cpp: Boolean;
+begin
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteFileSystemCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  Templates := TemplateDirectory;
+  Check(SameFileName(Templates, ExtractFilePath(ParamStr(0)) + 'Templates\'), 'Portable fallback escaped application folder');
+  if ParamStr(1) = '--missing' then begin
+    Check(Length(ListTemplates(Templates)) = 0, 'Unexpected templates');
+    WriteLn('[PASS] No portable development fallback');
+    Exit;
+  end;
+  Root := ExtractFilePath(ParamStr(0)) + 'projects-' + IntToStr(GetTickCount64) + '\';
+  Check(CreateDir(ExcludeTrailingPathDelimiter(Root)), 'Disposable folder');
+  Created := TStringList.Create;
+  try
+    if ParamCount = 0 then begin
+      Safety;
+      GenerateAll;
+    end else begin
+      Profile := TdevCompilerSet.Create(ParamStr(2), ParamStr(1) = 'llvm-mingw');
+      try
+        for Cpp := False to True do begin
+          Build(Cpp, True, Profile);
+          Build(Cpp, False, Profile);
+        end;
+      finally Profile.Free end;
+    end;
+    WriteLn('[PASS] ', Checks, ' project checks');
+  finally Created.Free end;
+end.
