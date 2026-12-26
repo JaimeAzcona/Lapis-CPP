@@ -16,6 +16,7 @@ type
 
 function SpiderResources: TSpiderResources;
 procedure ReportSpiderResources(const LabelText: String; const R: TSpiderResources);
+procedure TestWorkerPriority(Check: TSpiderCheck);
 procedure TestSpiderWorker(Check: TSpiderCheck);
 procedure TestSpiderRecordedPaths(Check: TSpiderCheck);
 // Sorted "container -origin-> member" lines for every containment fact.
@@ -23,7 +24,7 @@ function StructuralManifest(Model: TSpiderStructure): TStringList;
 
 implementation
 
-uses SysUtils, Math, MMSystem, SyncObjs, SpiderGraph, SpiderWorker;
+uses SysUtils, Math, MMSystem, SyncObjs, SpiderGraph, SpiderWorker, SpiderWorkerLock;
 
 type
   TProcessMemory = record
@@ -42,6 +43,16 @@ type
     destructor Destroy; override;
     procedure Observe(AtStage: TSpiderCheckpoint; AtEpoch: LongInt);
   end;
+
+  TWorkerPriorityProbe = class(TThread)
+    Lock: TRTLCriticalSection;
+    Arrived, Resume: TEvent;
+    BeforePriority, HeldPriority, AfterPriority: LongInt;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Execute; override;
+  end;
+
 
   TResourceSampler = class(TThread)
     Peak: TSpiderResources;
@@ -780,8 +791,65 @@ begin
   end;
 end;
 
+constructor TWorkerPriorityProbe.Create;
+begin
+  inherited Create(True);
+  InitCriticalSection(Lock);
+  Arrived := TEvent.Create(nil, True, False, '');
+  Resume := TEvent.Create(nil, True, False, '');
+  Priority := tpLower;
+end;
+
+destructor TWorkerPriorityProbe.Destroy;
+begin
+  Resume.SetEvent;
+  inherited Destroy;
+  Resume.Free;
+  Arrived.Free;
+  DoneCriticalSection(Lock);
+end;
+
+procedure TWorkerPriorityProbe.Execute;
+var Previous: LongInt;
+begin
+  BeforePriority := GetThreadPriority(GetCurrentThread);
+  Previous := EnterSpiderWorkerLock(Lock);
+  try
+    HeldPriority := GetThreadPriority(GetCurrentThread);
+    Arrived.SetEvent;
+    Resume.WaitFor(5000);
+  finally
+    LeaveSpiderWorkerLock(Lock, Previous);
+  end;
+  AfterPriority := GetThreadPriority(GetCurrentThread);
+end;
+
+procedure TestWorkerPriority(Check: TSpiderCheck);
+var Probe: TWorkerPriorityProbe; Arrived: Boolean;
+begin
+  Probe := TWorkerPriorityProbe.Create;
+  try
+    Probe.Start;
+    Arrived := Probe.Arrived.WaitFor(5000) = wrSignaled;
+    Check(Arrived, 'worker priority probe acquires lock');
+    if Arrived then begin
+      Check(Probe.BeforePriority = THREAD_PRIORITY_BELOW_NORMAL, 'worker starts below normal');
+      Check(Probe.HeldPriority = THREAD_PRIORITY_NORMAL, 'worker owns UI lock at normal priority');
+      Check(GetThreadPriority(Probe.Handle) = THREAD_PRIORITY_NORMAL, 'native worker priority agrees while held');
+    end;
+    Probe.Resume.SetEvent;
+    Probe.WaitFor;
+    Check(Probe.AfterPriority = Probe.BeforePriority, 'worker restores priority after releasing UI lock');
+  finally
+    Probe.Resume.SetEvent;
+    Probe.Free;
+  end;
+end;
+
+
 procedure TestSpiderWorker(Check: TSpiderCheck);
 begin
+  TestWorkerPriority(Check);
   TestCancellation(Check, scBuild, False);
   TestCancellation(Check, scBuild, True);
   TestCancellation(Check, scFreeze, True);

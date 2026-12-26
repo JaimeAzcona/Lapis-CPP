@@ -1,3 +1,12 @@
+## Worker correction · 2026-12-26
+
+**NO-GO. Gate closed.** No full qualification or production graph traffic.
+
+- Scoped native priority elevation now protects worker ownership of FLock. It restores the previous priority after release. Native API failures emit debugger diagnostics and retain the original behavior. This mitigation cannot prevent OS suspension or unrelated heap-lock contention.
+- Independent review found all four worker lock sites covered. Focused native probe passed 5/5 in third_party/out/m83-priority-probe1/run.log, with build.log alongside. The existing integrated test m83-final-1 began before this correction and cannot qualify the new source. Preserve it as historical evidence.
+- The earlier saturated worker run delivered 2 low-priority scenes versus 121 normal-priority scenes, without a sampled UI lock stall. The new correction requires fresh affected tests and serialized measurements once reasoning work is complete. The existing decoder result predates the change.
+- Isolation review found no client-only guarantee for a non-interruptible server request after it is sent. Genuine diagnostic overlap requires real server work and recorded wire timestamps. Do not alter pacing or count synthetic overlap. See qualification instructions for operator decisions.
+- Continue with the existing suite without interrupting it. Then run affected worker tests and the full integrated suite on the final commit, followed by serialized benchmarks, preparation and short trial. Commit and push verified changes to m8-wip. Full campaigns require explicit operator approval.
 ## Owner checkpoint · 2026-12-26
 
 **NO-GO. Gate closed.** No full qualification campaign or production graph traffic has started.

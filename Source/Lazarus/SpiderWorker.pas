@@ -62,7 +62,7 @@ type
 
 implementation
 
-uses Windows
+uses Windows, SpiderWorkerLock
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
 
 // The UI owns this slot until the native thread has exited. The worker
@@ -237,7 +237,7 @@ begin
 end;
 
 procedure TSpiderWorker.Build(Input: TSpiderCapture);
-var Candidate, Retired: TSpiderStructure; OldBytes: Integer;
+var Candidate, Retired: TSpiderStructure; OldBytes, Previous: Integer;
 begin
   FBuildingEpoch := Input.Epoch;
   if CancelBuild then Exit;
@@ -256,7 +256,7 @@ begin
     {$IFDEF SPIDER_MEMORY_AUDIT}
     TraceSpiderMemory('stores', Input.Epoch, Ord(Input.Preview), OldBytes, Candidate.Graph.AccountedBytes);
     {$ENDIF}
-    EnterCriticalSection(FLock);
+    Previous := EnterSpiderWorkerLock(FLock);
     try
       if CancelBuild then Exit;
       Retired := FModel;
@@ -264,7 +264,7 @@ begin
       Candidate := nil;
       FNeedView := True;
     finally
-      LeaveCriticalSection(FLock);
+      LeaveSpiderWorkerLock(FLock, Previous);
     end;
     Retired.Free;
   finally
@@ -279,7 +279,7 @@ begin
 end;
 
 procedure TSpiderWorker.Publish(const View: TSpiderView);
-var Scene, Obsolete: TSpiderScene; Delivered: Boolean;
+var Scene, Obsolete: TSpiderScene; Delivered: Boolean; Previous: LongInt;
 begin
   if (FModel = nil) or (FModel.Epoch <> View.Epoch) then Exit;
   FBuildingEpoch := View.Epoch;
@@ -292,7 +292,7 @@ begin
   try
     Scene.PeakAccounted := FMemory.Peak;
     Scene.PeakCapture := FMemory.CapturePeak;
-    EnterCriticalSection(FLock);
+    Previous := EnterSpiderWorkerLock(FLock);
     try
       if not CancelView then begin
         Obsolete := FReady;
@@ -301,7 +301,7 @@ begin
         Delivered := True;
       end;
     finally
-      LeaveCriticalSection(FLock);
+      LeaveSpiderWorkerLock(FLock, Previous);
     end;
   finally
     Obsolete.Free;
@@ -327,11 +327,11 @@ end;
 
 procedure TSpiderWorker.RunMailbox;
 var Input: TSpiderCapture; Retired: TSpiderScene; View: TSpiderView;
-    NeedView, Stopping: Boolean;
+    NeedView, Stopping: Boolean; Previous: LongInt;
 begin
   repeat
     Input := nil;
-    EnterCriticalSection(FLock);
+    Previous := EnterSpiderWorkerLock(FLock);
     try
       Stopping := FStop <> 0;
       Retired := FRetired;
@@ -345,7 +345,7 @@ begin
       end;
       if (Input = nil) and not NeedView then FBusy := '';
     finally
-      LeaveCriticalSection(FLock);
+      LeaveSpiderWorkerLock(FLock, Previous);
     end;
     Retired.Free;
     if Stopping then Exit;
@@ -357,9 +357,9 @@ begin
         FWake.WaitFor(INFINITE);
     except
       on E: Exception do begin
-        EnterCriticalSection(FLock);
+        Previous := EnterSpiderWorkerLock(FLock);
         try FError := Copy(E.Message, 1, SpiderTextLimit)
-        finally LeaveCriticalSection(FLock) end;
+        finally LeaveSpiderWorkerLock(FLock, Previous) end;
       end;
     end;
   until False;

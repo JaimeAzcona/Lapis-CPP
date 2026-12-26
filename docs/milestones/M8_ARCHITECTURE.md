@@ -87,6 +87,8 @@ Keep language and LCL types out of the graph core. One lazy controller owns the 
 
 Use at most two low-priority workers while visible, one for workspace/model work and one for layout. Serialize model changes through a bounded mailbox. Yield long scans between chunks. UI dispatch owns all session, SynEdit and LCL access. Copy bounded records out of borrowed JSON before returning, or transfer explicitly owned reply data for worker normalization under a tested lifetime contract. Never queue a borrowed JSON pointer, raw form pointer or session object to a worker.
 
+The structural worker runs below normal priority except during its short shared-lock sections. It raises its native base priority before acquiring the lock and restores it after release. This reduces priority inversion for the UI lock. Windows may still suspend the owner, and RTL heap contention remains possible. Native priority failures are reported to the debugger and retain the existing lock behavior. Measure the change before qualification.
+
 ## 4. Graph contract
 
 ### Context, identity and ordering
