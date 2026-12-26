@@ -56,10 +56,11 @@ type
     procedure EditorPageChanged(Sender: TObject);
     procedure ProjectViewDblClick(Sender: TObject);
     procedure ProjectViewKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
-  {$IFDEF SPIDER_MEMORY_AUDIT}
   protected
+  {$IFDEF SPIDER_MEMORY_AUDIT}
     procedure WndProc(var TheMessage: TLMessage); override;
   {$ENDIF}
+    procedure LoadReopen;
   private
     FProject: TDevProject;
     FFind: TFindFiles;
@@ -76,6 +77,7 @@ type
     FFormatOnSave: TMenuItem;
     FReopen: TMenuItem;           // File > Reopen
     FRecent: TRecentFiles;
+    FReopenLoadError: String;
     FInsert, FInsertDate, FInsertHeader, FInsertConfig: TMenuItem;
     FEditorPopup: TPopupMenu;
     FPlacement: TRect; // the saved normal rectangle (workspace coordinates), empty when unusable
@@ -89,6 +91,7 @@ type
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
+    FTemplatesLoadError, FShortcutsLoadError: String;
     FExternalTools: TExternalTools;
     FExternalUnread: Boolean; // the file could not be read, so FExternalTools is not its content
     FExternalRunner: TExternalRunner;
@@ -585,10 +588,28 @@ end;
 const
   TreeMenu: array[0..6] of String = ('&Add to Project...', '&Remove from Project...', '-', '&New Folder...',
     'Re&name Folder...', 'Remove &Folder', '&Move to Folder...');
+  ShortcutSettings = 'shortcuts.ini';
+  TemplateSettings = 'codeinsertion.ini';
+
+procedure CheckMenuSettingsPath(const Path: String);
+var Attr, Error: DWORD;
+begin
+  Attr := GetFileAttributesW(PWideChar(UTF8Decode(Path)));
+  if Attr = INVALID_FILE_ATTRIBUTES then begin
+    Error := GetLastError;
+    if (Error <> ERROR_FILE_NOT_FOUND) and (Error <> ERROR_PATH_NOT_FOUND) then RaiseLastOSError(Error);
+  end else if (Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+    raise EInOutError.Create('The settings path is a folder.');
+end;
+
+function MenuSettingsLoadError(const Name, Path, Detail: String): String;
+begin
+  Result := 'Could not load ' + Name + '. Check "' + Path + '" and restart Lapis++ before saving. ' + Detail;
+end;
 
 procedure TMainForm.FormCreate(Sender: TObject);
 var
-  Tools: String;
+  Tools, MenuSettings: String;
   Ini: TMemIniFile;
   I: Integer;
   procedure Detect(const SubDir: String; Clang: Boolean);
@@ -685,26 +706,29 @@ begin
   end;
   CreateMenus;
   FShortcuts := TShortcutManager.Create(MainMenu);
+  MenuSettings := ExtractFilePath(FSettings) + ShortcutSettings;
   try
-    FShortcuts.Load(ExtractFilePath(FSettings) + 'shortcuts.ini');
+    CheckMenuSettingsPath(MenuSettings);
+    FShortcuts.Load(MenuSettings);
   except
-    on E: Exception do LogLine('Could not load keyboard shortcuts. ' + E.Message);
+    on E: Exception do begin
+      FShortcutsLoadError := MenuSettingsLoadError('keyboard shortcuts', MenuSettings, E.Message);
+      LogLine(FShortcutsLoadError);
+    end;
   end;
   RebuildExternalMenu;
   FRecent := TRecentFiles.Create;
-  try
-    FRecent.Load(FSettings);
-  except
-    on E: Exception do LogLine('Could not read the Reopen list. ' + E.Message);
-  end;
-  RebuildReopen;
+  LoadReopen;
   FTemplates := TCodeTemplates.Create;
+  MenuSettings := ExtractFilePath(FSettings) + TemplateSettings;
   try
-    FTemplates.Load(ExtractFilePath(FSettings) + 'codeinsertion.ini');
+    CheckMenuSettingsPath(MenuSettings);
+    FTemplates.Load(MenuSettings);
   except
     on E: Exception do begin
       FTemplates.Defaults;
-      LogLine('Could not read the code templates; using the defaults. ' + E.Message);
+      FTemplatesLoadError := MenuSettingsLoadError('code templates', MenuSettings, E.Message);
+      LogLine(FTemplatesLoadError);
     end;
   end;
   RebuildInsert;
@@ -1538,11 +1562,15 @@ end;
 procedure TMainForm.ShortcutsAction(Sender: TObject);
 var D: TShortcutDialog;
 begin
+  if FShortcutsLoadError <> '' then begin
+    MessageDlg(FShortcutsLoadError, mtError, [mbOK], 0);
+    Exit;
+  end;
   D := TShortcutDialog.CreateFor(FShortcuts);
   try
     if D.ShowModal <> mrOk then Exit;
     try
-      FShortcuts.Save(ExtractFilePath(FSettings) + 'shortcuts.ini');
+      FShortcuts.Save(ExtractFilePath(FSettings) + ShortcutSettings);
     except
       on E: Exception do MessageDlg('Could not save keyboard shortcuts. ' + E.Message, mtError, [mbOK], 0);
     end;
@@ -2826,11 +2854,15 @@ var Id: Integer; Stamp: String;
 begin
   Id := TComponent(Sender).Tag;
   if Id = 2 then begin
+    if FTemplatesLoadError <> '' then begin
+      MessageDlg(FTemplatesLoadError, mtError, [mbOK], 0);
+      Exit;
+    end;
     with TCodeTemplatesDialog.Create(Self) do try
       if not Edit(FTemplates) then Exit;
     finally Free end;
     try
-      FTemplates.Save(ExtractFilePath(FSettings) + 'codeinsertion.ini');
+      FTemplates.Save(ExtractFilePath(FSettings) + TemplateSettings);
     except
       on E: Exception do MessageDlg('Could not save the code templates. ' + E.Message, mtError, [mbOK], 0);
     end;
@@ -2931,6 +2963,21 @@ begin
     'Compiler sets:' + Sets + LineEnding + LineEnding + LAPIS_URL, mtInformation, [mbOK], 0);
 end;
 
+procedure TMainForm.LoadReopen;
+begin
+  FReopenLoadError := '';
+  try
+    CheckMenuSettingsPath(FSettings);
+    FRecent.Load(FSettings);
+  except
+    on E: Exception do begin
+      FReopenLoadError := MenuSettingsLoadError('the Reopen list', FSettings, E.Message);
+      LogLine(FReopenLoadError);
+    end;
+  end;
+  RebuildReopen;
+end;
+
 // File > Reopen: projects first, then files, numbered as Delphi's RebuildMRU.
 procedure TMainForm.RebuildReopen;
 var Item: TMenuItem; Shown: TArray<String>; I: Integer;
@@ -2959,10 +3006,13 @@ begin
   if not Assigned(FRecent) then Exit;
   if Path <> '' then
     if Add then FRecent.Add(Path) else FRecent.Remove(Path);
-  try
-    FRecent.Save(FSettings);
-  except
-    on E: Exception do Statusbar.SimpleText := 'Could not save the Reopen list. ' + E.Message;
+  if FReopenLoadError <> '' then Statusbar.SimpleText := FReopenLoadError
+  else begin
+    try
+      FRecent.Save(FSettings);
+    except
+      on E: Exception do Statusbar.SimpleText := 'Could not save the Reopen list. ' + E.Message;
+    end;
   end;
   RebuildReopen;
 end;
