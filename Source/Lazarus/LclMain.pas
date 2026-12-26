@@ -2411,7 +2411,10 @@ end;
 procedure TMainForm.SetDebugOwner(const Owner: String; Incoming: TDevProject);
 var Values, Files: TStringList; Path, Root: String; I: Integer; E: TEditor;
 begin
-  if not Assigned(FDebug) or SameFileName(Owner, FDebugOwner) or FDebug.Running then Exit;
+  if not Assigned(FDebug) or FDebug.Running then Exit;
+  // Reopening the same .dev can replace its units. Reconcile their breakpoint
+  // ownership even though the project path itself has not changed.
+  if (Incoming = nil) and SameFileName(Owner, FDebugOwner) then Exit;
   SaveDebugState;
   FDebugOwner := Owner;
   if Owner = '' then Exit;

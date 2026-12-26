@@ -135,6 +135,24 @@ begin
     AssertEquals(2, Lines[0]);
     ReadDebugSection(Dir + 'b.layout', Values);
     AssertEquals('from_b', Values.Values['Watch0']);
+
+    // Reopen A after its descriptor switches units. The old tab is now standalone.
+    TFile.WriteAllText(Dir + 'a.dev',
+      '[Project]'#13#10'UnitCount=1'#13#10'[Unit1]'#13#10'FileName=b.cpp'#13#10);
+    MainForm.OpenFile(Dir + 'a.dev');
+    AssertTrue(MainForm.Project.HasFile(Dir + 'b.cpp'));
+    AssertFalse(MainForm.Project.HasFile(Dir + 'a.cpp'));
+    AssertTrue(Assigned(MainForm.FindEditor(Dir + 'a.cpp')));
+    MainForm.SaveDebugState;
+    ReadDebugSection(Store, Values);
+    AssertEquals('Reopen must preserve the standalone breakpoint',
+      '1,' + Dir + 'a.cpp', Values.Values['Breakpoint0']);
+    Lines := MainForm.Debugger.BreakpointLines(Dir + 'a.cpp');
+    AssertEquals(1, Length(Lines));
+    AssertEquals(1, Lines[0]);
+    AssertEquals(0, Length(MainForm.Debugger.BreakpointLines(Dir + 'b.cpp')));
+    AssertEquals('from_a', MainForm.Debugger.Watches[0]);
+    AssertEquals('print from_a', MainForm.Debugger.History[0]);
   finally
     MainForm.Free;
     MainForm := nil;
