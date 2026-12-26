@@ -12,3 +12,7 @@ Work only on **lapis-release-engineering** in .worktrees/release. Run `git log -
 ## Build checkpoint
 
 scripts/build-release.ps1 -Dependencies ../../third_party built devcpp.exe and static ConsolePauser.exe in third_party/out/Release in the isolated worktree. Direct FPC uses the precompiled SDK packages without rewriting its configuration or following absolute paths from fpc.cfg. The ordinary scripts/build-lazarus.ps1 remains available. No runtime or package verification yet. Next implement layout and packaging.
+
+## Layout checkpoint after 57e42df
+
+AppLayout.pas resolves installed LocalAppData, portable config-lazarus, -c and sibling toolchains. LclMain shows the mode and path in About and offers a portable Projects folder on save. LclProjectOptions and FormatSupport restrict repository fallbacks. LapisPalette.rc embeds the existing devcpp.ico. Run tests/lazarus/test-release-launch.ps1 -Payload third_party/out/Release with -Mode Portable and again with -Mode Installed. Six hidden desktop launches passed, covering fresh settings, reopening with an unknown key, Unicode paths and -c. The installed fixture uses redirected LOCALAPPDATA and a marker, without Windows Installer registration. The initial installed test exposed ANSI environment lookup, fixed with GetEnvironmentVariableUTF8.

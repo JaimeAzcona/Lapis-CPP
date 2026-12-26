@@ -8,7 +8,7 @@ unit LclProjectOptions;
 
 interface
 
-uses Classes, SysUtils, Controls, StdCtrls, ExtCtrls, ComCtrls, Forms, Dialogs, ProjectTypes,
+uses AppLayout, Classes, SysUtils, Controls, StdCtrls, ExtCtrls, ComCtrls, Forms, Dialogs, ProjectTypes,
   DevProject, CompilerProfile, FpcFiles;
 
 type
@@ -204,7 +204,7 @@ begin
   FChoice.Style := csDropDownList;
   FChoice.OnChange := Choose;
   Lang := ExtractFilePath(ParamStr(0)) + 'Lang\English.lng';
-  if not FileExists(Lang) then Lang := ExtractFilePath(ParamStr(0)) + '..\..\..\Lang\English.lng';
+  if (Distribution = development) and not FileExists(Lang) then Lang := ExtractFilePath(ParamStr(0)) + '..\..\..\Lang\English.lng';
   FLabels := TStringList.Create;
   try
     if FileExists(Lang) then FLabels.LoadFromFile(Lang);

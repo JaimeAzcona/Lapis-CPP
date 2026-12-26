@@ -278,7 +278,7 @@ implementation
 
 {$R *.lfm}
 
-uses Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses AppLayout, Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
   ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker, LspDocuments
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
@@ -642,19 +642,23 @@ begin
       if I <> 2 then OnClick := FolderAction;
     end;
   end;
-  Tools := ExtractFilePath(ParamStr(0)) + 'Toolchains\';
-  if not DirectoryExists(Tools) then Tools := ExpandFileName(ExtractFilePath(ParamStr(0)) + '..\..\toolchains\');
+  Tools := ToolchainDirectory;
   FMessages := TBuildMessages.Create(MessageControl);
   FBuild := TBuild.Create(Tools, LogLine, Finished);
   FBuild.OnLines := LogLines;
   Detect('winlibs-gcc', False);
   Detect('llvm-mingw', True);
-  RecoveryConfig := ExtractFilePath(ParamStr(0)) + 'config-lazarus';
-  for I := 1 to ParamCount - 1 do
-    if ParamStr(I) = '-c' then RecoveryConfig := ExpandFileName(ParamStr(I+1));
+  RecoveryConfig := SettingsDirectory;
   FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
   FPrefs.Read(FSettings);
-  if not FileExists(FSettings) then FPrefs.Save(FSettings);
+  if not FileExists(FSettings) then
+    try
+      FPrefs.Save(FSettings);
+    except
+      on E: Exception do
+        raise Exception.Create('Cannot create ' + FSettings + '. Extract to a writable folder or use -c to choose one.' +
+          LineEnding + E.Message);
+    end;
   Ini := TMemIniFile.Create(FSettings);
   try
     FTerminalShell := Ini.ReadString('Terminal', 'Shell', '');
@@ -2258,6 +2262,7 @@ begin
         D.Filter := 'Python (*.py;*.pyw;*.pyi)|*.py;*.pyw;*.pyi|All files (*.*)|*.*';
       end else D.DefaultExt := 'cpp';
       D.FileName := Path;
+      if Path = '' then D.InitialDir := ProjectDirectory;
       if not D.Execute then Exit;
       Path := D.FileName;
     finally D.Free end;
@@ -2959,7 +2964,8 @@ begin
   MessageDlg('About ' + LAPIS, LAPIS + ' ' + LAPIS_VERSION + LineEnding +
     'Based on Dev-C++ ' + DEVCPP_VERSION + ' (Bloodshed Software, Orwell, Embarcadero).' + LineEnding +
     'Free software under the GNU General Public License, version 2 or later.' + LineEnding +
-    'Built with Lazarus and Free Pascal.' + LineEnding + LineEnding +
+    'Windows x64  |  Lazarus and Free Pascal  |  ' + DistributionName + LineEnding +
+    'Settings: ' + FSettings + LineEnding + LineEnding +
     'Compiler sets:' + Sets + LineEnding + LineEnding + LAPIS_URL, mtInformation, [mbOK], 0);
 end;
 

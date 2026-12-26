@@ -54,7 +54,7 @@ implementation
 
 uses
   Classes, StrUtils, Math,
-  {$IFDEF FPC}JwaWinBase, FpcFiles, fpjson, FpcJsonAccess;
+  {$IFDEF FPC}AppLayout, JwaWinBase, FpcFiles, fpjson, FpcJsonAccess;
   {$ELSE}IOUtils, System.JSON, devCFG, SynEditTypes;{$ENDIF}
 
 function ClangFormatExe: String;
@@ -62,9 +62,7 @@ function ClangFormatExe: String;
 var Base: String;
 begin
   Base := ExtractFilePath(ParamStr(0));
-  Result := Base + 'Toolchains\llvm-mingw\bin\clang-format.exe';
-  if not FileExists(Result) then
-    Result := ExpandFileName(Base + '..\..\toolchains\llvm-mingw\bin\clang-format.exe');
+  Result := ToolchainDirectory + 'llvm-mingw\bin\clang-format.exe';
   if not FileExists(Result) then Result := Base + 'ClangFormat\clang-format.exe';
   if not FileExists(Result) then Result := '';
 end;
