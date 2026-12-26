@@ -15,7 +15,7 @@ const
 type
   TPreferences = record
     UseATTSyntax, CaptureOutput, ConsolePause, UseClangd, UseCMake, ClangdIndex, FormatOnSave, Dark, BracedLists: Boolean;
-    EditorFont, NodePath, PyrightPath: String;
+    EditorFont, NodePath, PyrightPath, ProfileKey: String;
     UsePyright: Boolean;
     EditorSize, EditorTab, PythonTab, Scheme, Ruler: Integer;
     Spaces, PythonSpaces, AutoIndent, SystemStyle, DefCpp: Boolean;
@@ -154,6 +154,7 @@ begin
     AddCompiler := ReadString('Compiler', 'AddToCompiler', '');
     AddLinker := ReadString('Compiler', 'AddToLinker', '');
     Profile := ReadInteger('Options', 'CompilerSet', 0);
+    ProfileKey := ReadString('Options', 'CompilerSetKey', '');
     Recovery := EnsureRange(ReadInteger('Options', 'RecoveryInterval', 15), 0, 86400);
     ClangdPath := AnsiDequotedStr(ReadString('Options', 'ClangdPath', ''), '"');
     CMakePath := AnsiDequotedStr(ReadString('Options', 'CMakePath', ''), '"');
@@ -217,6 +218,7 @@ begin
       WriteString('Compiler', 'AddToLinker', AddLinker);
       WriteString('Editor', 'ReservedWord', LclPalette.PaletteEntry(Scheme, 11));
       WriteInteger('Options', 'CompilerSet', Profile);
+      WriteString('Options', 'CompilerSetKey', ProfileKey);
       WriteInteger('Options', 'RecoveryInterval', Recovery);
       WriteString('Options', 'ClangdPath', '"' + ClangdPath + '"');
       WriteString('Options', 'CMakePath', '"' + CMakePath + '"');

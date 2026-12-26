@@ -200,6 +200,7 @@ type
     procedure OptionsAction(Sender: TObject);
     procedure ApplySettings;
     function Profiles: TArray<TdevCompilerSet>;
+    procedure ToolchainSetupAction(Sender: TObject);
     procedure CompilerSetsAction(Sender: TObject);
     procedure DebugNote(const S: String);
     procedure ApplyTheme;
@@ -278,7 +279,7 @@ implementation
 
 {$R *.lfm}
 
-uses AppLayout, Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
+uses AppLayout, LclToolchainSetup, Math, DapProtocol, PythonDebugRunner, PythonEnvironment, LclPythonFold, LclPythonOptions, LclCompilerSets, SynEdit, SynEditTypes, SynEditKeyCmds, LCLType, Version, CMakeSupport, LCLProc, FormatSupport, Recovery, LclProjectOptions, PackagesFrm,
   ProjectTypes, ProjectTemplates, LclNewProject, LclProjectUnits, StrUtils, LclDebugState, LclPrompt,
   ShellApi, LclCodeInsDlg, LclPalette, LclDarkPaint, LclWindowState, IniFiles, SpiderWorker, LspDocuments
   {$IFDEF SPIDER_MEMORY_AUDIT}, SpiderMemoryTrace{$ENDIF};
@@ -486,6 +487,7 @@ begin
   Item('Terminate Terminal', '', 1, TerminalAction);
   Item('Configure Shell...', '', 0, ConfigureTerminalAction);
   Group := MainMenu.Items[MainMenu.Items.Count - 1];
+  Item('Toolchain Setup...', '', 0, ToolchainSetupAction);
   Item('Compiler Options...', '', 0, CompilerSetsAction);
   FExternalMenu := TMenuItem.Create(MainMenu);
   FExternalMenu.Caption := 'External Tools';
@@ -610,6 +612,7 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 var
   Tools, MenuSettings: String;
+  FirstLaunch: Boolean;
   Ini: TMemIniFile;
   I: Integer;
   procedure Detect(const SubDir: String; Clang: Boolean);
@@ -650,8 +653,11 @@ begin
   Detect('llvm-mingw', True);
   RecoveryConfig := SettingsDirectory;
   FSettings := IncludeTrailingPathDelimiter(RecoveryConfig) + 'devcpp.ini';
+  FirstLaunch := not FileExists(FSettings);
   FPrefs.Read(FSettings);
-  if not FileExists(FSettings) then
+  try RestoreToolchains(cmbCompilers.Items, FSettings);
+  except on E: Exception do LogLine(E.Message) end;
+  if FirstLaunch then
     try
       FPrefs.Save(FSettings);
     except
@@ -684,7 +690,14 @@ begin
   FSearch.EntireScope := FPrefs.FindEntire;
   Screen.AddHandlerFormVisibleChanged(FormVisible);
   if cmbCompilers.Items.Count > 0 then begin
-    if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
+    // Old files only store a position. A missing custom set must not silently
+    // select another user's compiler when the remaining list shifts.
+    if FPrefs.ProfileKey <> '' then begin
+      FPrefs.Profile := -1;
+      for I := 0 to cmbCompilers.Items.Count - 1 do
+        if SameText(TdevCompilerSet(cmbCompilers.Items.Objects[I]).Key, FPrefs.ProfileKey) then
+          FPrefs.Profile := I;
+    end else if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
     cmbCompilers.ItemIndex := FPrefs.Profile;
   end;
   FLanguage := TLanguageActions.Create(Tools, nil);
@@ -749,6 +762,11 @@ begin
     Inc(I);
   end;
   if Editor = nil then OpenFile('');
+  cmbCompilers.AccessibleName := 'Active compiler';
+  if cmbCompilers.ItemIndex < 0 then
+    Statusbar.SimpleText := 'No active C/C++ compiler. Select one or open Tools > Toolchain Setup.'
+  else if FirstLaunch then
+    Statusbar.SimpleText := 'Using ' + cmbCompilers.Text + '. Check compilers, debugging and Python in Tools > Toolchain Setup.';
 end;
 
 procedure TMainForm.DebugNote(const S: String);
@@ -765,11 +783,33 @@ begin
   for I := 0 to High(Result) do Result[I] := TdevCompilerSet(cmbCompilers.Items.Objects[I]);
 end;
 
+procedure TMainForm.ToolchainSetupAction(Sender: TObject);
+var Root: String;
+begin
+  if (FBuild.Stage <> bsIdle) or FDebug.Running or FPythonDebug.Active then begin
+    Statusbar.SimpleText := 'Wait until building and debugging finish.';
+    Exit;
+  end;
+  Root := '';
+  if Assigned(Editor) and Editor.IsPython and (Editor.FileName <> '') then
+    Root := PythonRoot(Editor.FileName)
+  else if ActivePython <> nil then Root := ActivePython.Project.Root;
+  try
+    if ShowToolchainSetup(Self, cmbCompilers, FSettings, Root, FPrefs) then begin
+      ApplySettings;
+      ProfileChanged(cmbCompilers);
+      Statusbar.SimpleText := 'Selected ' + cmbCompilers.Text + '.';
+    end;
+  except
+    on E: Exception do MessageDlg('Toolchain setup failed. ' + E.Message, mtError, [mbOK], 0);
+  end;
+end;
+
 procedure TMainForm.CompilerSetsAction(Sender: TObject);
 var D: TCompilerSetsDialog;
 begin
-  if Length(Profiles) = 0 then begin
-    MessageDlg('No compiler sets were found in the Toolchains folder.', mtInformation, [mbOK], 0);
+  if cmbCompilers.ItemIndex < 0 then begin
+    ToolchainSetupAction(Sender);
     Exit;
   end;
   if FBuild.Stage <> bsIdle then begin
@@ -837,7 +877,7 @@ begin
     Exit;
   end;
   I := cmbCompilers.ItemIndex;
-  if I < 0 then raise Exception.Create('No compiler profile available.');
+  if I < 0 then begin ToolchainSetupAction(Sender); Exit end;
   if TComponent(Sender).Tag = 1 then begin
     if ShowPackageManager(FProject, TdevCompilerSet(cmbCompilers.Items.Objects[I]), FBuild.VcpkgRoot) then
       FLanguage.SettingsChanged(FProject.Root);
@@ -1564,19 +1604,23 @@ begin
 end;
 
 procedure TMainForm.ShortcutsAction(Sender: TObject);
-var D: TShortcutDialog;
+var D: TShortcutDialog; Previous: TArray<TShortCut>;
 begin
   if FShortcutsLoadError <> '' then begin
     MessageDlg(FShortcutsLoadError, mtError, [mbOK], 0);
     Exit;
   end;
+  Previous := FShortcuts.Current;
   D := TShortcutDialog.CreateFor(FShortcuts);
   try
     if D.ShowModal <> mrOk then Exit;
     try
       FShortcuts.Save(ExtractFilePath(FSettings) + ShortcutSettings);
     except
-      on E: Exception do MessageDlg('Could not save keyboard shortcuts. ' + E.Message, mtError, [mbOK], 0);
+      on E: Exception do begin
+        FShortcuts.Apply(Previous);
+        MessageDlg('Could not save keyboard shortcuts. ' + E.Message, mtError, [mbOK], 0);
+      end;
     end;
   finally D.Free end;
 end;
@@ -1686,6 +1730,7 @@ begin
   if cmbCompilers.ItemIndex < 0 then Exit;
   if Sender = cmbCompilers then begin
     FPrefs.Profile := cmbCompilers.ItemIndex;
+    FPrefs.ProfileKey := TdevCompilerSet(cmbCompilers.Items.Objects[FPrefs.Profile]).Key;
     FPrefs.Save(FSettings);
   end;
   FLanguage.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
@@ -3480,7 +3525,7 @@ begin
   if FDebug.Running then begin Statusbar.SimpleText := 'Stop debugging before rebuilding.'; Exit end;
   if (FBuild.Stage <> bsIdle) or (Editor = nil) then Exit;
   I := cmbCompilers.ItemIndex;
-  if I < 0 then begin LogLine('No compiler found. Check the Toolchains folder.'); Exit end;
+  if I < 0 then begin LogLine('No active compiler. Select one or open Tools > Toolchain Setup.'); Exit end;
   E := Editor;
   if (E.FileName = '') or E.Text.Modified then
     if not SaveEditor(E, False) then Exit;
