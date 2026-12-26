@@ -55,7 +55,9 @@ type
   end;
 
 procedure LoadExternalTools(const FileName: String; out Tools: TExternalTools);
-procedure SaveExternalTools(const FileName: String; const Tools: TExternalTools);
+// Never loses a file that cannot be read: a copy is kept beside it first, or nothing is
+// saved. Unread says that Tools did not come from the file. Returns the copy's name.
+function SaveExternalTools(const FileName: String; const Tools: TExternalTools; Unread: Boolean = False): String;
 // Validates and expands only the documented substitutions. Never invokes a shell.
 procedure PrepareExternalTool(const Tool: TExternalTool; const Context: TToolContext;
   out Command, Directory: String);
@@ -142,32 +144,54 @@ begin
 end;
 
 procedure LoadExternalTools(const FileName: String; out Tools: TExternalTools);
-var Data, Item: TJSONData; A: TJSONArray; O: TJSONObject; I: Integer;
+var Data, Item: TJSONData; A: TJSONArray; O: TJSONObject; I: Integer; Found: TExternalTools;
 begin
   Tools := nil;
+  Found := nil;
   if not FileExists(FileName) then Exit;
   Data := GetJSON(TFile.ReadAllText(FileName));
   try
     if not (Data is TJSONArray) then raise Exception.Create('Invalid external tools configuration.');
     A := TJSONArray(Data);
     if A.Count > 100 then raise Exception.Create('Too many external tools.');
-    SetLength(Tools, A.Count);
+    SetLength(Found, A.Count);
     for I := 0 to A.Count - 1 do begin
       Item := A.Items[I];
       if not (Item is TJSONObject) then raise Exception.Create('Invalid external tool entry.');
       O := TJSONObject(Item);
-      Tools[I].Name := O.Get('name', '');
-      Tools[I].Executable := O.Get('executable', '');
-      Tools[I].Arguments := O.Get('arguments', '');
-      Tools[I].Directory := O.Get('directory', '');
+      Found[I].Name := O.Get('name', '');
+      Found[I].Executable := O.Get('executable', '');
+      Found[I].Arguments := O.Get('arguments', '');
+      Found[I].Directory := O.Get('directory', '');
     end;
+    Tools := Found;
   finally Data.Free end;
 end;
 
-procedure SaveExternalTools(const FileName: String; const Tools: TExternalTools);
-var A: TJSONArray; O: TJSONObject; T: TExternalTool; Tmp: String; ID: TGUID;
+// Copies the file to the first free name and never replaces an earlier copy.
+function KeepUnreadable(const FileName: String): String;
+var I: Integer; Code: DWORD; Name: String;
 begin
+  Result := '';
+  Code := ERROR_FILE_EXISTS;
+  for I := 1 to 1000 do begin
+    Name := ChangeFileExt(FileName, '.unreadable-' + IntToStr(I) + ExtractFileExt(FileName));
+    if CopyFileW(PWideChar(UnicodeString(FileName)), PWideChar(UnicodeString(Name)), True) then Exit(Name);
+    Code := GetLastError;
+    if (Code <> ERROR_FILE_EXISTS) and not DirectoryExists(Name) then Break;
+  end;
+  raise Exception.Create('The existing file could not be read or copied, so it was left unchanged. ' +
+    SysErrorMessage(Code));
+end;
+
+function SaveExternalTools(const FileName: String; const Tools: TExternalTools; Unread: Boolean): String;
+var A: TJSONArray; O: TJSONObject; T: TExternalTool; Tmp: String; ID: TGUID; Old: TExternalTools;
+begin
+  Result := '';
   ForceDirectories(ExtractFileDir(FileName));
+  if not Unread then
+    try LoadExternalTools(FileName, Old) except on E: Exception do Unread := True end;
+  if Unread and FileExists(FileName) then Result := KeepUnreadable(FileName);
   CreateGUID(ID);
   Tmp := FileName + GUIDToString(ID) + '.tmp';
   A := TJSONArray.Create;

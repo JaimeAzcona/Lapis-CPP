@@ -55,6 +55,43 @@ try {
     Invoke-IdeMenu $main '^File > Exit$' | Out-Null
     if (!$p.WaitForExit(8000) -or $p.ExitCode) { throw 'IDE did not exit cleanly' }
     Write-Host '[PASS] configuration cancellation and shutdown'
+
+    # Locked for a moment while the IDE starts: the dialog must show the tools of the file.
+    $config = Join-Path $dir 'external-tools.json'
+    $before = [IO.File]::ReadAllText($config)
+    $lock = [IO.File]::Open($config, 'Open', 'Read', 'None')
+    try {
+        $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + $project + '"') -WorkingDirectory $dir -PassThru
+        $main = Wait-LclWindow $p 'main.cpp - Lapis'
+        Start-Sleep -Milliseconds 700
+    } finally { $lock.Dispose() }
+    Invoke-IdeMenu $main '^Tools > External Tools > Configure External Tools' | Out-Null
+    $dialog = Wait-LclWindow $p 'Configure External Tools$'
+    if (!([LapisIde]::Children($dialog) -match '\|Edit\|Second Tool$')) { throw 'Tools that were locked at the start are missing' }
+    [void][LapisIde]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 300
+    Invoke-IdeMenu $main '^File > Exit$' | Out-Null
+    if (!$p.WaitForExit(8000) -or $p.ExitCode) { throw 'IDE did not exit cleanly' }
+    if ([IO.File]::ReadAllText($config) -ne $before) { throw 'Locked tools were changed' }
+    Write-Host '[PASS] tools locked at the start are loaded before the dialog opens'
+
+    # Broken: OK saves the new list and keeps the old file.
+    $broken = $before.TrimEnd(']') + ','
+    [IO.File]::WriteAllText($config, $broken)
+    $p = Start-Process $Exe -ArgumentList ('-c "' + $dir + '" "' + $project + '"') -WorkingDirectory $dir -PassThru
+    $main = Wait-LclWindow $p 'main.cpp - Lapis'
+    Start-Sleep -Milliseconds 700
+    Invoke-IdeMenu $main '^Tools > External Tools > Configure External Tools' | Out-Null
+    $dialog = Wait-LclWindow $p 'Configure External Tools$'
+    $ok = [LapisIde]::Children($dialog) | Where-Object { $_ -match '\|Button\|OK$' } | Select-Object -First 1
+    [void][LapisIde]::PostMessage([IntPtr][long]($ok -split '\|')[0], 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    $kept = Join-Path $dir 'external-tools.unreadable-1.json'
+    if ([IO.File]::ReadAllText($config).Trim() -ne '[]') { throw 'The new tools were not saved' }
+    if (!(Test-Path -LiteralPath $kept) -or [IO.File]::ReadAllText($kept) -ne $broken) { throw 'The broken tools file was lost' }
+    Invoke-IdeMenu $main '^File > Exit$' | Out-Null
+    if (!$p.WaitForExit(8000) -or $p.ExitCode) { throw 'IDE did not exit cleanly' }
+    Write-Host '[PASS] a broken tools file is kept'
 } finally {
     if (!$p.HasExited) { $p.Kill() }
 }

@@ -2557,6 +2557,85 @@ begin
   finally Runner.Free; Test.Free end;
 end;
 
+// A file that cannot be read is the user's work: saving keeps a copy of it or does nothing.
+procedure TestUnreadableTools(const Dir: String);
+var T, Loaded: TExternalTools; Root, Name, Kept, Error, Old: String; Lock: THandle; I: Integer;
+
+  function Copies: Integer;
+  var S: TSearchRec;
+  begin
+    Result := 0;
+    if FindFirst(Root + '\*unreadable*', faAnyFile, S) = 0 then begin
+      repeat Inc(Result) until FindNext(S) <> 0;
+      SysUtils.FindClose(S);
+    end;
+  end;
+
+  procedure Save(Unread: Boolean);
+  begin
+    Kept := '';
+    Error := '';
+    try Kept := SaveExternalTools(Name, T, Unread) except on E: Exception do Error := E.Message end;
+  end;
+
+  function Saved: Boolean;
+  begin
+    LoadExternalTools(Name, Loaded);
+    Result := (Error = '') and (Length(Loaded) = 1) and (Loaded[0].Name = 'New');
+  end;
+
+  procedure Broken(const Text, What: String);
+  var Before: Integer;
+  begin
+    Before := Copies;
+    TFile.WriteAllText(Name, Text);
+    Save(False);
+    Check(Saved and (Kept <> '') and (Copies = Before + 1) and FileExists(Kept) and
+      (TFile.ReadAllText(Kept) = Text), What + ' is kept beside the new external tools');
+  end;
+
+begin
+  Root := Dir + 'unreadable ü 中';
+  ForceDirectories(Root);
+  Name := Root + '\external-tools.json';
+  SetLength(T, 1);
+  T[0].Name := 'New';
+  Save(True);
+  Check(Saved and (Kept = '') and (Copies = 0), 'no external tools file needs no copy');
+  Save(False);
+  Check(Saved and (Kept = '') and (Copies = 0), 'a readable external tools file is saved without a copy');
+
+  Broken('[{"name":"Mine",}', 'a broken file');
+  Check(Kept = Root + '\external-tools.unreadable-1.json', 'the copy is named after the file');
+  Old := '';
+  for I := 1 to 600 do Old := Old + '[';
+  for I := 1 to 600 do Old := Old + ']';
+  Broken(Old, 'a file that is too deep');
+  Old := '[{}';
+  for I := 1 to 100 do Old := Old + ',{}';
+  Broken(Old + ']', 'a file with too many entries');
+  Broken('[{"name":"Mine"},7]', 'a file with a wrong entry');
+  Broken('', 'an empty file');
+  Check(TFile.ReadAllText(Root + '\external-tools.unreadable-1.json') = '[{"name":"Mine",}',
+    'later copies do not replace the first');
+
+  // Locked when it was loaded, readable again only while the dialog was open.
+  Old := '[{"name":"Mine"}]';
+  TFile.WriteAllText(Name, Old);
+  I := Copies;
+  Save(True);
+  Check(Saved and (Copies = I + 1) and FileExists(Kept) and (TFile.ReadAllText(Kept) = Old),
+    'a file that was not loaded is kept although it can be read again');
+
+  TFile.WriteAllText(Name, Old);
+  I := Copies;
+  Lock := CreateFileW(PWideChar(UnicodeString(Name)), GENERIC_READ, FILE_SHARE_DELETE, nil, OPEN_EXISTING, 0, 0);
+  Check(Lock <> INVALID_HANDLE_VALUE, 'lock the external tools');
+  try Save(False) finally CloseHandle(Lock) end;
+  Check((Pos('could not be read or copied', Error) > 0) and (Kept = '') and (Copies = I) and
+    (TFile.ReadAllText(Name) = Old), 'a file that cannot be copied either refuses the save and stays unchanged');
+end;
+
 type
   TProductivityDriver = class
     Timer: TTimer;
@@ -2895,6 +2974,7 @@ begin
     TestShortcutSettings(D);
     TestProductivityDialogs(D);
     TestExternalTools(D);
+    TestUnreadableTools(D);
     TestFileProperties(D);
     TestTodoNavigation(D);
     TestTodoDialog(D);
