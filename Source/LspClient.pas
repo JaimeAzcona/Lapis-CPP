@@ -350,6 +350,12 @@ const
   // LspTurnTime, so both get half of the time. Otherwise it only lets the message loop
   // come to its end.
   LspBreakLeast = 2;
+  // Deliveries can cause painting that outlasts every break, and then the message loop
+  // never comes to its end: ProcessMessages does not return, and no timer runs. So after
+  // so many ms one break lasts until nothing waits, but no longer than LspTurnMost. If
+  // something waits even then, it is not ours, and the next one comes much later.
+  LspRestEvery = 100;
+  LspRestSeldom = 1000;
   LspIdleLeast = 50; // us between two messages that is not just the way to the next
   // Estimated memory of the same messages. Lists of small objects take 15 to 30
   // times their text, so this limit usually comes first, at 2 to 4 MiB of text.
@@ -384,6 +390,7 @@ var
   // The timer that ends a break if WakeLoop does not. Windows has no shorter one. 0
   // stands for a Windows without a free timer, for tests.
   LspLateMs: Cardinal = 10;
+  LspWakeOff: Boolean = False; // for tests: as if Windows gave no thread for WakeLoop
 
 const
   // Longest wait for a killed process and the two threads, in ms. Stop takes at
@@ -756,9 +763,11 @@ var
   // UI thread, all clients together. TurnIdle is the time since TurnBegan in which the
   // last delivery had left nothing to deliver.
   TurnBegan, TurnLook, TurnIdle, TurnEnded, LastEnded, ClockRate: Int64;
+  BreakBegan, RestTime: Int64; // the last wait for a wake-up; begin or end of the last rest
   LeftNone: Boolean;
   TurnLimit, TurnCount, TurnBreak: Integer;
   Crowded: Boolean; // something else waited when the turn ended
+  Resting, RestFull: Boolean; // the break became a rest; something waited when last seen
   // Those whose messages wait for LateTimer. The first one is the next to deliver.
   LateReaders: TList<TReaderThread>;
   LateId: PtrUInt; // set as long as there are any
@@ -816,6 +825,8 @@ begin
     end;
   end;
   Crowded := False;
+  // The break is a short one, whatever waits: on a busy machine most of the time was not
+  // ours, and painting would get far more than its half. Rest takes care of the others.
   if Ms(Now - TurnBegan) >= LspTurnMost then Exit(False);
   // On a busy computer the time goes by without many messages.
   if (Ms(Now - TurnLook) < TurnLimit) or (TurnCount < LspTurnLeast) then Exit(True);
@@ -880,21 +891,55 @@ begin
 end;
 
 // The timer would go on by itself, but then it could be due again before all others.
-function EndTurn: Boolean;
+// Without the thread it does alone. Then there is no delivery while painting always waits.
+function Rouse(Time: Integer): Boolean;
 var Due: Int64;
 begin
-  TurnEnded := Clock;
-  TurnBreak := LspBreakLeast;
-  if Crowded then begin
-    TurnBreak := Ms(TurnEnded - TurnBegan);
-    if TurnBreak < LspBreakLeast then TurnBreak := LspBreakLeast;
-    if TurnBreak > LspTurnTime then TurnBreak := LspTurnTime;
-  end;
-  if (LspLateMs = 0) or not CanWake then Exit(False);
+  if LspLateMs = 0 then Exit(False);
   LateId := SetTimer(0, LateId, LspLateMs, TIMERPROC(@LateTimer));
-  InterlockedExchange(Asked, 0);
-  Due := -10000 * Int64(TurnBreak);
-  Result := (LateId <> 0) and SetWaitableTimer(WakeTimer, @Due, LspTurnTime, nil, nil, False);
+  if LateId = 0 then Exit(False);
+  BreakBegan := Clock;
+  TurnBreak := Time;
+  if not LspWakeOff and CanWake then begin
+    InterlockedExchange(Asked, 0);
+    Due := -10000 * Int64(Time);
+    SetWaitableTimer(WakeTimer, @Due, LspTurnTime, nil, nil, False);
+  end;
+  Result := True;
+end;
+
+function EndTurn: Boolean;
+var Time: Integer;
+begin
+  TurnEnded := Clock;
+  Resting := False;
+  Time := LspBreakLeast;
+  if Crowded then begin
+    Time := Ms(TurnEnded - TurnBegan);
+    if Time < LspBreakLeast then Time := LspBreakLeast;
+    if Time > LspTurnTime then Time := LspTurnTime;
+  end;
+  Result := Rouse(Time);
+end;
+
+// True as long as the message loop shall come to its end before the next delivery. It
+// has when there was a break with nothing waiting at its beginning.
+function Rest: Boolean;
+var Every: Integer; Over: Boolean;
+begin
+  if not Resting then begin
+    if RestFull then Every := LspRestSeldom else Every := LspRestEvery;
+    if Clock - RestTime < Every * ClockRate div 1000 then Exit(False);
+    Over := False;
+    RestTime := Clock;
+  end else Over := not RestFull;
+  if not Over then begin
+    RestFull := Waits(QS_INPUT or QS_PAINT);
+    Over := RestFull and (Ms(Clock - RestTime) >= LspTurnMost);
+  end;
+  Resting := not Over;
+  if Over then RestTime := Clock;
+  Result := Resting and Rouse(LspBreakLeast);
 end;
 
 // Nobody would come back to them: everything is delivered at once.
@@ -915,7 +960,8 @@ begin
   if (Id <> LateId) or (LateReaders.Count = 0) then Exit;
   // The wake-up may have been posted while the last turn went on. Another one so soon
   // would leave no time for the rest, and Application.ProcessMessages would not return.
-  if (Clock - TurnEnded) * 2000 < TurnBreak * ClockRate then Exit;
+  if (Clock - BreakBegan) * 2000 < TurnBreak * ClockRate then Exit;
+  if Rest then Exit;
   Waited := Ms(Clock - TurnEnded);
   NewTurn;
   // Painting that takes long gets its half as well, but we do not get less.

@@ -13,6 +13,7 @@ procedure TestSideWait;
 procedure TestSideRace;
 procedure TestSideFull;
 procedure TestSideMemory;
+procedure TestSideRank;
 
 implementation
 
@@ -468,6 +469,72 @@ begin
   end;
   TGraphBroker.WaitForShutdown;
   SetMemoryManager(Whole);
+end;
+
+{ The rank of the decoder }
+
+function GetThreadPriorityBoost(Thread: THandle; out Disabled: BOOL): BOOL; stdcall; external 'kernel32.dll';
+
+type
+  // Tells the priority of the thread that reads it.
+  TRankText = class(TInterfacedObject, ILspText)
+    Text: ILspText;
+    Rank: Integer;
+    function Data: PAnsiChar;
+    function Size: Integer;
+  end;
+
+function TRankText.Data: PAnsiChar;
+begin
+  Rank := GetThreadPriority(GetCurrentThread);
+  Result := Text.Data;
+end;
+
+function TRankText.Size: Integer;
+begin
+  Result := Text.Size;
+end;
+
+// A thread below the normal priority may wait for seconds until it runs, while other
+// programs use every processor. This shows without such programs.
+procedure TestSideRank;
+const Reply = '{"id":1,"result":[1,[2],"three"]}';
+var H: THost; D: TGraphDecoder; Lane: TGraphLane; Hold: ILspSideLane; Text: TRankText; Held: ILspText; State: TLaneState; Got: TGraphReply;
+  Ended: Boolean; Least: Integer; T: QWord; NoBoost: BOOL;
+begin
+  H := THost.Create;
+  D := TGraphDecoder.Create(H.Broker.Stored);
+  try
+    Lane := TGraphLane.Create(H.Broker.Stored, D.Tray);
+    Hold := Lane;
+    Text := TRankText.Create;
+    Held := Text;
+    Text.Text := NewLspText(Length(Reply));
+    Move(Reply[1], Text.Text.Data^, Length(Reply));
+    Text.Rank := -100;
+    Lane.Expect(1);
+    Lane.Accept(1, Length(Reply));
+    Lane.Receive(1, Held);
+    T := GetTickCount64 + 20000;
+    repeat Ended := Lane.Poll(1, State, Got); Sleep(1) until Ended or (GetTickCount64 > T);
+    Keep(Ended and (State = lnDone), 'a reply is decoded');
+    if Got <> nil then D.Tray.Discard(Got);
+    Must(Text.Rank = THREAD_PRIORITY_NORMAL, Format('at the normal priority, which is 0: %d', [Text.Rank]));
+    // It goes to sleep at some time now.
+    Least := 100;
+    T := GetTickCount64 + 300;
+    while GetTickCount64 < T do begin
+      if GetThreadPriority(D.Handle) < Least then Least := GetThreadPriority(D.Handle);
+      Sleep(1);
+    end;
+    Must(Least = THREAD_PRIORITY_NORMAL, Format('and waits for the next one at it: %d', [Least]));
+    Must(GetThreadPriorityBoost(D.Handle, NoBoost) and NoBoost, 'and is not put before the UI thread when it wakes');
+  finally
+    Hold := nil;
+    D.Retire;
+    H.Free;
+  end;
+  TGraphBroker.WaitForShutdown;
 end;
 
 end.

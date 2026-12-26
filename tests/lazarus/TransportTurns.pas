@@ -19,10 +19,11 @@ procedure TestCrash;
 procedure TestSpoiled;
 procedure TestFreed;
 procedure TestQuick;
+procedure TestReturn;
 
 implementation
 
-uses Windows, Messages, SysUtils, Classes, Generics.Collections, Forms, fpjson, FpcJsonAccess, LspFrames, LspClient, LspSession, LspManager,
+uses Windows, Messages, SysUtils, Classes, Generics.Collections, Forms, Controls, ExtCtrls, fpjson, FpcJsonAccess, LspFrames, LspClient, LspSession, LspManager,
   TransportPeer, TransportKit;
 
 const Many = 900; Note = '{"method":"n#","params":[]}';
@@ -66,6 +67,17 @@ var
   Sink: TSink;
   PaintAt, TimerAt, Paints: Integer;
   Always: Boolean; // the window needs painting again as soon as it is painted
+  PaintMs: Integer; // how long painting takes
+
+// Turns end by time, so messages that take none would all come in the first one.
+procedure Burn(Us: Integer = 200);
+var Now, Till, Rate: Int64;
+begin
+  QueryPerformanceFrequency(Rate);
+  QueryPerformanceCounter(Till);
+  Inc(Till, Us * Rate div 1000000);
+  repeat QueryPerformanceCounter(Now) until Now >= Till;
+end;
 
 function Proc(W: HWND; Msg: UINT; A: WPARAM; B: LPARAM): LRESULT; stdcall;
 var P: TPaintStruct;
@@ -76,6 +88,7 @@ begin
       BeginPaint(W, P);
       EndPaint(W, P);
       Inc(Paints);
+      Burn(PaintMs * 1000);
       if Always then InvalidateRect(W, nil, False);
       if (Sink <> nil) and (PaintAt < 0) then PaintAt := Sink.Notes;
     end;
@@ -102,16 +115,6 @@ procedure TStuckLane.Receive(Id: Integer; const Text: ILspText);
 begin
   Inside := True;
   WaitForSingleObject(Gate, 30000);
-end;
-
-// Turns end by time, so messages that take none would all come in the first one.
-procedure Burn;
-var Now, Till, Rate: Int64;
-begin
-  QueryPerformanceFrequency(Rate);
-  QueryPerformanceCounter(Till);
-  Inc(Till, Rate div 5000);
-  repeat QueryPerformanceCounter(Now) until Now >= Till;
 end;
 
 constructor TSink.Create(Kind: TDeed);
@@ -710,6 +713,144 @@ begin
     Must((S.Notes > 5000) and (Most < S.Notes div 4) and (GetTickCount64 - T < Life), Format('a call of the message loop ends while messages never do: %d calls, %d messages, %d in one at most',
       [Calls, S.Notes, Most]));
   finally S.Free end;
+end;
+
+{ Return }
+
+type
+  // Ends what the message loop is in. The time tells whether that happened.
+  TEnder = class
+    Form: TForm;
+    Asked: QWord;
+    procedure Close(Sender: TObject);
+    procedure Leave(Sender: TObject);
+  end;
+
+procedure TEnder.Close(Sender: TObject);
+begin
+  if Asked = 0 then Asked := GetTickCount64;
+  Form.ModalResult := mrOk;
+end;
+
+procedure TEnder.Leave(Sender: TObject);
+begin
+  if Asked = 0 then Asked := GetTickCount64;
+  Application.Terminate;
+end;
+
+// Servers that never stop, and each message makes the window need painting, which takes
+// longer than a break. The message loop must come to its end all the same.
+procedure TestReturn;
+const
+  Life = 5000; Limit = 2000;
+  Slow: array[0..3] of Integer = (0, 5, 15, 60);
+  Title: array[0..2] of String = ('ProcessMessages returns', 'a modal window closes', 'the program ends when it is told to');
+var S: TSink; Kind, I, K: Integer; T, Took, First, Longest: QWord; Timer: TTimer; E: TEnder; Count: Integer;
+
+  procedure Start;
+  var K: Integer;
+  begin
+    S := TSink.Create;
+    S.How := allPaint;
+    for K := 1 to 3 do S.Client.Notify('t/spawn', TJSONObject.Create(['ms', Life, 'chatty', True]));
+    S.Loop(5000, @S.Notes, 200);
+  end;
+
+  procedure Finish;
+  begin
+    PaintMs := 0;
+    FreeAndNil(S);
+  end;
+
+begin
+  OpenWindow;
+  Application.Initialize;
+  E := TEnder.Create;
+  Timer := TTimer.Create(nil);
+  Timer.Enabled := False;
+  Timer.Interval := 200;
+  try
+    for Kind := 0 to 2 do
+      for I := 0 to High(Slow) do begin
+        if (Kind = 2) and (I <> 2) then Continue; // Terminate cannot be taken back
+        PaintMs := Slow[I];
+        Start;
+        E.Asked := 0;
+        Count := S.Notes;
+        T := GetTickCount64;
+        First := 0;
+        Longest := 0;
+        case Kind of
+          0: begin
+            repeat
+              First := GetTickCount64;
+              Application.ProcessMessages;
+              First := GetTickCount64 - First;
+              if First > Longest then Longest := First;
+            until GetTickCount64 - T >= 600;
+          end;
+          1: begin
+            E.Form := TForm.CreateNew(nil);
+            E.Form.SetBounds(0, 0, 50, 50);
+            Timer.OnTimer := E.Close;
+            Timer.Enabled := True;
+            E.Form.ShowModal;
+            Timer.Enabled := False;
+            First := E.Asked;
+            FreeAndNil(E.Form);
+          end;
+          2: begin
+            Timer.OnTimer := E.Leave;
+            Timer.Enabled := True;
+            Application.Run;
+            Timer.Enabled := False;
+            First := E.Asked;
+          end;
+        end;
+        Took := GetTickCount64 - T;
+        if Kind = 0 then Must((Longest < Limit) and (S.Notes > Count), Format('%s while messages never end and painting takes %d ms: after %d ms at most, %d messages',
+          [Title[Kind], Slow[I], Longest, S.Notes - Count]))
+        else Must((First > 0) and (Took < Limit) and (S.Notes > Count), Format('%s while messages never end and painting takes %d ms: after %d ms, a timer after %d, %d messages',
+          [Title[Kind], Slow[I], Took, First - T, S.Notes - Count]));
+        Finish;
+        if (Kind < 1) or (I < High(Slow)) then Continue;
+
+        // Painting that goes on by itself, longer than the time between two rests. The
+        // message loop cannot end then, but the messages must come.
+        S := TSink.Create;
+        S.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+        S.Hold(Many);
+        PaintMs := 120;
+        Always := True;
+        InvalidateRect(Wnd, nil, False);
+        S.Loop(10000, @S.Notes, Many);
+        Always := False;
+        Must(S.Notes = Many, Format('all messages come while painting of 120 ms never ends, %d of %d', [S.Notes, Many]));
+        Finish;
+
+        // Only the timer of Windows, no thread that wakes. Nothing needs painting.
+        LspWakeOff := True;
+        S := TSink.Create;
+        for K := 1 to 3 do S.Client.Notify('t/spawn', TJSONObject.Create(['ms', Life, 'chatty', True]));
+        S.Loop(5000, @S.Notes, 200);
+        Longest := 0;
+        T := GetTickCount64;
+        repeat
+          First := GetTickCount64;
+          Application.ProcessMessages;
+          First := GetTickCount64 - First;
+          if First > Longest then Longest := First;
+        until GetTickCount64 - T >= 600;
+        Must((Longest < Limit) and (S.Client.Load.Late > 0), Format('ProcessMessages returns without the thread as well: after %d ms at most, %d messages by the timer', [Longest, S.Client.Load.Late]));
+        LspWakeOff := False;
+        Finish;
+      end;
+  finally
+    Always := False;
+    LspWakeOff := False;
+    Timer.Free;
+    E.Free;
+  end;
 end;
 
 { Rests }

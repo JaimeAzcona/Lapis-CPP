@@ -22,7 +22,7 @@ uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer,
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..{$IFDEF BASE}21{$ELSE}53{$ENDIF}] of TTest = (
+const Tests: array[0..{$IFDEF BASE}21{$ELSE}55{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -74,10 +74,12 @@ const Tests: array[0..{$IFDEF BASE}21{$ELSE}53{$ENDIF}] of TTest = (
     (Name: 'spoiled'; Run: TestSpoiled; Seconds: 60; About: 'a graph reply of no use while there is no memory'),
     (Name: 'freed'; Run: TestFreed; Seconds: 90; About: 'a message is freed before the exception of its callback is handled'),
     (Name: 'quick'; Run: TestQuick; Seconds: 40; About: 'a flood of messages that take no time'),
+    (Name: 'return'; Run: TestReturn; Seconds: 120; About: 'message loops that must end during a flood with slow painting'),
     (Name: 'sidewait'; Run: TestSideWait; Seconds: 240; About: 'the UI thread and a suspended reader'),
     (Name: 'siderace'; Run: TestSideRace; Seconds: 120; About: 'reader and UI thread at the same graph request'),
     (Name: 'sidefull'; Run: TestSideFull; Seconds: 120; About: 'a server that never answers the graph'),
-    (Name: 'sidememory'; Run: TestSideMemory; Seconds: 180; About: 'allocations that fail in graph work')
+    (Name: 'sidememory'; Run: TestSideMemory; Seconds: 180; About: 'allocations that fail in graph work'),
+    (Name: 'siderank'; Run: TestSideRank; Seconds: 60; About: 'the priority of the thread that reads graph replies')
   {$ENDIF});
 
 type
