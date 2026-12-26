@@ -20,6 +20,7 @@ procedure TestSpoiled;
 procedure TestFreed;
 procedure TestQuick;
 procedure TestReturn;
+procedure TestAgain;
 
 implementation
 
@@ -850,6 +851,45 @@ begin
     LspWakeOff := False;
     Timer.Free;
     E.Free;
+  end;
+end;
+
+{ Again }
+
+// A client ends during a rest, while something waits. For the next client that does not
+// count as a rest that was of no use, after which the next one comes only after 1 s.
+procedure TestAgain;
+var A, B: TSink; M: TMsg; T: QWord; Before: Integer;
+begin
+  OpenWindow;
+  Application.Initialize;
+  A := TSink.Create;
+  B := TSink.Create;
+  try
+    A.Client.Notify('t/burst', TJSONObject.Create(['count', Many, 'text', Note]));
+    A.Hold(Many);
+    Sleep(1100); // now a rest is due in any case
+    while PeekMessage(M, 0, 0, 0, PM_REMOVE) do if M.message <> WM_NULL then DispatchMessage(M);
+    InvalidateRect(Wnd, nil, False);
+    CheckSynchronize;
+    Before := A.Notes;
+    Sleep(20);
+    // The break ends, and painting waits: a rest begins instead of a turn.
+    while PeekMessage(M, 0, WM_TIMER, WM_TIMER, PM_REMOVE) do DispatchMessage(M);
+    Keep((Before > 0) and (Before < Many) and (A.Notes = Before), Format('a client ends during a rest, after %d messages', [Before]));
+    A.Drop;
+    T := GetTickCount64;
+    B.How := allPaint;
+    PaintMs := 60;
+    B.Client.Notify('t/burst', TJSONObject.Create(['count', 5000, 'text', Note]));
+    B.Loop(5000, @B.Notes, 50);
+    Application.ProcessMessages;
+    T := GetTickCount64 - T;
+    Must((T < 600) and (B.Notes >= 50) and (B.Notes < 5000), Format('ProcessMessages returns %d ms after that, during the messages of the next client, %d of 5000', [T, B.Notes]));
+  finally
+    PaintMs := 0;
+    A.Free;
+    B.Free;
   end;
 end;
 
