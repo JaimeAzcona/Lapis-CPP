@@ -335,7 +335,7 @@ class Whole(unittest.TestCase):
     def test_changed_files_belong_to_the_verdict(self):
         log = self.root / "logs" / "60-files-report.log"
         lines = (self.root / "steps.jsonl").read_text()
-        for text in ("REFUSED cpp-save-r1: a message was lost\nREFUSED\n", None):
+        for text in ("REFUSED cpp-save-r1: a message was lost\nREFUSED\n", "REFUSED one\nACCEPTED\n", "| table |\n", None):
             self.change(log, text)
             code, out = printed(gate.report, self.root)
             self.assertEqual(code, 1)
@@ -904,7 +904,7 @@ class Evidence(unittest.TestCase):
 
         def run(name=None, receipt=None, **result):
             def change(where, r, values):
-                if where == name:
+                if name in ("all", where):
                     r.update(receipt or {})
                     values.update(result)
             files_runs(folder, change)
@@ -926,6 +926,11 @@ class Evidence(unittest.TestCase):
                 problem = run(name, **more)[0][0]  # the first is enough
                 self.assertIn(f"{name}: ", problem)
                 self.assertIn(words, problem)
+        fine = dict(clangd="clangd version 1 (x)", node="v1", pyright="1")  # all alike, but not of this campaign
+        for changes, words in ((dict(commit="x"), "of another commit"), (dict(m7Commit="x"), "of another commit"),
+                               *((dict(servers=fine | {key: "2"}), "with other servers") for key in fine)):
+            problems = run("all", changes)[0]
+            self.assertEqual((len(problems), problems[0]), (48, "cpp-quiet-m7-r1: " + words))
         for name, more, words in (
                 ("cpp-save-candidate-r1", dict(hover=slow(51)), "cpp save hover: 20.9 ms slower at p95, at most 20.0"),
                 ("cpp-save-candidate-r1", dict(typing=slow(32.2)), "cpp save typing: 2.2 ms"),  # M7 not told is the lowest
