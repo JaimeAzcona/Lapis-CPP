@@ -1680,7 +1680,7 @@ def form_run(directory, path, origin, ids, same):
     require(len(servers) == 1 and servers[0] and servers[0].groups()[:2] == ("1", "1"), "not one server")
     if origin:
         require(servers[0][3].lower() == origin["paths"][meta["servername"]], "another server was started")
-    written = [FORM_LINE.fullmatch(s) for s in lines if s.startswith("form ")]
+    written = [FORM_LINE.fullmatch(s) for s in lines if s.startswith("form seconds=")]
     require(len(written) == 1 and written[0], "no count of the changed files")
     seconds, batches, changed, reports = number(written[0][1]), int(written[0][2]), int(written[0][3]), int(written[0][4] or 0)
     require(changed > 5 * seconds and batches >= (2 if found[2] == "switch" else 1), "too little was written")
