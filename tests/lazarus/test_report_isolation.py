@@ -1049,6 +1049,7 @@ class Evidence(unittest.TestCase):
             save(base, meta, data, [log[0].replace("ms=4.000", f"ms={text}"), *log[1:]])
             sample = self.load(base)[case]
             self.assertEqual((sample.halves, len(sample.parts()), sample.denied), (halves, 2 if halves else 4, int((text, data) == ("0.999", lines))))
+            self.assertEqual(self.load(base)[("outline", "diagnostics"), "on"].halves, halves)  # the whole scenario alike
         for changed, words in ((log[1:], "no calibration of outline"), ([log[0], *log], "duplicate calibration")):
             save(base, meta, lines, changed)
             with self.assertRaisesRegex(ValueError, words):
