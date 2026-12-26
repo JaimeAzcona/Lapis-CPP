@@ -14,7 +14,7 @@ program IsolationBench;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
-  JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
+  JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, Generics.Collections, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
   LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, SpiderBroker, IsolationMethods{$ENDIF};
 
 type
@@ -55,6 +55,8 @@ type
     KeyPress: Boolean;
     {$IFNDEF CONTROL}
     Broker: TGraphBroker;
+    FormTickets: TDictionary<Int64, Boolean>;
+    FormSubmitted, FormSent, FormCompleted, FormUnsent, FormHeld: Integer;
     Outcomes: array[0..Ord(High(TGraphOutcome))] of Integer; // of the stream
     Finished, Late: Integer; // single graph requests, and those the product would have given up
     {$ENDIF}
@@ -91,6 +93,10 @@ type
     procedure TellServers;
     procedure FormKeyPaint(var Message: TLMessage);
     procedure FormTyping(const Kind, Scenario, Condition: String; Groups: Integer);
+    {$IFNDEF CONTROL}
+    procedure FormGraphStarted(Ticket: Int64);
+    procedure DrainFormGraph;
+    {$ENDIF}
     procedure Dialogs(const Want, Kind: String; Attempts: Integer);
     {$IFNDEF CONTROL}procedure Memory(const Name: String);{$ENDIF}
     procedure Broken(Sender: TObject; E: Exception);

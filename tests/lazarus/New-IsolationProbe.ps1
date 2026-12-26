@@ -63,6 +63,7 @@ if (!$Control) {
     $unit = Read-Unit 'Lazarus/SpiderBroker.pas'
     Replace-Anchor 'uses fpjson, FpcJsonAccess,' 'uses IsolationPressure, fpjson, FpcJsonAccess,'
     Replace-Anchor 'Reply := TGraphReply.Create;' 'WireDecode; Reply := TGraphReply.Create;'
+    Replace-Anchor 'Inc(FStats.Started);' 'Inc(FStats.Started); WireGraphStarted(Work.Ticket);'
     if ($TickSteps) {
         Replace-Anchor 'uses IsolationPressure,' 'uses IsolationSteps, IsolationPressure,'
         Replace-Anchor '    Collect;' '    Collect; StepMark(1);'

@@ -12,7 +12,12 @@ H=$O/HiddenDesktop.exe; E="$W\\third_party\\out\\EditorTests\\EditorTests.exe"
 # The truths of the methods need it. Better now than after an hour.
 python -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "Python 3.12 or newer is missing"; exit 9; }
 BAD=0
-told() { [ "$2" = 0 ] || BAD=1; echo "$1 exit $2, pass $(grep -ac '^ *PASS\|^  pass' "$O/$1.log"), fail $(grep -ac '^ *FAIL' "$O/$1.log")  $(grep -aE 'checks passed|not passed' "$O/$1.log" | tail -2 | tr -d '\r' | tr '\n' ' ')"; }
+told() {
+    local failures
+    failures=$(grep -ac '^[[:blank:]]*FAIL' "$O/$1.log")
+    [ "$2" = 0 ] && [ "$failures" = 0 ] || BAD=1
+    echo "$1 exit $2, pass $(grep -ac '^ *PASS\|^  pass' "$O/$1.log"), fail $failures  $(grep -aE 'checks passed|not passed' "$O/$1.log" | tail -2 | tr -d '\r' | tr '\n' ' ')"
+}
 echo "at $(git log --oneline -1)"
 for t in Isolation "Core -Toolchains" IDE; do n=${t%% *}; $PS scripts/build-lazarus.ps1 -Target $t > $O/$n.log 2>&1; told $n $?; done
 "$H" 1700 "$PS $W\\scripts\\build-lazarus.ps1 -Target EditorTests -Toolchains" > $O/editor.log 2>&1; told editor $?

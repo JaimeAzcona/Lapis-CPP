@@ -301,8 +301,10 @@ function Test-Manifest($Manifest) {
 }
 function Copy-Preparation {
     # The same programs, regressions and traces. Test-Manifest has compared everything.
-    $list = @('trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log') + @(Get-ChildItem -LiteralPath "$After\logs" -Filter '0-*.log' | ForEach-Object { "logs\$($_.Name)" })
-    foreach ($name in $list) { if (Test-Path -LiteralPath "$After\$name") { Copy-Item -LiteralPath "$After\$name" "$OutputDir\$name" } }
+    foreach ($name in $preparationFiles) {
+        Copy-Item -LiteralPath "$After/$name" "$OutputDir/$name"
+        if ((Get-Hash "$OutputDir/$name") -ne $preparationReceipt.$name) { throw "Preparation file $name changed while it was copied" }
+    }
     Write-Through "$OutputDir\manifest.json" (ConvertTo-Json (New-Manifest $source.regressions.result $source) -Depth 6) $false
 }
 function Invoke-Preparation {
@@ -324,7 +326,7 @@ function Invoke-Preparation {
     $code = [LapisCampaign]::Run("`"$git\bin\bash.exe`" tests/lazarus/test-all.sh campaign-regressions", $root, $log)
     $lines = @(Get-Content -LiteralPath $log)
     $last = "$($lines[-1])"
-    if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^FAIL') { throw "The regressions failed, see $log" }
+    if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^\s*FAIL') { throw "The regressions failed, see $log" }
     foreach ($part in @('-Build'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
@@ -462,12 +464,18 @@ try {
                 Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.name -ceq 'preparation' -and $_.valid -eq $true -and $_.exit -eq 0 })
             if ($ended.Count -ne 1 -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
             $source = [IO.File]::ReadAllText("$After\manifest.json") | ConvertFrom-Json
-            $regressionLog = "$After\logs\0-regressions.log"
-            $regressionLines = @(if (Test-Path -LiteralPath $regressionLog) { Get-Content -LiteralPath $regressionLog })
-            if ($source.regressions.result -cne 'ALL PASSED' -or !(Test-Path -LiteralPath $regressionLog) -or
-                $ended[0].files.'logs/0-regressions.log' -ne (Get-Hash $regressionLog) -or
-                "$($regressionLines[-1])" -cne 'ALL PASSED' -or $regressionLines -cmatch '^FAIL') {
-                throw "The regression log of $After is missing, changed or failed"
+            $preparationReceipt = $ended[0].files
+            $preparationFiles = 'trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log',
+                'logs/0-regressions.log','logs/0-Build.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
+            foreach ($name in ($preparationFiles + 'logs/HiddenDesktop.exe')) {
+                $path = "$After/$name"
+                if (!$preparationReceipt.$name -or !(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Hash $path) -ne $preparationReceipt.$name) {
+                    throw "Preparation file $name is missing, changed or absent from the original receipt"
+                }
+            }
+            $regressionLines = @(Get-Content -LiteralPath "$After/logs/0-regressions.log")
+            if ($source.regressions.result -cne 'ALL PASSED' -or "$($regressionLines[-1])" -cne 'ALL PASSED' -or $regressionLines -cmatch '^\s*FAIL') {
+                throw "The regression log of $After failed"
             }
             $Node = $source.servers.node.path; $Pyright = $source.servers.pyright.path
         }

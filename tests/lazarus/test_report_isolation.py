@@ -185,6 +185,9 @@ def files_runs(root, change=None):
                                servers=dict(clangd="clangd version 1 (x)", node="v1", pyright="1"))
                 if change:
                     change(name, receipt, result)
+                graph = result["graph"]
+                submitted, unsent = sum(graph.values()), graph.get("held", 0)
+                result.setdefault("graphAccounting", dict(submitted=submitted, sent=submitted-unsent, finished=submitted-unsent, unsent=unsent))
                 write(f"{name}.json", json.dumps(result))
                 write(f"{name}.log", name)
                 write(f"{name}.writer.log", name)
@@ -210,7 +213,8 @@ def form_runs(root, serial=5000, change=None):
                     for g in range(1, 39) for k in range(1, 6)]
             log = [f"form seconds=50.0 batches={7 if scenario == 'switch' else 1} files=9000" + ("" if program == "m7" else f" reports={7 * on}")]
             if program != "m7":
-                log.append(f"graph outcomes answered={40 * on} stale=3 timeout=0")
+                log += [f"graph outcomes answered={40 * on} stale={3 * on} timeout=0 held=0",
+                        f"form graph submitted={43 * on} sent={43 * on} finished={43 * on} unsent=0 measured_answers={40 * on}"]
             log += [SERVED.replace(EXE, NODE) if kind == "py" else SERVED, f"rows {len(keys)}", "DONE"]
             base = root / f"{lane}-{condition}-r{n}-{uid}"
             base.with_suffix(".writer.log").write_text(f"1 start {scenario} seed {1000+n}\n2 stop files 9000\n")
@@ -261,7 +265,7 @@ def files_campaign(root):
         receipt["program"] = receipt["m7" if "-m7" in name else "candidate"]
     files_runs(root / "files", genuine)
     form_runs(root / "form")
-    (root / "logs" / "60-files-report.log").write_text("| table |\nACCEPTED\n")
+    (root / "logs" / "2-files-report.log").write_text("| table |\nACCEPTED\n")
     write_origin(root, "files", FILE_STEPS, benches)
 
 
@@ -338,6 +342,8 @@ class Whole(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         campaign(cls.root)
+        # The whole-report fixture groups several production steps to keep its logs small.
+        cls.enterClassContext(mock.patch.object(gate, "check_step_runs"))
 
     def change(self, path, new):
         before = path.read_bytes()
@@ -731,6 +737,24 @@ class Whole(unittest.TestCase):
         self.change(path, "\n".join([*records[:5], hidden, begin, *records[5:]]))
         self.assertIn("began again without closing its earlier attempt", self.problems())
 
+    def test_files_report_must_be_claimed_by_its_step(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            files_campaign(root)
+            (root / "logs" / "1-files-report.log").write_text("ACCEPTED\n")
+            exact = root / "logs" / "2-files-report.log"
+            exact.write_text("REFUSED\n")
+            code, text = printed(gate.report, root)
+            self.assertEqual(code, 1)
+            self.assertIn("logs/2-files-report.log changed after its step", text)
+            records = root / "steps.jsonl"
+            steps = [json.loads(line) for line in records.read_text().splitlines()]
+            next(r for r in steps if r["event"] == "end" and r["name"] == "files-report")["files"].pop("logs/2-files-report.log")
+            records.write_text("\n".join(map(json.dumps, steps)))
+            code, text = printed(gate.report, root)
+            self.assertEqual(code, 1)
+            self.assertIn("the changed-files report step did not record logs/2-files-report.log", text)
+
     def test_step_cannot_reassign_a_file(self):
         path = self.root / "steps.jsonl"
         records = path.read_text().splitlines()
@@ -835,6 +859,21 @@ class Evidence(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_step_claims_only_its_planned_runs(self):
+        step = dict(name="live-cpp-0-2", arguments=["-Live", "cpp", "-Round", "2"])
+        receipts = []
+        for variant in gate.VARIANTS:
+            path = f"live-cpp-0-{variant}-r2.json"
+            receipts.append(path)
+            write_json(self.root / path, dict(status="complete", set="live-cpp-0", variant=variant, round=2, scenarios=""))
+        gate.check_step_runs(self.root, step, receipts)
+        for wrong in (dict(step, name="live-cpp-0-1"), dict(step, name="live-c-0-2"),
+                      dict(step, name="live-cpp-0-methods-2", arguments=["-Scenarios", "definition,prepare,outgoing,commands"])):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "does not own exactly its planned runs"):
+                gate.check_step_runs(self.root, wrong, receipts)
+        with self.assertRaisesRegex(ValueError, "does not own exactly its planned runs"):
+            gate.check_step_runs(self.root, step, [receipts[0], receipts[0]])
 
     def report(self):
         """The findings about runs. Everything else is missing here."""
@@ -1194,7 +1233,8 @@ class Evidence(unittest.TestCase):
         (self.root / "logs" / "9-files-report.log").write_text("ACCEPTED\n")
         origin = dict(text=dict(commit="abc", m7_commit=gate.CONTROL,
                                 servers={n: dict(version="1", hash=h) for n, h in (("clangd", "CC"), ("node", "NN"), ("pyright", "PP"))}),
-                      benches={"files-m7": "f1", "files-candidate": "f2"}, digest="identity")
+                      benches={"files-m7": "f1", "files-candidate": "f2"}, digest="identity",
+                      files_report=self.root / "logs" / "9-files-report.log")
 
         def run(name=None, receipt=None, **result):
             def change(where, r, values):
@@ -1218,7 +1258,8 @@ class Evidence(unittest.TestCase):
                 ("cpp-save-m7-r1", dict(receipt=dict(servers=dict(clangd="clangd version 2", node="v1", pyright="1"))), "other servers"),
                 ("py-save-m7-r1", dict(scenario="burst"), "result of another run"), ("py-save-m7-r1", dict(failures=1), "without an answer"),
                 ("py-save-m7-r1", dict(hover=slow(30)[1:]), "fewer than 25"), ("py-save-off-r1", dict(ticks=[]), "no graph ticks"),
-                ("py-save-off-r1", dict(graph=dict(answered=9)), "timeouts of the graph were not counted")):
+                ("py-save-off-r1", dict(graph=dict(answered=9)), "timeouts of the graph were not counted"),
+                ("py-save-off-r1", dict(graphAccounting=dict(submitted=10, sent=8, finished=7, unsent=2)), "graph submissions and outcomes do not balance")):
             with self.subTest(name=name, more=more):
                 problem = run(name, **more)[0][0]  # the first is enough
                 self.assertIn(f"{name}: ", problem)
@@ -1278,7 +1319,7 @@ class Evidence(unittest.TestCase):
         self.assertIn("cpp-save-off-r1: the same times as another run", problems)
 
     def test_typing_in_the_form(self):
-        def run(name=None, meta=None, log=None, first=None, wait=None, warm=None, drop=False, took=None):
+        def run(name=None, meta=None, log=None, first=None, wait=None, warm=None, drop=False, took=None, accounting=None):
             for path in list(self.root.iterdir()):
                 path.unlink()
 
@@ -1289,6 +1330,8 @@ class Evidence(unittest.TestCase):
                 if log:
                     self.assertTrue(any(log[0] in line for line in lines))
                     lines[:] = [line.replace(*log) for line in lines]
+                if accounting:
+                    lines[:] = [line.replace(*accounting) for line in lines]
                 for key in keys:
                     if key[5] > 3 and took and (key[6] == 1) == bool(first):
                         key[7] = took
@@ -1336,7 +1379,10 @@ class Evidence(unittest.TestCase):
         self.assertEqual((problems, failed, rulings), ([], [], []))
         self.assertIn("| off 2 |", text)
         self.assertIn("the order was candidate, m7, off", run("cpp-switch-candidate-r1", meta=dict(begun="2025"))[0][0][0])
-        self.assertIn("form cpp switch: 4 of 133 graph", run("cpp-switch-candidate-r2", log=("timeout=0", "timeout=4"))[0][2][0])
+        self.assertIn("graph submissions and outcomes do not balance",
+                      run("cpp-switch-candidate-r2", log=("timeout=0", "timeout=4"))[0][0][0])
+        self.assertIn("form cpp switch: 4 of 133 graph", run("cpp-switch-candidate-r2", log=("timeout=0 held=0", "timeout=4 held=2"),
+                      accounting=("submitted=43 sent=43 finished=43 unsent=0", "submitted=49 sent=47 finished=47 unsent=2"))[0][2][0])
         run()
         (self.root / "stray.csv").write_text("x")
         self.assertIn("orphan evidence stray.csv", printed(gate.form, self.root)[0][0])

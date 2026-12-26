@@ -16,11 +16,35 @@ begin
   if Message.Msg = LM_PAINT then FormPainted := Counter;
 end;
 
+{$IFNDEF CONTROL}
+procedure TBench.FormGraphStarted(Ticket: Int64);
+var Sent: Boolean;
+begin
+  Need(FormTickets.TryGetValue(Ticket, Sent) and not Sent, 'a typing graph ticket started without a matching submission');
+  FormTickets[Ticket] := True;
+  Inc(FormSent);
+end;
+
+procedure TBench.DrainFormGraph;
+var Ticket: Int64; Until_: QWord;
+begin
+  Streaming := False;
+  // Pending tickets were held before transport. Leave sent requests to finish or time out.
+  for Ticket in FormTickets.Keys.ToArray do
+    if not FormTickets[Ticket] then Broker.Cancel(Ticket);
+  Until_ := GetTickCount64 + QWord(Broker.Limits.RequestMs) + 2000;
+  while (FormTickets.Count > 0) and (GetTickCount64 < Until_) do Spin;
+  Need((FormTickets.Count = 0) and (FormCompleted = FormSent) and
+    (FormCompleted + FormUnsent = FormSubmitted), 'typing graph requests did not drain');
+end;
+{$ENDIF}
+
 // Condition: m7, off (no watch and no graph) or candidate (both, at the pace of the product).
 procedure TBench.FormTyping(const Kind, Scenario, Condition: String; Groups: Integer);
 var
   Folder, Text, Before: String;
   I, G, K, Column, ChangedFiles: Integer;
+  {$IFNDEF CONTROL}AnswersBefore: Integer;{$ENDIF}
   Due, Began, Limit, Reports: Int64;
   Took: Double;
   Writer: TProcessInformation;
@@ -65,17 +89,20 @@ begin
     StreamChar := 4;
     Broker.Limits := Default_;
     Broker.BeginBatch(MaxInt);
+    FormTickets := TDictionary<Int64, Boolean>.Create(8);
+    OnGraphStarted := FormGraphStarted;
     Streaming := True;
   end;
   {$ENDIF}
   Writer := Default(TProcessInformation);
   Began := 0;
+  {$IFNDEF CONTROL}AnswersBefore := 0;{$ENDIF}
   FormWindowProc := Main.Text.WindowProc;
   Main.Text.WindowProc := FormKeyPaint;
   try
     for G := 1 to Groups + FormWarmups do begin
       if G = FormWarmups + 1 then begin
-        {$IFNDEF CONTROL}FillChar(Outcomes, SizeOf(Outcomes), 0);{$ENDIF}
+        {$IFNDEF CONTROL}AnswersBefore := Outcomes[Ord(goAnswered)];{$ENDIF}
         Writer := StartWriter(Folder, Kind, Scenario, StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED')) and $FFFFFF, ChangeFileExt(CsvName, '.writer.log'));
         Began := Counter;
       end;
@@ -115,6 +142,7 @@ begin
     end;
   finally
     Main.Text.WindowProc := FormWindowProc;
+    {$IFNDEF CONTROL}Streaming := False;{$ENDIF}
     if Writer.hProcess <> 0 then begin
       Shared^.Stop := 1;
       Limit := Counter + 60 * Frequency;
@@ -126,11 +154,19 @@ begin
   Need(Shared^.Done = 1, 'the writer ended');
   Write('form seconds=', Ms(Counter - Began) / 1000:0:1, ' batches=', Shared^.Ended, ' files=', Shared^.Files);
   {$IFNDEF CONTROL}
-  Streaming := False;
+  if Assigned(FormTickets) then begin
+    DrainFormGraph;
+    Need(Outcomes[Ord(goAnswered)] > AnswersBefore, 'the typing graph answered during the writer workload');
+    OnGraphStarted := nil;
+    FreeAndNil(FormTickets);
+  end;
   Write(' reports=', LspWatchCounts.Reports);
   WriteLn;
   Write('graph outcomes');
   for I := Low(Outcomes) to High(Outcomes) do Write(' ', OutcomeNames[TGraphOutcome(I)], '=', Outcomes[I]);
+  WriteLn(' held=', FormHeld);
+  Write('form graph submitted=', FormSubmitted, ' sent=', FormSent, ' finished=', FormCompleted, ' unsent=', FormUnsent,
+    ' measured_answers=', Outcomes[Ord(goAnswered)] - AnswersBefore);
   {$ENDIF}
   WriteLn;
   {$IFNDEF CONTROL}Broker.Limits := Harsh;{$ENDIF}

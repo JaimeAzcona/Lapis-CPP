@@ -38,7 +38,12 @@ type
     Seen, Answered: Boolean; // the last batch is shown; the last request has its answer
     Batch: Integer; // the last one looked at
     ToldAt, LastTold: Int64;
-    {$IFNDEF CONTROL}Broker: TGraphBroker; Asking: Boolean; SentBefore: Integer;{$ENDIF}
+    {$IFNDEF CONTROL}
+    Broker: TGraphBroker;
+    FeedGraph: Boolean;
+    GraphTicket: Int64;
+    SentBefore, GraphSubmitted, GraphSent, GraphUnsent: Integer;
+    {$ENDIF}
     GraphOld, GraphRight: Integer;
     Outcomes: TJSONObject; // of all graph requests, by name
     constructor Create;
@@ -59,6 +64,7 @@ type
     procedure Operate(Op: TFileOp; Keep: Boolean);
     {$IFNDEF CONTROL}
     procedure GraphTick(Sender: TObject);
+    procedure DrainGraph;
     procedure Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     {$ENDIF}
     procedure Run(Seconds: Integer; Seed: Integer; const Output: String; Round: Integer);
@@ -317,7 +323,7 @@ end;
 procedure TBench.GraphTick(Sender: TObject);
 var T: Int64; I: TGraphIntent; At: Integer; Before: String;
 begin
-  if not Asking and (Session.State = csReady) then begin
+  if FeedGraph and (GraphTicket = 0) and (Session.State = csReady) then begin
     At := Pos('+ place()', Text) + 2;
     Before := Copy(Text, 1, At - 1);
     I := Default(TGraphIntent);
@@ -326,14 +332,26 @@ begin
     I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":%d}}', [PathToUri(MainFile),
       Length(Before) - Length(StringReplace(Before, #10, '', [rfReplaceAll])), Length(Before) - LastDelimiter(#10, Before) + 1]);
     I.Receiver := Got;
-    Asking := True;
     Broker.BeginBatch(1);
     SentBefore := Broker.Stats.Started;
-    Broker.Submit(I);
+    GraphTicket := Broker.Submit(I);
+    if GraphTicket = 0 then raise Exception.Create('the graph submission was refused');
+    Inc(GraphSubmitted);
   end;
   T := Counter;
   Broker.Tick;
   Ticks.Add(Ms(Counter - T));
+end;
+
+procedure TBench.DrainGraph;
+var Limit: Int64;
+begin
+  FeedGraph := False;
+  if (GraphTicket <> 0) and (Broker.Stats.Started = SentBefore) then Broker.Cancel(GraphTicket);
+  Limit := Counter + Int64(Broker.Limits.RequestMs + 2000) * Frequency div 1000;
+  while (GraphTicket <> 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+  if (GraphTicket <> 0) or (GraphSubmitted <> GraphSent + GraphUnsent) then
+    raise Exception.Create('changed-file graph requests did not drain');
 end;
 
 procedure TBench.Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
@@ -341,11 +359,15 @@ const Labels: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', '
   'preempted', 'stale', 'timeout', 'unsupported', 'unavailable', 'disconnected');
 var S: String; At, Stop, Line: Integer;
 begin
-  Asking := False;
+  if Ticket <> GraphTicket then raise Exception.Create('a graph ticket ended without a matching submission');
+  GraphTicket := 0;
   // None is left out. What the product would report as a gap is one here, too. A timeout
   // was sent and had no answer in time. What was held back until the batch ended was not.
   S := Labels[Outcome];
-  if (Outcome = goTimedOut) and (Broker.Stats.Started = SentBefore) then S := 'held';
+  if Broker.Stats.Started = SentBefore then begin
+    Inc(GraphUnsent);
+    if Outcome = goTimedOut then S := 'held';
+  end else Inc(GraphSent);
   Outcomes.Integers[S] := Outcomes.Get(S, 0) + 1;
   if (Outcome <> goAnswered) or (Reply = nil) then Exit;
   for S in Reply.Items do begin
@@ -439,6 +461,7 @@ begin
       Timer := TTimer.Create(nil);
       Timer.Interval := 15;
       Timer.OnTimer := GraphTick;
+      FeedGraph := True;
       {$ENDIF}
       Limit := Counter + 30 * Frequency;
       while (Session.State <> csReady) and (Counter < Limit) do Wait(Counter + Frequency div 100);
@@ -446,12 +469,15 @@ begin
       Wait(Counter + 3 * Frequency);
       for Op := Low(Op) to High(Op) do Operate(Op, False);
       Wait(Counter + 2 * Frequency);
+      {$IFNDEF CONTROL}
+      DrainGraph;
+      FeedGraph := True;
+      {$ENDIF}
       Told.Clear;
       Ticks.Clear;
       Stalls.Clear;
       GraphRight := 0;
       GraphOld := 0;
-      Outcomes.Clear;
       R.Add('threadsBefore', ThreadCount);
       R.Add('handlesBefore', HandleCount);
 
@@ -480,6 +506,7 @@ begin
       Writing := Ms(Counter - Began) / 1000 - 1;
       During := GraphRight;
       Shared^.Stop := 1;
+      {$IFNDEF CONTROL}DrainGraph;{$ENDIF}
       Limit := Counter + 60 * Frequency;
       while (Shared^.Done = 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
       if Shared^.Done = 0 then Error := 'the writer did not end';
@@ -489,8 +516,14 @@ begin
       R.Add('handlesAfter', HandleCount);
       {$IFNDEF CONTROL}
       I := GraphRight;
+      // One post-write request checks recovery without feeding the teardown.
       Limit := Counter + 10 * Frequency;
-      while (GraphRight = I) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      while (Session.State <> csReady) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      FeedGraph := True;
+      GraphTick(nil);
+      FeedGraph := False;
+      while (GraphTicket <> 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      DrainGraph;
       After := GraphRight > I;
       Timer.Free;
       Broker.Free;
@@ -531,6 +564,9 @@ begin
     R.Add('graphRight', During); // answers beside the operations
     R.Add('graphOld', GraphOld);
     R.Add('graphAfter', After);
+    {$IFNDEF CONTROL}
+    R.Add('graphAccounting', TJSONObject.Create(['submitted', GraphSubmitted, 'sent', GraphSent, 'finished', GraphSent, 'unsent', GraphUnsent]));
+    {$ENDIF}
     Outcomes.Integers['timeout'] := Outcomes.Get('timeout', 0);
     R.Add('graph', Outcomes);
     R.Add('error', Error);

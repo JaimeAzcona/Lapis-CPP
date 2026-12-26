@@ -983,6 +983,15 @@ def read_origin(directory, plan):
         problems += found
         for some, more in zip((problems, rulings), discarded(directory, steps, planned, lanes, origin)):
             some += more
+        if part == "files" and origin:
+            numbers = [n for n, step in enumerate(planned, 1) if step["name"] == "files-report"]
+            require(len(numbers) == 1, "the plan needs one changed-files report step")
+            n = numbers[0]
+            log = f"logs/{n}-files-report.log"
+            end = next((r for r in steps if r["event"] == "end" and r["step"] == n and r["valid"]), None)
+            require(end and log in end["files"], f"the changed-files report step did not record {log}")
+            require(digest_of(directory / log) == end["files"][log].lower(), f"{log} changed after its step")
+            origin["files_report"] = directory / log
     except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
         problems.append(f"steps.jsonl: {type(error).__name__} {error}")
     try:
@@ -1201,6 +1210,46 @@ def discarded(directory, records, planned, lanes, origin):
     return problems, rulings
 
 
+def check_step_runs(directory, step, names):
+    """A step owns exactly its planned runs, including both halves of its comparison."""
+    name, arguments = step["name"], step["arguments"]
+    rounds = range(1, 1 + int(arguments[arguments.index("-Rounds") + 1])) if "-Rounds" in arguments else range(1, 2)
+    receipts = [p for p in names if p.endswith(".json") and not p.startswith("logs/")
+                and (not p.startswith("files/") or p.endswith(".manifest.json"))]
+    found = []
+    for path in receipts:
+        if path.startswith("files/"):
+            found.append((path,))
+        else:
+            meta = json.loads((directory / path).read_text(encoding="utf-8-sig"))
+            require(meta["status"] == "complete", f"step {name} owns an incomplete run")
+            found.append((Path(path).parent.as_posix(), meta["set"], meta.get("condition", meta["variant"]),
+                          meta["round"], meta.get("scenarios", "") or ""))
+    lane = re.fullmatch(r"(peer|live-(?:cpp|c|py)-[01](?:-product)?)(-methods)?-(\d+)", name)
+    case = re.fullmatch(r"(form|files)-(cpp|py)-([a-z]+)", name)
+    if name == "memory":
+        expected = {("memory", c, "candidate", 1, "") for c in (*MEMORY, *(k + "-graph" for k in MEMORY), *MEMORY_ALONE)}
+    elif name == "ticks":
+        expected = {("steps", "peer", "candidate", 1, "")}
+    elif name in ("dialog-peer", "dialog-cpp"):
+        label = "dialog-live-cpp-0" if name == "dialog-cpp" else name
+        expected = {("dialog", label, variant, n, "rename-dialog") for variant in VARIANTS for n in rounds}
+    elif lane and lane[1] in LANES:
+        scenarios = arguments[arguments.index("-Scenarios") + 1] if "-Scenarios" in arguments else ""
+        require(bool(scenarios) == bool(lane[2]), f"step {name} selects the wrong scenarios")
+        expected = {(".", lane[1], variant, int(lane[3]), scenarios) for variant in VARIANTS}
+    elif case and case[1] == "form" and case[3] in FORM:
+        expected = {("form", f"form-live-{case[2]}-{case[3]}", condition, n, "")
+                    for condition in FORM_CONDITIONS for n in rounds}
+    elif case and case[1] == "files" and case[3] in FILES:
+        expected = {(f"files/{case[2]}-{case[3]}-{condition}-r{n}.manifest.json",)
+                    for condition in CONDITIONS for n in rounds}
+    else:
+        require(name == "files-report" or re.fullmatch(r"report(?:-[0-9]+)?", name), f"unknown planned step {name}")
+        expected = set()
+    require(len(found) == len(expected) and set(found) == expected, f"step {name} does not own exactly its planned runs")
+
+
 def read_steps(directory, planned, most=OTHERS):
     """Every step of the plan ended once, in order, well, and on a machine that stayed
     awake, on mains power and without other work. Its files are still the same. The last
@@ -1250,6 +1299,8 @@ def read_steps(directory, planned, most=OTHERS):
         require(not known.keys() & end["files"].keys(), f"step {number_} claims evidence already recorded")
         known.update(end["files"])
         if number_:
+            if not end["exit"]:
+                check_step_runs(directory, step, end["files"])
             if end.get("why"):
                 problems.append(f"step {number_} {step['name']} counts although {end['why']}")
             if end.get("by") == "receipts":
@@ -1276,7 +1327,7 @@ def read_steps(directory, planned, most=OTHERS):
     if 0 in ends:
         require(prep_log in ends[0]["files"], "no regression log recorded by preparation")
         lines = (directory / prep_log).read_text(encoding="utf-8-sig", errors="replace").splitlines()
-        require(lines and lines[-1] == "ALL PASSED" and not any(line.startswith("FAIL") for line in lines), "the regression log did not pass")
+        require(lines and lines[-1] == "ALL PASSED" and not any(line.lstrip().startswith("FAIL") for line in lines), "the regression log did not pass")
     for path in directory.rglob("*"):
         if path.suffix in (".csv", ".log", ".json") and path.is_file():
             name = path.relative_to(directory).as_posix()
@@ -1508,9 +1559,7 @@ def files_run(directory, name, origin, same):
     require(bool(values["ticks"]) or condition.startswith("m7"), "no graph ticks")
     values["started"] = receipt["started"]
     if not condition.startswith("m7"):
-        values["graph"] = run["graph"]
-        require("timeout" in values["graph"], "timeouts of the graph were not counted")
-        require(all(type(n) is int and n >= 0 for n in values["graph"].values()), "invalid graph outcome count")
+        values["graph"] = graph_accounting(run["graph"], run["graphAccounting"])
     return values
 
 
@@ -1526,9 +1575,19 @@ def by_round(parts):
     return f"{p95([v for part in parts for v in part]):.1f} ({'/'.join(f'{p95(part):.1f}' for part in parts)})"
 
 
+def graph_accounting(counts, accounting):
+    require("timeout" in counts, "timeouts of the graph were not counted")
+    submitted, sent, finished, unsent = (accounting[k] for k in ("submitted", "sent", "finished", "unsent"))
+    require(all(type(n) is int and n >= 0 for n in (*counts.values(), submitted, sent, finished, unsent)), "invalid graph outcome count")
+    require(submitted == sum(counts.values()) == sent + unsent and sent == finished
+            and sum(counts.get(outcome, 0) for outcome in ("answered", "timeout", "empty", "capped")) <= sent
+            and counts.get("held", 0) <= unsent, "graph submissions and outcomes do not balance")
+    return counts, sent
+
+
 def timed_out(row, counts):
     """A ruling for graph requests that were sent and had no answer in time. None is dropped."""
-    lost, every = sum(c["timeout"] for c in counts), sum(sum(c.values()) for c in counts)
+    lost, every = sum(outcomes["timeout"] for outcomes, _ in counts), sum(sent for _, sent in counts)
     return [f"{row}: {lost} of {every} graph requests had no answer within the product's limit of 5 s. Each is a gap in the graph, "
             "not a wait of the editor. A reply whose decoder gets no processor time looks like this."] if lost else []
 
@@ -1539,7 +1598,10 @@ def files(directory, origin=None):
     of the gate, so against every control that has the same work. All rounds of a row are
     judged together, none is left out."""
     problems, failed, rulings, same, numbers = [], [], [], {}, range(1, FILE_PLAN["rounds"] + 1)
-    log = next(iter(sorted((directory.parent / "logs").glob("*-files-report.log"))), None)
+    if origin is not None:
+        log = origin.get("files_report")
+    else:
+        log = next(iter(sorted((directory.parent / "logs").glob("*-files-report.log"))), None)
     lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines() if log else []
     if "ACCEPTED" not in lines or any(line.startswith("REFUSED") for line in lines):
         problems.append("measure-files.ps1 did not accept the results")
@@ -1597,6 +1659,7 @@ def files(directory, origin=None):
 
 
 FORM_LINE = re.compile(r"form seconds=([\d.]+) batches=(\d+) files=(\d+)(?: reports=(\d+))?")
+FORM_GRAPH = re.compile(r"form graph submitted=(\d+) sent=(\d+) finished=(\d+) unsent=(\d+) measured_answers=(\d+)")
 
 
 def form_run(directory, path, origin, ids, same):
@@ -1630,6 +1693,13 @@ def form_run(directory, path, origin, ids, same):
     graph = dict((name, int(count)) for name, count in (part.split("=") for part in outcomes[0])) if outcomes else {}
     require(not outcomes or (len(graph) == len(outcomes[0]) and all(n >= 0 for n in graph.values())), "invalid graph outcome count")
     require((graph.get("answered", 0) > 0) == (condition == "candidate") and (condition == "m7" or "timeout" in graph), "unexpected graph activity")
+    accounted = [FORM_GRAPH.fullmatch(line) for line in lines if line.startswith("form graph ")]
+    require(len(accounted) == int(condition != "m7") and all(accounted), "no graph accounting")
+    if accounted:
+        submitted, sent, finished, unsent, measured_answers = map(int, accounted[0].groups())
+        require((measured_answers > 0) == (condition == "candidate") and measured_answers <= graph.get("answered", 0),
+                "unexpected graph answers during measured typing")
+        graph = graph_accounting(graph, dict(submitted=submitted, sent=sent, finished=finished, unsent=unsent))
     expected = [[meta["run"], found[1], found[2], condition, str(n), str(g), str(k)]
                 for g in range(1, FILE_PLAN["form_groups"] + FORM_WARMUPS + 1) for k in range(1, 6)]
     require([row[:7] for row in keys] == expected and all(len(row) == 12 and int(row[9]) > 0 for row in keys), "missing or unexpected keys")
@@ -1707,9 +1777,14 @@ def form(directory, origin=None):
 
 def part_report(part, directory):
     origin = None
+    problems = []
     if (directory.parent / "manifest.json").exists():
-        origin = read_manifest(directory.parent)
-    problems, failed, *rulings = part(directory, origin)
+        if part is files:
+            origin, _, _, problems, _, _ = read_origin(directory.parent, None)
+        else:
+            origin = read_manifest(directory.parent)
+    weak, failed, *rulings = part(directory, origin)
+    problems += weak
     for text in problems + failed:
         print(f"FAIL {text}")
     for text in rulings[0] if rulings else []:

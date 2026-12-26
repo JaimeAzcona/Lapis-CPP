@@ -47,6 +47,9 @@ procedure WireHoldDecoder(Hold: Boolean);
 // The client calls this on the UI thread when it is about to send an editor request.
 procedure WireBefore(const Method: String);
 var OnBefore: procedure(const Method: String) of object = nil;
+// The broker calls this only after accepting a request for transport.
+procedure WireGraphStarted(Ticket: Int64);
+var OnGraphStarted: procedure(Ticket: Int64) of object = nil;
 
 implementation
 uses fpjson, jsonparser, StrUtils, IsolationScenarios;
@@ -84,6 +87,11 @@ var
 
 function WireClock: Int64;
 begin QueryPerformanceCounter(Result) end;
+
+procedure WireGraphStarted(Ticket: Int64);
+begin
+  if Assigned(OnGraphStarted) then OnGraphStarted(Ticket);
+end;
 
 procedure WireStarted(const Exe: String);
 begin

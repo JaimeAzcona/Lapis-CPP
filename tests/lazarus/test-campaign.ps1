@@ -50,7 +50,13 @@ if ($flags -contains 'Build') {
     exit 0
 }
 if ($flags -contains 'SelfTest') { exit 0 }
-if ($flags -contains 'Trace') { 'm7','off','graph' | ForEach-Object { [IO.File]::WriteAllText("$dir\trace-$_.txt", 'same') }; exit 0 }
+if ($flags -contains 'Trace') {
+    foreach ($n in 'm7','off','graph') {
+        [IO.File]::WriteAllText("$dir\trace-$n.txt", 'same')
+        [IO.File]::WriteAllText("$dir\trace-$n.log", 'DONE')
+    }
+    exit 0
+}
 if ($flags -contains 'Report') {
     $n = @(Get-ChildItem -LiteralPath $dir -Filter 'report*.md').Count
     [IO.File]::WriteAllText("$dir\report$(if ($n) { "-$($n + 1)" }).md", 'judged')
@@ -226,8 +232,13 @@ try {
     $prepLog = "$place\prepared\logs\0-regressions.log"
     $prepText = [IO.File]::ReadAllText($prepLog)
     Save $prepLog ("FAIL a regression" + [Environment]::NewLine + $prepText)
-    Check ((Invoke-Campaign 'tampered-prep' @('-After',"$place\prepared")).text -match 'regression log .* changed or failed') 'no preparation with a changed regression log'
+    Check ((Invoke-Campaign 'tampered-prep' @('-After',"$place\prepared")).text -match '0-regressions.log is missing, changed or absent') 'no preparation with a changed regression log'
     Save $prepLog $prepText
+    $prepTrace = "$place\prepared\trace-off.txt"
+    $traceText = [IO.File]::ReadAllText($prepTrace)
+    Save $prepTrace 'another trace'
+    Check ((Invoke-Campaign 'tampered-trace' @('-After',"$place\prepared")).text -match 'trace-off.txt is missing, changed or absent') 'no preparation with a changed trace'
+    Save $prepTrace $traceText
     $prepCommit = "$(Invoke-Git rev-parse HEAD)"
     Invoke-Git commit -q --allow-empty -m 'same trees, different commit'
     Check ((Invoke-Campaign 'wrong-commit' @('-After',"$place\prepared")).text -match 'another commit') 'no preparation from a different commit with the same trees'
