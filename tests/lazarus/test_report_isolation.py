@@ -240,7 +240,7 @@ def write_origin(root, part, steps, benches):
     write_json(root / "plan.json", dict(part=part, others_most=10, files=gate.FILE_PLAN, lanes=lanes, steps=[dict(name=name) for name in steps]))
     write_json(root / "manifest.json", tie(dict(
         plan=digest(root / "plan.json"), commit="abc", source_tree="s", tests_tree="t", scripts_tree="c", m7_commit=gate.CONTROL, m7_tree="m",
-        windows="Windows", processor="CPU", power="mains", fpc="3.2.2", python="3", hidden_desktop="h", benches=benches,
+        windows="Windows", processor="CPU", power="mains", fpc="3.2.2", python="3", hidden_desktop="h", build_slot="0" * 32, benches=benches,
         servers=dict(clangd=program(EXE, "CC"), node=program(NODE, "NN"), pyright=program("p.js", "PP")))))
     (root / "logs").mkdir(exist_ok=True)
     (root / "logs" / "0-regressions.log").write_text("ALL PASSED\n")

@@ -223,7 +223,6 @@ function Invoke-Runner([object[]]$Arguments, [string]$Log) {
         @('-M7Source',"$m7\Source",'-Hidden',$tools,'-OutputDir',$OutputDir)
     [LapisCampaign]::Run((Join-Arguments $all), $root, $Log)
 }
-$filesBuild = "$root\third_party\out\FileLoadGate"
 function Invoke-Files([object[]]$Arguments, [string]$Log) {
     $all = @("$PSHOME\powershell.exe",'-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-files.ps1") + $Arguments +
         @('-BuildDir',$filesBuild,'-OutputDir',"$OutputDir\files",'-PythonTools',(Split-Path $Node))
@@ -240,6 +239,17 @@ $benches = [ordered]@{
     'candidate-steps' = 'IsolationGateSteps-candidate\IsolationBench.exe'
     'files-m7' = 'FileLoadGate\m7\FileLoadBench.exe'; 'files-candidate' = 'FileLoadGate\candidate\FileLoadBench.exe'
 }
+function Use-BuildSlot([string]$Slot) {
+    if ($Slot -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid qualification build directory identifier' }
+    $script:buildSlot = $Slot
+    $script:buildPath = "$root\third_party\out\qualification-build-$Slot"
+    $script:m7 = "$buildPath\m7-control"
+    $script:filesBuild = "$buildPath\FileLoadGate"
+}
+function Get-BenchPath([string]$Name) {
+    $base = if ($Name -like 'files-*') { $buildPath } else { "$root\third_party\out" }
+    "$base\$($benches[$Name])"
+}
 function Get-Trees { foreach ($part in 'Source','tests','scripts') { "$(git rev-parse "HEAD:$part")" } }
 
 function New-Manifest([string]$Regressions, $From) {
@@ -248,7 +258,7 @@ function New-Manifest([string]$Regressions, $From) {
     New-Item -ItemType Directory "$OutputDir\bench" | Out-Null
     foreach ($name in $benches.Keys) {
         # The programs run where the IDE finds its toolchains. These copies are the evidence.
-        Copy-Item -LiteralPath "$root\third_party\out\$($benches[$name])" "$OutputDir\bench\$name.exe"
+        Copy-Item -LiteralPath (Get-BenchPath $name) "$OutputDir\bench\$name.exe"
         $hashes[$name] = Get-Hash "$OutputDir\bench\$name.exe"
     }
     $clangd = "$root\third_party\toolchains\llvm-mingw\bin\clangd.exe"
@@ -264,7 +274,7 @@ function New-Manifest([string]$Regressions, $From) {
         power = "mains power, scheme $((& powercfg.exe /getactivescheme) -replace '^.*?:\s*' -join ' ')"
         fpc = Get-Version "$root\third_party\lazarus\sdk\{app}\fpc\3.2.2\bin\x86_64-win64\fpc.exe" '-iV'
         python = Get-Version $python '--version'
-        hidden_desktop = Get-Hash $tools
+        hidden_desktop = Get-Hash $tools; build_slot = $buildSlot
         benches = $hashes
         servers = [ordered]@{
             clangd = [ordered]@{ path = $clangd; version = Get-Version $clangd '--version'; hash = [LapisCampaign]::Hash([string[]]@($clangd)) }
@@ -290,7 +300,7 @@ function Test-Manifest($Manifest) {
         throw 'The campaign or preparation is of another commit. Begin again in a new folder.'
     }
     foreach ($name in $benches.Keys) {
-        foreach ($file in "$root\third_party\out\$($benches[$name])","$OutputDir\bench\$name.exe") {
+        foreach ($file in (Get-BenchPath $name),"$OutputDir\bench\$name.exe") {
             if (!(Test-Path -LiteralPath $file) -or (Get-Hash $file) -ne $Manifest.benches.$name) { throw "Another program than at the start: $file" }
         }
     }
@@ -309,8 +319,8 @@ function Copy-Preparation {
 }
 function Invoke-Preparation {
     if ($After) { Copy-Preparation; return }
-    # Always written anew.
-    if (Test-Path -LiteralPath $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
+    # A unique, empty build directory belongs to this preparation.
+    New-Item -ItemType Directory $buildPath | Out-Null
     New-Item -ItemType Directory $m7 | Out-Null
     git archive --format=zip "--output=$logs\m7.zip" $control Source
     if ($LASTEXITCODE) { throw "Cannot read the control $control" }
@@ -331,8 +341,6 @@ function Invoke-Preparation {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
     }
-    # Its control must be unpacked anew, too.
-    if (Test-Path -LiteralPath $filesBuild) { Remove-Item -LiteralPath $filesBuild -Recurse -Force }
     if (Invoke-Files @('-Build','-SelfTest') "$logs\0-files.log") { throw "The program for changed files failed, see $logs\0-files.log" }
     if (git status --porcelain -- Source tests scripts) { throw 'The preparation changed Source, tests or scripts' }
     Write-Through "$OutputDir\manifest.json" (ConvertTo-Json (New-Manifest $last) -Depth 6) $false
@@ -387,12 +395,13 @@ try {
     if (!$first) { throw 'Another campaign or measurement is running' }
     $env:LAPIS_CAMPAIGN = "$PID"
     if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
-    $m7 = "$root\third_party\out\m7-control"
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
     $patience = 600  # seconds
     $records = @(Get-Records)
     $done = @($records | Where-Object { $_.event -eq 'end' -and $_.valid } | ForEach-Object step)
     if ($done -contains 0) {
+        $manifest = [IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json
+        Use-BuildSlot $manifest.build_slot
         $plan = [IO.File]::ReadAllText("$OutputDir\plan.json") | ConvertFrom-Json
         $next = 1 + ($done | Measure-Object -Maximum).Maximum
         if ($Repeats) {
@@ -403,7 +412,7 @@ try {
                 if ($plan.lanes.$lane.rounds -ge $most) { throw "$lane has all $most rounds already" }
             }
         } elseif ($With -and $next -gt $plan.steps.Count) {
-            Test-Manifest ([IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json)
+            Test-Manifest $manifest
             $file = "$OutputDir\overall.md"; $n = 1
             while (Test-Path -LiteralPath $file) { $n++; $file = "$OutputDir\overall-$n.md" }
             & python -I -B "$PSScriptRoot\report_isolation.py" $OutputDir --with-files $With | Out-File -LiteralPath $file -Encoding utf8
@@ -417,7 +426,7 @@ try {
         } elseif ($next -gt $plan.steps.Count) {
             # Its files may have changed since then, so an old result says nothing.
             "All $($plan.steps.Count) steps have ended. Judging again what is in $OutputDir"
-            Test-Manifest ([IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json)
+            Test-Manifest $manifest
             $code = Invoke-Runner @('-Report') "$logs\again-$(Get-Date -Format yyyyMMdd-HHmmss).log"
             Add-Record @{ event = 'judged'; more = [ordered]@{ exit = $code } }
             "Result $code, see the newest report there"
@@ -434,7 +443,6 @@ try {
     if ($busy) { throw "Other work is running: $($busy -join ', ')" }
 
     if ($done -contains 0) {
-        $manifest = [IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json
         Test-Manifest $manifest
         $Node = $manifest.servers.node.path; $Pyright = $manifest.servers.pyright.path
         if ($Repeats) {
@@ -464,6 +472,7 @@ try {
                 Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.name -ceq 'preparation' -and $_.valid -eq $true -and $_.exit -eq 0 })
             if ($ended.Count -ne 1 -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
             $source = [IO.File]::ReadAllText("$After\manifest.json") | ConvertFrom-Json
+            Use-BuildSlot $source.build_slot
             $preparationReceipt = $ended[0].files
             $preparationFiles = 'trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log',
                 'logs/0-regressions.log','logs/0-Build.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
@@ -478,7 +487,7 @@ try {
                 throw "The regression log of $After failed"
             }
             $Node = $source.servers.node.path; $Pyright = $source.servers.pyright.path
-        }
+        } else { Use-BuildSlot ([guid]::NewGuid().ToString('N')) }
         foreach ($file in $Node,$Pyright) { if (!$file -or !(Test-Path -LiteralPath $file)) { throw "Not found: $file. Use -Node and -Pyright" } }
         # The servers start in another folder, so their paths must be complete.
         $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath

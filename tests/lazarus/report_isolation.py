@@ -1032,6 +1032,7 @@ def read_manifest(directory):
                  "fpc", "python", "hidden_desktop", "plan"):
         require(isinstance(text[name], str) and text[name], f"no {name}")
     require(text["m7_commit"] == CONTROL, f"the control is {text['m7_commit']}, not the finished M7")
+    require(bool(re.fullmatch("[0-9a-f]{32}", text["build_slot"])), "invalid qualification build slot")
     regressions = text["regressions"]
     require(regressions["result"] == "ALL PASSED", f"regressions: {regressions['result']}")
     require(regressions["commit"] == text["commit"], "regressions of another commit")

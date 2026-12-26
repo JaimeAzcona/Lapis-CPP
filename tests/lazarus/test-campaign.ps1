@@ -219,15 +219,22 @@ try {
 
     # Two campaigns with one preparation
     Set-Switch 'result' '0'
+    $oldControl = "$third\out\m7-control\keep.txt"
+    $oldFileBuild = "$third\out\FileLoadGate\keep.txt"
+    Save $oldControl 'existing control'
+    Save $oldFileBuild 'existing file build'
     $r = Invoke-Campaign 'prepared' ($servers + '-Prepare')
     Check ($r.code -eq 0 -and "$(Get-Names 'prepared')" -eq 'preparation') 'a preparation alone'
+    Check ([IO.File]::ReadAllText($oldControl) -eq 'existing control' -and
+        [IO.File]::ReadAllText($oldFileBuild) -eq 'existing file build') 'preparation leaves existing build folders intact'
     Set-Switch 'regressions' # they would fail now
     $r = Invoke-Campaign 'files' @('-After',"$place\prepared",'-Files','-Trial')
     $names = Get-Names 'files'; $m = [IO.File]::ReadAllText("$place\files\manifest.json") | ConvertFrom-Json
     $log = Get-Content -LiteralPath (Get-Item "$place\files\logs\*-files-report.log").FullName -Raw
     Check ($r.code -eq 0 -and $names.Count -eq 19 -and $log -match '12 results' -and $names[-2] -eq 'files-report' -and $m.benches.'files-candidate') 'changed files are measured and checked in a campaign of their own'
     $from = [IO.File]::ReadAllText("$place\prepared\manifest.json") | ConvertFrom-Json
-    Check ($m.after -eq (Get-FileHash "$place\prepared\manifest.json").Hash -and (ConvertTo-Json $m.regressions -Depth 5) -eq (ConvertTo-Json $from.regressions -Depth 5) -and
+    Check ($m.after -eq (Get-FileHash "$place\prepared\manifest.json").Hash -and $m.build_slot -eq $from.build_slot -and
+        (ConvertTo-Json $m.regressions -Depth 5) -eq (ConvertTo-Json $from.regressions -Depth 5) -and
         $m.regressions.benches.m7 -eq $m.benches.m7 -and $m.regressions.servers.pyright -eq $m.servers.pyright.hash) 'it names the regressions and what they belong to'
     $prepLog = "$place\prepared\logs\0-regressions.log"
     $prepText = [IO.File]::ReadAllText($prepLog)
@@ -339,7 +346,9 @@ try {
     Check ($r.code -eq 3 -and $spoilt.Count -eq 2 -and $spoilt[1].valid -and (Get-Names 'four').Count -eq $all) 'it runs again'
 
     # Changed programs and sources
-    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe","$third\out\FileLoadGate\m7\FileLoadBench.exe","$third\kit here\package\package.json") {
+    $slot = ([IO.File]::ReadAllText("$place\four\manifest.json") | ConvertFrom-Json).build_slot
+    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe",
+            "$third\out\qualification-build-$slot\FileLoadGate\m7\FileLoadBench.exe","$third\kit here\package\package.json") {
         $old = [IO.File]::ReadAllBytes($file)
         [IO.File]::WriteAllBytes($file, $old + [byte]32)
         $r = Invoke-Campaign 'four' @('-Repeat','live-c-0')
