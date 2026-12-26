@@ -1,5 +1,7 @@
 # IDE polish handoff
 
+**Integration branch update** — Continue from the [single-agent integration baton](IDE-INTEGRATION-HANDOFF.md). The original polish handoff below records the earlier branch state.
+
 ## Final dedicated session, 2026-12-25
 
 **Hold for operator approval.** The Win64 IDE built and the recovery smoke passed. The combined checked suite ran all 59 cases with **58 passes, one error and zero skips**. The remaining error is in the M8.3a results list during main form creation. Keep integration and qualification on hold pending the owner review below. No merge or qualification was performed.
