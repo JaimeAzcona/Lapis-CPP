@@ -1,3 +1,12 @@
+## Owner checkpoint · 2026-12-26
+
+**NO-GO. Gate closed.** No full qualification campaign or production graph traffic has started.
+
+- Remote and local were verified at bb8b635. The focused report-test fixture correction is independently reviewed, the complete report suite passed 54/54, and commit 0c7918e was pushed to m8-wip. Logs are third_party/out/m83-report-tests-resume1.log (failed), m83-report-focused2.log and m83-report-tests-resume2.log.
+- The 15-round decoder measurement completed in third_party/out/m83-decoder/run-20261226-073154. The judge reported no harm for either condition. See m83-decoder-judge1.log. All samples remain intact.
+- Worker diagnostics are in third_party/out/m83-worker/run-20261226-074033. No sampled FLock wait was found. Under synthetic saturation the low worker delivered 2 scenes versus 121 at normal priority, with a 1625 ms shutdown versus 31 ms. The ownership sampler can miss short inversions. This is a static risk with demonstrated starvation under saturation, and no demonstrated UI lock stall. No priority change or exception was made.
+- Integrated functional verification is running in third_party/out/m83-final-1.log with nested logs in m83-final-1. Check the final ALL PASSED and nested failures before proceeding. Qualification preparation and short trial remain outstanding. Qualification instructions are being reconciled.
+- Preserve sol-m82-code.txt and sol-m82-followup.txt. Continue only on m8-wip. See M8_3A_QUALIFICATION.md for preparation and campaign commands. Full campaigns require explicit operator approval.
 ## Controlled wind-down · 2026-12-26
 
 **NO-GO for qualification readiness. Gate closed.** The operator requested an immediate wind-down. No full campaign or short trial was started. No production graph requests or M8.3b work were added.

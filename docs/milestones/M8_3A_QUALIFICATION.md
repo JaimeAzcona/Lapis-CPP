@@ -1,91 +1,55 @@
-# M8.3a · Handoff and qualification
+# M8.3a qualification
 
-State on 2026-12-24, after the development round. **The isolation gate is closed.** The product sends no graph request, and M8.3b is not started. What is missing is the full qualification on the final code, an independent review and the operator's decision.
+The isolation gate remains closed. See M8_3A_BATON.md for the current verdict and evidence. No production graph requests or M8.3b work are authorized by a trial or by a successful report alone.
 
-## Where things are
+## Preconditions
 
-| What | Where |
-|---|---|
-| Code | Branch `m8-wip`, worktree `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP` |
-| What was changed and why | [Remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) |
-| What the language servers report | [Semantics](M8_3A_SEMANTICS.md) |
-| Record of the first implementation | [M8_3A_HANDOFF.md](M8_3A_HANDOFF.md), state of `900b7bb` |
-| Requirements | [Isolation gate](M8_CONTRACT_TESTS.md#isolation-gate), [operator decisions](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24) |
-| M7 control | Commit `789d3fd` |
-| Suspended campaign, old code | `third_party/out/m83/campaign` and `campaign2` with their logs. Kept, including the failed runs. They do not count for the present code |
-| Workers' branches | `m83a-lists`, `m83a-ticks`, `m83a-memory`, `m83a-semantics`, `m83a-transport`. All merged. Their worktrees are idle |
+Use the m8-wip worktree and the committed candidate. Source, tests and scripts must be clean. Preserve all previous output directories, including failed and interrupted runs. Use Python 3.12 or newer on PATH, the Lazarus SDK, Git Bash, clangd and the pinned Node/Pyright package. Connect mains power, set sleep to never on mains, and leave the machine quiet throughout. Close unrelated builds, tests and other agent sessions. The harness checks power and competing work and uses a hidden desktop. Physical input and visual checks require the operator.
 
-`third_party/out` is not in Git and exists only on this machine.
+The main campaign measures the shared path against M7 and candidate with graph off. It includes actual diagnostic overlap, typing, memory, ticks and dialogs. The changed-files campaign measures external file monitoring with both servers, including typing in the real form. Plan roughly 13–20 hours for the main campaign and 8 hours for changed files, plus preparation and possible additional rounds. Historical estimates total 24–28 hours. Actual duration depends on overlap and the machine. More rounds can take substantially longer.
 
-## Before the campaign
+## Preparation and trial
 
-1. Complete the audits of 2026-12-25 and their corrections, see the [baton](M8_3A_BATON.md). Any change of `Source` or `tests/lazarus` afterwards means starting again.
-2. Check out the commit to qualify, with nothing uncommitted in `Source`, `tests` and `scripts`.
-3. Run all regressions with Git Bash, about 25 minutes. The last line must be `ALL PASSED`:
+Run from the worktree in PowerShell. The pinned package path below is the existing worktree stage. Verify it exists before preparation. Put a working Python 3.12 or newer on PATH.
 
-   ```
-   bash tests/lazarus/test-all.sh final
-   ```
-4. Close all programs, also other Claude or Codex sessions. Plug the machine in, switch off sleep, and use nothing on it until the end.
+    $kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5dddbfb478ca7428cd076c4f34a\Tools\Python"
+    $q = 'tests\lazarus\qualify-isolation.ps1'
+    python --version
+    Test-Path "$kit\node.exe"
+    Test-Path "$kit\package\langserver.index.js"
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -List
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -List -Files
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/prep-NEW -Prepare -Node "$kit\node.exe" -Pyright "$kit\package\langserver.index.js"
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/trial-NEW -Trial -After third_party/out/m83/prep-NEW
 
-## The campaign
+Choose fresh names. Preparation runs the full regressions, builds isolated benches and the M7 control, and records traces and hashes. The trial uses that preparation and exercises the shortened main plan. A trial is never qualification evidence. Use the current baton for its result. Any commit, including a documentation-only commit, requires a new preparation and fresh qualification evidence. Changes to source, tests or scripts must be committed first.
 
-About 13 hours, 44 steps, on a hidden desktop. In PowerShell, from the worktree:
+## Full campaigns
 
-```powershell
-$kit = "$PWD\third_party\out\python-tools-1.1.414-24.24.0\stage-bce64e5ddbfb478ca7428cd076c4f34a\Tools\Python"
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\lazarus\qualify-isolation.ps1 -OutputDir third_party\out\m83\qualify1 -Node "$kit\node.exe" -Pyright "$kit\package\langserver.index.js"
-```
+Start only after explicit operator approval of both campaigns and a GO readiness verdict. Use the same committed code and preparation for both. These commands are for the operator after approval.
 
-- **It prepares by itself:** the control from `789d3fd`, the builds, the harness's own tests and the comparison of the traffic. It stops if one of them fails.
-- **Progress** is in `third_party\out\m83\qualify1-logs\progress.txt`, one line per step with its exit code and the load before it. Each step has its own log beside it.
-- **A failed step does not stop it.** It is recorded, and the next one runs. Never delete or repeat a failed step inside the folder.
-- **After an interruption**, run the same command with `-From <the step after the last line in progress.txt>`. What the interrupted step left is moved to `qualify1-logs\interrupted-…` and does not count. The script refuses to go on if the code changed.
-  If the last line says `exit -1`, that step was cut off and not finished: go on with that step itself.
-- `-List` shows the steps and runs nothing.
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/main-NEW -After third_party/out/m83/prep-NEW
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/files-NEW -Files -After third_party/out/m83/prep-NEW
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/main-NEW -With third_party/out/m83/files-NEW
 
-**The script was tried** on 2026-12-24 in `third_party/out/m83/qualify-trial`: preparation, an interruption in step 3, the refusal of a step that was never begun, and going on. That folder is no evidence. The interrupted files are in `qualify-trial-logs`.
+Run sequentially. Inspect progress.txt, steps.jsonl, logs and the reports in each directory. Exit 0 means all required rows passed, 1 means failure or invalid evidence, 3 means a method is ineligible, and 4 requires an operator ruling. The overall report binds commits, programs and server configurations. No report opens the gate. Independent review and operator approval remain mandatory.
 
-**Short diagnostics on the merged code**, no evidence for the gate either (`diag-final`):
+## Interruption and continuation
 
-- The memory report accepted all 10 cases. The longest time without a sample was 8.7 ms. The largest accepted reply, 63 MiB, added 69 MiB, or 77 with two graph replies stored.
-- The longest graph tick against the test peer was 1.24 ms.
-- With Pyright, the rows still collect overlapping attempts at the slower pace. The run was stopped after ten minutes.
+Interrupt the running command with Ctrl+C and wait for its child processes to exit. Preserve the entire directory. Resume the same directory using the command below. The harness accounts for completed receipts and preserves incomplete evidence under aside. Do not delete or edit evidence to make a step pass.
 
-## Judging it
+    powershell -NoProfile -ExecutionPolicy Bypass -File $q -OutputDir third_party/out/m83/main-NEW -Continue
 
-1. The verdict is `third_party\out\m83\qualify1\report.md`, with the reasons in `qualify1-logs\44-report.log`. The memory report is step 2, the dialogs step 43.
-2. **The limits are fixed.** p95 at most 20 ms or 10% slower than both controls, whichever is more. For diagnostics the 10% leave out the editor's own wait of 400 ms. Typing at most 2 ms, a graph tick 8 ms, no wait over 50 ms caused by the graph, at least 100 overlapping attempts per row.
-3. A row within 5 ms of its limit needs a second campaign in a new folder with `-Rounds 8 -Attempts 50`, about 34 hours.
-4. If something fails: keep it, find the cause, correct it, and begin again in a new folder.
-5. Then have the result reviewed by somebody who did not write the code, and ask the operator about the gate.
+Use the files directory for the files campaign. A changed commit, executable or server invalidates continuation. Investigate failures and make reviewed corrections before starting in a new directory. The harness can repeat undecided lanes with -Repeat and a comma-separated lane list after the initial campaign ends. All earlier valid rounds count. Supported main lanes are peer, live-py-0, live-cpp-1, live-cpp-0, live-cpp-1-product, live-c-1 and live-c-0. Use -List for the step plan. Never repeat a valid failed measurement to obtain a pass.
 
-**What may well fail.** The memory report rejected both earlier runs because the sampler paused for more than 20 ms (20.8 to 28.0). The rule is unchanged, and the trial stayed below it. The column that compares growth with the estimate says little for references now, because they no longer build a tree. In Pyright rows the graph sends fewer requests than before, so watch the number of overlapping attempts.
+## Rules and open decisions
 
-## Decisions of the operator
+Compare p95 against both controls. The limit is the greater of 20 ms and 10% of the control, with the editor's own diagnostic delay excluded from the percentage base. Typing has a 2 ms limit. Graph UI slices are limited to 8 ms and attributable stalls to 50 ms. Missing diagnostics and incomplete evidence fail. The 512 MiB message estimate and all other contract limits remain in force.
 
-All made on 2026-12-25, recorded in the [architecture](M8_ARCHITECTURE.md#m83a-operator-decisions--2026-12-24). None is open.
+The delay40 peer models a non-interruptible server request. Its special ruling is confined to the server delay described by the harness. An editor timeout is a failure. No additional server processes or prohibited cancellation strategies are permitted.
 
-| Question | Decision |
-|---|---|
-| **Pauses for Pyright**, 400 ms and 3 s | Approved provisionally, subject to qualification |
-| **May a text count refuse a request?** | Yes, if the gap is reported explicitly. A text match never establishes a fact or an edge |
-| **The 512 MiB estimate** | Kept |
-| **Monitoring of files that other programs change** (I13) | Approved, subject to verification of correctness and performance. See the [remediation page](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13) |
+Real diagnostic overlap is required. The harness records when a graph request was written between the edit and diagnostic. Fewer than 100 genuine overlapping attempts is insufficient evidence and requires an operator ruling. It cannot qualify the row. Pyright's 400 ms rest and 3 s diagnostic priority window were provisionally approved subject to qualification. A test-bench schedule can expose overlap but cannot establish product overlap by itself.
 
-## Known limits
+Decoder priority and worker locking are measured separately in the baton. The worker lock diagnostic samples ownership and has limited sensitivity to rare stalls. File monitoring was approved subject to correctness and cost verification in the second campaign. No new timing exception is approved here.
 
-- **Files changed by other programs** reach the servers up to about 1.5 s after the last change, at most about 4 s during steady writing, and up to 13 s when more than 200 change at once. Not watched: headers and packages outside the project folder, virtual environments, and the folders below a drive or below the user's own folder if that is the project. clangd does not index a closed source file again.
-- While a project is open, Windows may refuse to rename a folder **above** it.
-- The campaign's harness does not ask for these changes, so it does not measure their cost. The comparison of the traffic does not contain them either.
-- Up to 1,024 waiting messages are delivered in one go. A slow receiver can hold the window that long.
-- A server that works or sends for ever is shown as busy and never restarted by itself.
-- The cause of one slow graph tick (13.26 ms) is probable, not proven.
-- In C and C++ the semantic check needs both files open, and in no language can it tell a call from another use.
-
-## Rules
-
-- No production graph requests, no M8.3b, no change of limits.
-- Push only `m8-wip`. No merge to `master`, no force-push, no release.
-- Never delete a worktree or its `third_party` recursively. They contain junctions to shared folders.
-- Do not touch `C:\Users\jazco\Projects\Lapis-CPP-parallel`.
+The transport uses bounded delivery turns with input and painting opportunities. A single callback can still take longer. Semantic checks use server replies, current revisions and conservative binding or AST checks. Text can reject a candidate or locate a gap, and never proves an edge. See M8_3A_SEMANTICS.md for coverage and limitations.
