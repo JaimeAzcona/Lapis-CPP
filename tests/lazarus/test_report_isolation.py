@@ -614,13 +614,15 @@ class Whole(unittest.TestCase):
             (files / "stray.json").write_text("{}")
             self.assertIn("runs of the other campaign", printed(gate.report, files)[1])
             (files / "stray.json").unlink()
-            log = files / "logs" / "60-files-report.log"
+            log = files / "logs" / "2-files-report.log"
             for text in ("REFUSED cpp-save-r1: a message was lost\nREFUSED\n", "REFUSED one\nACCEPTED\n", "| table |\n"):
                 log.write_text(text)
+                sign(files, FILE_STEPS)
                 code, out = printed(gate.report, files)
                 self.assertEqual(code, 1)
                 self.assertIn("FAIL files/measure-files.ps1 did not accept the results", out)
             log.write_text("| table |\nACCEPTED\n")
+            sign(files, FILE_STEPS)
             slow = mock.patch.object(gate, "files", lambda *_: ([], ["cpp save hover: 30 ms slower"], []))
             near = mock.patch.object(gate, "form", lambda *_: ([], [], ["form cpp: near"]))
             for patch, expected, words in ((slow, 1, "FAIL files: cpp save hover: 30 ms slower"), (near, 4, "RULING NEEDED form cpp: near")):
