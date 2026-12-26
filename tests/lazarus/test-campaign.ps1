@@ -82,9 +82,10 @@ exit $bad
 '@
 $fakeFiles = @'
 [CmdletBinding()] # refuses arguments that the real one does not know
-param([string]$OutputDir, [string]$BuildDir, [string]$PythonTools, [switch]$SelfTest, [switch]$Build, [switch]$Run, [switch]$Report,
+param([string]$OutputDir, [string]$BuildDir, [string]$PythonTools, [string]$Manifest, [switch]$SelfTest, [switch]$Build, [switch]$Run, [switch]$Report,
     [string]$Kinds, [string]$Scenarios, [int]$Rounds, [int]$Attempts)
 if (!(Test-Path "$PythonTools\package\langserver.index.js")) { 'no kit'; exit 1 }
+if (($Run -or $Report) -and (!$Manifest -or !(Test-Path -LiteralPath $Manifest))) { 'no campaign manifest'; exit 1 }
 if ($Build -and $SelfTest) {
     if (Test-Path $BuildDir) { 'an old build'; exit 1 }
     foreach ($n in 'm7','candidate') { New-Item -ItemType Directory -Force "$BuildDir\$n" | Out-Null; [IO.File]::WriteAllText("$BuildDir\$n\FileLoadBench.exe", $n) }
