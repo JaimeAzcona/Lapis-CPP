@@ -75,6 +75,9 @@ type
     constructor CreateCopy(Source: TdevCompilerSet);
     procedure AssignSettings(Source: TdevCompilerSet);
     constructor Create(const Bin: String; Clang: Boolean);
+    // Use previously checked metadata for a manually added set. Never start
+    // programs named in an INI file during discovery.
+    constructor CreateCustom(const Bin, Id, Target, Release: String; Clang: Boolean);
     destructor Destroy; override;
   end;
 
@@ -83,7 +86,7 @@ function DetectCompilerFolder(const Dir: String; out Clang: Boolean): Boolean;
 
 implementation
 
-uses Process;
+uses ToolchainProbe;
 
 {$I ../LangIDs.inc}
 {$I ../CompilerOptions.inc}
@@ -312,7 +315,17 @@ begin
 end;
 
 procedure TdevCompilerSet.WriteSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
+var D: String;
 begin
+  if Custom then begin
+    D := IncludeTrailingPathDelimiter(FDetectedBin);
+    if (ExeDir <> '') and SameText(Copy(D, 1, Length(ExeDir)), ExeDir) then
+      D := '%path%\' + Copy(D, Length(ExeDir) + 1, MaxInt);
+    Ini.WriteString(Section, 'DetectedBin', D);
+    Ini.WriteBool(Section, 'DetectedClang', IsClang);
+    Ini.WriteString(Section, 'DetectedTarget', DumpMachine);
+    Ini.WriteString(Section, 'DetectedVersion', Version);
+  end;
   Ini.WriteString(Section, 'gcc', GccName);
   Ini.WriteString(Section, 'gpp', GppName);
   Ini.WriteString(Section, 'make', MakeName);
@@ -373,7 +386,6 @@ begin
 end;
 
 constructor TdevCompilerSet.Create(const Bin: String; Clang: Boolean);
-var Output: String;
 begin
   inherited Create;
   InitLists;
@@ -384,13 +396,25 @@ begin
   DefaultSettings;
   CC := IncludeTrailingPathDelimiter(BinDir[0]) + GccName;
   CXX := IncludeTrailingPathDelimiter(BinDir[0]) + GppName;
-  if not FileExists(CXX) or not RunCommand(CC, ['-dumpmachine'], Output, [poNoConsole]) then
-    raise Exception.Create('Cannot identify compiler in ' + Bin);
-  DumpMachine := Trim(Output);
-  if not RunCommand(CC, ['-dumpversion'], Output, [poNoConsole]) then
-    raise Exception.Create('Cannot determine compiler version for ' + CC);
-  Version := Trim(Output);
+  if not FileExists(CXX) then raise Exception.Create('Missing C++ compiler. ' + CXX);
+  DumpMachine := CompilerTarget(CC);
+  Version := CompilerVersion(CC);
   Name := Name + ' ' + Version;
+end;
+
+constructor TdevCompilerSet.CreateCustom(const Bin, Id, Target, Release: String; Clang: Boolean);
+begin
+  inherited Create;
+  InitLists;
+  Custom := True;
+  FDetectedBin := ExcludeTrailingPathDelimiter(ExpandFileName(Bin));
+  IsClang := Clang;
+  Key := Id;
+  Version := Release;
+  DumpMachine := Target;
+  if Clang then Name := 'Clang' else Name := 'MinGW GCC';
+  Name := Name + ' ' + Version + ' (' + Id + ')';
+  DefaultSettings;
 end;
 
 destructor TdevCompilerSet.Destroy;
