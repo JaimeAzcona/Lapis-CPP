@@ -135,10 +135,10 @@ type
     procedure Abandon(Id: Integer);
   end;
 
-  // One thread turns reply text into bounded items. It reads the text at a low
-  // priority. Whatever takes the locks of the heap, which the UI thread needs as
-  // well, runs at the normal one: a thread that waits for the processor behind all
-  // others must not hold them.
+  // One thread turns reply text into bounded items. Below the normal priority it would
+  // not run at all while other programs use every processor, and requests would time out
+  // although their replies are here. It must not hold the locks of the heap then either.
+  // But being woken gives it no advantage over the UI thread.
   TGraphDecoder = class(TThread)
   private
     FTray: IGraphTray;
@@ -709,10 +709,13 @@ end;
 
 { TGraphDecoder }
 
+function SetThreadPriorityBoost(Thread: THandle; Disable: BOOL): BOOL; stdcall; external 'kernel32.dll';
+
 constructor TGraphDecoder.Create(const Meter: IGraphMeter);
 begin
   inherited Create(True);
   FTray := TGraphTray.Create(Meter);
+  SetThreadPriorityBoost(Handle, True);
   Start;
 end;
 
@@ -724,18 +727,13 @@ end;
 
 // Decoder thread. Whatever fails, such as an allocation, only this reply is lost.
 procedure TGraphTray.Read(Job: TJob);
-var Reply: TGraphReply; Scan: TReplyScan; Good: Boolean; Thread: TThread;
+var Reply: TGraphReply; Scan: TReplyScan; Good: Boolean;
 begin
-  Thread := TThread.CurrentThread;
   Reply := nil;
   Good := False;
   try
     Reply := TGraphReply.Create;
-    Thread.Priority := tpLower;
-    try
-      Good := ScanReply(Job.Text.Data, Job.Text.Size, Scan, @FStop);
-    finally Thread.Priority := tpNormal end;
-    Good := Good and KeepReply(Scan, Reply);
+    Good := ScanReply(Job.Text.Data, Job.Text.Size, Scan, @FStop) and KeepReply(Scan, Reply);
   except
     on Exception do Good := False;
   end;
@@ -751,11 +749,7 @@ begin
   Tray := FTray as TGraphTray;
   while not Tray.FStop do begin
     Job := Tray.Take;
-    if Job = nil then begin
-      Priority := tpLower; // waking it must not cost the UI thread its processor
-      WaitForSingleObject(Tray.FWake, INFINITE);
-      Priority := tpNormal;
-    end;
+    if Job = nil then WaitForSingleObject(Tray.FWake, INFINITE);
     while Job <> nil do begin
       Next := Job.Next;
       if (Job is TJob) and not Tray.FStop then Tray.Read(TJob(Job));
