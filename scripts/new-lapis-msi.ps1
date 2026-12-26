@@ -95,6 +95,8 @@ New-MsiTable Media 'DiskId SHORT NOT NULL,LastSequence SHORT NOT NULL,DiskPrompt
 New-MsiTable Icon 'Name CHAR(72) NOT NULL,Data OBJECT NOT NULL' Name
 Add-MsiStream Icon 'Lapis.ico' "$PSScriptRoot\..\devcpp.ico"
 $ddf = @('.OPTION EXPLICIT','.Set CabinetNameTemplate=payload.cab','.Set DiskDirectoryTemplate=.','.Set CompressionType=MSZIP','.Set Cabinet=on','.Set Compress=on','.Set MaxDiskSize=0')
+New-MsiTable Registry 'Registry CHAR(72) NOT NULL,Root SHORT NOT NULL,Key CHAR(255) NOT NULL LOCALIZABLE,Name CHAR(255) LOCALIZABLE,Value CHAR(0) LOCALIZABLE,Component_ CHAR(72) NOT NULL' Registry
+New-MsiTable RemoveFile 'FileKey CHAR(72) NOT NULL,Component_ CHAR(72) NOT NULL,FileName CHAR(255) LOCALIZABLE,DirProperty CHAR(72) NOT NULL,InstallMode SHORT NOT NULL' FileKey
 $seq = 0
 $dirs = @{''='INSTALLDIR'}
 foreach ($file in (Get-ChildItem -LiteralPath $Stage -File -Recurse | Sort-Object FullName)) {
@@ -108,9 +110,18 @@ foreach ($file in (Get-ChildItem -LiteralPath $Stage -File -Recurse | Sort-Objec
     $seq++
     $id = 'F' + $seq
     $comp = 'C' + $seq
-    Add-MsiRow Component @($comp,(Get-LapisGuid $rel),$dirs[$folder],256,$null,$id)
+    # Per-user components need an HKCU key path, stable across file ordering.
+    $key = 'K' + $seq
+    $guid = Get-LapisGuid "user-file $rel"
+    Add-MsiRow Registry @($key,1,'Software\Lapis++\Setup\Files',$guid,'#1',$comp)
+    Add-MsiRow Component @($comp,$guid,$dirs[$folder],260,$null,$key)
     Add-MsiRow FeatureComponents @('IDE',$comp)
-    Add-MsiRow File @($id,$comp,("FILE$seq|"+$file.Name),$file.Length,$null,$null,512,$seq)
+    $fileVersion = $null
+    if ($file.Extension -eq '.exe' -and $file.VersionInfo.FileVersion) {
+        $info = $file.VersionInfo
+        $fileVersion = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
+    }
+    Add-MsiRow File @($id,$comp,("FILE$seq|"+$file.Name),$file.Length,$fileVersion,$null,512,$seq)
     # Feed makecab ASCII-only file IDs so it also works below non-ASCII build paths.
     Copy-Item -LiteralPath $file.FullName -Destination "$work\$id"
     $ddf += "$id $id"
@@ -123,9 +134,10 @@ try {
 } finally { Pop-Location }
 Add-MsiRow Media @(1,$seq,$null,'#payload.cab',$null,$null)
 Add-MsiStream '_Streams' 'payload.cab' "$work\payload.cab"
-New-MsiTable Registry 'Registry CHAR(72) NOT NULL,Root SHORT NOT NULL,Key CHAR(255) NOT NULL LOCALIZABLE,Name CHAR(255) LOCALIZABLE,Value CHAR(0) LOCALIZABLE,Component_ CHAR(72) NOT NULL' Registry
 Add-MsiRow Component @('Menu',(Get-LapisGuid 'Menu'),'INSTALLDIR',260,$null,'MenuKey')
 Add-MsiRow FeatureComponents @('IDE','Menu')
+# Uninstall only empty product directories. Never target Programs, config or project files.
+foreach ($dir in $dirs.Values) { Add-MsiRow RemoveFile @("Empty$dir",'Menu',$null,$dir,2) }
 Add-MsiRow Registry @('MenuKey',1,'Software\Lapis++\Setup','Location','[INSTALLDIR]','Menu')
 New-MsiTable Shortcut 'Shortcut CHAR(72) NOT NULL,Directory_ CHAR(72) NOT NULL,Name CHAR(128) NOT NULL LOCALIZABLE,Component_ CHAR(72) NOT NULL,Target CHAR(72) NOT NULL,Arguments CHAR(255),Description CHAR(255) LOCALIZABLE,Hotkey SHORT,Icon_ CHAR(72),IconIndex SHORT,ShowCmd SHORT,WkDir CHAR(72)' Shortcut
 Add-MsiRow Shortcut @('StartMenu','ProgramMenuFolder','Lapis++','Menu','[INSTALLDIR]devcpp.exe',$null,'Lapis++ IDE',$null,'Lapis.ico',0,1,'INSTALLDIR')
@@ -138,7 +150,7 @@ New-MsiTable Upgrade 'UpgradeCode CHAR(38) NOT NULL,VersionMin CHAR(20),VersionM
 Add-MsiRow Upgrade @($upgrade,$null,$Version,$null,1,$null,'OLDLAPIS')
 Add-MsiRow Upgrade @($upgrade,$Version,$null,$null,2,$null,'NEWERLAPIS')
 New-MsiTable LaunchCondition 'Condition CHAR(255) NOT NULL,Description CHAR(255) NOT NULL LOCALIZABLE' Condition
-Add-MsiRow LaunchCondition @('NOT NEWERLAPIS','A newer version of Lapis++ is already installed.')
+Add-MsiRow LaunchCondition @('Installed OR NOT NEWERLAPIS','A newer version of Lapis++ is already installed.')
 Add-MsiRow LaunchCondition @('NOT ALLUSERS','Install Lapis++ for the current user only.')
 $sequence = [ordered]@{
     FindRelatedProducts=25; LaunchConditions=100; CostInitialize=800; FileCost=900; CostFinalize=1000

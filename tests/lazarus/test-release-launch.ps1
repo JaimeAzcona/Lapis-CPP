@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Payload,
     [ValidateSet('Portable','Installed')][string]$Mode = 'Portable',
     [string]$ChildDirectory,
+    [switch]$Extracted,
     [switch]$CheckSetup
 )
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,7 @@ if (!$ChildDirectory) {
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$runner" "$PSScriptRoot\HiddenDesktop.cs"
     if ($LASTEXITCODE) { throw 'Cannot compile hidden desktop launcher' }
     $command = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Payload "{2}" -Mode {3} -ChildDirectory "{4}"' -f (Get-Process -Id $PID).Path,$PSCommandPath,$payload,$Mode,$run
+    if ($Extracted) { $command += ' -Extracted' }
     if ($CheckSetup) { $command += ' -CheckSetup' }
     if ($PSVersionTable.PSVersion -lt [version]'7.3') { $command = $command -replace '"','\"' }
     & $runner 90 $command *> "$run\launch.log"
@@ -32,6 +34,11 @@ $env:LOCALAPPDATA = "$run\Local $([char]0x6771)"
 $env:APPDATA = "$run\Roaming"
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:VCPKG_ROOT = $null
+if ($Extracted) {
+    if ($Mode -ne 'Portable' -or !$Payload.StartsWith("$root\third_party\out\pkg ",[StringComparison]::OrdinalIgnoreCase) -or
+        (Test-Path "$Payload\config-lazarus") -or !(Test-Path "$Payload\payload.sha256")) { throw 'Expected a fresh package fixture' }
+    $app = $Payload
+} else {
 [void](New-Item -ItemType Directory -Path $app)
 # Test an IDE-only installation even when the full development build folder was supplied.
 Copy-Item -LiteralPath "$Payload\devcpp.exe","$Payload\ConsolePauser.exe" -Destination $app
@@ -39,6 +46,7 @@ foreach ($folder in 'Templates','Lang','ClangFormat') {
     if (Test-Path -LiteralPath "$Payload\$folder") { Copy-Item -LiteralPath "$Payload\$folder" -Destination $app -Recurse }
 }
 Set-Content -LiteralPath "$app\lapis-$Mode.txt" -Value $Mode
+}
 $config = if ($Mode -eq 'Portable') { "$app\config-lazarus" } else { "$env:LOCALAPPDATA\Lapis++\config-lazarus" }
 function Invoke-FreshLaunch([string]$Expected, [string]$Arguments) {
     $start = @{FilePath="$app\devcpp.exe"; WorkingDirectory=$run; WindowStyle='Hidden'; PassThru=$true}
@@ -55,6 +63,12 @@ function Invoke-FreshLaunch([string]$Expected, [string]$Arguments) {
             throw "Missing editor or settings at $Expected. $([LapisIde]::TopWindows($p.Id))"
         }
         $main = [IntPtr][long]($window -split '\|')[0]
+        if ($Extracted) {
+            $combo = [LapisIde]::Children($main) | Where-Object { $_ -match '\|LCLComboBox\|' } | Select-Object -First 1
+            $count = [LapisIde]::SendMessage([IntPtr][long]($combo -split '\|')[0],0x146,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+            $expectedCount = if (Test-Path "$app\Toolchains") { 2 } else { 0 }
+            if ($count -ne $expectedCount) { throw "Expected $expectedCount compiler profiles, found $count" }
+        }
         if ($CheckSetup) {
             Invoke-IdeMenu $main '^Tools > Toolchain Setup'
             $deadline = (Get-Date).AddSeconds(8)

@@ -1,6 +1,6 @@
 # Compile against the prebuilt Win64 SDK without updating Lazarus packages or SDK config.
 [CmdletBinding()]
-param([string]$Dependencies = "$PSScriptRoot\..\third_party")
+param([string]$Dependencies = "$PSScriptRoot\..\third_party", [string]$Output = "$PSScriptRoot\..\third_party\out\Release")
 $ErrorActionPreference = 'Stop'
 $Dependencies = (Resolve-Path -LiteralPath $Dependencies).Path
 $sdk = "$Dependencies\lazarus\sdk\{app}"
@@ -8,7 +8,7 @@ $fpc = "$sdk\fpc\3.2.2"
 $bin = "$fpc\bin\x86_64-win64"
 $gcc = "$Dependencies\toolchains\winlibs-gcc\bin"
 $root = Split-Path $PSScriptRoot
-$out = "$root\third_party\out\Release"
+$out = [IO.Path]::GetFullPath($Output)
 $old = $env:Path
 Push-Location $root
 try {
