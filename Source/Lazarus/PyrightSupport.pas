@@ -125,17 +125,18 @@ begin
     nil, OPEN_EXISTING, 0, 0);
   if Handle = INVALID_HANDLE_VALUE then Exit;
   try
-    S := THandleStream.Create(Handle);
     try
-      if S.Size > 1024 * 1024 then Exit;
-      SetLength(Text, S.Size);
-      if Text <> '' then S.ReadBuffer(Text[1], Length(Text));
-      Result := True;
-    finally S.Free end;
-  except
-    on EStreamError do Result := False; // another program is writing it
-  end;
-  CloseHandle(Handle);
+      S := THandleStream.Create(Handle);
+      try
+        if S.Size > 1024 * 1024 then Exit;
+        SetLength(Text, S.Size);
+        if Text <> '' then S.ReadBuffer(Text[1], Length(Text));
+        Result := True;
+      finally S.Free end;
+    except
+      on EStreamError do Result := False; // another program is writing it
+    end;
+  finally CloseHandle(Handle) end;
 end;
 
 type

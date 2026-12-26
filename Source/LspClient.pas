@@ -912,6 +912,8 @@ function EndTurn: Boolean;
 var Time: Integer;
 begin
   TurnEnded := Clock;
+  // The last client can end during a rest. That says nothing about the next one.
+  if Resting then RestFull := False;
   Resting := False;
   Time := LspBreakLeast;
   if Crowded then begin

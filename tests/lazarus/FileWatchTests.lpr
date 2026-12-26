@@ -415,8 +415,10 @@ begin
   if Good then Halt(0) else Halt(3);
 end;
 
+function GetProcessHandleCount(Process: THandle; out Count: DWORD): BOOL; stdcall; external 'kernel32.dll';
+
 procedure TestDeep;
-var What: String; Depth, I: Integer; P: TProcess; Text, Long: String;
+var What: String; Depth, I: Integer; P: TProcess; Text, Long: String; Files: TLspFileStamps; Before, After: DWORD;
 
   function Takes(const Text: String): Boolean;
   begin
@@ -457,6 +459,14 @@ begin
   for I := 1 to Length(Text) do if Takes(Copy(Text, 1, I)) then Inc(Depth);
   for I := 1 to Length(Text) do if Takes(Copy(Text, I, MaxInt)) then Inc(Depth);
   Check(Depth < 20, 'cut off anywhere it is refused or read, and nothing else happens');
+  // A configuration that is too large is not read. Its file must be closed all the same.
+  Empty(Work);
+  Store(Work + '\pyrightconfig.json', StringOfChar(' ', 1024 * 1024 + 1));
+  PyrightScope(Work, nil, Files);
+  GetProcessHandleCount(GetCurrentProcess, Before);
+  for I := 1 to 50 do PyrightScope(Work, nil, Files);
+  GetProcessHandleCount(GetCurrentProcess, After);
+  Check(After < Before + 10, Format('no file stays open, %d handles before and %d after', [Before, After]));
 end;
 
 procedure TestRefusal;
