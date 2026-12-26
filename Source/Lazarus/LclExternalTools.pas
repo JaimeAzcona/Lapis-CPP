@@ -170,14 +170,15 @@ end;
 
 // Copies the file to the first free name and never replaces an earlier copy.
 function KeepUnreadable(const FileName: String): String;
-var I: Integer; Code: DWORD;
+var I: Integer; Code: DWORD; Name: String;
 begin
+  Result := '';
   Code := ERROR_FILE_EXISTS;
   for I := 1 to 1000 do begin
-    Result := ChangeFileExt(FileName, '.unreadable-' + IntToStr(I) + ExtractFileExt(FileName));
-    if CopyFileW(PWideChar(UnicodeString(FileName)), PWideChar(UnicodeString(Result)), True) then Exit;
+    Name := ChangeFileExt(FileName, '.unreadable-' + IntToStr(I) + ExtractFileExt(FileName));
+    if CopyFileW(PWideChar(UnicodeString(FileName)), PWideChar(UnicodeString(Name)), True) then Exit(Name);
     Code := GetLastError;
-    if (Code <> ERROR_FILE_EXISTS) and not DirectoryExists(Result) then Break;
+    if (Code <> ERROR_FILE_EXISTS) and not DirectoryExists(Name) then Break;
   end;
   raise Exception.Create('The existing file could not be read or copied, so it was left unchanged. ' +
     SysErrorMessage(Code));
