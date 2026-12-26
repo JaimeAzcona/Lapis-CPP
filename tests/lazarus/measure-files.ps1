@@ -7,7 +7,9 @@
 # Conditions: m7 (nobody tells the servers), m7-told (the harness does, with the smallest
 # message that is right), off (this tree without the watch), candidate. The candidate is
 # judged against m7-told, the others are only shown.
-# A result with fewer than 100 attempts is a trial and never accepted.
+# All rounds of a row are judged together, rounds times attempts must be at least 100.
+# With four rounds each condition runs once at each place of the order.
+# Limits for threads and handles are this script's own check for leaks, not limits of the gate.
 param(
     [string]$OutputDir = 'third_party/out/file-load/results',
     [string]$BuildDir = 'third_party/out/file-load',
