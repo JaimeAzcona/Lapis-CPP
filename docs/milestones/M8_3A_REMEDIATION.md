@@ -320,7 +320,7 @@ On the merged source 1,615 isolation, 2,117 core, 1,793 Spiderweb and 83 locatio
 
 ### Semantics, merged
 
-The check for edges is stricter, in the test harness only, see [its page](M8_3A_SEMANTICS.md). Another reviewer then wrote C, C++ and Python projects before reading it. No false edge was accepted, and no use was taken for a call. Of 63 true edges in Python only 25 were accepted. One missing call was not mentioned, which is being corrected.
+The check for edges is stricter, in the test harness only, see [its page](M8_3A_SEMANTICS.md). Another reviewer then wrote C, C++ and Python projects before reading it. No false edge was accepted, and no use was taken for a call. Of 63 true edges in Python only 25 were accepted. One missing call was not mentioned. Since then every such call gets a stated gap at its place.
 
 ### Known limits found by the audits
 

@@ -2,6 +2,57 @@
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**
 
+## Takeover · 2026-12-25, 21:30 · for one agent
+
+All audit agents are stopped and nothing is running. `m8-wip` is pushed and has every reviewed correction of the product. **The project is not ready for the qualification yet.** The gate is closed and the campaign has not been started.
+
+Work alone in `C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP`. The branches below exist only on this computer. Their worktrees are in `C:\Users\jazco\.codex\worktrees\m83a-audit` and are clean. They contain junctions to shared folders, so never delete them recursively.
+
+### Not merged yet
+
+| Branch | What | State |
+|---|---|---|
+| `m83a-audit-tools`, `ffe75c1` | `external-tools.json` that cannot be read is copied before it is overwritten | `EditorTests` pass at this commit. Core, the IDE build and `test-tools.ps1` passed just before its last small edit. **No second reviewer yet** |
+| `m83a-audit-rank`, `e40a64d` | A test for the rest after a server ends (the fix is already on `m8-wip`), and `DecoderBench` for typing | The state of its tests is not known, run `test-transport.ps1`. **The measurement has not been run** |
+| `m83a-audit-qualification-files`, `843cd62` | The corrected harness and the two campaigns. Contains an older file watch, so keep the newer sources of `m8-wip` | Its own tests pass. **The second review was cut off** and wrote nothing down |
+
+### Next steps, in this order
+
+1. Review and merge `m83a-audit-tools` and `m83a-audit-rank`. Run the editor, tools, transport and isolation tests.
+2. Finish the review of the harness, then merge it. The questions are:
+   - Does every forged result end with a failure? The scripts are `forge*.py` and `probe-new.ps1` in `m83a-audit\memory\third_party\out\audit\q2\tests\lazarus`. `forge.py` gave exit code 1 in the last cases seen, the others did not run.
+   - An editor request that times out more often than in either control must be a **failure**, not a ruling. Only a timeout of a graph request may be a ruling. Is that so? Does any other attempt disappear from a count?
+   - Can the band "undecided" near a limit (5 ms, for typing 0.5 ms) weaken a real excess?
+   - Can results of different commits, programs or servers be joined by `-After` or `-With`?
+   - Does the typing in the real form paint, while another program really changes files?
+3. After that merge, correct `M8_3A_QUALIFICATION.md`: the known limit "Up to 1,024 waiting messages are delivered in one go" no longer holds, and text about calls in the semantic check is older than [its page](M8_3A_SEMANTICS.md).
+4. **On a quiet computer, one after another:** the typing measurement (15 rounds, the rule is at the top of `DecoderBench.lpr`), then `tests/lazarus/test-all.sh final`, then a short trial of the campaign with `-Trial`. A trial is no evidence.
+5. Give the verdict on readiness, with the rulings below. The operator starts the campaign, not the agent.
+
+### Rulings the operator has to make
+
+1. **`delay40`:** behind a graph request that the server cannot interrupt, an editor reply comes about 40 ms later. The limit is 20 ms.
+2. **`stream`:** diagnostics while typing hardly ever overlap with a graph request. clangd: 25 of 432 tries, so 100 for each arm take 3.6 to 7.7 hours by estimate. Pyright: 0 of 160. The contract asks for real overlap.
+3. **The decoder of graph replies runs at normal priority.** The architecture asks for low-priority workers. The typing measurement decides whether it harms.
+4. **Cost of the file watch:** approved subject to a measurement, which is the second campaign, about 8 hours. The harness's author expects failures there, because servers that hear of changes do more work.
+5. The campaigns take about 24 to 28 hours together, by estimate.
+
+### Known, not corrected
+
+- `SpiderWorker.pas:81`: the last thread below normal priority. Other programs can stop it while it holds a lock that the UI thread needs. By reading only. A bench was begun in `m83a-audit\transport\third_party\out\audit` (`wb.sh`), without a result.
+- Whether `shortcuts.ini`, the Reopen list, code templates and other settings are also overwritten after a failed load has not been checked.
+- The semantic check accepts few edges in ordinary Python, 25 of 63 in the blind test.
+
+### Practical
+
+- **Look at the test's own result**, not at the exit code of a wrapper: `ALL PASSED` at the end of `test-all.sh`, and no line that begins with `FAIL`.
+- Tests that open windows run on a hidden desktop. `test-terminal.ps1` sends real keys, so ask the operator first.
+- The complete `test-methods.ps1` took about 1 h 40 min on a busy computer, and longer now with the new projects. It stops itself after 50 minutes unless `-Seconds` is larger. It needs Python 3.12 or newer.
+- After the last merge of the semantic check, the parts scan, checkers, size, python, native, pace and blind-c passed on `m8-wip`. **header, live, semantics-py and blind-py did not finish within the 50 minutes.** No `FAIL` was shown. The author's own runs of semantics-py and blind-py passed on the branch, header and live were not repeated there.
+- Reports of all reviews are in `third_party/out/m83/audit` of this worktree, logs in `third_party/out/m83-merge-all` and `third_party/out/m83/merge`. Git ignores them.
+- `sol-m82-code.txt` and `sol-m82-followup.txt` belong to somebody else. Leave them.
+- Push only `m8-wip`, after tests. No merge into the stable branch, no force push, no release without the operator.
+
 ## State · 2026-12-25 · six independent audits before the qualification, gate closed
 
 **Start with the [handoff](M8_3A_QUALIFICATION.md).** It has the exact procedure for the qualification and the open decisions. The [remediation page](M8_3A_REMEDIATION.md#development-round-of-2026-12-24) says what was changed and why.
@@ -20,15 +71,15 @@ The operator [decided all open questions](M8_3A_QUALIFICATION.md#decisions-of-th
 - Each works in its own worktree below `C:\Users\jazco\.codex\worktrees\m83a-audit`, branch `m83a-audit-<name>`.
 - Reports are in `third_party/out/m83/audit` of the `m8-wip` worktree. Git ignores them, so the results also go into the remediation page.
 
-State at 20:40 on 2026-12-25. Only the corrections named as merged are on `m8-wip`. The others are on their branches.
+State at 21:30 on 2026-12-25. Only the corrections named as merged are on `m8-wip`.
 
 | Audit | Findings | Correction |
 |---|---|---|
 | Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Later reviews: a message loop that did not end during a flood (P2), and graph replies that timed out on a busy machine because their thread had a low priority (P2) | Merged, `0b9b03a` and `93e02a8`, after three reviews. Open: a measurement of typing with the new priority, and a test for one small correction |
 | Memory | A damaged message of 100 KB can end the IDE, past the depth guard (rated P1). The memory estimate is up to 11% too low. Four P3 | Merged, `e960319`. Isolation, core and location tests pass, and the IDE builds |
 | File monitoring | Six P2, no P0 or P1. Two reviews of the corrections found thirteen more, four of them P2. One was a broken configuration file that ends the IDE | Merged, `8169445`. Open: **the measurement of the cost, which has never run** |
-| Qualification | 13, five of them P1. The review of the new harness found five more. The worst: a failed step could be repeated until it passed | **Not merged.** The five are being corrected. The operator will have to rule on `delay40`, and probably on `stream` |
-| Semantics | The prover accepted 15 false edges in new fixtures | Merged, `dfa8ff3`, harness only. A blind test by another reviewer found no false edge, but one missing call without a word. That is being corrected on the branch |
+| Qualification | 13, five of them P1. The review of the new harness found five more. The worst: a failed step could be repeated until it passed | **Not merged.** All are corrected on the branch. The second review was cut off |
+| Semantics | The prover accepted 15 false edges in new fixtures | Merged, `dfa8ff3` and `ea5147f`, harness only. A blind test by another reviewer found no false edge. The missing call without a word now gets a gap at its place |
 | Concurrency | Three P2: the UI thread could wait for a suspended reader, also without a graph; a failed allocation ended the graph decoder, or restarted the editor's connection. Four P3 | Merged. `SideLaneTests` now runs with `TransportTests` |
 | Rename prompt, found by the qualification audit | It opened in more than 50 ms, in M7 too | `70a8136`: plain buttons. `EditorTests` 626 of 626. The gain is only a diagnostic value so far |
 
@@ -36,12 +87,7 @@ State at 20:40 on 2026-12-25. Only the corrections named as merged are on `m8-wi
 
 **Found on the way, older than this work:** if `external-tools.json` cannot be read, the next OK in the tools dialog overwrites it. Branch `m83a-audit-tools`.
 
-### For the next session
-
-1. See where the audits and corrections stand, and finish them.
-2. Run `tests/lazarus/test-all.sh final`, then the [campaign](M8_3A_QUALIFICATION.md#the-campaign) from step 1. The two earlier campaigns were made with older code and do not count.
-3. Judge it, fix what failed, keep every failed measurement, and measure the fix again in a new folder.
-4. Have the result reviewed independently, then ask the operator about the gate.
+The next steps are [at the top](#takeover--2026-12-25-2130--for-one-agent).
 
 ### Rules
 
