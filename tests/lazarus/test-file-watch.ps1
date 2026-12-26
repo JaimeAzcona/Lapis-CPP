@@ -1,7 +1,7 @@
 # Builds and runs FileWatchTests: files that other programs change, with the real
 # clangd and Pyright. Shows no window and writes only below third_party/out/<Out>.
-#   powershell -File tests/lazarus/test-file-watch.ps1 [-Repeat 1] [-NoBuild]
-param([int]$Repeat = 1, [string]$Out = 'file-watch', [string]$PythonTools, [int]$Seconds = 400, [switch]$NoBuild)
+#   powershell -File tests/lazarus/test-file-watch.ps1 [-Repeat 1] [-NoBuild] [-Parts watch,clangd]
+param([int]$Repeat = 1, [string]$Parts = '', [string]$Out = 'file-watch', [string]$PythonTools, [int]$Seconds = 900, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $sdk = "$root\third_party\lazarus\sdk\{app}"; $bin = "$sdk\fpc\3.2.2\bin\x86_64-win64"
@@ -37,7 +37,7 @@ try {
     for ($i = 1; $i -le $Repeat; $i++) {
         $log = "$target\run-$i.log"
         Remove-Item -LiteralPath $env:LAPIS_LSP_LOG -ErrorAction SilentlyContinue
-        $child = Start-Process "$target\FileWatchTests.exe" -ArgumentList "`"$target\work`"" -NoNewWindow -PassThru -RedirectStandardOutput $log
+        $child = Start-Process "$target\FileWatchTests.exe" -ArgumentList "`"$target\work`" $Parts" -NoNewWindow -PassThru -RedirectStandardOutput $log
         $null = $child.Handle # Windows PowerShell 5.1 reports ExitCode only with a cached handle
         $done = $child.WaitForExit(1000 * $Seconds)
         if (!$done) { $child.Kill(); $child.WaitForExit(); "No end within $Seconds s" }

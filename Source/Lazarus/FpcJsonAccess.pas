@@ -5,7 +5,7 @@ unit FpcJsonAccess;
 
 interface
 
-uses SysUtils, fpjson, jsonparser;
+uses SysUtils, fpjson, jsonscanner, jsonparser;
 
 type
   TJSONValue = TJSONData;
@@ -29,13 +29,78 @@ type
     procedure AddElement(Child: TJSONData);
   end;
 
-const JsonIntegerLimit = 1000000000;
+const
+  JsonIntegerLimit = 1000000000;
+  // The parser and the tree's destructor recurse once for each level, and nothing can
+  // catch the end of a stack. Messages of a language server have the same limit.
+  JsonDepthLimit = 512;
+
+// Raises for a text that is no JSON or is nested deeper than JsonDepthLimit. GetJSON of
+// any text does the same as soon as this unit is part of the program.
+function ParseJson(const Text: String; Options: TJSONOptions): TJSONData;
 
 // Whether AsInteger can be used. Others would raise, there or where a reader adds one
 // or subtracts two of them, and the command that waits for the reply gets no answer.
 function FitsInteger(V: TJSONData): Boolean;
 
 implementation
+
+type
+  // Counts what the parser itself takes for a level, just before it goes down, so
+  // strings, comments and broken text cannot mislead it.
+  TShallowParser = class(TJSONParser)
+  private
+    FDepth: Integer;
+    procedure Enter;
+  protected
+    procedure StartArray; override;
+    procedure StartObject; override;
+    procedure EndArray; override;
+    procedure EndObject; override;
+  end;
+
+procedure TShallowParser.Enter;
+begin
+  if FDepth = JsonDepthLimit then raise EJSONParser.CreateFmt('Nested deeper than %d levels', [JsonDepthLimit]);
+  Inc(FDepth);
+end;
+
+procedure TShallowParser.StartArray;
+begin
+  Enter;
+  inherited;
+end;
+
+procedure TShallowParser.StartObject;
+begin
+  Enter;
+  inherited;
+end;
+
+procedure TShallowParser.EndArray;
+begin
+  inherited;
+  Dec(FDepth);
+end;
+
+procedure TShallowParser.EndObject;
+begin
+  inherited;
+  Dec(FDepth);
+end;
+
+function ParseJson(const Text: String; Options: TJSONOptions): TJSONData;
+var Parser: TShallowParser;
+begin
+  Parser := TShallowParser.Create(Text, Options);
+  try Result := Parser.Parse finally Parser.Free end;
+end;
+
+procedure ParseAny(const Text: TJSONStringType; const UseUTF8: Boolean; out Data: TJSONData);
+begin
+  Data := nil;
+  if UseUTF8 then Data := ParseJson(Text, [joUTF8]) else Data := ParseJson(Text, []);
+end;
 
 function FitsInteger(V: TJSONData): Boolean;
 begin
@@ -82,7 +147,7 @@ end;
 
 class function TObjectAccess.ParseJSONValue(const Text: String): TJSONData;
 begin
-  Result := GetJSON(Text, True);
+  Result := ParseJson(Text, [joUTF8]);
 end;
 
 function TObjectAccess.GetValue(const Name: String): TJSONData;
@@ -112,4 +177,6 @@ begin
   Add(Child);
 end;
 
+initialization
+  SetJSONStringParserHandler(ParseAny);
 end.

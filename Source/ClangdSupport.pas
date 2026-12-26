@@ -65,7 +65,7 @@ type
     function RestartHint: String; override;
     function WantsProgress: Boolean; override;
     class function WatchedFiles: TLspFileFilter; override;
-    procedure TellChanges(const Changes: TLspFileChanges; Many: Boolean); override;
+    procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); override;
     procedure Progress(const Token: String; Value: TJSONValue); override;
     procedure ServerVersion(const Version: String); override;
     {$ENDIF}
@@ -212,7 +212,7 @@ end;
 
 function HeaderName(const Name: String): Boolean;
 begin
-  Result := MatchText(ExtractFileExt(Name), ['.h','.hh','.hpp','.hxx','.h++','.inc','.inl','.ipp','.tpp','.txx','.def']);
+  Result := MatchText(ExtractFileExt(Name), ['.h','.hh','.hpp','.hxx','.h++','.inc','.inl','.ipp','.tpp','.tcc','.txx','.def']);
 end;
 
 function CppFile(const Name: String): Boolean;
@@ -228,11 +228,12 @@ end;
 // clangd ignores workspace/didChangeWatchedFiles. It looks at the headers of all open
 // files again when one document was saved, and does nothing if they are the same.
 // A closed source file changes no open one, so it is not worth that.
-procedure TClangd.TellChanges(const Changes: TLspFileChanges; Many: Boolean);
+procedure TClangd.TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface);
 var C: TLspFileChange; Needed: Boolean;
 begin
-  Needed := Many;
-  for C in Changes do Needed := Needed or C.Folder or HeaderName(C.Path);
+  Needed := News <> [];
+  News := [];
+  for C in Changes do Needed := Needed or HeaderName(C.Path);
   if Needed then RefreshDocuments;
 end;
 
