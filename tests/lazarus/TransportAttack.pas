@@ -350,8 +350,22 @@ type TOther = class(TPeerSession);
 
 procedure TestBodies;
 const Sizes: array[0..2] of Integer = (6 * MiB, 7 * MiB, 60 * MiB); // the last is only read and dropped
-var H: THost; A, B: TPeerSession; I: Integer; Lease, Steady: Int64; First, Second: Int64; T: QWord; Bad, Crashed, Whole: Integer; Used: Int64;
+var H: THost; A, B: TPeerSession; I: Integer; Lease, Steady: Int64; First, Second: Int64; T, Start: QWord; Used: Int64;
+    Missed: array[0..3] of Integer; Longest: array[0..3] of Integer;
   function Recovered: Boolean; begin Result := (A.State = csReady) and (A.Lease <> Lease) end;
+  // What did not happen in time, and for what happened, how long it took at most.
+  procedure Note(Part: Integer; Good: Boolean);
+  var Took: Integer;
+  begin
+    Took := GetTickCount64 - Start;
+    if Good then begin
+      if Took > Longest[Part] then Longest[Part] := Took;
+      Exit;
+    end;
+    Inc(Missed[Part]);
+    Say(Format('crash %d (%d MiB), part %d not after %d ms: tickets %d and %d, server %d, stored %d', [I, Sizes[I mod 3] div MiB, Part, Took,
+      H.Tickets[First], H.Tickets[Second], Ord(A.State), H.Broker.Stored.Stored]));
+  end;
 begin
   RecoverySpeed := 1000;
   CountHeap;
@@ -360,9 +374,8 @@ begin
     A := H.Open('a.cpp');
     B := H.Open('b.cpp', 'int b;', TOther);
     Steady := B.Lease;
-    Bad := 0;
-    Crashed := 0;
-    Whole := 0;
+    FillChar(Missed, SizeOf(Missed), 0);
+    FillChar(Longest, SizeOf(Longest), 0);
     Used := 0;
     for I := 0 to 17 do begin
       H.Settle;
@@ -370,16 +383,23 @@ begin
       H.Broker.BeginBatch(2);
       First := H.Submit(Format('{"total":%d,"crash":%d}', [Sizes[I mod 3], (Sizes[I mod 3] - 200) div 6 * (I div 3)]));
       Second := H.Submit('{"total":' + IntToStr(5 * MiB) + '}', 'b.cpp');
-      T := GetTickCount64 + 8000;
+      Start := GetTickCount64;
+      T := Start + 8000;
       while ((H.Tickets[First] = 0) or (H.Tickets[Second] = 0)) and (GetTickCount64 < T) do H.Tick;
-      if (H.Tickets[First] <> 1) or (H.Tickets[Second] <> 1) then Inc(Bad);
-      if not Await(Recovered, 8000) then Inc(Bad);
-      T := GetTickCount64 + 3000;
+      Note(0, H.Tickets[First] = 1);
+      Note(1, H.Tickets[Second] = 1);
+      Start := GetTickCount64;
+      Note(2, Await(Recovered, 8000));
+      Start := GetTickCount64;
+      T := Start + 3000;
       while (H.Broker.Stored.Stored <> 0) and (GetTickCount64 < T) do Pump;
-      if H.Broker.Stored.Stored <> 0 then Inc(Bad);
+      Note(3, H.Broker.Stored.Stored = 0);
       if I = 5 then Used := HeapUsed;
     end;
-    Keep(Bad = 0, Format('18 crashes inside a reply: each ticket ends once, nothing stays reserved, the server is replaced; bad %d', [Bad]));
+    Keep(Missed[0] = 0, Format('18 crashes inside a reply: its ticket ends once, %d not, longest %d ms', [Missed[0], Longest[0]]));
+    Keep(Missed[1] = 0, Format('and that of the other server, %d not, longest %d ms', [Missed[1], Longest[1]]));
+    Keep(Missed[2] = 0, Format('the server is replaced, %d not, longest %d ms', [Missed[2], Longest[2]]));
+    Keep(Missed[3] = 0, Format('nothing stays reserved, %d not, longest %d ms', [Missed[3], Longest[3]]));
     Keep((B.Lease = Steady) and (B.State = csReady), 'the other server is not touched');
     Keep(H.Broker.Stored.Peak <= GraphReservation, Format('never more than reserved, %.1f MiB', [H.Broker.Stored.Peak / MiB]));
     Keep(H.EveryTicketOnce(36), 'no ticket ends twice');
