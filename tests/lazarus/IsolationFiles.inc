@@ -10,12 +10,18 @@ const
 
 function timeBeginPeriod(Period: DWORD): DWORD; stdcall; external 'winmm.dll';
 
+procedure TBench.FormKeyPaint(var Message: TLMessage);
+begin
+  FormWindowProc(Message);
+  if Message.Msg = LM_PAINT then FormPainted := Counter;
+end;
+
 // Condition: m7, off (no watch and no graph) or candidate (both, at the pace of the product).
 procedure TBench.FormTyping(const Kind, Scenario, Condition: String; Groups: Integer);
 var
-  Folder, Text: String;
-  I, G, K, First: Integer;
-  Due, Began, Limit: Int64;
+  Folder, Text, Before: String;
+  I, G, K, Column, ChangedFiles: Integer;
+  Due, Began, Limit, Reports: Int64;
   Took: Double;
   Writer: TProcessInformation;
 
@@ -64,43 +70,60 @@ begin
   {$ENDIF}
   Writer := Default(TProcessInformation);
   Began := 0;
-  for G := 1 to Groups + FormWarmups do begin
-    if G = FormWarmups + 1 then begin
-      {$IFNDEF CONTROL}FillChar(Outcomes, SizeOf(Outcomes), 0);{$ENDIF}
-      Writer := StartWriter(Folder, Kind, Scenario, StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED')) and $FFFFFF, ChangeFileExt(CsvName, '.writer.log'));
-      Began := Counter;
-    end;
-    Stall.Arm;
-    Until_(Counter + RestMs * Frequency div 1000);
-    if Pos('typing', Main.Text.LineText) = 0 then
-      if Kind = 'py' then Caret('# typing', '# typing', 8) else Caret('// typing', '// typing', 9);
-    Due := Counter + 20 * Frequency div 1000;
-    for K := 1 to KeysInARow do begin
-      Until_(Due);
-      Main.Text.CommandProcessor(ecChar, 'x', nil);
-      Main.Text.Update;
-      Took := Ms(Counter - Due);
-      Stall.Finish; // from the last key on, so also what happens between the keys
-      {$IFNDEF CONTROL}if Condition = 'candidate' then Broker.NoteInput;{$ENDIF}
-      Inc(RowCount);
-      First := 0;
-      if Shared <> nil then First := Shared^.Ended;
-      WriteLn(Csv, Format('%s,%s,%s,%s,%d,%d,%d,%.6f,%.6f,%d,%d', [RunId, Kind, Scenario, Condition, Self.Round, G, K, Took,
-        Stall.Worst * 1000.0 / Frequency, Stall.Samples, First]));
+  FormWindowProc := Main.Text.WindowProc;
+  Main.Text.WindowProc := FormKeyPaint;
+  try
+    for G := 1 to Groups + FormWarmups do begin
+      if G = FormWarmups + 1 then begin
+        {$IFNDEF CONTROL}FillChar(Outcomes, SizeOf(Outcomes), 0);{$ENDIF}
+        Writer := StartWriter(Folder, Kind, Scenario, StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED')) and $FFFFFF, ChangeFileExt(CsvName, '.writer.log'));
+        Began := Counter;
+      end;
       Stall.Arm;
-      Due := Due + KeyMs * Frequency div 1000;
+      Until_(Counter + RestMs * Frequency div 1000);
+      if Pos('typing', Main.Text.LineText) = 0 then
+        if Kind = 'py' then Caret('# typing', '# typing', 8) else Caret('// typing', '// typing', 9);
+      Due := Counter + 20 * Frequency div 1000;
+      for K := 1 to KeysInARow do begin
+        Until_(Due);
+        Before := Main.Text.LineText;
+        Column := Main.Text.LogicalCaretXY.X;
+        FormPainted := 0;
+        Main.Text.CommandProcessor(ecChar, 'x', nil);
+        Main.Text.Update;
+        Limit := Counter + 2 * Frequency;
+        while (FormPainted = 0) and (Counter < Limit) do Until_(Counter + Frequency div 1000);
+        Insert('x', Before, Column);
+        Need((FormPainted > 0) and (Main.Text.LineText = Before), 'the typed character was painted');
+        Took := Ms(FormPainted - Due);
+        Stall.Finish; // from the last key on, so also what happens between the keys
+        {$IFNDEF CONTROL}if Condition = 'candidate' then Broker.NoteInput;{$ENDIF}
+        Inc(RowCount);
+        ChangedFiles := 0;
+        if Shared <> nil then ChangedFiles := Shared^.Files;
+        Reports := 0;
+        {$IFNDEF CONTROL}Reports := LspWatchCounts.Reports;{$ENDIF}
+        WriteLn(Csv, Format('%s,%s,%s,%s,%d,%d,%d,%.6f,%.6f,%d,%d,%d', [RunId, Kind, Scenario, Condition, Self.Round, G, K, Took,
+          Stall.Worst * 1000.0 / Frequency, Stall.Samples, ChangedFiles, Reports]));
+        Stall.Arm;
+        Due := Due + KeyMs * Frequency div 1000;
+      end;
+      Flush(Csv);
+      for K := 1 to KeysInARow do if Main.Text.CanUndo then Main.Text.Undo;
+      Main.Text.Modified := False;
+      Stall.Finish;
     end;
-    Flush(Csv);
-    for K := 1 to KeysInARow do if Main.Text.CanUndo then Main.Text.Undo;
-    Main.Text.Modified := False;
-    Stall.Finish;
+  finally
+    Main.Text.WindowProc := FormWindowProc;
+    if Writer.hProcess <> 0 then begin
+      Shared^.Stop := 1;
+      Limit := Counter + 60 * Frequency;
+      while (Shared^.Done = 0) and (Counter < Limit) do Until_(Counter + Frequency div 100);
+      CloseHandle(Writer.hProcess);
+      CloseHandle(Writer.hThread);
+    end;
   end;
-  Shared^.Stop := 1;
-  Limit := Counter + 60 * Frequency;
-  while (Shared^.Done = 0) and (Counter < Limit) do Until_(Counter + Frequency div 100);
   Need(Shared^.Done = 1, 'the writer ended');
-  CloseHandle(Writer.hProcess);
-  CloseHandle(Writer.hThread);
   Write('form seconds=', Ms(Counter - Began) / 1000:0:1, ' batches=', Shared^.Ended, ' files=', Shared^.Files);
   {$IFNDEF CONTROL}
   Streaming := False;

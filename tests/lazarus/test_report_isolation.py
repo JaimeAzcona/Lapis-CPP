@@ -180,14 +180,17 @@ def files_runs(root, change=None):
                               **{op: [30 + i / 10 + serial / 100000] * 25 for op in gate.FILE_OPS})
                 receipt = dict(run=name, commit="abc", changed=False, m7Commit=gate.CONTROL, m7="f1", candidate="f2", runner="r",
                                program="f1" if condition.startswith("m7") else "f2", windows="w", processors=1, status="complete",
+                               manifest="identity", serverHashes=dict(clangd="CC", node="NN", pyright="PP"),
                                started=f"2026-01-0{n}T00:00:0{(i - n + 1) % 4}",
                                servers=dict(clangd="clangd version 1 (x)", node="v1", pyright="1"))
                 if change:
                     change(name, receipt, result)
                 write(f"{name}.json", json.dumps(result))
+                write(f"{name}.log", name)
                 write(f"{name}.writer.log", name)
                 write(f"{name}.manifest.json", json.dumps(dict(
-                    receipt, result=receipt.get("result") or digest(root / f"{name}.json"), writer=digest(root / f"{name}.writer.log"))))
+                    receipt, result=receipt.get("result") or digest(root / f"{name}.json"), writer=digest(root / f"{name}.writer.log"),
+                    log=digest(root / f"{name}.log"))))
 
 
 def form_runs(root, serial=5000, change=None):
@@ -202,14 +205,15 @@ def form_runs(root, serial=5000, change=None):
             meta = dict(run=uid, set=lane, variant=program, condition=condition, round=n, attempts=35, status="complete", program=program,
                         bench="f", manifest="", servername="pyright" if kind == "py" else "clangd", server="",
                         begun=f"2026-01-0{n}T00:00:0{(i - n + 1) % 3}")
-            keys = [[uid, kind, scenario, condition, n, g, k, 3 + serial / 1e6, 5, 9, 1] for g in range(1, 39) for k in range(1, 6)]
             on = condition == "candidate"
+            keys = [[uid, kind, scenario, condition, n, g, k, 3 + serial / 1e6, 5, 9, max(0, g-4)*240, min(7, max(0, g-4))*on]
+                    for g in range(1, 39) for k in range(1, 6)]
             log = [f"form seconds=50.0 batches={7 if scenario == 'switch' else 1} files=9000" + ("" if program == "m7" else f" reports={7 * on}")]
             if program != "m7":
                 log.append(f"graph outcomes answered={40 * on} stale=3 timeout=0")
             log += [SERVED.replace(EXE, NODE) if kind == "py" else SERVED, f"rows {len(keys)}", "DONE"]
             base = root / f"{lane}-{condition}-r{n}-{uid}"
-            base.with_suffix(".writer.log").write_text(uid)
+            base.with_suffix(".writer.log").write_text(f"1 start {scenario} seed {1000+n}\n2 stop files 9000\n")
             meta["writer"] = digest(base.with_suffix(".writer.log"))
             if change:
                 change(f"{kind}-{scenario}-{condition}-r{n}", meta, keys, log)
@@ -221,7 +225,8 @@ FILE_STEPS = ("form", "files-report", "report")
 
 
 def tie(text):
-    text["regressions"] = dict(result="ALL PASSED", trees=[text[f"{k}_tree"] for k in ("source", "tests", "scripts")], **gate.tied(text))
+    text["regressions"] = dict(result="ALL PASSED", commit=text["commit"],
+                               trees=[text[f"{k}_tree"] for k in ("source", "tests", "scripts")], **gate.tied(text))
     return text
 
 
@@ -233,6 +238,8 @@ def write_origin(root, part, steps, benches):
         plan=digest(root / "plan.json"), commit="abc", source_tree="s", tests_tree="t", scripts_tree="c", m7_commit=gate.CONTROL, m7_tree="m",
         windows="Windows", processor="CPU", power="mains", fpc="3.2.2", python="3", hidden_desktop="h", benches=benches,
         servers=dict(clangd=program(EXE, "CC"), node=program(NODE, "NN"), pyright=program("p.js", "PP")))))
+    (root / "logs").mkdir(exist_ok=True)
+    (root / "logs" / "0-regressions.log").write_text("ALL PASSED\n")
     sign(root, steps)
 
 
@@ -297,12 +304,15 @@ def sign(root, steps=STEPS):
         if "servername" in meta:
             meta.update(manifest=manifest, bench=text["benches"][meta["program"]], server=servers[meta["servername"]])
             write_json(path, meta)
+        elif path.parent.name == "files" and path.name.endswith(".manifest.json"):
+            meta.update(manifest=manifest, serverHashes={name: server["hash"] for name, server in text["servers"].items()})
+            write_json(path, meta)
     where = {"memory": "memory", "steps": "ticks", "dialog": "dialogs", "form": "form", "files": "files-report", "logs": "files-report"}
     files = {name: {} for name in ("preparation", *steps)}
     for path in root.rglob("*"):
         name = path.relative_to(root).as_posix()
         if path.is_file() and name not in ("plan.json", "manifest.json", "steps.jsonl"):
-            part = "preparation" if name.startswith(("trace-", "bench/")) else where.get(name.split("/")[0], "runs")
+            part = "preparation" if name.startswith(("trace-", "bench/", "logs/0-")) else where.get(name.split("/")[0], "runs")
             files[part][name] = digest(path)
     records = []
     for i, name in enumerate(["preparation", *steps[:-1]]):
@@ -442,7 +452,8 @@ class Whole(unittest.TestCase):
             files = {p.name: digest(p) for p in folder.iterdir()}
             if spoil:
                 spoil(folder)
-            aside = dict(event="aside", step=3, why="other work took 85% of the machine" if end else gate.CUT, count=3, folder=f"aside/3-{n}")
+            aside = dict(event="aside", step=3, why="other work took 85% of the machine" if end else gate.CUT, count=3,
+                         folder=f"aside/3-{n}", files=files)
             more.append(dict(event="begin", step=3, name="runs"))
             if end:
                 more.append(dict(event="end", step=3, name="runs", exit=code, valid=False, why=aside["why"], files=files, load_mean=9,
@@ -694,7 +705,7 @@ class Whole(unittest.TestCase):
                 self.assertIn(words, self.problems())
         for code, words in ((4, ""), (3, ""), (2, "report failed with exit code 2")):  # an earlier report
             end = dict(event="end", step=5, name="report", exit=code, valid=True, files={}, load_others=50, left_running=0, others=[])
-            path.write_text("\n".join([*lines, json.dumps(end)]))
+            path.write_text("\n".join([*lines, json.dumps(dict(event="begin", step=5, name="report")), json.dumps(end)]))
             self.assertEqual(self.problems(), words and "step 5 " + words)
         path.write_text("\n".join(lines) + '\n{"event": "beg')  # power was lost
         self.assertEqual(self.problems(), "")
@@ -711,9 +722,27 @@ class Whole(unittest.TestCase):
         self.addCleanup(extra.unlink)
         self.assertIn("dialog/more.csv belongs to no step", self.problems())
 
+    def test_failed_attempt_without_aside_cannot_disappear(self):
+        path = self.root / "steps.jsonl"
+        records = path.read_text().splitlines()
+        begin = records[4]
+        end = json.loads(records[5])
+        hidden = json.dumps(end | dict(valid=False, exit=1, why="other work", files={}))
+        self.change(path, "\n".join([*records[:5], hidden, begin, *records[5:]]))
+        self.assertIn("began again without closing its earlier attempt", self.problems())
+
+    def test_step_cannot_reassign_a_file(self):
+        path = self.root / "steps.jsonl"
+        records = path.read_text().splitlines()
+        first, second = map(json.loads, (records[3], records[5]))
+        second["files"].update(first["files"])
+        self.change(path, "\n".join([*records[:5], json.dumps(second), *records[6:]]))
+        self.assertIn("claims evidence already recorded", self.problems())
+
     def test_manifest_and_plan(self):
         for keys, value, words in ((("m7_commit",), "abc", "not the finished M7"),
                                    (("regressions", "result"), "1 FAILED", "regressions: 1 FAILED"),
+                                   (("regressions", "commit"), "different", "regressions of another commit"),
                                    (("regressions", "trees"), ["s", "x", "c"], "another state"),
                                    (("benches", "m7"), "00", "not the one of the manifest"),
                                    (("plan",), "00", "plan.json is not the plan of the manifest"),
@@ -1163,8 +1192,9 @@ class Evidence(unittest.TestCase):
         folder = self.root / "files"
         (self.root / "logs").mkdir()
         (self.root / "logs" / "9-files-report.log").write_text("ACCEPTED\n")
-        origin = dict(text=dict(commit="abc", m7_commit=gate.CONTROL, servers={n: dict(version="1") for n in ("clangd", "node", "pyright")}),
-                      benches={"files-m7": "f1", "files-candidate": "f2"})
+        origin = dict(text=dict(commit="abc", m7_commit=gate.CONTROL,
+                                servers={n: dict(version="1", hash=h) for n, h in (("clangd", "CC"), ("node", "NN"), ("pyright", "PP"))}),
+                      benches={"files-m7": "f1", "files-candidate": "f2"}, digest="identity")
 
         def run(name=None, receipt=None, **result):
             def change(where, r, values):
@@ -1179,6 +1209,8 @@ class Evidence(unittest.TestCase):
                 ("cpp-save-candidate-r1", dict(receipt=dict(status="failed")), "not complete"),
                 ("cpp-save-candidate-r1", dict(receipt=dict(changed=True)), "not in the commit"),
                 ("cpp-save-candidate-r1", dict(receipt=dict(commit="x")), "another commit"),
+                ("cpp-save-candidate-r1", dict(receipt=dict(manifest="other")), "another manifest"),
+                ("cpp-save-candidate-r1", dict(receipt=dict(serverHashes=dict(clangd="CC", node="NN", pyright="other"))), "other server binaries"),
                 ("cpp-save-candidate-r1", dict(receipt=dict(program="f1")), "another program"),
                 ("cpp-save-off-r1", dict(receipt=dict(program="f3", candidate="f3")), "not a program of the manifest"),
                 ("cpp-save-m7-r1", dict(receipt=dict(result="00")), "json digest"),
@@ -1357,7 +1389,7 @@ class Rules(unittest.TestCase):
         near = self.verdict(fine, fine, self.sample(26))
         self.assertEqual((near.method, near.near, near.open("method"), near.open("shared")), ([], {gate.OVER}, True, False))
         above = self.verdict(fine, fine, self.sample(34))
-        self.assertEqual((above.method, above.near, above.clear("method"), above.open("method")), (["over limit"], {gate.OVER}, [], True))
+        self.assertEqual((above.method, above.near, above.clear("method"), above.open("method")), (["over limit"], set(), ["over limit"], False))
         many = self.sample(n=400)
         self.assertFalse(self.verdict(many, many, self.sample(29, 400), rounds=10))
         self.assertTrue(self.verdict(many, many, self.sample(29, 400), rounds=7).near)
@@ -1402,9 +1434,10 @@ class Rules(unittest.TestCase):
         self.assertFalse(self.verdict(fine, fine, self.sample(others=[12.0] * 10)))
         near = self.verdict(fine, fine, self.sample(others=[28.0] * 10))
         self.assertEqual((near.method, near.near), ([], {gate.OVER_ALL}))
-        for counted in 28, 32:  # just below and just over the limit
-            both = self.verdict(fine, fine, self.sample(counted, others=[90.0] * 10))
-            self.assertEqual((both.clear("method"), both.near, both.open("method")), ([gate.OVER_ALL], {gate.OVER}, False))
+        below = self.verdict(fine, fine, self.sample(28, others=[90.0] * 10))
+        self.assertEqual((below.clear("method"), below.near, below.open("method")), ([gate.OVER_ALL], {gate.OVER}, False))
+        above = self.verdict(fine, fine, self.sample(32, others=[90.0] * 10))
+        self.assertEqual((above.clear("method"), above.near, above.open("method")), ([gate.OVER, gate.OVER_ALL], set(), False))
 
     def test_lost_diagnostics_fail(self):
         fine, lost = self.sample(), self.sample(lost=1)
@@ -1462,8 +1495,10 @@ class Rules(unittest.TestCase):
         for more, word in ((dict(worst=51), "stall"), (dict(lost=1), "lost diagnostics")):
             self.assertEqual(after(10.0, 28.0, 28.0, **more)[1].method, [word])
         # What was near is decided by all rounds together.
-        first, last = after(10.0, 10.0, 32.0)
+        first, last = after(10.0, 10.0, 29.0)
         self.assertEqual((first.clear("method"), first.open("method"), bool(last)), ([], True, False))
+        first, last = after(10.0, 10.0, 30.01)
+        self.assertEqual((first.clear("method"), last.method), ([gate.OVER], ["over limit in the first 3 rounds"]))
         # A failure that was clear at first is not made undecided by later rounds near the limit.
         arms = [[self.sample(v, 40) for v in (10.0, 10.0, 10.0, 10.0)] for _ in range(2)] + [[self.sample(v, 40) for v in (60.0, 60.0, 60.0, 31.0)]]
         self.assertFalse(gate.decide("live-c-0", case, (4, 40, 3), arms)[0].open("method"))

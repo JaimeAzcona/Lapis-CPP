@@ -40,6 +40,8 @@ type
     Target, RunId: String;
     Round: Integer;
     Stall: TStall;
+    FormWindowProc: TWndMethod;
+    FormPainted: Int64;
     Naive: Integer; // M7: unanswered graph requests
     Ticks, Witness: TSlices;
     Timer: TTimer;
@@ -87,6 +89,7 @@ type
     function FirstOf(Op, N: Integer): Integer;
     procedure CheckSpread(const S: TSpread; const Op: String; Tried, Attempts: Integer; Live: Boolean);
     procedure TellServers;
+    procedure FormKeyPaint(var Message: TLMessage);
     procedure FormTyping(const Kind, Scenario, Condition: String; Groups: Integer);
     procedure Dialogs(const Want, Kind: String; Attempts: Integer);
     {$IFNDEF CONTROL}procedure Memory(const Name: String);{$ENDIF}

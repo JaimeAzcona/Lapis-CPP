@@ -655,7 +655,7 @@ def judge(lane, case, rounds, groups, cold=0):
                 continue
             if value > limit:
                 getattr(verdict, part).append(text)
-            if abs(value - limit) <= band and (rounds < STARTS or n < MANY):
+            elif limit - value <= band and (rounds < STARTS or n < MANY):
                 verdict.near.add(text)
         if off.worst > WAIT:
             verdict.shared.append(f"wait over {WAIT} ms without the graph")
@@ -684,7 +684,8 @@ def decide(lane, case, rounds, arms):
     verdict, numbers = judge(lane, case, rounds[0], pooled, cold_waits(arms))
     first = rounds[2]
     if first < rounds[0]:
-        before, _ = judge(lane, case, first, [combine(parts[:first]) for parts in arms])
+        initial = [parts[:first] for parts in arms]
+        before, _ = judge(lane, case, first, [combine(parts) for parts in initial], cold_waits(initial))
         for part in ("shared", "method"):
             for text in before.clear(part):
                 verdict.near.discard(text)
@@ -1024,6 +1025,7 @@ def read_manifest(directory):
     require(text["m7_commit"] == CONTROL, f"the control is {text['m7_commit']}, not the finished M7")
     regressions = text["regressions"]
     require(regressions["result"] == "ALL PASSED", f"regressions: {regressions['result']}")
+    require(regressions["commit"] == text["commit"], "regressions of another commit")
     require(regressions["trees"] == [text["source_tree"], text["tests_tree"], text["scripts_tree"]], "regressions of another state")
     for name, value in text["benches"].items():
         require(digest_of(directory / "bench" / f"{name}.exe") == value.lower(), f"bench/{name}.exe is not the one of the manifest")
@@ -1090,7 +1092,7 @@ def look_at(directory, names, step):
             said = [line for line in log if line.startswith(("FAIL", "TIMEOUT"))]
             for row in ((directory / f"{base}.csv").read_text(encoding="utf-8-sig").splitlines() if f"{base}.csv" in named else []):
                 cells = row.split(",")
-                if len(cells) not in (11, 48):
+                if len(cells) not in (12, 48):
                     continue  # the last line of a run that was cut off
                 took, wait = (float(cells[i]) for i in ((10, 11) if len(cells) == 48 else (7, 8)))
                 longest, waits = max(longest, took), max(waits, wait)
@@ -1207,8 +1209,36 @@ def read_steps(directory, planned, most=OTHERS):
     ends = {r["step"]: r for r in records if r["event"] == "end" and r["valid"]}
     require(len(ends) == sum(r["event"] == "end" and r["valid"] for r in records), "a step ended twice")
     require(list(ends) == sorted(ends), "steps out of order")
+    steps = [{"name": "preparation"}] + planned
+    current, pending = 0, None
+    for record in records:
+        event = record["event"]
+        if event not in ("begin", "end", "aside"):
+            continue
+        number_ = record["step"]
+        require(type(number_) is int and 0 <= number_ < len(steps), "invalid step number")
+        if number_ > current and current < len(steps):
+            raise ValueError(f"step {current} {steps[current]['name']} did not end before step {number_}")
+        require(number_ == current, "step records out of order")
+        if event in ("begin", "end"):
+            require(record["name"] == steps[number_]["name"], f"step {number_} is not that of the plan")
+        if event == "begin":
+            require(pending is None, f"step {number_} began again without closing its earlier attempt")
+            pending = record
+        elif event == "end":
+            require(pending and pending["event"] == "begin", f"step {number_} ended without a beginning")
+            require(type(record["valid"]) is bool and type(record["exit"]) is int, f"step {number_} has an invalid end")
+            pending = None if record["valid"] else record
+            current += int(record["valid"])
+        else:
+            require(pending is not None, f"step {number_} set an unknown attempt aside")
+            if pending["event"] == "end":
+                require(record.get("files") == pending["files"], f"step {number_} set different files aside")
+            pending = None
+    if pending and (pending["event"] == "end" or current < len(planned)):
+        problems.append(f"step {current} {steps[current]['name']} did not end or was not set aside")
     known = {}
-    for number_, step in enumerate([{"name": "preparation"}] + planned):
+    for number_, step in enumerate(steps):
         end = ends.get(number_)
         if end is None:
             if number_ < len(planned):
@@ -1217,6 +1247,7 @@ def read_steps(directory, planned, most=OTHERS):
         require(end["name"] == step["name"], f"step {number_} is not that of the plan")
         if end["exit"] and not (step["name"].startswith("report") and end["exit"] in (1, 3, 4)):
             problems.append(f"step {number_} {step['name']} failed with exit code {end['exit']}")
+        require(not known.keys() & end["files"].keys(), f"step {number_} claims evidence already recorded")
         known.update(end["files"])
         if number_:
             if end.get("why"):
@@ -1241,6 +1272,11 @@ def read_steps(directory, planned, most=OTHERS):
             problems.append(f"{name} is missing")
         elif digest_of(path) != value.lower():
             problems.append(f"{name} changed after its step")
+    prep_log = "logs/0-regressions.log"
+    if 0 in ends:
+        require(prep_log in ends[0]["files"], "no regression log recorded by preparation")
+        lines = (directory / prep_log).read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        require(lines and lines[-1] == "ALL PASSED" and not any(line.startswith("FAIL") for line in lines), "the regression log did not pass")
     for path in directory.rglob("*"):
         if path.suffix in (".csv", ".log", ".json") and path.is_file():
             name = path.relative_to(directory).as_posix()
@@ -1443,18 +1479,23 @@ def files_run(directory, name, origin, same):
     receipt = json.loads((directory / f"{name}.manifest.json").read_text(encoding="utf-8-sig"))
     require(receipt["run"] == name and receipt["status"] == "complete", "not complete")
     require(receipt["changed"] is False, "built from files that are not in the commit")
-    for key, ext in (("result", "json"), ("writer", "writer.log")):
+    for key, ext in (("result", "json"), ("writer", "writer.log"), ("log", "log")):
         require(digest_of(directory / f"{name}.{ext}") == receipt[key].lower(), f"{ext} digest mismatch")
+    lines = (directory / f"{name}.log").read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    require(not any(line.startswith(("FAIL", "TIMEOUT")) for line in lines), "failed log")
     kind, scenario, condition, n = re.fullmatch("(cpp|py)-([a-z]+)-(.+)-r([1-9])", name).groups()
     require(receipt["program"] == receipt["m7" if condition.startswith("m7") else "candidate"], "made by another program")
     if origin:
         text = origin["text"]
+        require(receipt["manifest"].lower() == origin["digest"], "made under another manifest")
         require(receipt["commit"] == text["commit"] and receipt["m7Commit"] == text["m7_commit"], "of another commit")
         for key in ("m7", "candidate"):
             require(receipt[key].lower() == origin["benches"][f"files-{key}"], "not a program of the manifest")
         require(text["servers"]["clangd"]["version"] in receipt["servers"]["clangd"].split()
                 and receipt["servers"]["node"].lstrip("v") == text["servers"]["node"]["version"].lstrip("v")
                 and receipt["servers"]["pyright"] == text["servers"]["pyright"]["version"], "with other servers")
+        require({name: value.lower() for name, value in receipt["serverHashes"].items()} ==
+                {name: server["hash"].lower() for name, server in text["servers"].items()}, "with other server binaries")
     for key in ("commit", "m7Commit", "m7", "candidate", "runner", "servers", "windows", "processors"):
         require(same.setdefault(key, receipt[key]) == receipt[key], f"another {key} than the other runs")
     run = json.loads((directory / f"{name}.json").read_text(encoding="utf-8-sig"))
@@ -1467,8 +1508,9 @@ def files_run(directory, name, origin, same):
     require(bool(values["ticks"]) or condition.startswith("m7"), "no graph ticks")
     values["started"] = receipt["started"]
     if not condition.startswith("m7"):
-        values["graph"] = {key: int(n) for key, n in run["graph"].items()}
+        values["graph"] = run["graph"]
         require("timeout" in values["graph"], "timeouts of the graph were not counted")
+        require(all(type(n) is int and n >= 0 for n in values["graph"].values()), "invalid graph outcome count")
     return values
 
 
@@ -1571,23 +1613,35 @@ def form_run(directory, path, origin, ids, same):
     lines = data["log"].splitlines()
     keys = [line.split(",") for line in data["csv"].splitlines()]
     require("DONE" in lines and f"rows {len(keys)}" in lines and not any(s.startswith(("FAIL", "TIMEOUT")) for s in lines), "failed log")
-    require(sum(bool(SERVERS.fullmatch(s)) and s.startswith("servers starts=1 sessions=1 ") for s in lines) == 1, "not one server")
+    servers = [SERVERS.fullmatch(s) for s in lines if s.startswith("servers ")]
+    require(len(servers) == 1 and servers[0] and servers[0].groups()[:2] == ("1", "1"), "not one server")
+    if origin:
+        require(servers[0][3].lower() == origin["paths"][meta["servername"]], "another server was started")
     written = [FORM_LINE.fullmatch(s) for s in lines if s.startswith("form ")]
     require(len(written) == 1 and written[0], "no count of the changed files")
     seconds, batches, changed, reports = number(written[0][1]), int(written[0][2]), int(written[0][3]), int(written[0][4] or 0)
     require(changed > 5 * seconds and batches >= (2 if found[2] == "switch" else 1), "too little was written")
     require((reports > 0) == (condition == "candidate"), f"{reports} reports of changed files")
-    graph = {}
-    for line in lines:
-        if line.startswith("graph outcomes "):
-            graph = {name: int(count) for name, count in (part.split("=") for part in line.split()[2:])}
+    writer = (directory / f"{path.stem}.writer.log").read_text(encoding="utf-8-sig").splitlines()
+    require(writer and re.fullmatch(rf"\d+ start {found[2]} seed {1000 + n}", writer[0])
+            and re.fullmatch(rf"\d+ stop files {changed}", writer[-1]), "writer log does not match the run")
+    outcomes = [line.split()[2:] for line in lines if line.startswith("graph outcomes ")]
+    require(len(outcomes) == int(condition != "m7"), "unexpected graph outcome summaries")
+    graph = dict((name, int(count)) for name, count in (part.split("=") for part in outcomes[0])) if outcomes else {}
+    require(not outcomes or (len(graph) == len(outcomes[0]) and all(n >= 0 for n in graph.values())), "invalid graph outcome count")
     require((graph.get("answered", 0) > 0) == (condition == "candidate") and (condition == "m7" or "timeout" in graph), "unexpected graph activity")
     expected = [[meta["run"], found[1], found[2], condition, str(n), str(g), str(k)]
                 for g in range(1, FILE_PLAN["form_groups"] + FORM_WARMUPS + 1) for k in range(1, 6)]
-    require([row[:7] for row in keys] == expected and all(len(row) == 11 and int(row[9]) > 0 for row in keys), "missing or unexpected keys")
+    require([row[:7] for row in keys] == expected and all(len(row) == 12 and int(row[9]) > 0 for row in keys), "missing or unexpected keys")
+    measured = keys[FORM_WARMUPS * 5:]
+    for column, total, active, what in ((10, changed, True, "file writes"), (11, reports, condition == "candidate", "watcher reports")):
+        counts = [int(row[column]) for row in measured]
+        require(counts == sorted(counts) and 0 <= counts[0] <= counts[-1] <= total
+                and (counts[-1] > counts[0]) == active, f"did not observe {what} during measured typing as planned")
     parts = ([], [], [])
     for row in keys:
-        parts[0 if int(row[5]) <= FORM_WARMUPS else 1 if row[6] == "1" else 2].append((number(row[7]), number(row[8])))
+        took, wait = number(row[7]), number(row[8])
+        parts[0 if int(row[5]) <= FORM_WARMUPS else 1 if row[6] == "1" else 2].append((took, max(took, wait)))
     require(same.setdefault(str(parts), path.stem) == path.stem, "the same times as another run")
     return (found[1], found[2], condition, n), parts, graph, meta["begun"]
 
@@ -1624,9 +1678,10 @@ def form(directory, origin=None):
                 order = sorted(FORM_CONDITIONS, key=lambda c: runs[kind, scenario, c, n][2])
                 if order != FILE_PLAN["form_order"][n - 1]:
                     problems.append(f"{row} round {n}: the order was {', '.join(order)}, not that of the plan")
-            cold = [sum(w > WAIT for n in numbers for _, w in runs[kind, scenario, c, n][0][0]) for c in FORM_CONDITIONS]
-            if cold[2] > max(cold[:2]):
-                failed.append(f"{row}: {cold[2] - max(cold[:2])} wait(s) over {WAIT} ms in warm-ups that no control had")
+            for n in numbers:
+                cold = [sum(max(t, w) > WAIT for t, w in runs[kind, scenario, c, n][0][0]) for c in FORM_CONDITIONS]
+                if cold[2] > max(cold[:2]):
+                    failed.append(f"{row} round {n}: {cold[2] - max(cold[:2])} wait(s) over {WAIT} ms in warm-ups that no control had")
             for which, name in ((1, "first after a rest"), (2, "next")):
                 keys = {c: [runs[kind, scenario, c, n][0][which] for n in numbers] for c in FORM_CONDITIONS}
                 parts = {c: [[took for took, _ in part] for part in keys[c]] for c in FORM_CONDITIONS}

@@ -275,7 +275,7 @@ function New-Manifest([string]$Regressions, $From) {
     }
     # What the regressions belong to. Those of another preparation stay as they were, and
     # the report compares them with everything above.
-    $tests = [ordered]@{ result = $Regressions; trees = $trees; benches = $hashes
+    $tests = [ordered]@{ result = $Regressions; commit = $all.commit; trees = $trees; benches = $hashes
         servers = [ordered]@{ clangd = $all.servers.clangd.hash; node = $all.servers.node.hash; pyright = $all.servers.pyright.hash } }
     if ($From) { $tests = $From.regressions; $all | Add-Member after (Get-Hash "$After\manifest.json") }
     $all | Add-Member regressions $tests
@@ -286,6 +286,9 @@ function Test-Manifest($Manifest) {
     if (git status --porcelain -- Source tests scripts) { throw 'Commit or remove the changes in Source, tests and scripts first' }
     $now = (Get-Trees) -join ' '; $then = $Manifest.source_tree, $Manifest.tests_tree, $Manifest.scripts_tree -join ' '
     if ($now -ne $then) { throw 'Source, tests or scripts changed. Begin again in a new folder.' }
+    if ("$(git rev-parse HEAD)" -cne $Manifest.commit -or $Manifest.regressions.commit -cne $Manifest.commit) {
+        throw 'The campaign or preparation is of another commit. Begin again in a new folder.'
+    }
     foreach ($name in $benches.Keys) {
         foreach ($file in "$root\third_party\out\$($benches[$name])","$OutputDir\bench\$name.exe") {
             if (!(Test-Path -LiteralPath $file) -or (Get-Hash $file) -ne $Manifest.benches.$name) { throw "Another program than at the start: $file" }
@@ -293,7 +296,7 @@ function Test-Manifest($Manifest) {
     }
     if ((Get-Hash $tools) -ne $Manifest.hidden_desktop) { throw "Another program than at the start: $tools" }
     $s = $Manifest.servers
-    if ([LapisCampaign]::Hash([string[]]@($s.clangd.path)) -ne $s.clangd.hash -or
+    if ([LapisCampaign]::Hash([string[]]@($s.clangd.path)) -ne $s.clangd.hash -or (Get-Hash $s.node.path) -ne $s.node.hash -or
         [LapisCampaign]::Hash([string[]]@((Split-Path $s.pyright.path), $s.node.path)) -ne $s.pyright.hash) { throw 'Another language server than at the start' }
 }
 function Copy-Preparation {
@@ -319,8 +322,9 @@ function Invoke-Preparation {
     if (!$git) { throw 'Git Bash is missing' } # that of Windows is another
     $log = "$logs\0-regressions.log"
     $code = [LapisCampaign]::Run("`"$git\bin\bash.exe`" tests/lazarus/test-all.sh campaign-regressions", $root, $log)
-    $last = "$(@(Get-Content -LiteralPath $log)[-1])"
-    if ($code -or $last -cne 'ALL PASSED') { throw "The regressions failed, see $log" }
+    $lines = @(Get-Content -LiteralPath $log)
+    $last = "$($lines[-1])"
+    if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^FAIL') { throw "The regressions failed, see $log" }
     foreach ($part in @('-Build'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
@@ -342,7 +346,7 @@ function Invoke-Step([int]$Number, $Step) {
     Add-Record @{ event = 'begin'; more = [ordered]@{ step = $Number; name = $Step.name; others = $others } }
     $load = $null; $other = $null
     if ($Step.name -like 'files-*') {
-        $code = Invoke-Files $Step.arguments "$logs\$Number-$($Step.name).log"
+        $code = Invoke-Files ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
     } elseif ($Number) {
         $code = Invoke-Runner ($Step.arguments + @('-Manifest',"$OutputDir\manifest.json")) "$logs\$Number-$($Step.name).log"
     } else { Invoke-Preparation; $code = 0 }
@@ -454,11 +458,17 @@ try {
     } else {
         if ($After) {
             $After = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($After).TrimEnd('\')
-            $ended = @(if (Test-Path -LiteralPath "$After\steps.jsonl") { foreach ($line in [IO.File]::ReadAllLines("$After\steps.jsonl")) { try { ConvertFrom-Json $line } catch { } } }) |
-                Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.valid -and !$_.exit }
-            if (!$ended -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
+            $ended = @(@(if (Test-Path -LiteralPath "$After\steps.jsonl") { foreach ($line in [IO.File]::ReadAllLines("$After\steps.jsonl")) { try { ConvertFrom-Json $line } catch { } } }) |
+                Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.name -ceq 'preparation' -and $_.valid -eq $true -and $_.exit -eq 0 })
+            if ($ended.Count -ne 1 -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
             $source = [IO.File]::ReadAllText("$After\manifest.json") | ConvertFrom-Json
-            if ($source.regressions.result -cne 'ALL PASSED') { throw "The regressions of $After did not pass" }
+            $regressionLog = "$After\logs\0-regressions.log"
+            $regressionLines = @(if (Test-Path -LiteralPath $regressionLog) { Get-Content -LiteralPath $regressionLog })
+            if ($source.regressions.result -cne 'ALL PASSED' -or !(Test-Path -LiteralPath $regressionLog) -or
+                $ended[0].files.'logs/0-regressions.log' -ne (Get-Hash $regressionLog) -or
+                "$($regressionLines[-1])" -cne 'ALL PASSED' -or $regressionLines -cmatch '^FAIL') {
+                throw "The regression log of $After is missing, changed or failed"
+            }
             $Node = $source.servers.node.path; $Pyright = $source.servers.pyright.path
         }
         foreach ($file in $Node,$Pyright) { if (!$file -or !(Test-Path -LiteralPath $file)) { throw "Not found: $file. Use -Node and -Pyright" } }

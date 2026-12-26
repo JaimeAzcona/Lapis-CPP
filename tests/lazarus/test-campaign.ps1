@@ -222,6 +222,15 @@ try {
     $from = [IO.File]::ReadAllText("$place\prepared\manifest.json") | ConvertFrom-Json
     Check ($m.after -eq (Get-FileHash "$place\prepared\manifest.json").Hash -and (ConvertTo-Json $m.regressions -Depth 5) -eq (ConvertTo-Json $from.regressions -Depth 5) -and
         $m.regressions.benches.m7 -eq $m.benches.m7 -and $m.regressions.servers.pyright -eq $m.servers.pyright.hash) 'it names the regressions and what they belong to'
+    $prepLog = "$place\prepared\logs\0-regressions.log"
+    $prepText = [IO.File]::ReadAllText($prepLog)
+    Save $prepLog ("FAIL a regression" + [Environment]::NewLine + $prepText)
+    Check ((Invoke-Campaign 'tampered-prep' @('-After',"$place\prepared")).text -match 'regression log .* changed or failed') 'no preparation with a changed regression log'
+    Save $prepLog $prepText
+    $prepCommit = "$(Invoke-Git rev-parse HEAD)"
+    Invoke-Git commit -q --allow-empty -m 'same trees, different commit'
+    Check ((Invoke-Campaign 'wrong-commit' @('-After',"$place\prepared")).text -match 'another commit') 'no preparation from a different commit with the same trees'
+    Invoke-Git switch -q --detach $prepCommit
     $r = Invoke-Campaign 'one' @('-With',"$place\files")
     Check ($r.code -eq 1 -and (Get-Content "$place\one\overall.md" -Raw) -match '# Overall verdict\s+(?s:.*)Result 1: the main campaign ended with 1, the one for changed files with 1') 'the overall verdict judges both folders'
     Check ((Invoke-Campaign 'files' @('-Repeat','peer')).text -match 'Only lanes of the main campaign') 'no more rounds for changed files'

@@ -236,16 +236,26 @@ begin
 end;
 
 procedure TBench.Completed(const Items: TLspCompletionItems; Incomplete: Boolean);
-begin Answered := Length(Items) > 0 end;
+var Item: TLspCompletionItem;
+begin
+  for Item in Items do
+    if Item.Name = 'alpha_one' then begin Answered := True; Exit end;
+end;
 
 procedure TBench.Hovered(const Value: String);
-begin Answered := Value <> '' end;
+begin Answered := Pos('alpha_one', Value) > 0 end;
 
 procedure TBench.Located(const FileName: String; Line, Char: Integer);
-begin Answered := FileName <> '' end;
+var Before: String;
+begin
+  Before := Copy(Text, 1, Pos('alpha_one', Text) - 1);
+  Answered := SameText(FileName, MainFile) and
+    (Line = 1 + Length(Before) - Length(StringReplace(Before, #10, '', [rfReplaceAll]))) and
+    (Char = Length(Before) - LastDelimiter(#10, Before) + 1);
+end;
 
 procedure TBench.Operate(Op: TFileOp; Keep: Boolean);
-var Due, T, Last: Int64; Line, Column: Integer; Took: Double;
+var Due, Last: Int64; Line, Column: Integer; Took: Double;
 
   function Send: Boolean;
   begin
@@ -288,23 +298,19 @@ begin
     Column := Column - LastDelimiter(#10, Copy(Text, 1, Column - 1));
     Answered := False;
     Last := Due + 15 * Frequency;
-    // A request that the session cannot send now is what the user would repeat.
+    // A refused submission has not been sent. Once sent, judge that request alone.
     while not Send and (Counter < Last) do Wait(Counter + Frequency div 1000);
-    T := Counter;
     while not Answered and (Counter < Last) do begin
       Pump;
       if Answered then Break;
       MsgWaitForMultipleObjects(0, THandle(nil^), False, 1, QS_ALLINPUT);
-      // Dropped, because the text or the server changed.
-      if Ms(Counter - T) > 3000 then begin
-        Send;
-        T := Counter;
-      end;
     end;
     if Answered then Took := Ms(Counter - Due) else Took := NaN;
   end;
-  if not Keep then Exit;
-  if IsNan(Took) then Inc(Failures) else Samples[Op].Add(Took);
+  if IsNan(Took) then begin
+    Inc(Failures);
+    WriteLn('FAIL no editor answer: ', OpNames[Op]);
+  end else if Keep then Samples[Op].Add(Took);
 end;
 
 {$IFNDEF CONTROL}
@@ -528,7 +534,7 @@ begin
     Outcomes.Integers['timeout'] := Outcomes.Get('timeout', 0);
     R.Add('graph', Outcomes);
     R.Add('error', Error);
-    if Error = '' then R.Add('status', 'complete') else R.Add('status', 'failed');
+    if (Error = '') and (Failures = 0) then R.Add('status', 'complete') else R.Add('status', 'failed');
     L.Text := R.AsJSON;
     L.SaveToFile(Output);
   finally
@@ -537,7 +543,7 @@ begin
   end;
   WriteLn(Format('%s %s %s: batches %d, failures %d, graph %d right %d old %s', [Kind, ScenarioNames[Scenario], ConditionNames[Condition], Batch,
     Failures, GraphRight, GraphOld, Error]));
-  if Error <> '' then Halt(1);
+  if (Error <> '') or (Failures > 0) then Halt(1);
 end;
 
 { The check of the check }
