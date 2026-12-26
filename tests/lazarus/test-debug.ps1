@@ -77,6 +77,9 @@ foreach ($index in 0,1) {
         Invoke-IdeMenu $main '^Debug > Toggle Breakpoint'
         Invoke-IdeMenu $main '^Debug > Start Debugging'
         $output = Wait-Debug 'breakpoint-hit in main at .*dbg.cpp:5\b' 45
+        if ($output -match 'Could not load the Python gdb module|Could not find platform independent libraries') {
+            throw "GDB did not resolve its bundled runtime. $output"
+        }
         if ($index -and $output -notmatch 'has no gdb\.exe; using .*winlibs-gcc.*gdb\.exe') { throw "Missing fallback. $output" }
         Invoke-IdeMenu $main '^Debug > Continue'
         [void](Wait-Debug 'breakpoint-hit in main at .*dbg.cpp:7\b')

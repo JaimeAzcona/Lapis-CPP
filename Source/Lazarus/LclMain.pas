@@ -691,16 +691,12 @@ begin
   FSearch.Backward := FPrefs.FindBackward;
   FSearch.EntireScope := FPrefs.FindEntire;
   Screen.AddHandlerFormVisibleChanged(FormVisible);
-  if cmbCompilers.Items.Count > 0 then begin
-    // Old files only store a position. A missing custom set must not silently
-    // select another user's compiler when the remaining list shifts.
-    if FPrefs.ProfileKey <> '' then begin
-      FPrefs.Profile := -1;
-      for I := 0 to cmbCompilers.Items.Count - 1 do
-        if SameText(TdevCompilerSet(cmbCompilers.Items.Objects[I]).Key, FPrefs.ProfileKey) then
-          FPrefs.Profile := I;
-    end else if (FPrefs.Profile < 0) or (FPrefs.Profile >= cmbCompilers.Items.Count) then FPrefs.Profile := 0;
-    cmbCompilers.ItemIndex := FPrefs.Profile;
+  cmbCompilers.ItemIndex := ResolveCompiler(cmbCompilers.Items, FPrefs.ProfileKey, FPrefs.Profile);
+  // Migrate positional preferences in memory. Keep a missing key so a moved
+  // compiler becomes active again if its original folder returns.
+  if (FPrefs.ProfileKey = '') and (cmbCompilers.ItemIndex >= 0) then begin
+    FPrefs.Profile := cmbCompilers.ItemIndex;
+    FPrefs.ProfileKey := TdevCompilerSet(cmbCompilers.Items.Objects[FPrefs.Profile]).Key;
   end;
   FLanguage := TLanguageActions.Create(Tools, nil);
   ProfileChanged(Self);
@@ -772,6 +768,8 @@ begin
   cmbCompilers.AccessibleName := 'Active compiler';
   if cmbCompilers.ItemIndex < 0 then
     Statusbar.SimpleText := 'No active C/C++ compiler. Select one or open Tools > Toolchain Setup.'
+  else if not SameText(FPrefs.ProfileKey, FLanguage.Profile.Key) then
+    Statusbar.SimpleText := 'Saved compiler unavailable. Using ' + cmbCompilers.Text + '. See Tools > Toolchain Setup.'
   else if FirstLaunch then
     Statusbar.SimpleText := 'Using ' + cmbCompilers.Text + '. Check compilers, debugging and Python in Tools > Toolchain Setup.';
 end;
@@ -791,7 +789,7 @@ begin
 end;
 
 procedure TMainForm.ToolchainSetupAction(Sender: TObject);
-var Root: String;
+var Root: String; Retired: TdevCompilerSet;
 begin
   if (FBuild.Stage <> bsIdle) or FDebug.Running or FPythonDebug.Active then begin
     Statusbar.SimpleText := 'Wait until building and debugging finish.';
@@ -802,10 +800,11 @@ begin
     Root := PythonRoot(Editor.FileName)
   else if ActivePython <> nil then Root := ActivePython.Project.Root;
   try
-    if ShowToolchainSetup(Self, cmbCompilers, FSettings, Root, FPrefs) then begin
-      ApplySettings;
-      ProfileChanged(cmbCompilers);
-      Statusbar.SimpleText := 'Selected ' + cmbCompilers.Text + '.';
+    if ShowToolchainSetup(Self, cmbCompilers, FSettings, Root, FPrefs, Retired) then begin
+      // Refresh language sessions while their previous profile is still alive.
+      try ProfileChanged(Self) finally Retired.Free end;
+      if cmbCompilers.ItemIndex >= 0 then Statusbar.SimpleText := 'Selected ' + cmbCompilers.Text + '.'
+      else Statusbar.SimpleText := 'No active compiler. Select one or open Tools > Toolchain Setup.';
     end;
   except
     on E: Exception do MessageDlg('Toolchain setup failed. ' + E.Message, mtError, [mbOK], 0);
@@ -1734,13 +1733,11 @@ end;
 
 procedure TMainForm.ProfileChanged(Sender: TObject);
 begin
-  if cmbCompilers.ItemIndex < 0 then Exit;
-  if Sender = cmbCompilers then begin
-    FPrefs.Profile := cmbCompilers.ItemIndex;
-    FPrefs.ProfileKey := TdevCompilerSet(cmbCompilers.Items.Objects[FPrefs.Profile]).Key;
-    FPrefs.Save(FSettings);
-  end;
-  FLanguage.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
+  if (Sender = cmbCompilers) and (cmbCompilers.ItemIndex >= 0) then
+    try SelectCompiler(cmbCompilers, FSettings, FPrefs)
+    except on E: Exception do MessageDlg(E.Message, mtError, [mbOK], 0) end;
+  if cmbCompilers.ItemIndex < 0 then FLanguage.Profile := nil
+  else FLanguage.Profile := TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]);
   FLanguage.SettingsChanged;
   if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
 end;
@@ -3285,13 +3282,12 @@ begin
     Statusbar.SimpleText := 'Wait until building and debugging finish.';
     Exit;
   end;
-  D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1);
+  D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1, cmbCompilers.Text);
   try
     if D.ShowModal <> mrOK then Exit;
     if Assigned(FProject) and not D.SourceOnly then begin
       if MessageDlg(Format('Close %s and start new project?', [ExtractFileName(FProject.FileName)]),
         mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
-      if not CloseProject then Exit;
     end;
     S := TSaveDialog.Create(Self);
     try
@@ -3300,6 +3296,7 @@ begin
       if not S.Execute then Exit;
       Path := ExpandFileName(S.FileName);
     finally S.Free end;
+    if Assigned(FProject) and not D.SourceOnly and not CloseProject then Exit;
     Values := nil;
     if cmbCompilers.ItemIndex >= 0 then
       SetLength(Values, TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]).OptionCount);
@@ -3543,6 +3540,13 @@ begin
   if (FBuild.Stage <> bsIdle) or (Editor = nil) then Exit;
   I := cmbCompilers.ItemIndex;
   if I < 0 then begin LogLine('No active compiler. Select one or open Tools > Toolchain Setup.'); Exit end;
+  if not TdevCompilerSet(cmbCompilers.Items.Objects[I]).Available then begin
+    cmbCompilers.ItemIndex := ResolveCompiler(cmbCompilers.Items, '', -2);
+    ProfileChanged(Self);
+    Statusbar.SimpleText := 'Compiler missing. Review the selection in Tools > Toolchain Setup before building.';
+    LogLine(Statusbar.SimpleText);
+    Exit;
+  end;
   E := Editor;
   if (E.FileName = '') or E.Text.Modified then
     if not SaveEditor(E, False) then Exit;

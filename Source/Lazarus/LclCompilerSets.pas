@@ -51,11 +51,14 @@ function ApplyValues(S: TdevCompilerSet; const V: TSetValues): String;
 // stored programs are missing falls back to its defaults; the messages say which.
 procedure LoadCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet; Messages: TStrings);
 // Write every set's section; other sections and keys are kept. Atomic.
-procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet);
+// ActiveIndex = -2 leaves the current selection unchanged. A removal is limited
+// to one custom profile. Save its replacement selection in the same transaction.
+procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet;
+  ActiveIndex: Integer = -2; const ActiveKey: String = ''; const RemoveKey: String = '');
 
 implementation
 
-uses Windows, IniFiles, Dialogs, LclPrompt, FpcFiles;
+uses Windows, IniFiles, Dialogs, LclPrompt, FpcFiles, ToolchainProbe;
 
 function ExeDir: String;
 begin
@@ -126,7 +129,13 @@ begin
   L := TStringList.Create;
   try
     BinFolders(S, V, L);
+    for J := 0 to L.Count - 1 do
+      if not ToolPathAbsolute(L[J]) then Exit('Choose a full binary folder on a drive without semicolons.');
+    if SameText(Trim(V.Programs[0]), Trim(V.Programs[1])) then
+      Exit('Choose separate C and C++ compiler drivers.');
     for I := 0 to 1 do begin
+      if not SameText(ExtractFileExt(Trim(V.Programs[I])), '.exe') then
+        Exit('Choose a compiler executable (.exe).');
       Found := False;
       for J := 0 to L.Count - 1 do
         Found := Found or FileExists(IncludeTrailingPathDelimiter(L[J]) + Trim(V.Programs[I]));
@@ -169,16 +178,24 @@ begin
         S.UpdatePrograms;
       except
         on E: Exception do begin
-          if Assigned(Messages) then Messages.Add(E.Message + ' Using the default programs of ' + S.Name + '.');
           S.DefaultSettings;
-          S.UpdatePrograms;
+          try
+            S.UpdatePrograms;
+            if Assigned(Messages) then Messages.Add(E.Message + ' Using the default programs of ' + S.Name + '.');
+          except
+            // The installation itself disappeared while the IDE was running.
+            // Let the user recover it without blocking unrelated settings.
+            on Missing: Exception do
+              if Assigned(Messages) then Messages.Add(Missing.Message + ' Open Tools > Toolchain Setup.');
+          end;
         end;
       end;
     end;
   finally Ini.Free end;
 end;
 
-procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet);
+procedure SaveCompilerSets(const FileName: String; const Sets: array of TdevCompilerSet;
+  ActiveIndex: Integer; const ActiveKey, RemoveKey: String);
 var Tmp: String; Ini: TMemIniFile; S: TdevCompilerSet;
 begin
   Tmp := TFile.SettingsTempName(FileName);
@@ -187,6 +204,14 @@ begin
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;
     Ini := TMemIniFile.Create(Tmp);
     try
+      if RemoveKey <> '' then begin
+        if Copy(RemoveKey, 1, 5) <> 'user-' then raise Exception.Create('Only custom profiles can be removed.');
+        Ini.EraseSection('CompilerSet ' + RemoveKey);
+      end;
+      if ActiveIndex >= -1 then begin
+        Ini.WriteInteger('Options', 'CompilerSet', ActiveIndex);
+        Ini.WriteString('Options', 'CompilerSetKey', ActiveKey);
+      end;
       for S in Sets do S.WriteSettings(Ini, S.SettingsSection, ExeDir);
       Ini.UpdateFile;
     finally Ini.Free end;
@@ -227,6 +252,7 @@ begin
   LabelAt(Self, 'Compiler set', 12, 15, 110);
   SetBox := TComboBox.Create(Self);
   SetBox.Parent := Self;
+  SetBox.AccessibleName := 'Compiler set to edit';
   SetBox.Style := csDropDownList;
   SetBox.SetBounds(124, 10, 424, 26);
   SetBox.OnChange := SetChanged;
@@ -250,11 +276,13 @@ begin
   LinkOptEdit.SetBounds(12, 112, 516, 26);
   LabelAt(General, 'These apply to this compiler set only, after the commands in', 12, 156, 516);
   LabelAt(General, 'Environment Options > Compiler, which apply to every set.', 12, 178, 516);
+  LabelAt(General, 'To switch active compilers, use the toolbar or Toolchain Setup.', 12, 212, 516);
   Dirs := Page('Directories');
   for I := 0 to 3 do begin
     LabelAt(Dirs, DirNames[I] + ' (one folder per line)', 12, 6 + I * 94, 400);
     DirMemos[I] := TMemo.Create(Self);
     DirMemos[I].Parent := Dirs;
+    DirMemos[I].AccessibleName := DirNames[I];
     DirMemos[I].SetBounds(12, 28 + I * 94, 516, 64);
     DirMemos[I].ScrollBars := ssAutoBoth;
     DirMemos[I].WordWrap := False;
@@ -264,6 +292,7 @@ begin
     LabelAt(Progs, ProgramNames[I], 12, 16 + I * 40, 220);
     ProgramEdits[I] := TEdit.Create(Self);
     ProgramEdits[I].Parent := Progs;
+    ProgramEdits[I].AccessibleName := ProgramNames[I];
     ProgramEdits[I].SetBounds(236, 12 + I * 40, 292, 26);
   end;
   LabelAt(Progs, 'File names are searched in the binary folders, in order.', 12, 262, 516);
@@ -336,7 +365,7 @@ begin
   V := FValues[FShown];
   V.CompOpt := '';
   V.LinkOpt := '';
-  V.Bins := S.BinDir[0];
+  V.Bins := S.DetectedBin;
   V.Libs := '';
   V.CIncludes := '';
   V.CppIncludes := '';
@@ -363,6 +392,7 @@ begin
   // Resolve the edited programs on private copies. A failed save must not
   // change the programs or flags used by the next build.
   for I := 0 to High(FSets) do begin
+    if SameValues(ValuesOf(FSets[I]), FValues[I]) then Continue;
     Err := CheckValues(FSets[I], FValues[I]);
     if Err <> '' then begin
       SetBox.ItemIndex := I;

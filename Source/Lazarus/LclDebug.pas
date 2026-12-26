@@ -105,7 +105,7 @@ type
 
 implementation
 
-uses SynGutterBase, JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain, FpcFiles, LazUTF8, LConvEncoding;
+uses SynGutterBase, JwaWinNT, JwaWinBase, Dialogs, LCLType, StrUtils, ProcessRun, LclMain, FpcFiles, LazUTF8, LConvEncoding, DevProject;
 
 type TSynEditAccess = class(TSynEdit);
 
@@ -414,6 +414,7 @@ var
   PI: TProcessInformation;
   Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
   Cmd, Env, Work: UnicodeString;
+  ProgramPath, DataDir: String;
 begin
   SA := Default(TSecurityAttributes);
   SA.nLength := SizeOf(SA);
@@ -439,7 +440,13 @@ begin
     SI.hStdInput := InputRead;
     SI.hStdOutput := OutputWrite;
     SI.hStdError := OutputWrite;
-    Cmd := UTF8Decode('"' + Gdb + '" --nx --interpreter=mi2 --silent');
+    // WinLibs 18.1 embeds a vendor staging path for its Python module.
+    // Resolve the adjacent data tree, never one relative to the debuggee.
+    ProgramPath := BuildProgram(Gdb);
+    Cmd := UTF8Decode('"' + ProgramPath + '" --nx --interpreter=mi2 --silent');
+    DataDir := ExtractFileDir(ExtractFileDir(ProgramPath)) + '\share\gdb';
+    if FileExists(DataDir + '\python\gdb\__init__.py') then
+      Cmd := Cmd + UTF8Decode(' --data-directory="' + DataDir + '"');
     Env := UTF8Decode(BuildEnvironment(Bin, nil));
     Work := UTF8Decode(Dir);
     if not CreateProcessW(nil, PWideChar(Cmd), nil, nil, True, CREATE_SUSPENDED or
@@ -492,12 +499,10 @@ begin
   FOutput.Clear;
   Bin := Profile.SearchPath;
   // Compiler Options > Programs > gdb, searched in the set's binary folders.
-  Gdb := Profile.FindTool(Profile.GdbName);
-  if Gdb = '' then begin
-    Gdb := ExpandFileName(Profile.BinDir[0] + '\..\..\winlibs-gcc\bin\gdb.exe');
-    if not FileExists(Gdb) then raise Exception.Create('The WinLibs debugger is missing.');
+  Gdb := GdbPath(Profile);
+  if Gdb = '' then raise Exception.Create('Debugger missing. Check Tools > Toolchain Setup and Compiler Options.');
+  if Profile.FindTool(Profile.GdbName) = '' then
     WriteLine(Profile.Name + ' has no ' + Profile.GdbName + '; using ' + Gdb);
-  end;
   if not FileExists(Target) then raise Exception.Create('The executable was not found.');
   FRoot := IncludeTrailingPathDelimiter(Dir);
   try

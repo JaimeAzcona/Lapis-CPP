@@ -160,6 +160,12 @@ Start-Sleep -Milliseconds 600
 if ([LapisIde]::TopWindows($p.Id) | Where-Object { $_ -match '\|#32770\|' }) { throw 'Save dialog shown after No' }
 if ((Get-FileHash $dev).Hash -ne $hash -or (Get-ProjectTab) -ne 'Lapis New.dev') { throw 'Declining changed the open project' }
 Write-Host '[PASS] declining to close the open project keeps it'
+Invoke-NewProject 'OK'
+Invoke-LclAnswer $p 'Yes' 10
+Invoke-FileDialog $p 'Save New Project' ''
+Start-Sleep -Milliseconds 600
+if ((Get-FileHash $dev).Hash -ne $hash -or (Get-ProjectTab) -ne 'Lapis New.dev') { throw 'Destination cancel closed the existing project' }
+Write-Host '[PASS] destination cancel keeps the existing project open'
 
 # Project > Add to Project and Remove from Project rewrite only the unit sections.
 $header = Join-Path $Dir 'helper.h'

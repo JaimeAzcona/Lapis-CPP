@@ -66,6 +66,8 @@ type
     procedure DefaultSettings;
     // CC and CXX from the program names; raises when the compilers are missing.
     procedure UpdatePrograms;
+    function Available: Boolean;
+    property DetectedBin: String read FDetectedBin;
     // [CompilerSets_N] as in Delphi's devcpp.ini: program names, Bins/Lib/C/Cpp, CompOpt/LinkOpt.
     procedure ReadSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
     procedure WriteSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
@@ -81,12 +83,25 @@ type
     destructor Destroy; override;
   end;
 
+// Shared by setup and the debugger. Only the default GDB may fall back to
+// the bundled WinLibs installation, never a sibling of a custom folder.
+function GdbPath(P: TdevCompilerSet): String;
+
 // Is Dir a compiler folder? Clang when it has clang.exe, GCC when it has gcc.exe.
 function DetectCompilerFolder(const Dir: String; out Clang: Boolean): Boolean;
 
 implementation
 
-uses ToolchainProbe;
+uses ToolchainProbe, AppLayout;
+
+function GdbPath(P: TdevCompilerSet): String;
+begin
+  Result := P.FindTool(P.GdbName);
+  if (Result = '') and SameText(P.GdbName, 'gdb.exe') then begin
+    Result := ToolchainDirectory + 'winlibs-gcc\bin\gdb.exe';
+    if not FileExists(Result) then Result := '';
+  end;
+end;
 
 {$I ../LangIDs.inc}
 {$I ../CompilerOptions.inc}
@@ -191,9 +206,12 @@ var I: Integer;
 begin
   Result := '';
   if Trim(Exe) = '' then Exit;
-  if (ExtractFilePath(Exe) <> '') and FileExists(Exe) then Exit(ExpandFileName(Exe));
+  if ExtractFilePath(Exe) <> '' then begin
+    if ToolPathAbsolute(Exe) and FileExists(Exe) then Exit(ExpandFileName(Exe));
+    Exit;
+  end;
   for I := 0 to BinDir.Count - 1 do
-    if (Trim(BinDir[I]) <> '') and FileExists(IncludeTrailingPathDelimiter(Trim(BinDir[I])) + Exe) then
+    if ToolPathAbsolute(Trim(BinDir[I])) and FileExists(IncludeTrailingPathDelimiter(Trim(BinDir[I])) + Exe) then
       Exit(IncludeTrailingPathDelimiter(Trim(BinDir[I])) + Exe);
 end;
 
@@ -246,10 +264,23 @@ begin
   GprofName := 'gprof.exe';
 end;
 
-procedure TdevCompilerSet.UpdatePrograms;
+function TdevCompilerSet.Available: Boolean;
 begin
-  CC := Tool(GccName);
-  CXX := Tool(GppName);
+  Result := WindowsProgram(CC) and WindowsProgram(CXX);
+end;
+
+procedure TdevCompilerSet.UpdatePrograms;
+var C, Cpp: String; Dir: String;
+begin
+  for Dir in BinDir do
+    if not ToolPathAbsolute(Dir) then
+      raise Exception.Create('Use a full binary directory on a drive without semicolons. ' + Dir);
+  C := Tool(GccName);
+  Cpp := Tool(GppName);
+  if not SameText(ExtractFileExt(C), '.exe') or not SameText(ExtractFileExt(Cpp), '.exe') or
+    SameFileName(C, Cpp) then raise Exception.Create('Choose separate C and C++ compiler executables.');
+  CC := C;
+  CXX := Cpp;
 end;
 
 procedure ReadList(Ini: TCustomIniFile; const Section, Key, ExeDir: String; List: TStrings);
@@ -413,7 +444,7 @@ begin
   Version := Release;
   DumpMachine := Target;
   if Clang then Name := 'Clang' else Name := 'MinGW GCC';
-  Name := Name + ' ' + Version + ' (' + Id + ')';
+  Name := Name + ' ' + Version + ' (' + Copy(Id, 1, 13) + ')';
   DefaultSettings;
 end;
 
