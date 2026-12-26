@@ -825,10 +825,9 @@ begin
     end;
   end;
   Crowded := False;
-  if Ms(Now - TurnBegan) >= LspTurnMost then begin
-    Crowded := Waits(QS_INPUT or QS_PAINT);
-    Exit(False);
-  end;
+  // The break is a short one, whatever waits: on a busy machine most of the time was not
+  // ours, and painting would get far more than its half. Rest takes care of the others.
+  if Ms(Now - TurnBegan) >= LspTurnMost then Exit(False);
   // On a busy computer the time goes by without many messages.
   if (Ms(Now - TurnLook) < TurnLimit) or (TurnCount < LspTurnLeast) then Exit(True);
   // Timers and posted messages wait for LspTurnMost at most. They are not asked for:
