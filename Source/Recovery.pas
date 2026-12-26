@@ -368,9 +368,16 @@ begin
             not SameText(ExtractFileExt(Item.FileName), '.dev') and
             not SameText(ExtractFileName(Item.FileName), PythonProjectFile) and
             ((E = nil) or not E.Text.Modified) then begin
-            MainForm.OpenFile(Item.FileName);
-            E := MainForm.FindEditor(Item.FileName);
-          end else begin
+            try
+              MainForm.OpenFile(Item.FileName);
+              E := MainForm.FindEditor(Item.FileName);
+            except
+              // The original may now be locked or binary. Recover this draft
+              // untitled so it cannot overwrite that file or block other drafts.
+              on Err: Exception do E := nil;
+            end;
+          end else E := nil;
+          if E = nil then begin
             MainForm.OpenFile('');
             E := MainForm.Editor;
           end;
