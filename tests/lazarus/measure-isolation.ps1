@@ -26,6 +26,7 @@ param(
     [ValidateRange(1,10)][int]$Rounds = 3,
     # The manifest of a campaign. Each receipt then names it.
     [string]$Manifest = '',
+    [ValidatePattern('^IsolationGate(?:-[0-9a-f]{32})?$')][string]$BuildName = 'IsolationGate',
     [ValidateSet('','m7','candidate')][string]$Only = '',
     [string]$Python = 'python', [string]$Node = '', [string]$Pyright = ''
 )
@@ -70,7 +71,7 @@ try {
     $OutputDir = (New-Item -ItemType Directory -Force $OutputDir).FullName
     if ($Scenarios -and $Scenarios -cnotmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') { throw 'Invalid scenario list' }
     # The IDE looks for its compilers in toolchains, two folders above its own.
-    $buildRoot = "$root/third_party/out/IsolationGate" + $(if ($TickSteps) { 'Steps' })
+    $buildRoot = "$root/third_party/out/$BuildName" + $(if ($TickSteps) { 'Steps' })
     # Runs that are no evidence for the gate stay out of its folder.
     $runs = $OutputDir
     if ($TickSteps) { $runs = "$OutputDir/steps" } elseif ($Dialog) { $runs = "$OutputDir/dialog" } elseif ($Memory) { $runs = "$OutputDir/memory" } elseif ($Form) { $runs = "$OutputDir/form" }

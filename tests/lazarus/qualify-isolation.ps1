@@ -220,7 +220,7 @@ function Get-Disturbance([DateTime]$Since, [long]$Slept, [bool]$Mains) {
 function Join-Arguments([object[]]$All) { ($All | ForEach-Object { if ("$_" -match '\s') { "`"$_`"" } else { "$_" } }) -join ' ' }
 function Invoke-Runner([object[]]$Arguments, [string]$Log) {
     $all = @("$PSHOME\powershell.exe",'-NoProfile','-ExecutionPolicy','Bypass','-File',"$PSScriptRoot\measure-isolation.ps1") + $Arguments +
-        @('-M7Source',"$m7\Source",'-Hidden',$tools,'-OutputDir',$OutputDir)
+        @('-M7Source',"$m7\Source",'-Hidden',$tools,'-OutputDir',$OutputDir,'-BuildName',$isolationBuild)
     [LapisCampaign]::Run((Join-Arguments $all), $root, $Log)
 }
 function Invoke-Files([object[]]$Arguments, [string]$Log) {
@@ -243,12 +243,13 @@ function Use-BuildSlot([string]$Slot) {
     if ($Slot -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid qualification build directory identifier' }
     $script:buildSlot = $Slot
     $script:buildPath = "$root\third_party\out\qualification-build-$Slot"
+    $script:isolationBuild = "IsolationGate-$Slot"
     $script:m7 = "$buildPath\m7-control"
     $script:filesBuild = "$buildPath\FileLoadGate"
 }
 function Get-BenchPath([string]$Name) {
-    $base = if ($Name -like 'files-*') { $buildPath } else { "$root\third_party\out" }
-    "$base\$($benches[$Name])"
+    if ($Name -like 'files-*') { return "$buildPath\$($benches[$Name])" }
+    "$root\third_party\out\$($benches[$Name].Replace('IsolationGate',$isolationBuild))"
 }
 function Get-Trees { foreach ($part in 'Source','tests','scripts') { "$(git rev-parse "HEAD:$part")" } }
 

@@ -43,7 +43,9 @@ $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $switch = "$root\third_party\switch"; $dir = $o.OutputDir
 function Test-Switch([string]$Name) { Test-Path -LiteralPath "$switch\$Name" }
 if ($flags -contains 'Build') {
-    foreach ($n in $(if ($flags -contains 'TickSteps') { 'IsolationGateSteps-candidate' } else { 'IsolationGate-m7','IsolationGate-candidate' })) {
+    $build = $o.BuildName
+    if ($build -cnotmatch '^IsolationGate-[0-9a-f]{32}$') { 'no isolated build name'; exit 1 }
+    foreach ($n in $(if ($flags -contains 'TickSteps') { "${build}Steps-candidate" } else { "$build-m7","$build-candidate" })) {
         New-Item -ItemType Directory -Force "$root\third_party\out\$n" | Out-Null
         [IO.File]::WriteAllText("$root\third_party\out\$n\IsolationBench.exe", $n)
     }
@@ -221,12 +223,15 @@ try {
     Set-Switch 'result' '0'
     $oldControl = "$third\out\m7-control\keep.txt"
     $oldFileBuild = "$third\out\FileLoadGate\keep.txt"
+    $oldIsolation = "$third\out\IsolationGate-candidate\IsolationBench.exe"
     Save $oldControl 'existing control'
     Save $oldFileBuild 'existing file build'
+    Save $oldIsolation 'existing isolation build'
     $r = Invoke-Campaign 'prepared' ($servers + '-Prepare')
     Check ($r.code -eq 0 -and "$(Get-Names 'prepared')" -eq 'preparation') 'a preparation alone'
     Check ([IO.File]::ReadAllText($oldControl) -eq 'existing control' -and
-        [IO.File]::ReadAllText($oldFileBuild) -eq 'existing file build') 'preparation leaves existing build folders intact'
+        [IO.File]::ReadAllText($oldFileBuild) -eq 'existing file build' -and
+        [IO.File]::ReadAllText($oldIsolation) -eq 'existing isolation build') 'preparation leaves existing build folders intact'
     Set-Switch 'regressions' # they would fail now
     $r = Invoke-Campaign 'files' @('-After',"$place\prepared",'-Files','-Trial')
     $names = Get-Names 'files'; $m = [IO.File]::ReadAllText("$place\files\manifest.json") | ConvertFrom-Json
@@ -236,6 +241,16 @@ try {
     Check ($m.after -eq (Get-FileHash "$place\prepared\manifest.json").Hash -and $m.build_slot -eq $from.build_slot -and
         (ConvertTo-Json $m.regressions -Depth 5) -eq (ConvertTo-Json $from.regressions -Depth 5) -and
         $m.regressions.benches.m7 -eq $m.benches.m7 -and $m.regressions.servers.pyright -eq $m.servers.pyright.hash) 'it names the regressions and what they belong to'
+    $slot = $from.build_slot
+    Check ((Get-FileHash -LiteralPath "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe").Hash -eq $m.benches.candidate -and
+           (Get-FileHash -LiteralPath "$third\out\IsolationGate-${slot}Steps-candidate\IsolationBench.exe").Hash -eq $m.benches.'candidate-steps') 'the campaign reuses its own main programs'
+    Clear-Switch 'regressions'
+    $later = Invoke-Campaign 'later-preparation' ($servers + '-Prepare')
+    $laterManifest = [IO.File]::ReadAllText("$place\later-preparation\manifest.json") | ConvertFrom-Json
+    Check ($later.code -eq 0 -and $laterManifest.build_slot -ne $slot -and
+        (Get-FileHash -LiteralPath "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe").Hash -eq $from.benches.candidate -and
+        (Get-FileHash -LiteralPath "$third\out\qualification-build-$slot\FileLoadGate\m7\FileLoadBench.exe").Hash -eq $from.benches.'files-m7') 'another preparation leaves these campaign programs usable'
+    Set-Switch 'regressions'
     $prepLog = "$place\prepared\logs\0-regressions.log"
     $prepText = [IO.File]::ReadAllText($prepLog)
     Save $prepLog ("FAIL a regression" + [Environment]::NewLine + $prepText)
@@ -347,7 +362,7 @@ try {
 
     # Changed programs and sources
     $slot = ([IO.File]::ReadAllText("$place\four\manifest.json") | ConvertFrom-Json).build_slot
-    foreach ($file in "$third\out\IsolationGate-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe",
+    foreach ($file in "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe","$third\toolchains\llvm-mingw\bin\clangd.exe",
             "$third\out\qualification-build-$slot\FileLoadGate\m7\FileLoadBench.exe","$third\kit here\package\package.json") {
         $old = [IO.File]::ReadAllBytes($file)
         [IO.File]::WriteAllBytes($file, $old + [byte]32)
