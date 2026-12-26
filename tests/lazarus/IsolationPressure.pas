@@ -19,6 +19,7 @@ type
     Edited: Boolean; // the command itself changes the text, so the broker may drop the reply
     Ticket, Written, Foreground, First, Last: Int64;
     Changed: Int64; // when the change was sent whose diagnostic is awaited
+    Taken: Int64; // when the broker delivered the outcome
     Bytes, Items, Files, Seen, ErrorCode: Integer;
     function Valid: Boolean;
     function Overlap(KeyStart: Int64): Boolean;

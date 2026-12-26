@@ -24,6 +24,7 @@ end;
 
 procedure TBench.Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
 begin
+  Inc(Outcomes[Ord(Outcome)]);
   if Outcome = goAnswered then begin
     Inc(StreamDone);
     if (StreamChanged <> 0) and (TurnMs = 0) then TurnMs := Ms(Counter - StreamChanged);

@@ -619,10 +619,11 @@ begin
     if Target = 'stream-free' then Quota := Min(5, Attempts);
     // clangd often has the diagnostic ready before the product's pause after the input
     // ends, and before the one of Pyright the product sends nothing at all, for up to
-    // 3 s. Those attempts count for nothing. If too many are like that, the report asks
+    // 3 s. With clangd one try in 6 to 30 overlaps, so 100 of them would take most of a
+    // day. Those attempts count for nothing. If too many are like that, the report asks
     // the operator for a ruling, so it is no failure of this run.
     Most := 32;
-    if Target = 'stream' then if Kind = 'py' then Most := 3 else Most := 12;
+    if Target = 'stream' then Most := 3;
     Counts[4] := Default(TSpread);
     N := 0;
     repeat

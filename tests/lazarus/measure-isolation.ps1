@@ -5,6 +5,8 @@
 # OutputDir and applies the frozen rules.
 # Separate from the gate, each in its own folder below OutputDir:
 #   -Dialog    opens the rename dialog without a graph, M7 and candidate in turns
+#   -Form      typing in the real main form while another program changes files: M7, the
+#              candidate without the watch and the graph, and with both, in turns
 #   -Memory    the real memory of large editor replies beside the estimate
 #   -TickSteps with -Build, -Peer or -Live: times the steps of a graph tick
 # With -Report these name one part to report. Exit code 0: everything passed, 3: some
@@ -15,7 +17,7 @@ param(
     [string]$OutputDir = 'third_party/out/m83/gate',
     [string]$Hidden = 'third_party/out/HiddenDesktop.exe',
     [switch]$SelfTest, [switch]$Build, [switch]$TickSteps, [switch]$Trace, [switch]$Peer, [switch]$Report,
-    [switch]$Dialog, [switch]$Memory,
+    [switch]$Dialog, [switch]$Memory, [switch]$Form,
     [ValidateSet('','cpp','c','py')][string]$Live = '', [switch]$Index,
     # clangd with the reference limit of the product instead of complete lists.
     [switch]$ProductLimit,
@@ -71,7 +73,7 @@ try {
     $buildRoot = "$root/third_party/out/IsolationGate" + $(if ($TickSteps) { 'Steps' })
     # Runs that are no evidence for the gate stay out of its folder.
     $runs = $OutputDir
-    if ($TickSteps) { $runs = "$OutputDir/steps" } elseif ($Dialog) { $runs = "$OutputDir/dialog" } elseif ($Memory) { $runs = "$OutputDir/memory" }
+    if ($TickSteps) { $runs = "$OutputDir/steps" } elseif ($Dialog) { $runs = "$OutputDir/dialog" } elseif ($Memory) { $runs = "$OutputDir/memory" } elseif ($Form) { $runs = "$OutputDir/form" }
     New-Item -ItemType Directory -Force $runs | Out-Null
     $sdk = "$root/third_party/lazarus/sdk/{app}"; $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
     $tests = "$root/tests/lazarus"
@@ -130,10 +132,12 @@ try {
         $env:Path = $path
     }
     function Invoke-Harness([string]$Name, [string]$Log, [string[]]$List) {
+        $script:harness = $null # its exit code, for the receipt
         $exe = (Resolve-Path "$buildRoot-$Name/IsolationBench.exe").Path
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $code = Invoke-Native $Hidden @("$Seconds", (Join-Arguments (@($exe) + $List))) $Log
         $text = @(Get-Content $Log)
+        $script:harness = $code
         "$Name exit=$code s=$([int]$clock.Elapsed.TotalSeconds) $(($text | Where-Object { $_ -cmatch '^(FAIL|TIMEOUT|rows|graph started|load|memory|outcome|DONE)' }) -join ' | ')"
         if ($code -ne 0 -or $text -cnotcontains 'DONE' -or ($text -cmatch '^(FAIL|TIMEOUT)')) { throw "The $Name harness failed, see $Log" }
     }
@@ -172,16 +176,38 @@ try {
                 Invoke-Harness candidate "$base.log" @('--memory','-c',"$runs/cfg-$run",$case)
                 $record.log = (Get-FileHash "$base.log").Hash
                 $record.status = 'complete'
-            } catch { $record.status = 'failed'; $record.error = "$_"; $failed += "$_"; "$_" }
+            } catch { $record.status = 'failed'; $record.exit = $script:harness; $record.error = "$_"; $failed += "$_"; "$_" }
             Save-Text "$base.json" ($record | ConvertTo-Json)
         }
     }
     $env:LAPIS_ISO_NODE = $Node; $env:LAPIS_ISO_PYRIGHT = $Pyright
+    if ($Form -and !$Report) {
+        $conditions = 'm7','off','candidate'
+        foreach ($turn in 1..$Rounds) { foreach ($scenario in $Scenarios.Split(',')) { foreach ($place in 0..2) {
+            # In three rounds each condition is at each place once.
+            $condition = $conditions[($place + $turn - 1) % 3]; $name = if ($condition -eq 'm7') { 'm7' } else { 'candidate' }
+            $run = [guid]::NewGuid().ToString('N'); $set = "form-live-$Live-$scenario"; $base = "$runs/$set-$condition-r$turn-$run"
+            $env:LAPIS_ISO_RUN = $run; $env:LAPIS_ISO_SEED = "$(1000 + $turn)" # the same files for all three
+            $record = [ordered]@{ run=$run; set=$set; variant=$name; condition=$condition; round=$turn; place=$place + 1; attempts=$Attempts
+                begun=(Get-Date -Format o); status='started' } + (Get-Origin $name $(if ($Live -eq 'py') { 'pyright' } else { 'clangd' }))
+            Save-Text "$base.json" ($record | ConvertTo-Json)
+            try {
+                Invoke-Harness $name "$base.log" @('--files','-c',"$runs/cfg-$run","$turn","$Attempts","$base.csv",$Live,$scenario,$condition)
+                $record.csv = (Get-FileHash "$base.csv").Hash
+                $record.log = (Get-FileHash "$base.log").Hash
+                $record.writer = (Get-FileHash "$base.writer.log").Hash
+                $record.status = 'complete'
+                # Thousands of made-up files.
+                Remove-Item -LiteralPath "$runs/cfg-$run" -Recurse -Force -ErrorAction SilentlyContinue
+            } catch { $record.status = 'failed'; $record.exit = $script:harness; $record.error = "$_"; $failed += "$_"; "$_" }
+            Save-Text "$base.json" ($record | ConvertTo-Json)
+        } } }
+    }
     $sets = @()
     $kind = if ($Live) { "live-$Live-$([int][bool]$Index)" + $(if ($ProductLimit) { '-product' }) } else { 'peer' }
     if ($Report) { }
     elseif ($Dialog) { $sets = @("dialog-$kind"); $Scenarios = 'rename-dialog' }
-    elseif (!$Memory) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
+    elseif (!$Memory -and !$Form) { $sets = @(if ($Peer) { 'peer' }; if ($Live) { $kind }) }
     # The order alternates, so that drift during the day does not favour one side. Three
     # rounds cannot be shared equally by two programs, so half of the live lanes begin
     # with the other one. The report requires this order.
@@ -215,6 +241,7 @@ try {
                     $record.status = 'complete'
                 } catch {
                     $record.status = 'failed'
+                    $record.exit = $script:harness
                     $record.error = "$_"
                     $failed += "$_"
                     "$_"
@@ -226,7 +253,7 @@ try {
     }
     if ($failed) { throw "$($failed.Count) run(s) failed: $($failed -join ' | ')" }
     if ($Report) {
-        $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } elseif ($TickSteps) { @('--ticks') } else { @() }
+        $kind = if ($Dialog) { @('--dialog') } elseif ($Memory) { @('--memory') } elseif ($Form) { @('--form') } elseif ($TickSteps) { @('--ticks') } else { @() }
         # An earlier report is evidence, too.
         $file = "$runs/report.md"; $n = 1
         while (Test-Path -LiteralPath $file) { $n++; $file = "$runs/report-$n.md" }

@@ -64,6 +64,13 @@ begin
   Idle;
   for I := 1 to Roots do begin
     WireFinish(I, Samples[I]);
+    {$IFNDEF CONTROL}
+    Inc(Finished);
+    if (Samples[I].Written > 0) and (Samples[I].Taken > 0) and (Ms(Samples[I].Taken - Samples[I].Written) > Default_.RequestMs) then begin
+      Inc(Late);
+      WriteLn(Format('graph answer after %.0f ms: %s %s, pair %d', [Ms(Samples[I].Taken - Samples[I].Written), Target, Current, PairNo]));
+    end;
+    {$ENDIF}
     if Current = 'other-root' then begin
       Other := Default(TPressureSample);
       WireFinish(2, Other);
