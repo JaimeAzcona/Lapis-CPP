@@ -3,7 +3,9 @@ ver=1
 Name=Jackpot
 Icon=Games.ico
 svg=Games.svg
-Description=A number guessing game
+Description=A number guessing game (C++ only)
+CppOnly=1
+Standalone=1
 Category=Console
 
 [Unit0]

@@ -3,7 +3,8 @@ ver=1
 Name=Direct3D
 Icon=Pizza.ico
 svg=Direct3D.svg
-Description=A basic Direct3D program
+Description=Direct3D 9 (C++ only). Requires D3DX9 headers and runtime.
+CppOnly=1
 Category=Multimedia
 
 [Unit0]
@@ -15,3 +16,4 @@ Cpp=Direct3D.txt
 [Project]
 UnitCount=1
 Type=0
+Linker=-ld3d9 -ld3dx9_43

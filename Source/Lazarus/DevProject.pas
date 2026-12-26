@@ -10,6 +10,9 @@ interface
 uses Classes, SysUtils, ProjectTypes, CompilerProfile, CompileCommands;
 
 type
+  // Optional coordinator-managed output for the final direct executable link.
+  TLinkOutput = function: String of object;
+
   TUnitInfo = record
     Path: String;
     Compile, Link, Cpp, OverrideBuild: Boolean;
@@ -61,7 +64,8 @@ type
     function Units: TArray<TUnitInfo>;
     function UnitCount: Integer;
     function UnitAt(Index: Integer): TUnitInfo;
-    procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
+    procedure Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean;
+      LinkOutput: TLinkOutput = nil);
     // Execute > Syntax Check Current File for a unit: its compiler, the project's include
     // folders and options, and -fsyntax-only.
     function SyntaxCommand(Profile: TdevCompilerSet; const Path: String): String;
@@ -1013,12 +1017,21 @@ begin
   Result := OutputPaths(Profile, Default(TCompilerFlags), True, False, Rc);
 end;
 
-procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
+procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean;
+  LinkOutput: TLinkOutput);
 var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
   Recipe, CFlagsAll, CppFlagsAll, LibsAll, MakeObjects, CleanObjects: String;
   Rules, Make: TStringList;
-  UseMake: Boolean;
+  UseMake, RelativeObjects: Boolean;
+  function ObjectArg(const Path: String): String;
+  var Base: String;
+  begin
+    Result := Path;
+    if not RelativeObjects then Exit;
+    Base := IncludeTrailingPathDelimiter(FRoot);
+    if StartsStr(Base, Path) then Result := '.\' + Copy(Path, Length(Base) + 1, MaxInt);
+  end;
   // A make target or prerequisite: relative to the project, '/' separators, escaped spaces.
   function MakePath(const Path: String): String;
   begin
@@ -1060,6 +1073,10 @@ begin
     if U.Compile and U.OverrideBuild and (Trim(U.BuildCmd) <> '') and IsSource(U.Path) then UseMake := True;
   if UseMake and (Settings.SyntaxOnly or Settings.Assembly) then
     raise Exception.Create('Custom build commands and make includes need a full build. Turn off syntax-only and assembly output.');
+  // MinGW's linker can lose Unicode directory names. Only use relative object
+  // arguments when the coordinator runs direct commands from the project root.
+  RelativeObjects := Assigned(LinkOutput) and not Profile.IsClang and not UseMake and
+    (Length(FRoot) <> Length(UTF8Decode(FRoot)));
   // Validate every generated path before creating directories, writing resources
   // or makefiles, or deleting an existing static archive.
   OutputPaths(Profile, Settings, False, UseMake, Rc);
@@ -1091,12 +1108,12 @@ begin
     Cmd.Arguments := [Driver, '-c', Cmd.FileName, '-o', Cmd.Output];
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];
-    S := Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(Cmd.Output) + ' ' + Flags;
+    S := Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(ObjectArg(Cmd.Output)) + ' ' + Flags;
     if Recipe = '' then Recipe := S;
     Commands.Add(S);
     Rule(Cmd.Output, MakePath(Cmd.FileName), Recipe);
     if U.Link then begin
-      Objects := Objects + ' ' + Quote(Cmd.Output);
+      Objects := Objects + ' ' + Quote(ObjectArg(Cmd.Output));
       MakeObjects := MakeObjects + ' ' + MakePath(Cmd.Output);
     end;
   end;
@@ -1133,7 +1150,10 @@ begin
       Rule(FTarget, '$(OBJ)', Commands[Commands.Count - 1]);
     end else begin
       for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
-      Link := Link + Objects + ' -o ' + Quote(FTarget) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags;
+      S := FTarget;
+      if Assigned(LinkOutput) and not UseMake and (FOptions.typ in [dptGUI, dptCon]) then
+        S := LinkOutput();
+      Link := Link + Objects + ' -o ' + Quote(S) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags;
       if FOptions.typ = dptDyn then begin
         // CreateDynamicMakeFile: lib<name>.def and lib<name>.a next to the DLL.
         LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);

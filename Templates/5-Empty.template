@@ -3,7 +3,8 @@ ver=1
 Name=Empty Project
 Icon=Empty.ico
 svg=Empty.svg
-Description=An empty project
+Description=Start with a blank source file and write your own main function.
+Standalone=1
 Catagory=Basic
 
 [Unit0]

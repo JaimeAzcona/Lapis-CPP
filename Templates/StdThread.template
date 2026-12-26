@@ -4,6 +4,7 @@ Name=std::thread
 Icon=Software.ico
 svg=Software.svg
 Description=A C++ multithreading example
+CppOnly=1
 Category=Console
 
 [Unit0]

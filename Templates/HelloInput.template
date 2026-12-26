@@ -4,11 +4,12 @@ Name=Input Loop
 Icon=ConsoleToo.ico
 svg=ConsoleToo.svg
 Description=A console with an input loop
+Standalone=1
 Category=Console
 
 [Unit0]
 CName=main.c
-CppName=main.c
+CppName=main.cpp
 C=HelloInput_c.txt
 Cpp=HelloInput_cpp.txt
 

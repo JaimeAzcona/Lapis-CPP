@@ -1,6 +1,4 @@
-// make sure to link to the libraries libd3d9.a and libd3dx9_43.a
-// - copy the two files from the lib directory of your compiler
-// - open project options >> parameters and add both using "Add Library or Object"
+// The template links d3d9 and d3dx9_43. The DirectX 9 runtime is required.
 
 #include <windows.h>
 #include <windowsx.h>

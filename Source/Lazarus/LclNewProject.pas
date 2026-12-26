@@ -7,19 +7,20 @@ unit LclNewProject;
 
 interface
 
-uses Classes, SysUtils, Controls, StdCtrls, Forms, ProjectTemplates;
+uses Classes, SysUtils, Controls, StdCtrls, Forms, Dialogs, ProjectTemplates;
 
 type
   TNewProjectDialog = class(TForm)
   private
     FList: TListBox;
-    FDescription: TLabel;
+    FDescription, FPreview: TLabel;
     FName: TEdit;
     FC, FCpp: TRadioButton;
-    FDefault: TCheckBox;
+    FDefault, FSource: TCheckBox;
+    FRestoreC: Boolean;
     FOK: TButton;
     FTemplates: TArray<TProjectTemplate>;
-    procedure SelectTemplate(Sender: TObject);
+    procedure SelectTemplate(Sender: TObject; User: Boolean = False);
     procedure Changed(Sender: TObject);
     procedure Accept(Sender: TObject);
   public
@@ -28,14 +29,16 @@ type
     function ProjectName: String;
     function UseCpp: Boolean;
     function MakeDefault: Boolean;
+    function SourceOnly: Boolean;
+    procedure ConfigureDestination(S: TSaveDialog);
   end;
 
 implementation
 
-uses Dialogs, LclPrompt;
+uses LclPrompt;
 
 constructor TNewProjectDialog.CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer);
-var T: TProjectTemplate;
+var T: TProjectTemplate; Preferred: Integer;
   function Prompt(const S: String; Y: Integer): TLabel;
   begin
     Result := TLabel.Create(Self);
@@ -49,57 +52,76 @@ begin
   BorderStyle := bsDialog;
   Position := poOwnerFormCenter;
   ClientWidth := 560;
-  ClientHeight := 430;
+  ClientHeight := 484;
+  DesignTimePPI := 96;
   FTemplates := ListTemplates(Dir);
   FList := TListBox.Create(Self);
   FList.Parent := Self;
-  FList.SetBounds(12, 12, 536, 220);
-  for T in FTemplates do
+  FList.SetBounds(12, 36, 536, 182);
+  FList.AccessibleName := 'Project template';
+  Prompt('&Template', 10).FocusControl := FList;
+  Preferred := 0;
+  for T in FTemplates do begin
+    if SameText(ExtractFileName(T.FileName), '2-ConsoleApp.template') then Preferred := FList.Count;
     if T.Category <> '' then FList.Items.Add(T.Name + '   (' + T.Category + ')')
     else FList.Items.Add(T.Name);
-  FList.OnClick := SelectTemplate;
+  end;
   FList.OnDblClick := Accept;
-  Prompt('Description:', 244);
+  Prompt('Description', 230);
   FDescription := TLabel.Create(Self);
   FDescription.Parent := Self;
-  FDescription.SetBounds(132, 244, 416, 44);
+  FDescription.SetBounds(132, 230, 416, 44);
   FDescription.WordWrap := True;
   FDescription.AutoSize := False;
-  Prompt('Name:', 298);
   FName := TEdit.Create(Self);
   FName.Parent := Self;
-  FName.SetBounds(132, 294, 416, 27);
+  FName.SetBounds(132, 278, 416, 27);
+  FName.AccessibleName := 'Project or source file name';
+  Prompt('&Name', 282).FocusControl := FName;
   FName.Text := 'Project' + IntToStr(Number);
-  FName.OnChange := Changed;
   FC := TRadioButton.Create(Self);
   FC.Parent := Self;
-  FC.SetBounds(132, 332, 140, 24);
+  FC.SetBounds(132, 312, 140, 24);
   FC.Caption := '&C Project';
   FCpp := TRadioButton.Create(Self);
   FCpp.Parent := Self;
-  FCpp.SetBounds(280, 332, 140, 24);
+  FCpp.SetBounds(280, 312, 140, 24);
   FCpp.Caption := 'C&++ Project';
   FCpp.Checked := DefCpp;
   FC.Checked := not DefCpp;
   FDefault := TCheckBox.Create(Self);
   FDefault.Parent := Self;
-  FDefault.SetBounds(132, 360, 300, 24);
+  FDefault.SetBounds(132, 340, 300, 24);
   FDefault.Caption := '&Make default language';
+  FSource := TCheckBox.Create(Self);
+  FSource.Parent := Self;
+  FSource.SetBounds(132, 368, 416, 24);
+  FSource.Caption := 'Create a single &source file without a .dev project';
+  FPreview := TLabel.Create(Self);
+  FPreview.Parent := Self;
+  FPreview.AutoSize := False;
+  FPreview.ShowAccelChar := False;
+  FPreview.WordWrap := True;
+  FPreview.SetBounds(12, 402, 536, 40);
   FOK := TButton.Create(Self);
   FOK.Parent := Self;
-  FOK.SetBounds(350, 390, 94, 32);
+  FOK.SetBounds(350, 444, 94, 32);
   FOK.Default := True;
   FOK.Caption := 'OK';
   FOK.OnClick := Accept;
   with TButton.Create(Self) do begin
     Parent := Self;
-    SetBounds(454, 390, 94, 32);
+    SetBounds(454, 444, 94, 32);
     Cancel := True;
     ModalResult := mrCancel;
     Caption := 'Cancel';
   end;
-  if FList.Items.Count > 0 then FList.ItemIndex := 0;
+  FList.OnSelectionChange := SelectTemplate;
+  FName.OnChange := Changed;
+  FSource.OnChange := Changed;
+  if FList.Items.Count > 0 then FList.ItemIndex := Preferred;
   SelectTemplate(nil);
+  ActiveControl := FList;
 end;
 
 function TNewProjectDialog.Template: TProjectTemplate;
@@ -109,7 +131,7 @@ end;
 
 function TNewProjectDialog.ProjectName: String;
 begin
-  Result := Trim(FName.Text);
+  Result := FName.Text;
 end;
 
 function TNewProjectDialog.UseCpp: Boolean;
@@ -119,34 +141,76 @@ end;
 
 function TNewProjectDialog.MakeDefault: Boolean;
 begin
-  Result := FDefault.Checked;
+  Result := FDefault.Enabled and FDefault.Checked;
 end;
 
-procedure TNewProjectDialog.SelectTemplate(Sender: TObject);
+function TNewProjectDialog.SourceOnly: Boolean;
 begin
-  if FList.ItemIndex >= 0 then FDescription.Caption := Template.Description
-  else FDescription.Caption := '';
+  Result := FSource.Checked and Template.CanStandAlone;
+end;
+
+procedure TNewProjectDialog.ConfigureDestination(S: TSaveDialog);
+begin
+  if SourceOnly then begin
+    S.Title := 'Save New Source File';
+    if UseCpp then begin
+      S.Filter := 'C++ source (*.cpp)|*.cpp';
+      S.DefaultExt := 'cpp';
+    end else begin
+      S.Filter := 'C source (*.c)|*.c';
+      S.DefaultExt := 'c';
+    end;
+  end else begin
+    S.Title := 'Save New Project';
+    S.Filter := 'Dev-C++ project (*.dev)|*.dev';
+    S.DefaultExt := 'dev';
+  end;
+  S.FileName := ProjectName + '.' + S.DefaultExt;
+  S.Options := (S.Options - [ofOverwritePrompt]) + [ofPathMustExist, ofNoReadOnlyReturn, ofNoChangeDir];
+end;
+
+procedure TNewProjectDialog.SelectTemplate(Sender: TObject; User: Boolean);
+begin
+  if FList.ItemIndex >= 0 then begin
+    FDescription.Caption := Template.Description;
+    if Template.CppOnly then begin
+      if FC.Enabled then FRestoreC := FC.Checked;
+      FC.Enabled := False;
+      FCpp.Checked := True;
+    end else if not FC.Enabled then begin
+      FC.Enabled := True;
+      if FRestoreC then FC.Checked := True;
+    end;
+    FDefault.Enabled := FC.Enabled;
+    FSource.Enabled := Template.CanStandAlone;
+    if not FSource.Enabled then FSource.Checked := False;
+  end else begin
+    FDescription.Caption := 'No templates found. Restore the Templates folder next to Lapis++.';
+    FSource.Enabled := False;
+  end;
   Changed(Sender);
 end;
 
 procedure TNewProjectDialog.Changed(Sender: TObject);
+var Problem: String;
 begin
-  FOK.Enabled := (FList.ItemIndex >= 0) and (ProjectName <> '');
+  Problem := ProjectNameProblem(ProjectName);
+  FOK.Enabled := (FList.ItemIndex >= 0) and (Problem = '');
+  if not FOK.Enabled then FPreview.Caption := Problem
+  else if SourceOnly then FPreview.Caption := 'Choose a new source file in the next dialog.'
+  else FPreview.Caption := Format('Choose an empty folder next. The .dev project and %d source or resource file(s) will be saved together.', [Template.UnitCount]);
 end;
 
 procedure TNewProjectDialog.Accept(Sender: TObject);
-const Invalid = ['\', '/', ':', '*', '?', '"', '<', '>', '|'];
-var Ch: Char;
 begin
   // The selection can change without OnClick (keyboard or another process); check it again.
   if FList.ItemIndex < 0 then Exit;
-  if ProjectName = '' then Exit;
-  for Ch in ProjectName do
-    if (Ch in Invalid) or (Ch < ' ') then begin
-      MessageDlg('A project name cannot contain \ / : * ? " < > | or control characters.',
-        mtError, [mbOK], 0);
-      Exit;
-    end;
+  SelectTemplate(Sender);
+  if not FOK.Enabled then begin
+    MessageDlg(FPreview.Caption, mtError, [mbOK], 0);
+    FName.SetFocus;
+    Exit;
+  end;
   ModalResult := mrOK;
 end;
 
