@@ -44,7 +44,7 @@ procedure TBench.FormTyping(const Kind, Scenario, Condition: String; Groups: Int
 var
   Folder, Text, Before: String;
   I, G, K, Column, ChangedFiles: Integer;
-  {$IFNDEF CONTROL}AnswersBefore: Integer;{$ENDIF}
+  {$IFNDEF CONTROL}AnswersBefore, MeasuredAnswers: Integer;{$ENDIF}
   Due, Began, Limit, Reports: Int64;
   Took: Double;
   Writer: TProcessInformation;
@@ -96,7 +96,10 @@ begin
   {$ENDIF}
   Writer := Default(TProcessInformation);
   Began := 0;
-  {$IFNDEF CONTROL}AnswersBefore := 0;{$ENDIF}
+  {$IFNDEF CONTROL}
+  AnswersBefore := 0;
+  MeasuredAnswers := 0;
+  {$ENDIF}
   FormWindowProc := Main.Text.WindowProc;
   Main.Text.WindowProc := FormKeyPaint;
   try
@@ -124,7 +127,11 @@ begin
         Need((FormPainted > 0) and (Main.Text.LineText = Before), 'the typed character was painted');
         Took := Ms(FormPainted - Due);
         Stall.Finish; // from the last key on, so also what happens between the keys
-        {$IFNDEF CONTROL}if Condition = 'candidate' then Broker.NoteInput;{$ENDIF}
+        {$IFNDEF CONTROL}
+        if (G = Groups + FormWarmups) and (K = KeysInARow) then
+          MeasuredAnswers := Outcomes[Ord(goAnswered)] - AnswersBefore;
+        if Condition = 'candidate' then Broker.NoteInput;
+        {$ENDIF}
         Inc(RowCount);
         ChangedFiles := 0;
         if Shared <> nil then ChangedFiles := Shared^.Files;
@@ -156,7 +163,7 @@ begin
   {$IFNDEF CONTROL}
   if Assigned(FormTickets) then begin
     DrainFormGraph;
-    Need(Outcomes[Ord(goAnswered)] > AnswersBefore, 'the typing graph answered during the writer workload');
+    Need(MeasuredAnswers > 0, 'the typing graph answered during the writer workload');
     OnGraphStarted := nil;
     FreeAndNil(FormTickets);
   end;
@@ -166,7 +173,7 @@ begin
   for I := Low(Outcomes) to High(Outcomes) do Write(' ', OutcomeNames[TGraphOutcome(I)], '=', Outcomes[I]);
   WriteLn(' held=', FormHeld);
   Write('form graph submitted=', FormSubmitted, ' sent=', FormSent, ' finished=', FormCompleted, ' unsent=', FormUnsent,
-    ' measured_answers=', Outcomes[Ord(goAnswered)] - AnswersBefore);
+    ' measured_answers=', MeasuredAnswers);
   {$ENDIF}
   WriteLn;
   {$IFNDEF CONTROL}Broker.Limits := Harsh;{$ENDIF}

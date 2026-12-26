@@ -1237,6 +1237,8 @@ def check_step_runs(directory, step, names):
     elif lane and lane[1] in LANES:
         scenarios = arguments[arguments.index("-Scenarios") + 1] if "-Scenarios" in arguments else ""
         require(bool(scenarios) == bool(lane[2]), f"step {name} selects the wrong scenarios")
+        if "-ProductLimit" in arguments and not scenarios:
+            scenarios = "references,edit-references"
         expected = {(".", lane[1], variant, int(lane[3]), scenarios) for variant in VARIANTS}
     elif case and case[1] == "form" and case[3] in FORM:
         expected = {("form", f"form-live-{case[2]}-{case[3]}", condition, n, "")

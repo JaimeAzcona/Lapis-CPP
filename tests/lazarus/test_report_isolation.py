@@ -875,6 +875,15 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not own exactly its planned runs"):
             gate.check_step_runs(self.root, step, [receipts[0], receipts[0]])
 
+        product = "live-cpp-1-product"
+        step = dict(name=f"{product}-2", arguments=["-Live", "cpp", "-Index", "-ProductLimit", "-Round", "2", "-Attempts", "40"])
+        receipts = []
+        for serial, variant in enumerate(gate.VARIANTS, 1):
+            base, _, _, _ = synthetic(self.root, lane=product, variant=variant, n=2,
+                                      scenarios="references,edit-references", serial=serial)
+            receipts.append(base.with_suffix(".json").name)
+        gate.check_step_runs(self.root, step, receipts)
+
     def report(self):
         """The findings about runs. Everything else is missing here."""
         code, text = printed(gate.report, self.root)
@@ -1354,6 +1363,7 @@ class Evidence(unittest.TestCase):
                 (dict(log=("form seconds", "from seconds")), "no count of the changed files"), (dict(log=("files=9000", "files=90")), "too little"),
                 (dict(log=("batches=7", "batches=1")), "too little"), (dict(log=("reports=7", "reports=0")), "0 reports"),
                 (dict(log=("answered=40", "answered=0")), "graph activity"), (dict(log=(" timeout=0", "")), "graph activity"),
+                (dict(log=("measured_answers=40", "measured_answers=0")), "graph answers during measured typing"),
                 (dict(drop=True, log=("rows 190", "rows 189")), "missing or unexpected keys")):
             with self.subTest(more=more):
                 problems = run("cpp-switch-candidate-r1", **more)[0][0]
