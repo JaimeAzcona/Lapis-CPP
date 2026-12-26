@@ -40,7 +40,7 @@ type
     Tools, FormatPage, EditorPage: TTabSheet;
     Appearance, Scheme, Face: TComboBox;
     SizeEdit, TabEdit, EdgeEdit: TEdit;
-    IndentAuto, UseSpaces, Numbers, CurrentLine, AutoClose: TCheckBox;
+    IndentAuto, UseSpaces, Numbers, CurrentLine, AutoClose, DefaultCpp: TCheckBox;
     CompilerPage, ColorsPage, PythonPage: TTabSheet;
     PythonWidth: TEdit;
     PySpaces, PyEnabled: TCheckBox;
@@ -56,7 +56,10 @@ type
     Capture, Pause, Clangd, ClangdIndexBox, CMake, OnSave, Braced: TCheckBox;
     ClangdExe, CMakeExe, VcpkgDir, RecoveryTime, Indent, TabWidth, Limit: TEdit;
     Style, Bracket: TComboBox;
-    FOptions: TPreferences;
+    FOriginal, FOptions: TPreferences;
+    procedure BrowsePath(Sender: TObject);
+    procedure CategoryKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure RevertClick(Sender: TObject);
     procedure SetValues(const Value: TPreferences);
     procedure ChangeStyle(Sender: TObject);
     procedure DefaultsClick(Sender: TObject);
@@ -73,7 +76,7 @@ type
 
 implementation
 
-uses LapisTheme, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt, FpcFiles;
+uses LapisTheme, IniFiles, Dialogs, Math, Windows, LCLType, CMakeSupport, LclPrompt, FpcFiles;
 
 const
   TokenCaptions: array[0..9] of String = ('Assembler', 'Comment', 'Identifier', 'Illegal character',
@@ -128,7 +131,8 @@ begin
     Dark := Appearance = 10;
     SystemStyle := not (Appearance in [9, 10]);
     Scheme := EnsureRange(ReadInteger('Editor', 'ColorScheme', 14 + Ord(Dark)), 0, 15);
-    EditorFont := ReadString('Editor', 'Font', EditorFont);
+    EditorFont := Trim(ReadString('Editor', 'Font', EditorFont));
+    if EditorFont = '' then EditorFont := 'Consolas';
     EditorSize := EnsureRange(ReadInteger('Editor', 'FontSize', EditorSize), 6, 72);
     EditorTab := EnsureRange(ReadInteger('Editor', 'TabSize', EditorTab), 1, 32);
     Ruler := EnsureRange(ReadInteger('Editor', 'RightEdge', Ruler), 0, 1000);
@@ -259,38 +263,56 @@ var I: Integer;
     Result.SetBounds(16, Y, 470, 24);
     Result.Caption := S;
   end;
-  procedure LabelAt(P: TWinControl; const S: String; Y: Integer);
+  procedure LabelAt(P: TWinControl; const S: String; Y: Integer; Target: TWinControl = nil);
   begin
     with TLabel.Create(Self) do begin
       Parent := P;
       SetBounds(16, Y + 5, 200, 26);
       Caption := S;
+      FocusControl := Target;
+      if Assigned(Target) then Target.AccessibleName := S;
     end;
   end;
   function Field(P: TWinControl; const S: String; Y: Integer): TEdit;
   begin
-    LabelAt(P, S, Y);
     Result := TEdit.Create(Self);
     Result.Parent := P;
     Result.SetBounds(202, Y, 303, 26);
+    LabelAt(P, S, Y, Result);
+  end;
+  function PathField(P: TWinControl; const S: String; Y: Integer): TEdit;
+  var B: TButton;
+  begin
+    Result := Field(P, S, Y);
+    Result.Width := 213;
+    B := TButton.Create(Self);
+    B.Parent := P;
+    B.SetBounds(421, Y - 1, 84, 28);
+    B.Caption := 'Browse...';
+    B.AccessibleName := 'Browse for ' + S;
+    B.Tag := PtrInt(Result);
+    B.OnClick := BrowsePath;
   end;
   function Choice(const S: String; Y: Integer): TComboBox;
   begin
-    LabelAt(FormatPage, S, Y);
     Result := TComboBox.Create(Self);
     Result.Parent := FormatPage;
     Result.SetBounds(202, Y, 303, 25);
     Result.Style := csDropDownList;
+    LabelAt(FormatPage, S, Y, Result);
   end;
 begin
   inherited CreateNew(AOwner);
   Caption := 'Environment Options';
+  KeyPreview := True;
+  OnKeyDown := CategoryKey;
   Position := poOwnerFormCenter;
   BorderStyle := bsDialog;
   ClientWidth := 538;
   ClientHeight := 462;
   Pages := TPageControl.Create(Self);
   Pages.Parent := Self;
+  Pages.AccessibleName := 'Settings categories';
   Pages.SetBounds(6, 6, 526, 402);
   Tools := TTabSheet.Create(Self);
   Tools.PageControl := Pages;
@@ -306,17 +328,17 @@ begin
   ClangdIndexBox.Hint := 'Off by default. clangd then indexes every file in compile_commands.json' + LineEnding +
     '(the root''s own, else the Lapis CMake build of the current profile) and keeps the index in' + LineEnding +
     '.cache\clangd beside it, inside the project folder. Uses more CPU, memory and disk.';
-  ClangdExe := Field(Tools, 'clangd executable', 42);
+  ClangdExe := PathField(Tools, 'clangd executable', 42);
   CMake := Toggle(Tools, 'Build the files of a CMake project with CMake', 83);
-  CMakeExe := Field(Tools, 'CMake executable', 114);
-  VcpkgDir := Field(Tools, 'vcpkg folder', 148);
+  CMakeExe := PathField(Tools, 'CMake executable', 114);
+  VcpkgDir := PathField(Tools, 'vcpkg folder', 148);
   LabelAt(Tools, 'Leave paths blank for automatic detection.', 173);
   RecoveryTime := Field(Tools, 'Recovery interval (s)', 206);
   LabelAt(Tools, 'Use 0 to turn recovery off, or 5 to 86400 seconds.', 235);
   Pause := Toggle(Tools, 'Pause console programs after exit', 268);
   Capture := Toggle(Tools, 'Send output to Compile Log instead of opening a console (no input)', 295);
-  LabelAt(Tools, 'Interface style', 327);
   Appearance := TComboBox.Create(Self);
+  LabelAt(Tools, 'Interface style', 327, Appearance);
   Appearance.Parent := Tools;
   Appearance.SetBounds(202, 327, 303, 26);
   Appearance.Style := csDropDownList;
@@ -327,15 +349,15 @@ begin
   EditorPage := TTabSheet.Create(Self);
   EditorPage.PageControl := Pages;
   EditorPage.Caption := 'Editor';
-  LabelAt(EditorPage, 'Color scheme', 12);
   Scheme := TComboBox.Create(Self);
+  LabelAt(EditorPage, 'Color scheme', 12, Scheme);
   Scheme.Parent := EditorPage;
   Scheme.SetBounds(202, 12, 303, 26);
   Scheme.Style := csDropDownList;
   for I := Low(SchemeNames) to High(SchemeNames) do Scheme.Items.Add(SchemeNames[I]);
   Scheme.OnChange := SchemeChange;
-  LabelAt(EditorPage, 'Font', 52);
   Face := TComboBox.Create(Self);
+  LabelAt(EditorPage, 'Font', 52, Face);
   Face.Parent := EditorPage;
   Face.SetBounds(202, 52, 303, 26);
   Face.Items.Assign(Screen.Fonts);
@@ -352,8 +374,11 @@ begin
   CompilerPage.Caption := 'Compiler';
   CompilerAdd := Field(CompilerPage, 'Add to compiler command', 12);
   LinkerAdd := Field(CompilerPage, 'Add to linker command', 52);
-  LabelAt(CompilerPage, 'Applied with every compiler profile to single files and .dev projects,', 92);
-  LabelAt(CompilerPage, 'for example -Wall -Wextra -std=c++20 or -static. CMake projects use CMakeLists.txt.', 116);  Style := Choice('Base style', 12);
+  LabelAt(CompilerPage, 'These flags apply to single files and .dev projects in every profile.', 92);
+  LabelAt(CompilerPage, 'CMake projects use CMakeLists.txt.', 116);
+  LabelAt(CompilerPage, 'To change compilers, open Tools > Compiler Options.', 152);
+  DefaultCpp := Toggle(CompilerPage, 'Use C++ by default for new C/C++ projects', 204);
+  Style := Choice('Base style', 12);
   for I := Low(BaseStyles) to High(BaseStyles) do Style.Items.Add(BaseStyles[I]);
   Bracket := Choice('Open bracket alignment', 47);
   for I := Low(Brackets) to High(Brackets) do Bracket.Items.Add(Brackets[I]);
@@ -373,10 +398,13 @@ begin
   PythonWidth := Field(PythonPage, 'Indent width', 12);
   PySpaces := Toggle(PythonPage, 'Use spaces for tabs in Python', 52);
   PyEnabled := Toggle(PythonPage, 'Use Pyright for Python files', 104);
-  NodeEdit := Field(PythonPage, 'Node executable', 146);
-  ScriptEdit := Field(PythonPage, 'langserver.index.js', 188);
+  NodeEdit := PathField(PythonPage, 'Node executable', 146);
+  ScriptEdit := PathField(PythonPage, 'langserver.index.js', 188);
   LabelAt(PythonPage, 'Leave paths blank for automatic detection.', 234);
+  LabelAt(PythonPage, 'To run scripts, choose Tools > Python Interpreter.', 272);
+  LabelAt(PythonPage, 'Node and Pyright are optional and provide editor support.', 296);
   TokenList := TListBox.Create(Self);
+  TokenList.AccessibleName := 'Syntax elements';
   TokenList.Parent := ColorsPage;
   TokenList.SetBounds(16, 12, 170, 196);
   for I := Low(TokenCaptions) to High(TokenCaptions) do TokenList.Items.Add(TokenCaptions[I]);
@@ -387,6 +415,7 @@ begin
     Caption := 'Foreground';
   end;
   Fore := TColorBox.Create(Self);
+  Fore.AccessibleName := 'Foreground';
   Fore.Parent := ColorsPage;
   Fore.Style := [cbStandardColors, cbExtendedColors, cbIncludeNone, cbCustomColor, cbPrettyNames];
   Fore.SetBounds(300, 12, 205, 26);
@@ -398,6 +427,7 @@ begin
     Caption := 'Background';
   end;
   Back := TColorBox.Create(Self);
+  Back.AccessibleName := 'Background';
   Back.Parent := ColorsPage;
   Back.Style := Fore.Style;
   Back.NoneColorColor := clWhite;
@@ -426,6 +456,7 @@ begin
   end;
   PreviewCpp := TSynCppSyn.Create(Self);
   Preview := TSynEdit.Create(Self);
+  Preview.AccessibleName := 'Editor color preview';
   Preview.Parent := ColorsPage;
   Preview.SetBounds(16, 218, 489, 146);
   Preview.Highlighter := PreviewCpp;
@@ -437,11 +468,28 @@ begin
   Preview.Font.Size := 10;
   Preview.Lines.Text := PreviewText;
   TokenList.ItemIndex := 0;
+  with TLabel.Create(Self) do begin
+    Parent := Self;
+    SetBounds(210, 426, 110, 22);
+    Caption := 'Tabs  Ctrl+1-6';
+    Hint := 'Jump to a settings tab by number.';
+    ShowHint := True;
+  end;
   with TButton.Create(Self) do begin
     Parent := Self;
     Caption := 'Defaults';
     SetBounds(12, 418, 94, 32);
     OnClick := DefaultsClick;
+    Hint := 'Reset all tabs to defaults. Cancel discards the changes.';
+    ShowHint := True;
+  end;
+  with TButton.Create(Self) do begin
+    Parent := Self;
+    Caption := 'Revert';
+    SetBounds(114, 418, 84, 32);
+    Hint := 'Undo changes on all tabs since opening this dialog.';
+    ShowHint := True;
+    OnClick := RevertClick;
   end;
   with TButton.Create(Self) do begin
     Parent := Self;
@@ -483,6 +531,7 @@ begin
   CurrentLine.Checked := Value.HighlightLine;
   AutoClose.Checked := Value.CloseBrackets;
   CompilerAdd.Text := Value.AddCompiler;
+  DefaultCpp.Checked := Value.DefCpp;
   LinkerAdd.Text := Value.AddLinker;
   Pause.Checked := Value.ConsolePause;
   Capture.Checked := Value.CaptureOutput;
@@ -573,27 +622,68 @@ begin
   SetValues(Value);
 end;
 
+procedure TOptionsDialog.RevertClick(Sender: TObject);
+begin
+  SetValues(FOriginal);
+end;
+
+procedure TOptionsDialog.CategoryKey(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Shift <> [ssCtrl]) or (Key < VK_1) or (Key >= VK_1 + Pages.PageCount) then Exit;
+  Pages.SetFocus;
+  Pages.ActivePageIndex := Key - VK_1;
+  Key := 0;
+end;
+
+function PathText(Field: TEdit): String;
+begin
+  Result := Trim(Field.Text);
+  if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+    Result := Copy(Result, 2, Length(Result) - 2);
+end;
+
+procedure TOptionsDialog.BrowsePath(Sender: TObject);
+var Field: TEdit; Path: String;
+begin
+  Field := TEdit(TButton(Sender).Tag);
+  if Field = VcpkgDir then begin
+    if SelectDirectory('Select the vcpkg folder', PathText(Field), Path) then Field.Text := Path;
+  end else
+    with TOpenDialog.Create(Self) do try
+      Title := 'Select ' + Field.AccessibleName;
+      if Field = ScriptEdit then Filter := 'Pyright (langserver.index.js)|langserver.index.js'
+      else Filter := 'Executable (*.exe)|*.exe';
+      Options := Options + [ofFileMustExist, ofPathMustExist, ofNoChangeDir];
+      if FileExists(PathText(Field)) then FileName := PathText(Field);
+      if Execute then Field.Text := FileName;
+    finally Free end;
+  Field.SetFocus;
+end;
+
 procedure TOptionsDialog.Accept(Sender: TObject);
   procedure Invalid(Field: TEdit; const S: String);
   begin
     Pages.ActivePage := TTabSheet(Field.Parent);
-    MessageDlg(S, mtError, [mbOK], 0);
+    MessageDlg(Field.AccessibleName + LineEnding + S, mtError, [mbOK], 0);
     Field.SetFocus;
+    Field.SelectAll;
     Abort;
   end;
   function Tool(Field: TEdit): String;
   begin
-    Result := Trim(Field.Text);
+    Result := PathText(Field);
     if (Result <> '') and (not FileExists(Result) or not SameText(ExtractFileExt(Result), '.exe')) then
       Invalid(Field, 'Choose an existing executable or leave this path empty.');
     if Result <> '' then Result := ExpandFileName(Result);
   end;
-  function Number(Field: TEdit; Max: Integer): Integer;
+  function Number(Field: TEdit; Max: Integer; Min: Integer = 0): Integer;
   begin
-    if Trim(Field.Text) = '' then Exit(0);
+    if (Min = 0) and (Trim(Field.Text) = '') then Exit(0);
     Result := StrToIntDef(Field.Text, -1);
-    if (Result < 1) or (Result > Max) then
-      Invalid(Field, Format('Enter 1 to %d or leave this setting blank.', [Max]));
+    if (Result < Math.Max(Min, 1)) or (Result > Max) then begin
+      if Min = 0 then Invalid(Field, Format('Enter 1 to %d or leave this setting blank.', [Max]))
+      else Invalid(Field, Format('Enter a number from %d to %d.', [Min, Max]));
+    end;
   end;
 begin
   FOptions.SystemStyle := Appearance.ItemIndex = 0;
@@ -601,15 +691,13 @@ begin
   FOptions.Scheme := Scheme.ItemIndex;
   FOptions.EditorFont := Trim(Face.Text);
   if FOptions.EditorFont = '' then FOptions.EditorFont := 'Consolas';
-  FOptions.EditorSize := Number(SizeEdit, 72);
-  if FOptions.EditorSize < 6 then Invalid(SizeEdit, 'Use a font size from 6 to 72.');
-  FOptions.EditorTab := Number(TabEdit, 32);
-  FOptions.PythonTab := Number(PythonWidth, 32);
-  if FOptions.PythonTab = 0 then Invalid(PythonWidth, 'Use a Python indent width from 1 to 32.');
+  FOptions.EditorSize := Number(SizeEdit, 72, 6);
+  FOptions.EditorTab := Number(TabEdit, 32, 1);
+  FOptions.PythonTab := Number(PythonWidth, 32, 1);
   FOptions.PythonSpaces := PySpaces.Checked;
   FOptions.UsePyright := PyEnabled.Checked;
-  FOptions.NodePath := Trim(NodeEdit.Text);
-  FOptions.PyrightPath := Trim(ScriptEdit.Text);
+  FOptions.NodePath := PathText(NodeEdit);
+  FOptions.PyrightPath := PathText(ScriptEdit);
   if FOptions.UsePyright then begin
     FOptions.NodePath := Tool(NodeEdit);
     if (FOptions.PyrightPath <> '') and (not FileExists(FOptions.PyrightPath) or
@@ -617,7 +705,6 @@ begin
       Invalid(ScriptEdit, 'Choose the installed Pyright langserver.index.js or leave this blank.');
     if FOptions.PyrightPath <> '' then FOptions.PyrightPath := ExpandFileName(FOptions.PyrightPath);
   end;
-  if FOptions.EditorTab = 0 then Invalid(TabEdit, 'Use a tab width from 1 to 32.');
   if Trim(EdgeEdit.Text) = '0' then FOptions.Ruler := 0 else FOptions.Ruler := Number(EdgeEdit, 1000);
   FOptions.AutoIndent := IndentAuto.Checked;
   FOptions.Spaces := UseSpaces.Checked;
@@ -625,15 +712,21 @@ begin
   FOptions.HighlightLine := CurrentLine.Checked;
   FOptions.CloseBrackets := AutoClose.Checked;
   FOptions.AddCompiler := Trim(CompilerAdd.Text);
+  FOptions.DefCpp := DefaultCpp.Checked;
   FOptions.AddLinker := Trim(LinkerAdd.Text);
   FOptions.ConsolePause := Pause.Checked;
   FOptions.CaptureOutput := Capture.Checked;
   FOptions.UseClangd := Clangd.Checked;
   FOptions.UseCMake := CMake.Checked;
   FOptions.ClangdIndex := ClangdIndexBox.Checked;
-  FOptions.ClangdPath := Tool(ClangdExe);
-  FOptions.CMakePath := Tool(CMakeExe);
-  FOptions.VcpkgPath := Trim(VcpkgDir.Text);
+  // A stale, disabled tool on a removable drive must not block editing unrelated settings.
+  FOptions.ClangdPath := PathText(ClangdExe);
+  if FOptions.UseClangd or (FOptions.ClangdPath <> FOriginal.ClangdPath) then
+    FOptions.ClangdPath := Tool(ClangdExe);
+  FOptions.CMakePath := PathText(CMakeExe);
+  if FOptions.UseCMake or (FOptions.CMakePath <> FOriginal.CMakePath) then
+    FOptions.CMakePath := Tool(CMakeExe);
+  FOptions.VcpkgPath := PathText(VcpkgDir);
   if FOptions.VcpkgPath <> '' then begin
     if not IsVcpkgRoot(FOptions.VcpkgPath) then
       Invalid(VcpkgDir, 'Choose a folder containing vcpkg.exe and the vcpkg CMake toolchain.');
@@ -656,6 +749,7 @@ end;
 function TOptionsDialog.Edit(var Value: TPreferences; Page: Integer): Boolean;
 var I: Integer;
 begin
+  FOriginal := Value;
   FOptions := Value;
   SetValues(Value);
   // Give every page's controls a window now, so automation and keyboard users can reach them.

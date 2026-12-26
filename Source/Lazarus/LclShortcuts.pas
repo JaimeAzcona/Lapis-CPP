@@ -40,8 +40,11 @@ type
     FManager: TShortcutManager;
     FKeys: TArray<TShortCut>;
     FList: TListView;
-    FKey: TEdit;
+    FFilter, FKey: TEdit;
+    FRows: TArray<Integer>;
     FInfo: TLabel;
+    function SelectedCommand: Integer;
+    procedure FilterChange(Sender: TObject);
     procedure SelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure Capture(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure AssignKey(Sender: TObject);
@@ -55,7 +58,7 @@ type
 
 implementation
 
-uses Dialogs, IniFiles, LCLProc, TerminalKeys;
+uses Dialogs, IniFiles, LCLProc, TerminalKeys, Windows, FpcFiles, StrUtils;
 
 function PlainCaption(const S: String): String;
 begin
@@ -198,21 +201,30 @@ begin
 end;
 
 procedure TShortcutManager.Save(const FileName: String);
-var Ini: TMemIniFile; I: Integer;
+var Ini: TMemIniFile; I: Integer; Tmp: String;
 begin
-  ForceDirectories(ExtractFileDir(FileName));
-  Ini := TMemIniFile.Create(FileName);
+  Tmp := TFile.SettingsTempName(FileName);
   try
-    Ini.EraseSection('Shortcuts');
-    for I := 0 to Count - 1 do
-      if FEntries[I].Menu.ShortCut <> FEntries[I].DefaultKey then
-        Ini.WriteInteger('Shortcuts', FEntries[I].Path, FEntries[I].Menu.ShortCut);
-    Ini.UpdateFile;
-  finally Ini.Free end;
+    if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
+      PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;
+    Ini := TMemIniFile.Create(Tmp);
+    try
+      // Keep commands from other versions and unrelated sections.
+      for I := 0 to Count - 1 do
+        if FEntries[I].Menu.ShortCut <> FEntries[I].DefaultKey then
+          Ini.WriteInteger('Shortcuts', FEntries[I].Path, FEntries[I].Menu.ShortCut)
+        else Ini.DeleteKey('Shortcuts', FEntries[I].Path);
+      Ini.UpdateFile;
+    finally Ini.Free end;
+    if not MoveFileExW(PWideChar(UTF8Decode(Tmp)), PWideChar(UTF8Decode(FileName)),
+      MOVEFILE_REPLACE_EXISTING or $8) then RaiseLastOSError;
+  finally
+    if FileExists(Tmp) then SysUtils.DeleteFile(Tmp);
+  end;
 end;
 
 constructor TShortcutDialog.CreateFor(Manager: TShortcutManager);
-var B: TButton; I: Integer;
+var B: TButton;
   procedure ButtonAt(const S: String; X: Integer; Handler: TNotifyEvent);
   begin
     B := TButton.Create(Self);
@@ -230,9 +242,21 @@ begin
   ClientWidth := 650;
   ClientHeight := 432;
   BorderStyle := bsDialog;
+  FFilter := TEdit.Create(Self);
+  FFilter.Parent := Self;
+  FFilter.SetBounds(150, 10, 490, 26);
+  FFilter.AccessibleName := 'Filter commands';
+  with TLabel.Create(Self) do begin
+    Parent := Self;
+    SetBounds(10, 14, 136, 22);
+    Caption := '&Filter commands';
+    FocusControl := FFilter;
+  end;
   FList := TListView.Create(Self);
   FList.Parent := Self;
-  FList.SetBounds(10, 10, 630, 300);
+  FList.AccessibleName := 'Commands and shortcuts';
+  FList.SetBounds(10, 44, 630, 266);
+  FList.HideSelection := False;
   FList.ViewStyle := vsReport;
   FList.RowSelect := True;
   FList.ReadOnly := True;
@@ -241,14 +265,9 @@ begin
   FList.Columns.Add.Caption := 'Shortcut';
   FList.Columns[1].Width := 160;
   FList.OnSelectItem := SelectItem;
-  for I := 0 to Manager.Count - 1 do
-    with FList.Items.Add do begin
-      Caption := Manager[I].Path;
-      if Manager[I].EditorKey <> 0 then SubItems.Add(ShortCutToText(Manager[I].EditorKey) + ' (editor)')
-      else SubItems.Add(ShortCutToText(FKeys[I]));
-    end;
   FKey := TEdit.Create(Self);
   FKey.Parent := Self;
+  FKey.AccessibleName := 'New shortcut';
   FKey.SetBounds(10, 318, 190, 26);
   FKey.ReadOnly := True;
   FKey.Text := 'Press a shortcut';
@@ -264,6 +283,7 @@ begin
   B.Caption := 'Clear';
   B.OnClick := ClearKey;
   FInfo := TLabel.Create(Self);
+  FInfo.AccessibleName := 'Shortcut status';
   FInfo.Parent := Self;
   FInfo.SetBounds(10, 350, 625, 36);
   FInfo.WordWrap := True;
@@ -273,6 +293,42 @@ begin
   ButtonAt('Cancel', 540, nil);
   B.Cancel := True;
   B.ModalResult := mrCancel;
+  FFilter.OnChange := FilterChange;
+  FilterChange(nil);
+end;
+
+function TShortcutDialog.SelectedCommand: Integer;
+var Row: Integer;
+begin
+  Row := FList.ItemIndex;
+  if Row < 0 then Exit(-1);
+  Result := FRows[Row];
+end;
+
+procedure TShortcutDialog.FilterChange(Sender: TObject);
+var I: Integer; Query: String;
+begin
+  Query := Trim(FFilter.Text);
+  FList.Items.BeginUpdate;
+  try
+    FList.Items.Clear;
+    SetLength(FRows, FManager.Count);
+    for I := 0 to FManager.Count - 1 do
+      if (Query = '') or ContainsText(FManager[I].Path, Query) then begin
+        FRows[FList.Items.Count] := I;
+        with FList.Items.Add do begin
+          Caption := FManager[I].Path;
+          SubItems.Add('');
+        end;
+      end;
+    RefreshKeys;
+  finally FList.Items.EndUpdate end;
+  FKey.Tag := 0;
+  FKey.Text := 'Press a shortcut';
+  if FList.Items.Count > 0 then begin
+    FList.ItemIndex := 0;
+    FInfo.Caption := 'Select a command, then focus the shortcut field and press a key combination.';
+  end else FInfo.Caption := 'No matching commands. Clear the filter to see all commands.';
 end;
 
 procedure TShortcutDialog.SelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
@@ -296,17 +352,20 @@ begin
 end;
 
 procedure TShortcutDialog.RefreshKeys;
-var I: Integer;
+var Row, I: Integer;
 begin
-  for I := 0 to High(FKeys) do
-    if FManager[I].EditorKey <> 0 then FList.Items[I].SubItems[0] := ShortCutToText(FManager[I].EditorKey) + ' (editor)'
-    else FList.Items[I].SubItems[0] := ShortCutToText(FKeys[I]);
+  for Row := 0 to FList.Items.Count - 1 do begin
+    I := FRows[Row];
+    if FManager[I].EditorKey <> 0 then FList.Items[Row].SubItems[0] := ShortCutToText(FManager[I].EditorKey) + ' (editor)'
+    else if FKeys[I] = 0 then FList.Items[Row].SubItems[0] := ''
+    else FList.Items[Row].SubItems[0] := ShortCutToText(FKeys[I]);
+  end;
 end;
 
 procedure TShortcutDialog.AssignKey(Sender: TObject);
 var I: Integer; Old: TShortCut; Error: String;
 begin
-  I := FList.ItemIndex;
+  I := SelectedCommand;
   if (I < 0) or (FKey.Tag = 0) then Exit;
   if FManager[I].EditorKey <> 0 then begin FInfo.Caption := 'This shortcut is managed by the editor.'; Exit end;
   Old := FKeys[I];
@@ -320,7 +379,7 @@ end;
 procedure TShortcutDialog.ClearKey(Sender: TObject);
 var I: Integer;
 begin
-  I := FList.ItemIndex;
+  I := SelectedCommand;
   if I < 0 then Exit;
   if FManager[I].EditorKey <> 0 then begin FInfo.Caption := 'This shortcut is managed by the editor.'; Exit end;
   FKeys[I] := 0;

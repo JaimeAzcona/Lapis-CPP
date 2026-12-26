@@ -65,7 +65,7 @@ function QuoteWindowsArgument(const Value: String): String;
 
 implementation
 
-uses fpjson, jsonparser, FpcFiles, StrUtils, Dialogs;
+uses fpjson, jsonparser, FpcFiles, StrUtils, Dialogs, LclPrompt;
 
 function AbsolutePath(const S: String): Boolean;
 begin
@@ -283,6 +283,8 @@ var B: TButton; L: TLabel;
     Result := TEdit.Create(Self);
     Result.Parent := Self;
     Result.SetBounds(250, Y, 440, 26);
+    Result.AccessibleName := L.Caption;
+    L.FocusControl := Result;
     Result.OnChange := ChangeTool;
   end;
   procedure ButtonAt(const S: String; X, Y, W: Integer; Handler: TNotifyEvent; Id: Integer = 0);
@@ -303,6 +305,7 @@ begin
   ClientWidth := 704;
   ClientHeight := 440;
   FList := TListBox.Create(Self);
+  FList.AccessibleName := 'External tools';
   FList.Parent := Self;
   FList.SetBounds(10, 12, 226, 270);
   FList.OnClick := SelectTool;
@@ -320,6 +323,8 @@ begin
   FDir := EditAt(144);
   LabelAt('Arguments, one per line', 250, 178);
   FArgs := TMemo.Create(Self);
+  FArgs.AccessibleName := 'Arguments, one per line';
+  L.FocusControl := FArgs;
   FArgs.Parent := Self;
   FArgs.SetBounds(250, 200, 440, 130);
   FArgs.ScrollBars := ssVertical;
@@ -420,26 +425,52 @@ begin
   D := TOpenDialog.Create(Self);
   try
     D.Filter := 'Executables|*.exe;*.com|All files|*.*';
+    D.Options := D.Options + [ofFileMustExist, ofPathMustExist, ofNoChangeDir];
     D.FileName := FExe.Text;
     if D.Execute then FExe.Text := D.FileName;
   finally D.Free end;
 end;
 
 procedure TExternalToolsDialog.Accept(Sender: TObject);
-var I, J: Integer; Ext: String;
+var I, J: Integer; Ext, Dir, S: String; Context: TToolContext; Args: TStringList;
+  procedure Invalid(Field: TWinControl; const Problem: String);
+  begin
+    FillList(I);
+    MessageDlg(Problem, mtError, [mbOK], 0);
+    Field.SetFocus;
+  end;
 begin
+  // Check substitution syntax without requiring an open file or project.
+  Context.FileName := ParamStr(0);
+  Context.ProjectDir := ExtractFileDir(Context.FileName);
+  Context.WorkspaceDir := Context.ProjectDir;
   for I := 0 to High(FTools) do begin
     if Trim(FTools[I].Name) = '' then begin
-      FillList(I); MessageDlg('Give each tool a name.', mtError, [mbOK], 0); Exit;
+      Invalid(FName, 'Give each tool a name.'); Exit;
     end;
     for J := 0 to I - 1 do if SameText(Trim(FTools[I].Name), Trim(FTools[J].Name)) then begin
-      FillList(I); MessageDlg('Tool names must be unique.', mtError, [mbOK], 0); Exit;
+      Invalid(FName, 'Tool names must be unique.'); Exit;
     end;
     Ext := ExtractFileExt(FTools[I].Executable);
     if not AbsolutePath(FTools[I].Executable) or not FileExists(FTools[I].Executable) or
       not (SameText(Ext, '.exe') or SameText(Ext, '.com')) then begin
-      FillList(I); MessageDlg('Choose an existing executable with an absolute path.', mtError, [mbOK], 0); Exit;
+      Invalid(FExe, 'Choose an existing executable with an absolute path.'); Exit;
     end;
+    Dir := Trim(FTools[I].Directory);
+    try
+      if Pos('$(', Dir) <> 0 then ExpandValue(Dir, Context)
+      else if (Dir <> '') and (not AbsolutePath(Dir) or not DirectoryExists(Dir)) then begin
+        Invalid(FDir, 'Choose an existing absolute folder, use a substitution or leave the directory blank.');
+        Exit;
+      end;
+    except on E: Exception do begin Invalid(FDir, E.Message); Exit end end;
+    Args := TStringList.Create;
+    try
+      Args.Text := FTools[I].Arguments;
+      try
+        for S in Args do ExpandValue(S, Context);
+      except on E: Exception do begin Invalid(FArgs, E.Message); Exit end end;
+    finally Args.Free end;
   end;
   ModalResult := mrOk;
 end;

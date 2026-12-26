@@ -61,6 +61,7 @@ begin
     Caption := 'Interpreter for ' + Folder;
   end;
   Choice := TComboBox.Create(Self);
+  Choice.AccessibleName := 'Python interpreter';
   Choice.Parent := Self;
   Choice.SetBounds(16,60,482,28);
   PythonInterpreters(Folder, Choice.Items);
@@ -143,6 +144,14 @@ begin
       Exit;
     end;
     Exe := Trim(Choice.Text);
+    if (Length(Exe) >= 2) and (Exe[1] = '"') and (Exe[Length(Exe)] = '"') then
+      Exe := Copy(Exe, 2, Length(Exe) - 2);
+    if Exe = '' then begin
+      Info.Caption := 'Choose a trusted Python 3 executable or use Browse to locate python.exe.';
+      Choice.SetFocus;
+      Exit;
+    end;
+    Choice.Text := Exe;
     if TButton(Sender).Tag = 4 then begin
       if MessageDlg('Create .venv in ' + Folder + ' using ' + Exe + '?', mtConfirmation,
         [mbYes,mbNo],0,mbNo) <> mrYes then Exit;
@@ -199,9 +208,9 @@ begin
     D.Build(Settings, Hint);
     Result := D.ShowModal = mrOK;
     if Result then begin
+      D.Pending.Interpreter := Trim(D.Choice.Text);
+      D.Pending.Save;
       Settings := D.Pending;
-      Settings.Interpreter := Trim(D.Choice.Text);
-      Settings.Save;
       Version := D.Version;
     end;
   finally D.Free end;
@@ -216,6 +225,7 @@ end;
 
 function EditPythonRun(var Settings: TPythonSettings): Boolean;
 var F: TForm; Args, Dir: TEdit; Vars: TMemo; Ok, Cancel: TButton; S: String; Bad: Boolean;
+  Pending: TPythonSettings;
   function Caption(const Text: String; Y: Integer): TLabel;
   begin
     Result := TLabel.Create(F);
@@ -234,16 +244,21 @@ begin
     F.ClientHeight := 344;
     Caption('Arguments (a command line: quote values that contain spaces)', 10);
     Args := TEdit.Create(F);
+    Args.AccessibleName := 'Program arguments';
     Args.Parent := F;
     Args.SetBounds(12, 32, 560, 26);
     Args.Text := Settings.Args;
-    Caption('Working directory (empty: ' + Settings.Root + ')', 68).ShowAccelChar := False;
+    Caption('Working directory (leave blank to use the project folder)', 68);
     Dir := TEdit.Create(F);
+    Dir.AccessibleName := 'Working directory';
+    Dir.Hint := Settings.Root;
+    Dir.ShowHint := True;
     Dir.Parent := F;
     Dir.SetBounds(12, 90, 560, 26);
     Dir.Text := Settings.WorkDir;
     Caption('Environment for the program only, one NAME=value per line', 126);
     Vars := TMemo.Create(F);
+    Vars.AccessibleName := 'Environment variables';
     Vars.Parent := F;
     Vars.SetBounds(12, 148, 560, 140);
     Vars.ScrollBars := ssAutoBoth;
@@ -263,20 +278,30 @@ begin
     Cancel.SetBounds(486, 302, 86, 30);
     repeat
       if F.ShowModal <> mrOK then Exit;
+      Pending := Settings;
+      Pending.WorkDir := Trim(Dir.Text);
+      if not DirectoryExists(PythonWorkDir(Pending)) then begin
+        MessageDlg('Select an existing working directory or clear it to use the project folder.', mtWarning, [mbOK], 0);
+        F.ActiveControl := Dir;
+        Dir.SelectAll;
+        Bad := True;
+        Continue;
+      end;
       Bad := False;
       for S in Vars.Lines do
         if (Trim(S) <> '') and ((Pos('=', S) < 2) or (Trim(Copy(S, 1, Pos('=', S) - 1)) <> Copy(S, 1, Pos('=', S) - 1))) then begin
-          MessageDlg('Use NAME=value for each variable: ' + S, mtWarning, [mbOK], 0);
+          MessageDlg('Use NAME=value for each variable. Check the names for extra spaces.', mtWarning, [mbOK], 0);
+          F.ActiveControl := Vars;
           Bad := True;
           Break;
         end;
     until not Bad;
-    Settings.Args := Trim(Args.Text);
-    Settings.WorkDir := Trim(Dir.Text);
-    Settings.Env := nil;
+    Pending.Args := Trim(Args.Text);
+    Pending.Env := nil;
     for S in Vars.Lines do
-      if Trim(S) <> '' then Settings.Env := Settings.Env + [S];
-    Settings.Save;
+      if Trim(S) <> '' then Pending.Env := Pending.Env + [S];
+    Pending.Save;
+    Settings := Pending;
     Result := True;
   finally F.Free end;
 end;
