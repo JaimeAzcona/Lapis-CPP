@@ -9,17 +9,26 @@
 #   qualify-isolation.ps1 -OutputDir <same folder> -Continue    goes on where it stopped
 #   qualify-isolation.ps1 -OutputDir <same folder> -Repeat live-cpp-0,live-py-0
 #       more rounds for lanes that the report calls undecided. All rounds count.
-#   qualify-isolation.ps1 -List                                 shows the steps only
+#   qualify-isolation.ps1 -List [-Files]                        shows the steps only
+#   qualify-isolation.ps1 -OutputDir <folder> -Prepare ...      only the preparation, with all regressions
+#   ... -After <folder>    begins a campaign with the preparation of another one. Only
+#       with the same Source, tests, scripts, programs and servers, and if it was complete
+#   ... -Files             the campaign for files that other programs change
+#   qualify-isolation.ps1 -OutputDir <main campaign> -With <campaign for changed files>
+#       the overall verdict. It needs both.
 #   ... -Trial    a few attempts of everything. Shows that it runs, never passes.
 #
 # Needs mains power and a machine that never sleeps by itself. It changes no setting.
 # Source, tests, scripts, programs and servers must stay the same all the time. That is
 # checked before and after each step. A step does not count and runs again if the
-# machine slept, lost its power supply or did too much other work beside it.
+# machine slept, lost its power supply or did too much other work beside it. That excuses
+# no failure: a step that failed counts, unless timing alone failed it. Then it runs
+# again at most twice, and the report asks for a ruling. See look_at in report_isolation.py.
 param(
     [string]$OutputDir = '',
     [string]$Node = '', [string]$Pyright = '',
-    [switch]$Continue, [string]$Repeat = '', [switch]$List, [switch]$Trial
+    [switch]$Continue, [string]$Repeat = '', [switch]$List, [switch]$Trial,
+    [switch]$Prepare, [string]$After = '', [switch]$Files, [string]$With = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
@@ -27,6 +36,7 @@ $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $control = '789d3fd42bfc70ac84bda1b60e3cabbe1b90f649'
 $Repeats = @($Repeat.Split(',') | Where-Object { $_ })
 $most = 10  # rounds of a lane
+$changed = [bool]$Files  # names are the same in capitals, and there is a $files below
 $othersMost = 10  # % of the machine that other work may take on average during a step
 
 # --- The plan ---
@@ -44,8 +54,12 @@ function New-LiveStep([string]$Lane, [int]$Round, [int]$Attempts, [bool]$Methods
     $list = $lanes[$Lane] + @('-Round',$Round,'-Attempts',$Attempts)
     if ($Methods) { New-Step "$Lane-methods-$Round" ($list + @('-Scenarios',$named[$Lane])) } else { New-Step "$Lane-$Round" $list }
 }
+function New-PeerStep([int]$Round, [int]$Attempts) { New-Step "peer-$Round" @('-Peer','-Round',$Round,'-Attempts',$Attempts) }
+function Get-Order([string[]]$Names, [int]$Rounds) {
+    foreach ($round in 1..$Rounds) { , @(0..($Names.Count - 1) | ForEach-Object { $Names[($_ + $round - 1) % $Names.Count] }) }
+}
 function New-Plan {
-    $rounds = @{ peer = 10; live = 3 }; $attempts = 40; $dialogs = @('-Rounds',10,'-Attempts',140)
+    $rounds = @{ peer = 3; live = 3 }; $attempts = 40; $dialogs = @('-Rounds',10,'-Attempts',140)
     if ($Trial) { $rounds = @{ peer = 1; live = 1 }; $attempts = 10; $dialogs = @('-Rounds',1,'-Attempts',10) }
     $live = @(foreach ($r in 1..$rounds.live) {
         New-LiveStep 'live-py-0' $r $attempts $false
@@ -66,23 +80,34 @@ function New-Plan {
     for ($i = 0; $i -lt $live.Count; $i++) {
         if ($peer -lt $rounds.peer -and $i -ge [Math]::Round($peer * $live.Count / $rounds.peer)) {
             $peer++
-            $steps += New-Step "peer-$peer" @('-Peer','-Round',$peer,'-Attempts',$attempts)
+            $steps += New-PeerStep $peer $attempts
         }
         $steps += $live[$i]
     }
     $steps += New-Step 'dialog-peer' (@('-Dialog','-Peer') + $dialogs)
     $steps += New-Step 'dialog-cpp' (@('-Dialog','-Live','cpp') + $dialogs)
-    # Files that other programs change. Four runs in each step, one for each condition.
-    # An own script measures and checks them, measure-files.ps1.
-    $size = @('-Rounds',1,'-Attempts',$(if ($Trial) { 5 } else { 100 }))
-    foreach ($scenario in 'quiet','build','save','burst','switch','steady') {
+    # The other campaign: files that other programs change. Every condition is once at each place of the order,
+    # so there are as many rounds as conditions. First typing in the real main form.
+    $files = [ordered]@{ rounds = 4; attempts = 25; order = @(Get-Order @('m7','m7-told','off','candidate') 4)
+        form_rounds = 3; form_groups = 35; form_order = @(Get-Order @('m7','off','candidate') 3)
+        rule = 'all rounds count, a round that differs clearly is flagged' }
+    if ($Trial) { $files.rounds = 1; $files.attempts = 5; $files.form_rounds = 1; $files.form_groups = 5 }
+    if ($changed) { $steps = @() }
+    if ($changed) { foreach ($scenario in 'switch','steady') { foreach ($kind in 'cpp','py') {
+        $steps += New-Step "form-$kind-$scenario" @('-Form','-Live',$kind,'-Scenarios',$scenario,'-Rounds',$files.form_rounds,'-Attempts',$files.form_groups)
+    } } }
+    # The other operations. An own script measures and checks them, measure-files.ps1.
+    $size = @('-Rounds',$files.rounds,'-Attempts',$files.attempts)
+    if ($changed) { foreach ($scenario in 'quiet','build','save','burst','switch','steady') {
         foreach ($kind in 'cpp','py') { $steps += New-Step "files-$kind-$scenario" (@('-Run','-Kinds',$kind,'-Scenarios',$scenario) + $size) }
     }
-    $steps += New-Step 'files-report' (@('-Report') + $size)
+    $steps += New-Step 'files-report' (@('-Report') + $size) }
     $steps += New-Step 'report' @('-Report')
+    if ($Prepare) { $steps = @() }
     $table = [ordered]@{ peer = [ordered]@{ rounds = $rounds.peer; attempts = $attempts; first = $rounds.peer } }
-    foreach ($lane in $lanes.Keys) { $table[$lane] = [ordered]@{ rounds = $rounds.live; attempts = $attempts; first = $rounds.live } }
-    [pscustomobject]@{ planned = (Get-Date -Format s); others_most = $othersMost; lanes = [pscustomobject]$table; steps = $steps }
+    if ($changed) { $table.Clear() }
+    if (!$changed) { foreach ($lane in $lanes.Keys) { $table[$lane] = [ordered]@{ rounds = $rounds.live; attempts = $attempts; first = $rounds.live } } }
+    [pscustomobject]@{ planned = (Get-Date -Format s); part = $(if ($changed) { 'files' } else { 'main' }); others_most = $othersMost; lanes = [pscustomobject]$table; files = [pscustomobject]$files; steps = $steps }
 }
 if ($List) {
     $i = 0
@@ -139,15 +164,35 @@ function Get-Known {
 }
 # What a step left that does not count is kept beside the evidence, not in it.
 function Move-Aside([int]$Step, [string]$Why) {
-    $known = Get-Known; $folder = "aside/$Step-$(Get-Date -Format yyyyMMdd-HHmmss)"; $count = 0
+    $known = Get-Known; $folder = "aside/$Step-$(Get-Date -Format yyyyMMdd-HHmmss)"; $count = 0; $hashes = [ordered]@{}
     foreach ($name in @(Get-Evidence)) {
         if ($known.Contains($name)) { continue }
         $target = "$OutputDir\$folder\$name".Replace('/', '\')
+        $hashes[$name] = Get-Hash "$OutputDir\$name".Replace('/', '\')
         [void][IO.Directory]::CreateDirectory((Split-Path $target))
         [IO.File]::Move("$OutputDir\$name".Replace('/', '\'), $target)
         $count++
     }
-    Add-Record @{ event = 'aside'; more = [ordered]@{ step = $Step; why = $Why; count = $count; folder = $folder } }
+    Add-Record @{ event = 'aside'; more = [ordered]@{ step = $Step; why = $Why; count = $count; folder = $folder; files = $hashes } }
+}
+
+# Of which kind the attempt is that no record names yet: fail, timing, whole, part or none.
+function Get-Attempt([int]$Step) {
+    $kind = "$(& python -I -B "$PSScriptRoot\report_isolation.py" $OutputDir --attempt $Step)"
+    if ($LASTEXITCODE -or $kind -notin 'fail','timing','whole','part','none') { 'fail' } else { $kind }
+}
+# An attempt that was cut off after its last receipt, or that had failed, counts by its
+# receipts. Otherwise a campaign could be stopped whenever a result displeases.
+function Resume-Attempt([int]$Number, $Step) {
+    $kind = if ($Step.name -like 'report*') { 'none' } else { Get-Attempt $Number }
+    if ($kind -in 'part','none') { Move-Aside $Number 'it was cut off'; return $false }
+    $code = [int]($kind -ne 'whole'); $known = Get-Known; $files = [ordered]@{}
+    foreach ($name in Get-Evidence) { if (!$known.Contains($name)) { $files[$name] = Get-Hash "$OutputDir\$name".Replace('/', '\') } }
+    Add-Record @{ event = 'end'; more = [ordered]@{
+        step = $Number; name = $Step.name; exit = $code; valid = $true; why = ''; by = 'receipts'; seconds = $null
+        load_mean = $null; load_others = $null; left_running = 0; left_names = ''; others = @(); files = $files } }
+    Say "step $Number $($Step.name) was cut off after its receipt and counts by it, exit $code" | Out-Host
+    $true
 }
 
 # --- The machine ---
@@ -197,7 +242,7 @@ $benches = [ordered]@{
 }
 function Get-Trees { foreach ($part in 'Source','tests','scripts') { "$(git rev-parse "HEAD:$part")" } }
 
-function New-Manifest([string]$Regressions) {
+function New-Manifest([string]$Regressions, $From) {
     $trees = @(Get-Trees); $system = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $cpu = @(Get-CimInstance Win32_Processor)[0]; $hashes = [ordered]@{}
     New-Item -ItemType Directory "$OutputDir\bench" | Out-Null
@@ -211,7 +256,7 @@ function New-Manifest([string]$Regressions) {
     $about = if (Test-Path -LiteralPath "$package\package.json") { ([IO.File]::ReadAllText("$package\package.json") | ConvertFrom-Json).version }
     if (!$about) { throw "No version in $package\package.json" }
     $python = (Get-Command python).Source
-    [pscustomobject][ordered]@{
+    $all = [pscustomobject][ordered]@{
         commit = "$(git rev-parse HEAD)"; source_tree = $trees[0]; tests_tree = $trees[1]; scripts_tree = $trees[2]
         m7_commit = $control; m7_tree = "$(git rev-parse "$($control):Source")"
         windows = "Windows $($system.CurrentBuild).$($system.UBR)"
@@ -227,8 +272,14 @@ function New-Manifest([string]$Regressions) {
             pyright = [ordered]@{ path = $Pyright; version = $about; hash = [LapisCampaign]::Hash([string[]]@($package, $Node)) }
         }
         plan = Get-Hash "$OutputDir\plan.json"
-        regressions = [ordered]@{ result = $Regressions; trees = $trees }
     }
+    # What the regressions belong to. Those of another preparation stay as they were, and
+    # the report compares them with everything above.
+    $tests = [ordered]@{ result = $Regressions; trees = $trees; benches = $hashes
+        servers = [ordered]@{ clangd = $all.servers.clangd.hash; node = $all.servers.node.hash; pyright = $all.servers.pyright.hash } }
+    if ($From) { $tests = $From.regressions; $all | Add-Member after (Get-Hash "$After\manifest.json") }
+    $all | Add-Member regressions $tests
+    $all
 }
 # Nothing that the measured programs come from may have changed.
 function Test-Manifest($Manifest) {
@@ -245,7 +296,14 @@ function Test-Manifest($Manifest) {
     if ([LapisCampaign]::Hash([string[]]@($s.clangd.path)) -ne $s.clangd.hash -or
         [LapisCampaign]::Hash([string[]]@((Split-Path $s.pyright.path), $s.node.path)) -ne $s.pyright.hash) { throw 'Another language server than at the start' }
 }
+function Copy-Preparation {
+    # The same programs, regressions and traces. Test-Manifest has compared everything.
+    $list = @('trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log') + @(Get-ChildItem -LiteralPath "$After\logs" -Filter '0-*.log' | ForEach-Object { "logs\$($_.Name)" })
+    foreach ($name in $list) { if (Test-Path -LiteralPath "$After\$name") { Copy-Item -LiteralPath "$After\$name" "$OutputDir\$name" } }
+    Write-Through "$OutputDir\manifest.json" (ConvertTo-Json (New-Manifest $source.regressions.result $source) -Depth 6) $false
+}
 function Invoke-Preparation {
+    if ($After) { Copy-Preparation; return }
     # Always written anew.
     if (Test-Path -LiteralPath $m7) { Remove-Item -LiteralPath $m7 -Recurse -Force }
     New-Item -ItemType Directory $m7 | Out-Null
@@ -297,6 +355,12 @@ function Invoke-Step([int]$Number, $Step) {
     }
     # The preparation measures nothing that sleep could spoil.
     $valid = !$why -or !$Number
+    if (!$valid -and $Step.name -notlike 'report*') {
+        # A disturbance excuses only timing. Anything else has failed whatever ran beside it.
+        $kind = Get-Attempt $Number
+        $before = @(Get-Records | Where-Object { $_.event -eq 'end' -and $_.step -eq $Number -and !$_.valid -and $_.exit }).Count
+        if ([LapisCampaign]::Left -or $kind -eq 'fail' -or ($code -and ($kind -ne 'timing' -or $before -ge 2))) { $valid = $true }
+    }
     $known = Get-Known; $files = [ordered]@{}
     foreach ($name in Get-Evidence) { if (!$known.Contains($name)) { $files[$name] = Get-Hash "$OutputDir\$name".Replace('/', '\') } }
     $seconds = [int]((Get-Date) - $begun).TotalSeconds
@@ -327,10 +391,23 @@ try {
         $next = 1 + ($done | Measure-Object -Maximum).Maximum
         if ($Repeats) {
             if ($next -le $plan.steps.Count) { throw "Step $next is next. Finish the campaign first, with -Continue" }
+            if ($plan.part -ne 'main') { throw 'Only lanes of the main campaign can be repeated' }
             foreach ($lane in $Repeats) {
-                if (!$lanes.Contains($lane)) { throw "There is no live lane $lane. They are $($lanes.Keys -join ', ')" }
+                if ($lane -ne 'peer' -and !$lanes.Contains($lane)) { throw "There is no lane $lane. They are peer, $($lanes.Keys -join ', ')" }
                 if ($plan.lanes.$lane.rounds -ge $most) { throw "$lane has all $most rounds already" }
             }
+        } elseif ($With -and $next -gt $plan.steps.Count) {
+            Test-Manifest ([IO.File]::ReadAllText("$OutputDir\manifest.json") | ConvertFrom-Json)
+            $file = "$OutputDir\overall.md"; $n = 1
+            while (Test-Path -LiteralPath $file) { $n++; $file = "$OutputDir\overall-$n.md" }
+            & python -I -B "$PSScriptRoot\report_isolation.py" $OutputDir --with-files $With | Out-File -LiteralPath $file -Encoding utf8
+            $code = $LASTEXITCODE
+            Get-Content -LiteralPath $file -Tail 8
+            "Overall result $code, see $file"
+            exit $code
+        } elseif (!$plan.steps.Count) {
+            "$OutputDir holds a preparation. Begin a campaign with -After $OutputDir"
+            exit 0
         } elseif ($next -gt $plan.steps.Count) {
             # Its files may have changed since then, so an old result says nothing.
             "All $($plan.steps.Count) steps have ended. Judging again what is in $OutputDir"
@@ -343,7 +420,7 @@ try {
             "$OutputDir holds a campaign. Step $next of $($plan.steps.Count), $($plan.steps[$next - 1].name), is next. Go on with -Continue."
             exit 2
         }
-    } elseif ($Continue -or $Repeats) { throw 'Nothing to go on with. Begin without -Continue.' }
+    } elseif ($Continue -or $Repeats -or $With) { throw 'Nothing to go on with. Begin without -Continue.' }
 
     Test-Power
     $null = Get-WinEvent -LogName System -MaxEvents 1 # must be readable, see Get-Disturbance
@@ -361,6 +438,7 @@ try {
             Add-Record @{ event = 'extended'; more = [ordered]@{ lanes = ($Repeats -join ', ') } }
             foreach ($lane in $Repeats) {
                 foreach ($r in ($plan.lanes.$lane.rounds + 1)..$most) {
+                    if ($lane -eq 'peer') { $steps += New-PeerStep $r $plan.lanes.peer.attempts; continue }
                     $steps += New-LiveStep $lane $r $plan.lanes.$lane.attempts $false
                     if ($named[$lane]) { $steps += New-LiveStep $lane $r $plan.lanes.$lane.attempts $true }
                 }
@@ -372,8 +450,17 @@ try {
         }
         Say "going on at step $next"
         $begun = @(Get-Records | Where-Object { $_.event -in 'begin','end','aside' })[-1]
-        if ($begun.event -eq 'begin') { Move-Aside $next 'it was cut off' } elseif ($begun.event -eq 'end' -and !$begun.valid) { Move-Aside $next $begun.why }
+        if ($begun.event -eq 'begin') { if (Resume-Attempt $next $plan.steps[$next - 1]) { $next++ } } elseif ($begun.event -eq 'end' -and !$begun.valid) { Move-Aside $next $begun.why }
     } else {
+        if ($After) {
+            $After = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($After).TrimEnd('\')
+            $ended = @(if (Test-Path -LiteralPath "$After\steps.jsonl") { foreach ($line in [IO.File]::ReadAllLines("$After\steps.jsonl")) { try { ConvertFrom-Json $line } catch { } } }) |
+                Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.valid -and !$_.exit }
+            if (!$ended -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
+            $source = [IO.File]::ReadAllText("$After\manifest.json") | ConvertFrom-Json
+            if ($source.regressions.result -cne 'ALL PASSED') { throw "The regressions of $After did not pass" }
+            $Node = $source.servers.node.path; $Pyright = $source.servers.pyright.path
+        }
         foreach ($file in $Node,$Pyright) { if (!$file -or !(Test-Path -LiteralPath $file)) { throw "Not found: $file. Use -Node and -Pyright" } }
         # The servers start in another folder, so their paths must be complete.
         $Node = (Resolve-Path -LiteralPath $Node).ProviderPath; $Pyright = (Resolve-Path -LiteralPath $Pyright).ProviderPath
@@ -387,6 +474,11 @@ try {
             if ($records) { Move-Item -LiteralPath $OutputDir "$OutputDir-unprepared-$(Get-Date -Format yyyyMMdd-HHmmss)" }
         }
         New-Item -ItemType Directory -Force $logs | Out-Null
+        if ($After) {
+            Copy-Item -LiteralPath "$After\logs\HiddenDesktop.exe" $tools
+            $own = $OutputDir; $OutputDir = $After
+            try { Test-Manifest $source } finally { $OutputDir = $own }
+        }
         $plan = New-Plan
         Write-Through "$OutputDir\plan.json" (ConvertTo-Json $plan -Depth 6) $false
         Say "begun at $(git rev-parse HEAD), $($plan.steps.Count) steps"
@@ -395,7 +487,7 @@ try {
         $next = 1
     }
 
-    $code = 1
+    $code = [int]!!$plan.steps.Count
     for ($i = $next; $i -le $plan.steps.Count; $i++) {
         $step = $plan.steps[$i - 1]
         # measure-files.ps1 has its own way to name them.

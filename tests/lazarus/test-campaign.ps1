@@ -60,15 +60,25 @@ $name = (@($flags + $o.Live + $o.Round | Where-Object { $_ }) -join '-') + $(if 
 $run = [guid]::NewGuid().ToString('N')
 [void][IO.Directory]::CreateDirectory("$dir\cfg-$run")
 [IO.File]::WriteAllText("$dir\cfg-$run\settings", 'x')
-[IO.File]::WriteAllText("$dir\$name-$run.csv", $run)
 "ran $name with $($o.Manifest) $($o.Node)"
+$bad = 0
+foreach ($v in 'm7','candidate') {
+$base = "$dir\$name-$v-$run"
+[IO.File]::WriteAllText("$base.json", '{"status":"started"}')
+[IO.File]::WriteAllText("$base.csv", $run)
 while (Test-Switch 'wait') { Start-Sleep -Milliseconds 100 }
 if (Test-Switch 'unplug') { [IO.File]::WriteAllText("$switch\battery", ''); Remove-Item "$switch\unplug" }
 if (Test-Switch 'edit') { [IO.File]::AppendAllText("$root\Source\Main.pas", 'x'); Remove-Item "$switch\edit" }
-if (Test-Switch 'leave') { Remove-Item "$switch\leave"; [void][Diagnostics.Process]::Start("$root\third_party\work\LapisSimulatedWork.exe") }
-[IO.File]::WriteAllText("$dir\$name-$run.json", 'done')
-if ((Test-Switch 'fail') -and $name -eq [IO.File]::ReadAllText("$switch\fail")) { exit 1 }
-exit 0
+if ((Test-Switch 'leave') -and [IO.File]::ReadAllText("$switch\leave") -eq $name) { Remove-Item "$switch\leave"; [void][Diagnostics.Process]::Start("$root\third_party\work\LapisSimulatedWork.exe") }
+$said = if (Test-Switch 'fail') { [IO.File]::ReadAllLines("$switch\fail") | Where-Object { $_.Split('|')[0] -eq $name } }
+$status = 'complete'; $log = 'DONE'
+if ($said -and $v -eq 'candidate') { $bad = 1; $status = 'failed'; $log = "rows 3`n$("$said".Split('|')[1])" }
+[IO.File]::WriteAllText("$base.log", $log)
+$hash = @{}; foreach ($n in 'csv','log') { $hash[$n] = (Get-FileHash -LiteralPath "$base.$n").Hash }
+[IO.File]::WriteAllText("$base.json", (ConvertTo-Json @{ status = $status; exit = $bad; csv = $hash.csv; log = $hash.log }))
+}
+while ((Test-Switch 'hold') -and $name -eq [IO.File]::ReadAllText("$switch\hold")) { Start-Sleep -Milliseconds 50 }
+exit $bad
 '@
 $fakeFiles = @'
 [CmdletBinding()] # refuses arguments that the real one does not know
@@ -84,7 +94,7 @@ if ($Run) { foreach ($n in 'json','manifest.json','writer.log') { [IO.File]::Wri
 if ($Report) { "$(@(Get-ChildItem $OutputDir -Filter '*-r1.json').Count) results"; 'ACCEPTED' }
 '@
 function New-Repository {
-    foreach ($file in 'qualify-isolation.ps1','CampaignTools.cs','HiddenDesktop.cs') {
+    foreach ($file in 'qualify-isolation.ps1','CampaignTools.cs','HiddenDesktop.cs','report_isolation.py') {
         [void][IO.Directory]::CreateDirectory($here); Copy-Item "$PSScriptRoot\$file" "$here\$file"
     }
     Save "$here\measure-isolation.ps1" $fake
@@ -103,7 +113,7 @@ function New-Repository {
     Edit "$here\qualify-isolation.ps1" 'Local\LapisIsolationCampaign' "Local\LapisCampaignTest$PID"
     Edit "$here\qualify-isolation.ps1" "'IsolationBench','EditorTests','TransportTests','MethodTests','PyrightPauseTests','FileLoadBench','clangd','fpc','ppcx64'" "'LapisSimulatedWork'"
     Edit "$here\qualify-isolation.ps1" "'langserver|report_isolation|qualification[\\/]'" "'LapisSimulatedWork'"
-    Edit "$here\qualify-isolation.ps1" '$other = [LapisCampaign]::OtherLoad' "`$other = if (Test-Path -LiteralPath '$third\switch\load') { 85 } else { 1.5 }"
+    Edit "$here\qualify-isolation.ps1" '$other = [LapisCampaign]::OtherLoad' "`$other = if ((Test-Path -LiteralPath '$third\switch\load') -and `$Step.name -match [IO.File]::ReadAllText('$third\switch\load')) { 85 } else { 1.5 }"
     Edit "$here\qualify-isolation.ps1" '$patience = 600' '$patience = 20'
     Edit "$here\CampaignTools.cs" 'public static bool OnMains() {' "public static bool OnMains() { return !File.Exists(@`"$third\switch\battery`"); } static bool Real() {"
     Edit "$here\CampaignTools.cs" 'public static uint SleepsAfter() {' "public static uint SleepsAfter() { return File.Exists(@`"$third\switch\sleeps`") ? 1800u : 0; } static uint RealSleep() {"
@@ -162,30 +172,32 @@ function Get-Names([string]$Folder) { @(Get-Records $Folder | Where-Object { $_.
 New-Repository
 try {
     $planned = @(Invoke-Campaign 'unused' @('-List')).text -split "`r?`n" | Where-Object { $_ }
-    Check ($planned.Count -eq 62 -and $planned[-1] -match '^61 report' -and @($planned -match ' files-(cpp|py)-').Count -eq 12 -and @($planned -match ' peer-\d+ ').Count -eq 10 -and @($planned -match ' live-').Count -eq 33) 'the plan has 10 rounds of the peer, 3 of each live lane and 12 steps for changed files'
+    Check ($planned.Count -eq 42 -and $planned[-1] -match '^41 report' -and @($planned -match ' (form|files)-').Count -eq 0 -and @($planned -match ' peer-\d+ ').Count -eq 3 -and @($planned -match ' live-').Count -eq 33) 'the plan has 3 rounds of the peer and of each live lane'
+    $planned = @(Invoke-Campaign 'unused' @('-List','-Files')).text -split "`r?`n" | Where-Object { $_ }
+    Check ($planned.Count -eq 19 -and $planned[-1] -match '^18 report' -and @($planned -match ' form-(cpp|py)-\w+ .*-Rounds 3 -Attempts 35').Count -eq 4 -and
+        @($planned -match ' files-(cpp|py)-\w+ .*-Rounds 4 -Attempts 25').Count -eq 12 -and @($planned -match ' (peer|live|dialog)-').Count -eq 0) 'the campaign for changed files is another one'
 
     $r = Invoke-Campaign 'one' ($servers + '-Trial')
     $names = Get-Names 'one'; $all = $names.Count
-    Check ($r.code -eq 0 -and $all -eq 31 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
+    Check ($r.code -eq 0 -and $all -eq 18 -and $names[0] -eq 'preparation' -and $names[-1] -eq 'report') 'a whole campaign runs in order'
     $records = @(Get-Records 'one'); $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
     $m = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
     Check ($m.regressions.result -eq 'ALL PASSED' -and $m.servers.clangd.version -eq '1.2.3' -and $m.benches.m7 -and $m.benches.'candidate-steps') 'the manifest names programs and regressions'
-    $log = Get-Content -LiteralPath (Get-Item "$place\one\logs\*-files-report.log").FullName -Raw
-    Check ($log -match '12 results' -and $names[-2] -eq 'files-report' -and $m.benches.'files-candidate') 'changed files are measured and checked in steps of their own'
     $loose = @(Get-State 'one' | Where-Object { $_ -notmatch 'plan\.json|(?<!\.)manifest\.json|m7\.zip' })
     $noted = ($records | Where-Object event -eq 'end' | ForEach-Object { $_.files.PSObject.Properties } | Measure-Object).Count
     Check ($loose.Count -eq $noted) "every file belongs to a step ($($loose.Count) and $noted)"
     Check ((Get-Content "$place\one\logs\4-live-py-0-1.log" -Raw) -match 'kit here') 'the paths of the servers arrive whole'
 
     $first = [IO.File]::ReadAllText("$place\one\manifest.json") | ConvertFrom-Json
-    Check ($first.plan -eq (Get-FileHash "$place\one\plan.json").Hash -and $plan.others_most -eq 10) 'the manifest names the plan'
+    Check ($first.plan -eq (Get-FileHash "$place\one\plan.json").Hash -and $plan.others_most -eq 10 -and
+        ($plan.files.order | ForEach-Object { $_ -join ' ' }) -join '|' -eq 'm7 m7-told off candidate|m7-told off candidate m7|off candidate m7 m7-told|candidate m7 m7-told off') 'the manifest names the plan, and the plan the order of the rounds'
     $before = Get-State 'one'
     Set-Switch 'result' '4'
     $r = Invoke-Campaign 'one' $servers
-    Check ($r.code -eq 4 -and $r.text -match 'All 30 steps have ended' -and (Test-Kept $before (Get-State 'one')) -and
+    Check ($r.code -eq 4 -and $r.text -match 'All 17 steps have ended' -and (Test-Kept $before (Get-State 'one')) -and
         (Test-Path "$place\one\report-2.md") -and (Get-Names 'one').Count -eq $all) 'a finished campaign is judged again and nothing else runs'
-    $r = Invoke-Campaign 'one' @('-Repeat','peer')
-    Check ($r.code -eq 1 -and $r.text -match 'no live lane') 'only live lanes can be repeated'
+    $r = Invoke-Campaign 'one' @('-Repeat','ticks')
+    Check ($r.code -eq 1 -and $r.text -match 'There is no lane ticks') 'only lanes can be repeated'
     Set-Switch 'result' '3'
     $r = Invoke-Campaign 'one' @('-Repeat','live-cpp-0')
     $names = Get-Names 'one'; $plan = [IO.File]::ReadAllText("$place\one\plan.json") | ConvertFrom-Json
@@ -194,6 +206,59 @@ try {
     Check ((Get-FileHash "$place\one\plan-first.json").Hash -eq $first.plan) 'the plan of the beginning stays'
     Check (Test-Kept $before.Where({ $_ -notmatch 'plan\.json' }) (Get-State 'one')) 'the first rounds and their report stay'
     Check ((Invoke-Campaign 'one' @('-Repeat','live-cpp-0')).text -match 'has all 10 rounds') 'no more than 10 rounds'
+    $r = Invoke-Campaign 'one' @('-Repeat','peer')
+    $names = Get-Names 'one'
+    Check ($r.code -eq 3 -and $names.Count -eq $all + 29 -and $names[-1] -eq 'report-3' -and $names[-2] -eq 'peer-10') 'the test peer can be repeated, too'
+
+    # Two campaigns with one preparation
+    Set-Switch 'result' '0'
+    $r = Invoke-Campaign 'prepared' ($servers + '-Prepare')
+    Check ($r.code -eq 0 -and "$(Get-Names 'prepared')" -eq 'preparation') 'a preparation alone'
+    Set-Switch 'regressions' # they would fail now
+    $r = Invoke-Campaign 'files' @('-After',"$place\prepared",'-Files','-Trial')
+    $names = Get-Names 'files'; $m = [IO.File]::ReadAllText("$place\files\manifest.json") | ConvertFrom-Json
+    $log = Get-Content -LiteralPath (Get-Item "$place\files\logs\*-files-report.log").FullName -Raw
+    Check ($r.code -eq 0 -and $names.Count -eq 19 -and $log -match '12 results' -and $names[-2] -eq 'files-report' -and $m.benches.'files-candidate') 'changed files are measured and checked in a campaign of their own'
+    $from = [IO.File]::ReadAllText("$place\prepared\manifest.json") | ConvertFrom-Json
+    Check ($m.after -eq (Get-FileHash "$place\prepared\manifest.json").Hash -and (ConvertTo-Json $m.regressions -Depth 5) -eq (ConvertTo-Json $from.regressions -Depth 5) -and
+        $m.regressions.benches.m7 -eq $m.benches.m7 -and $m.regressions.servers.pyright -eq $m.servers.pyright.hash) 'it names the regressions and what they belong to'
+    $r = Invoke-Campaign 'one' @('-With',"$place\files")
+    Check ($r.code -eq 1 -and (Get-Content "$place\one\overall.md" -Raw) -match '# Overall verdict\s+(?s:.*)Result 1: the main campaign ended with 1, the one for changed files with 1') 'the overall verdict judges both folders'
+    Check ((Invoke-Campaign 'files' @('-Repeat','peer')).text -match 'Only lanes of the main campaign') 'no more rounds for changed files'
+    $file = "$third\out\IsolationGate-candidate\IsolationBench.exe"; $old = [IO.File]::ReadAllBytes($file)
+    [IO.File]::WriteAllBytes($file, $old + [byte]32)
+    Check ((Invoke-Campaign 'other' @('-After',"$place\prepared")).text -match 'Another program') 'no preparation of other programs'
+    [IO.File]::WriteAllBytes($file, $old)
+    Check ((Invoke-Campaign 'other2' @('-After',$place)).text -match 'No complete preparation') 'nor one that did not end'
+    Clear-Switch 'regressions'; Set-Switch 'result' '3'
+
+    # Other work beside a step excuses a failure only if timing alone failed it, and at most twice.
+    # peer-1 leaves a process, live-py-0-1 has a wrong answer, live-cpp-1-1 too few overlaps.
+    Set-Switch 'load' '^(peer-1|live-py-0-1|live-cpp-1-1)$'; Set-Switch 'leave' 'Peer-1'
+    Set-Switch 'fail' "py-1|FAIL hover shows area`nIndex-cpp-1|FAIL insufficient overlap outline hover: 1 of 40 in 1280 tries"
+    $null = Invoke-Campaign 'eight' ($servers + '-Trial')
+    $ends = @(Get-Records 'eight' | Where-Object event -eq 'end')
+    $step = @($ends | Where-Object name -eq 'live-py-0-1')
+    Check ($step.Count -eq 1 -and $step[0].valid -and $step[0].exit -eq 1 -and $step[0].why -match '85%') 'a wrong answer beside other work counts and is not repeated'
+    $step = @($ends | Where-Object name -eq 'live-cpp-1-1')
+    Check ($step.Count -eq 3 -and !$step[0].valid -and !$step[1].valid -and $step[2].valid -and !($step | Where-Object exit -ne 1)) 'too few overlaps beside other work are repeated twice, then they count'
+    $left = @($ends | Where-Object { $_.left_running -ge 1 })
+    Check ($left.Count -eq 1 -and $left[0].valid -and $left[0].left_names -match 'LapisSimulatedWork \d+') 'a step that leaves a process counts, and the process is named'
+    Check ((Get-Names 'eight').Count -eq $all) 'the other steps run'
+    Clear-Switch 'load'; Clear-Switch 'fail'
+
+    # An attempt that was cut off after its last receipt counts by it.
+    foreach ($case in 0,1) {
+        Set-Switch 'hold' 'Peer-1'; if ($case) { Set-Switch 'fail' 'Peer-1|FAIL hover shows area' }
+        $p = Start-Campaign "held$case" ($servers + '-Trial')
+        while (@(Get-ChildItem "$place\held$case" -Filter 'Peer-1-candidate-*.log' -ErrorAction SilentlyContinue).Count -eq 0) { Start-Sleep -Milliseconds 50 }
+        Start-Sleep 1; $p.Kill(); $p.WaitForExit(); Start-Sleep 1
+        Clear-Switch 'hold'; if ($case) { Clear-Switch 'fail' }
+        $r = Invoke-Campaign "held$case" @('-Continue')
+        $step = @(Get-Records "held$case" | Where-Object { $_.event -eq 'end' -and $_.name -eq 'peer-1' })
+        Check ($step.Count -eq 1 -and $step[0].by -eq 'receipts' -and $step[0].exit -eq $case -and (Get-Names "held$case").Count -eq $all -and
+            !(Test-Path "$place\held$case\aside")) "a step that was cut off after its receipts counts by them, exit code $case"
+    }
 
     # A step that fails is evidence. A loss of power may cut off the last record.
     Set-Switch 'fail' 'Peer-1'; Set-Switch 'wait'
@@ -215,14 +280,14 @@ try {
     [IO.File]::AppendAllText("$place\two\steps.jsonl", '{"event":"en')
     $before = Get-State 'two'
     $r = Invoke-Campaign 'two' $servers
-    Check ($r.code -eq 2 -and $r.text -match "Step $($step.step) of 30" -and !(Compare-Object $before (Get-State 'two'))) 'without -Continue an interrupted campaign only tells its next step'
+    Check ($r.code -eq 2 -and $r.text -match "Step $($step.step) of 17" -and !(Compare-Object $before (Get-State 'two'))) 'without -Continue an interrupted campaign only tells its next step'
     $r = Invoke-Campaign 'two' @('-Repeat','live-cpp-0')
     Check ($r.code -eq 1 -and $r.text -match 'Finish the campaign first') 'no repeat before the end'
     $r = Invoke-Campaign 'two' @('-Continue')
     $records = @(Get-Records 'two'); $names = Get-Names 'two'
     Check ($r.code -eq 3 -and $names.Count -eq $all -and @($names | Select-Object -Unique).Count -eq $all) 'going on runs the rest, each step once'
     $aside = @($records | Where-Object event -eq 'aside')
-    Check ($aside.Count -eq 1 -and $aside[0].count -eq 2 -and @(Get-ChildItem "$place\two\aside" -Recurse -Filter '*.csv').Count -eq 1) 'only what the cut off step had left is set aside'
+    Check ($aside.Count -eq 1 -and $aside[0].count -eq 3 -and $aside[0].files.PSObject.Properties.Name.Count -eq 3 -and @(Get-ChildItem "$place\two\aside" -Recurse -Filter '*.csv').Count -eq 1) 'only what the cut off step had left is set aside'
     Check (@($records | Where-Object event -eq 'torn').Count -eq 1) 'a torn record harms no other'
     $peer = @($records | Where-Object { $_.event -eq 'end' -and $_.name -eq 'peer-1' })
     Check ($peer.Count -eq 1 -and $peer[0].exit -eq 1 -and $names[-1] -eq 'report') 'a failed step is recorded, not repeated, and the next ones run'
@@ -275,7 +340,7 @@ try {
     $r = Invoke-Campaign 'seven' @('-Continue')
     $ends = @(Get-Records 'seven' | Where-Object { $_.event -eq 'end' -and $_.why -match 'other work took 85%' })
     Check ($r.code -eq 1 -and $ends.Count -eq 2 -and !($ends | Where-Object valid) -and $r.text -match 'disturbed three times') 'a step beside too much other work does not count'
-    Clear-Switch 'load'; Set-Switch 'wait'; Set-Switch 'leave'
+    Clear-Switch 'load'; Set-Switch 'wait'
     $p = Start-Campaign 'seven' @('-Continue')
     $end = (Get-Date).AddSeconds(120)
     while (!(Get-ChildItem "$place\seven" -Recurse -Filter '*.csv' | Where-Object FullName -notmatch '\\aside\\') -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
@@ -286,7 +351,6 @@ try {
     if (!$p.WaitForExit(900000)) { $p.Kill(); throw 'The campaign does not end' }
     $records = @(Get-Records 'seven'); $ends = @($records | Where-Object { $_.event -eq 'end' -and $_.step -eq 1 })
     Check ($ends[-2].why -match 'ran beside it' -and !$ends[-2].valid -and $ends[-1].valid -and (Get-Names 'seven').Count -eq $all) 'nor one with a foreign worker beside it. It waits until that has ended'
-    Check ($ends[-2].left_running -ge 1 -and $ends[-2].left_names -match 'LapisSimulatedWork \d+' -and $ends[-1].left_running -eq 0) 'a process that a step leaves is named'
 
     Check ((Invoke-Campaign 'five[1]' $servers).text -match 'must not contain') 'no folder that PowerShell takes for a pattern'
     [void][IO.Directory]::CreateDirectory("$place\six"); Save "$place\six\mine.txt" 'mine'
