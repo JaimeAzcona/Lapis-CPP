@@ -396,6 +396,9 @@ begin
   if CanClose then Exit;
   if MessageDlg('A Python package operation is still running. Cancel it and close after it has stopped?',
     mtConfirmation,[mbYes,mbNo],0,mbNo) <> mrYes then Exit;
+  // Completion may have run while the confirmation dialog was open.
+  CanClose := not FRunner.Running;
+  if CanClose then Exit;
   FCloseAfterOperation := True;
   FCloseMutation := (FPhase = 'install') or (FPhase = 'upgrade') or (FPhase = 'uninstall') or
     (FPhase = 'refresh after mutation');

@@ -765,13 +765,17 @@ begin
   CanClose := not Assigned(fRun);
   if not CanClose then
     if MessageDlg('vcpkg is still running. Stop it and close?', mtConfirmation, [mbYes, mbNo], 0, mbNo) = mrYes then begin
-      fRun.Cancel;
-      {$IFDEF FPC}
-      fCloseAfter := True;
-      {$ELSE}
-      fRun := nil; // the thread ends by itself; its results are dropped
-      CanClose := True;
-      {$ENDIF}
+      // The completion callback can clear fRun in the modal message loop.
+      CanClose := not Assigned(fRun);
+      if not CanClose then begin
+        fRun.Cancel;
+        {$IFDEF FPC}
+        fCloseAfter := True;
+        {$ELSE}
+        fRun := nil; // the thread ends by itself; its results are dropped
+        CanClose := True;
+        {$ENDIF}
+      end;
     end;
   if CanClose then
     ModalResult := mrOk;
