@@ -1849,7 +1849,8 @@ begin
     Check((B.Broker.InFlight = 0) and (S.SideOwed = 1) and (B.Broker.Hold = ghResting), 'a cancelled request still counts');
     B.Tick(B.Broker.Limits.RequestMs);
     B.Tick(B.Broker.Limits.RestMs);
-    Check(B.Broker.InFlight = 1, 'but not without end');
+    // The first tick may have started it already, and then its answer can be here.
+    Check((B.Broker.InFlight = 1) or ((B.Seen = 4) and (B.Last = goAnswered)), 'but not without end, trace ' + B.Trace);
   finally
     B.Free;
     TIsoSession.Pauses := False;
