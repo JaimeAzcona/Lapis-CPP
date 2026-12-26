@@ -1,0 +1,28 @@
+diff --git a/Source/Lazarus/LclResultList.pas b/Source/Lazarus/LclResultList.pas
+index 6c04568..aa71ae6 100644
+--- a/Source/Lazarus/LclResultList.pas
++++ b/Source/Lazarus/LclResultList.pas
+@@ -359,9 +359,17 @@ end;
+ procedure TResultList.FitRows;
+-var DC: HDC; Old: HGDIOBJ; M: TTextMetricW;
++var Wnd: HWND; DC: HDC; FontHandle, Old: HGDIOBJ; M: TTextMetricW;
+ begin
+-  DC := GetDC(Handle);
+-  Old := SelectObject(DC, SendMessageW(Handle, WM_GETFONT, 0, 0));
+-  if GetTextMetricsW(DC, @M) then SendMessageW(Handle, LB_SETITEMHEIGHT, 0, M.tmHeight);
+-  SelectObject(DC, Old);
+-  ReleaseDC(Handle, DC);
++  Wnd := Handle;
++  DC := GetDC(Wnd);
++  if DC = 0 then Exit;
++  Old := 0;
++  try
++    // WM_GETFONT returns the handle bits in a signed, pointer-sized LRESULT.
++    FontHandle := HGDIOBJ(SendMessageW(Wnd, WM_GETFONT, 0, 0));
++    if FontHandle <> 0 then Old := SelectObject(DC, FontHandle);
++    if GetTextMetricsW(DC, @M) then SendMessageW(Wnd, LB_SETITEMHEIGHT, 0, M.tmHeight);
++  finally
++    if Old <> 0 then SelectObject(DC, Old);
++    ReleaseDC(Wnd, DC);
++  end;
+ end;
