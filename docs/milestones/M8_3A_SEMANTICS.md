@@ -6,21 +6,38 @@ Checked on 2026-12-25 with clangd 23.1.7, Pyright 1.1.414 and Python 3.14.3. Thi
 
 The first version of the check was wrong. An audit wrote sources made to deceive the servers, and 15 false edges passed it: 1 in C, 4 in C++ and 10 in Python. The numbers below are from the corrected check.
 
-**"0 false edges" is no general proof.** The corrected check was written after its author had seen the sources that deceived the old one, and it was changed until these tests passed. The same person wrote the sources, the truths and the check. No part of the tests was kept back. The result says that the known cases are closed, not that there are no others. A fair test needs sources from somebody else, or real projects with a truth of their own, which the check has not seen.
+**"0 false edges" is no general proof.** The corrected check was written after its author had seen the sources that deceived the old one, and it was changed until these tests passed. Then another reviewer wrote three projects without having read the check, and fixed the truths before the first run. Again no false edge passed. This makes the claim stronger, but four small projects are still no proof for others.
+
+### The blind test
+
+One run with all files open. After it, one Python project was changed in two lines, to see what the losses come from.
+
+| Project | True edges | Reported | Pass | As a call | False edges passed |
+|---|---|---|---|---|---|
+| C | 62 | 60 | 52 | 41 of 49 | **0** |
+| C++ | 77 | 76 | 70 | 60 of 68 | **0** |
+| Python | 63 | 51 | **25** | **9 of 46** | **0** |
+| Python, two lines changed | 62 | 51 | 44 | 27 of 46 | **0** |
+
+- **Python loses most of its edges to two ordinary habits.** `from x import *` makes every imported name in the file undecided. An attribute with the name of a function, here `self.count = 3`, does the same for that function in the whole project. Both are refused on purpose.
+- No use passed as a call. About 400,000 made-up claims were refused.
+- The test found one **silent gap**: `actions[which](1)` in Python was not mentioned at all. It is mentioned now, see [Empty answers](#empty-answers).
+- **The projects are blind no longer.** They are now `c-blind`, `cpp-blind`, `py-blind` and `py-variant`, and later changes were made with them in view. The variant was never blind. A new blind test needs new sources.
 
 ## How it is tested
 
 - `tests/lazarus/semantics` holds one small project per language and a `truth.txt`, written by hand from the language rules. It lists every call and use with its exact place, and tempting non-edges.
 - The reply is compared with the truth as a set. A difference passes only if it is listed as a known gap with a reason. A listed gap that no longer occurs fails too.
 - `c-attack`, `cpp-attack` and `py-attack` are the same with sources made to deceive the servers.
-- `check_truth.py` compares the hand-written truths with what clang compiles and with a traced run of Python. It also changes each edge once and expects to be refused. All 693 changed truths were refused. It needs Python 3.12 or newer.
+- `c-blind`, `cpp-blind`, `py-blind` and `py-variant` are the projects of the blind test, with their gaps listed since.
+- `check_truth.py` compares the hand-written truths with what clang compiles and with a traced run of Python. It also changes each edge once and expects to be refused. All 1,244 changed truths were refused. It needs Python 3.12 or newer.
 - Imports, and calls without a place in the text, are not counted as edges. Destructors at the end of a block are an example.
 
 ```
-powershell -File tests/lazarus/test-methods.ps1 -Only truth,semantics-c,semantics-cpp,semantics-py,attack-c,attack-cpp,attack-py,spoiled
+powershell -File tests/lazarus/test-methods.ps1 -Only truth,semantics-c,semantics-cpp,semantics-py,attack-c,attack-cpp,attack-py,blind-c,blind-cpp,blind-py,blind-variant,spoiled
 ```
 
-The complete run took more than an hour on a busy computer. It ends with code 1 on any difference. The compiler and the traced run are only for the tests. They are no method for the product.
+The complete run took 1 h 40 min on a busy computer, before the blind projects were added. It ends with code 1 on any difference. The compiler and the traced run are only for the tests. They are no method for the product.
 
 ## What each method gives
 
@@ -98,11 +115,15 @@ Text is used only to refuse an edge, to find where to ask next, and to say where
 | C | 47 | 42 | 34 of 39 | 41,108 | **0** |
 | C++ | 54 | 48 | 38 of 47 | 90,897 | **0** |
 | Python | 34 | 28 | 16 of 27 | 69,736 | **0** |
-| C, made to deceive | 66 | 62 | 40 of 50 | 37,049 | **0** |
-| C++, made to deceive | 71 | 50 | 30 of 55 | 115,691 | **0** |
-| Python, made to deceive | 55 | 41 | 31 of 45 | 180,863 | **0** |
+| C, made to deceive | 75 | 71 | 43 of 53 | 52,355 | **0** |
+| C++, made to deceive | 82 | 60 | 33 of 59 | 153,297 | **0** |
+| Python, made to deceive | 57 | 42 | 32 of 47 | 222,418 | **0** |
+| C, blind once | 60 | 52 | 41 of 49 | 68,896 | **0** |
+| C++, blind once | 76 | 70 | 60 of 68 | 163,106 | **0** |
+| Python, blind once | 51 | 25 | 9 of 46 | 170,906 | **0** |
+| Python, two lines changed | 51 | 44 | 27 of 46 | 170,237 | **0** |
 
-- **The first version of the check on the same sources** let through 63, 52 and 48 true edges of the last three projects, and 1, 4 and 10 false ones. The new one loses 1, 2 and 7 true edges there, and 1 in the old Python project.
+- **The first version of the check on the same sources**, before lines for calls without a name were added to them, let through 63, 52 and 48 true edges of the three projects made to deceive, and 1, 4 and 10 false ones. The new one loses 1, 2 and 7 true edges there, and 1 in the old Python project.
 - **Most of the false edges are combinations** of every caller, target and marked place in the project, and most of them fail at the first comparison. The number says little. What counts are the cases that were made to deceive.
 - **True edges that do not pass** are listed with their reasons in each `truth.txt`: calls made by macros, equal names in two programs, constructors, a `using` declaration beside the function, virtual methods that are overridden, repeated function names, names in strings, and library functions.
 - **Bad answers:** each method was also made to fail in each way a request can end, and each discovery was stopped after every number of requests. No false edge passed, and every lost result came with a new gap.
@@ -151,17 +172,32 @@ The compiler and Python's `ast` could settle more, but for the product they woul
 
 `CallersText` and `CallsText` in `IsolationMethods.pas` say "not known" or "incomplete" with reasons, never "no callers". That sentence alone proved nothing, because it is always there. The test now asks for each lost call whether a gap points at it:
 
-- **Calls of a function:** a gap names line and column of each call in the tree or in the text that the reply does not have.
+- **Calls of a function:** a gap names line and column of each call in the tree or in the text that the reply does not have. This includes calls whose callee is no plain name: `table[i](1)`, `pick()(1)`, `(a or b)(1)`, `getattr(x, n)(1)`, `o->run(1)`. The place is the start of the callee. If the callee is itself a call, it is the second bracket.
 - **Callers:** a gap names the file and how many occurrences of the name are not explained. A text count can refuse a request that is too large, and then the answer says "too many callers".
 
-These calls are covered only by the general sentences, or not at the exact place. They are listed as `gap silence`:
+Such a gap comes partly from text. It says only that something may be missing, never what is called.
 
-| Case | Example |
-|---|---|
-| C++: a default value of a member that a constructor runs | `int value = helper(1);` |
-| C++: a call that is reported at the start of a qualified name | `geo::Point(1)` |
-| Python: a call through a variable of another name | `alias = target`, then `alias()` in another file |
-| Python: a call outside functions, or one through a variable, in a file that has the function under another name | `from package import hub as local` |
+The four cases that had only the general sentences before all have a place now:
+
+| Case | Example | Place |
+|---|---|---|
+| C++: a default value of a member that a constructor runs | `int value = helper(1);` | The call in the class, read with one more tree. If the class is in another file, the gap says that the default values were not read |
+| C++: a call that is reported at the start of a qualified name | `geo::Point(1)` | `Point`, with a note where it was reported |
+| Python: a call through a variable of another name | `alias = target`, then `alias()` | Each place of `alias` in the project |
+| Python: the same after an import | `from package import hub as local` | Each place of `local` |
+
+Python follows at most eight names and 200 places, and says so when there are more. **No place can be given** for callers that reach a function through a table, a parameter, a returned value or a string, because nothing at the call says which function it is. There the general sentence is all there is.
+
+### Uses, constructors and destructors
+
+The test asks this for lost uses and for calls without a place too. The answer itself now ends with: *"also not covered: uses of a function that do not call it, and calls that nothing in the text stands for, like constructors, destructors, operators and what a library calls back"*. The test fails without that sentence.
+
+| What is missing | Gap at the place | Only the last sentence |
+|---|---|---|
+| A use, for C and C++ | Yes, from the tree. No test lost one | – |
+| A constructor that the function runs, C++ | clangd reports it, also for an argument that is converted. If it does not, yes, from the tree. No test lost one | – |
+| A use, for Python | Under another name | All others |
+| A destructor, a constructor in Python, and what a decorator, a library or `super()` calls | – | Yes |
 
 ## Facts for M8.3b
 
