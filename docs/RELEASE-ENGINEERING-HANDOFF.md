@@ -1,5 +1,106 @@
 # Lapis++ release engineering handoff
 
+## Second controlled wind-down, 26 December 2026
+
+**NO-GO for public release or promotion.** The current candidate is ready to begin comprehensive verification. See the remaining gates below. This section supersedes the earlier snapshot retained below. The operator requested immediate wind-down with about 20% usage left. No new qualification, production graph requests, downloads, signing, registry changes, installation or publication. M8 remains independent and off limits.
+
+### Source and custody
+
+Origin https://github.com/JaimeAzcona/Lapis-CPP.git. Latest application and packaging source **6f6950386930f81454afaa3c845324daff5dcddb** on **lapis-release-engineering**, pushed. Remote release tip verified before this documentation update was **42933489c1149cc0c285529b80ae13437cf01b42**, test harness and theme locator only. This handoff commit changes the tip again. Resolve it with the commands below. Remote **m8-wip** remains **ac1027bb3733595bacaa997f4ea00b721559da4f**. Do not reset or merge any branches. Preserve the earlier worktrees and dist directories below.
+
+| Worktree | State at consolidation |
+| --- | --- |
+| C:\Users\jazco\Projects\Lapis-CPP\.worktrees\release | Lead and only active release branch |
+| C:\Users\jazco\Projects\Lapis-CPP\.worktrees\rc-icons | Clean detached 131ddf199e45f7ae73c8a61861582da16ecac46c, integrated as 55105ed16df24fbf01ca815423981bf635f7c473 |
+| C:\Users\jazco\Projects\Lapis-CPP\.worktrees\rc-projects | Clean detached 53ece3c7aac89d7dfc2d1be84e05e15ba8c53d24, integrated as 829dcb23aa34dd8fd89b8d41644aed827d91909f |
+| C:\Users\jazco\Projects\Lapis-CPP\.worktrees\rc-profiles | Clean detached 53b9846fe0be9ba735a62da274324190b15d3ef5, integrated in 6f69503 with third_party\out\main.patch and lead edits. Do not reapply. |
+
+All three agents completed. No pending merges. The release worktree now has private untracked-by-design test copies in third_party\toolchains from the four verified local ZIPs. Shared SDK and downloads remain at C:\Users\jazco\Projects\Lapis-CPP\third_party. Never recursively delete a worktree or shared junction. All evidence paths below are relative to the lead unless otherwise specified. **E** means third_party\out\rc1. Outputs are local and ignored. Preserve E and third_party\out\functional-* including failed runs.
+
+### Integrated work and evidence
+
+* **Profiles and debugger** — 6f69503 adds stable user GUID keys alongside legacy numbered sets and indexes, active selection with unavailable-profile fallback to bundled tools or none, atomic replacement/removal and selection persistence, missing-entry recovery and refusal of damaged drivers. Compiler Options edits programs and directories. Replace resets flags and programs after confirmation. The bounded worker checks GCC/Clang family, target and version pairs only on explicit trust. Saved custom profiles are inspected without starting their programs. Local drive-rooted paths only, no semicolons or UNC. CompilerProfile.GdbPath shares explicit/default-only bundled fallback between status and debugger. WinLibs GDB 18.1 looked for Python modules under its build-time staging path. With an existing DOS alias and adjacent share\gdb passed explicitly, direct import reported 18.1 in a Unicode bundle. Integrated live debugging passed for both profiles on the private ASCII development layout, including breakpoints, evaluation, watches, CPU view, step, edits, save and process shutdown. Still exercise the actual add/replace picker and trust rejection, profile removal with open editors, and live debugging from the final Unicode extraction. E\profiles.log passed 64 checks including the no-probe canary. Also see rc-profiles\third_party\out\check-6.log.
+* **Projects** — 829dcb2 and 6f69503 implement custom clean and sequential rebuild, compiler defaults for make, staged static archives, preservation of handwritten resource files and makefiles, Unicode tool invocation and nested output, template corrections and the active compiler label. Cancelling the destination keeps the old project open. E\projects.log and third_party\out\projects-dc9798ce passed 82 generation/safety, 9 Python (local Python 3.14), 40 GCC and 36 Clang checks with the compiler trees extracted from stream1 and a restricted PATH. Includes multi-file C/C++, actual execution, DLL import and static library linking, bitmap resources, OpenMP and custom make. In rc-projects\third_party\out, before3.log recorded eight failures, unicode1.log and unicode3.log isolated collect2 and make failures, after1.log showed a worker shutdown access violation despite exit 0. Harness drains callbacks. unicode-final.log, local-final.log and integrated rerun clean. WinLibs Unicode installation and LLVM GNU make Unicode working folders still depend on existing DOS aliases. GCC uses -no-canonical-prefixes. No guarantee for volumes without aliases, non-ASCII DLL basenames, cross-volume staging, arbitrary recipes, or CMake with Unicode compiler paths. Check Python interpreter selection in the live picker.
+* **Visuals** — 55105ed embeds 16 existing assets, shared toolbar, project tree and project tab image indexes, file/folder mapping, accessible button captions and names, optional light/dark overrides, neutral fallback and cached LCL resolutions. No new branding. Python reuses a source bitmap. E\icons.log passed visibility, alpha, selected nodes and toolbar checks at 96/120/144/192/288 DPI in both modes. E\settings.log passed 19 checks. Real mixed-monitor transitions, keyboard navigation, Narrator, high contrast and operator artwork remain manual. An interim diagnostic-only icon run was blocked by automatic review. The committed test reads the actual alpha field and passed with assertions enforced.
+* **Packaging and provenance** — 243e6f4756b627794936faeb72ad0965c7218276 adds scripts/windows-payload.v1.json and PortableArchive.cs. Pinned archive handles stay open through compression. No installed tool directory is copied. Keeps previous x86/x64 scope and all included vendor files including runtimes. Allows listed templates and pinned SDK notices, LLVM notice and formatter. ZIP uses ordinal order, fixed timestamps, per-file payload.sha256 and distribution.json. SHA256SUMS is external. Full size fell 160,975,264 bytes (23.4%) from candidate1. No bit-reproducibility claim. MSI package IDs vary. A short-lived authoring process fixed the stream1 cleanup lock. New runs remove only owned staging unless -KeepStage. Repeat-input, corrupt/missing-input and failure cleanup negative tests remain pending.
+* **Installer** — 243e6f4 adds stable HKCU component key paths, uninstall-only empty product directory removal, versioned executable rows, maintenance-safe launch condition, database assertions and guest fixtures. See docs/INSTALLER-VALIDATION.md. Host-only static checks and fixture authoring passed. No approved disposable guest was used. Actual non-admin install, upgrade/downgrade, rollback, interrupted recovery, repair/reinstall, uninstall, shortcut, Open With behavior, Unicode profiles and settings preservation across real transactions are **unexecuted**.
+* **Licensing and metadata** — docs/REDISTRIBUTION.md inventories components, notices, source assembly and open grants. Embedded Win64 application FileVersion 0.1.0.0, ProductVersion 0.1.0 and existing application/MSI icons. Optional -SignerThumbprint verifies pre-signed IDE/helper inputs. No certificates used, no signatures or matching source kits supplied. Require exact sources, license and artwork clearance, approved signing and retesting before redistribution. The extracted SDK itself has not been independently authenticated in this run.
+
+### Current unsigned outputs from 6f69503
+
+E\int.log records successful offline Win64 build in E\int before the integration commit, with the same application source. devcpp.exe is 6,869,504 bytes, SHA-256 D0B2D95A66429F8EF67F155AAA0C9143CCAEA710E05761C020345D001CD930A0, matching both extracted ZIP executables. ConsolePauser.exe is 257,536 bytes, BBCCA2C7F269EAC4207507827D2902E2AB8CC083E9AE937A0907AF4E13E73AB3. The previous third_party\out\Release is older. E\artifacts.csv records measured sizes and hashes including exploratory outputs. Both MSIs below are IDE-only.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| dist\integration\Lapis++-0.1.0-win64-portable.zip | 527760901 | A49CA84D36E64B20D5846BFD1E233476A1BA10793B7855FFDE8EAB998637F41F |
+| dist\integration\Lapis++-0.1.0-win64.msi | 4124672 | B039CC731BF6E24FE21D6BDBF5CDE3A30F5B8562B14D70D1ED5007CD235CDE5D |
+| dist\integrated-ide\Lapis++-0.1.0-win64-portable-ide.zip | 3951160 | B17AB99D6FD047A05E18EBE59381E31F179617BD51A6C44329CBC412AD1AC6FE |
+| dist\integrated-ide\Lapis++-0.1.0-win64.msi | 4124672 | AEF9E6753CE23F88EE0B14611CD9A15E74BFA384F9EA215986ED6F1A8D5C5030 |
+
+* E\integrated-ide.log and E\verify-ide.log passed. third_party\out\pkg 東-0b3641fb, 72 file hashes and cabinet files, MSI structure, clean PATH, three launches per mode, unknown INI sentinel and explicit Unicode -c. Installed layout is simulated in a private copy. Launch evidence in third_party\out\launch-f60d70641c3549adb04c975b64ef1ae0 and launch-dbd2003b654e49509213b320436dd939.
+* E\integration.log and E\verify-int.log passed. Full ZIP extraction in third_party\out\pkg 東-af8c2940, 28,525 extracted file hashes, MSI structure and all 72 cabinet files. Direct portable launch from that folder with a clean PATH found two compilers, opened Toolchain Setup, preserved settings and closed successfully. Both layouts passed all three startup scenarios. See third_party\out\launch-47a4fde52925428792adf396c30d82f8 and launch-70d7941e920443e8b49f692b75218423. Both verified portable extractions now contain disposable test settings. Do not reuse them as pristine verification inputs.
+* **Earlier exploratory artifacts** dist\stream1 and dist\trial2 use the pre-integration 2754715 application plus VERSIONINFO in E\build. stream1 printed completion then failed cleanup due to an MSI handle. Preserve its partial sibling. E\verify1.log stopped at the unlisted-file assertion because direct GDB tests wrote 64 Python bytecode files into third_party\out\pkg 東-ee53ccb9 before verification finished. Do not use this extraction for pristine integrity checks. trial2 passed static and cleanup checks, E\trial2.log, E\verify2.log and third_party\out\pkg 東-1dc1cf5a. dist\vm1 holds test-only higher-version and deliberately failing databases authored from trial2, E\vm1.log. Never ship those. Prior candidate1, wind-down and all previous evidence below are retained.
+
+### Regression status at stop
+
+**Passed.** Core --toolchains passed 2,223 checks in third_party\out\functional-ab94689f\Core.log. EditorTests --toolchains passed with 638 PASS lines in functional-dfec2e85\EditorTests.log. These are ordinary functional tests, no qualification campaign. Unless prefixed with E, functional-* directories are under third_party\out. The actual development IDE used by the UI tests is third_party\out\rc-development\devcpp.exe copied from E\int. It uses the private test toolchains. Live GDB passed in functional-9e05a209\debug.log. All nine repeat fixtures in functional-e9a9b7fa\results.txt passed on hidden desktops, with per-case logs. They cover NewProject cancellation including keeping the prior project, overwrite refusal, creation, reopening, builds, search, formatting and settings, Dev legacy multi-file, CMake, options, theme, window, tools, external and diagnostics. Distinguish this from direct execution of debug and build scenarios inside the final portable extraction, which is pending.
+
+**Failed attempts retained.** The first EditorTests compile in functional-ab94689f picked Free Vision Menus instead of LCL. The rerun fixed unit search order. In functional-9e05a209 the Windows PowerShell fixtures lacked Get-FileHash for NewProject, Dev, CMake and options, and theme expected the old Ready string. 4293348 restores the standard module path and recognizes onboarding without changing color thresholds. Window failed once on maximized state after full screen. The base passed in functional-3b301ebd, and the integrated repeat passed unchanged. Treat as intermittent until repeated without other load. No window implementation change was made. Earlier stream1 failures are detailed above. The first base export collided on case-only VCL icon names. E\base and base.zip are incomplete for this purpose.
+
+**Interrupted or unexecuted.** No running suite was abandoned, no owned background job or subordinate remains. Wind-down deferred performance measurement, final packaged build/debug workflow matrix, DebugCMake, full optional integration matrix, operator UI checks and all real installer actions. No performance result or reproducibility guarantee. The prepared immutable base export E\ref.zip excludes unrelated Source/VCL. Its private build succeeded in E\ref\third_party\out\Release, log E\ref-build.log, devcpp.exe SHA-256 E80910C238C11AED60C8754D2857F623CCF60D922295D93F016941F50050AF35. Draft E\compare-release.ps1, SHA-256 6DA920DE1ECA204577D97BB005F4B5C0D1534B369AC4AF3598D0B7AD209EAC45, is preserved locally outside the committed tree. Syntax parsed, never executed. No uncommitted product patches.
+
+### Resume here
+
+**GO to start comprehensive product verification on this branch. NO-GO to distribute.** There is no known implementation prerequisite for starting verification. No accepted fix yet for the intermittent full-screen symptom. Unicode paths without short aliases remain a concrete compatibility limitation. Do not treat structural installer checks as transaction evidence.
+
+1. **Automated first.** Use the existing final ZIP extraction for the live debug, Dev, NewProject and CMake cases below. Confirm C/C++ execution, GDB data, runtime DLL lookup and compiler switching with a clean PATH. Verify ANSI-sensitive logs against actual paths. Use the project suite against that extraction. Avoid running tests inside an extraction while its hash verifier is active. The UI development layout is the control. Repeat the window case in isolation. No need to redo detached implementation reviews.
+2. **Engineering if reproduced.** Prioritize GNU tools on Unicode folders without usable short paths and CMake compiler paths, then any reproducible maximized-placement or worker shutdown failure. Keep trust explicit and scheduling bounded. Add corruption, missing dependency and staging-cleanup regression fixtures. Compare ZIP hashes using identical inputs before making any reproducibility claim. Avoid broad installer redesign until guest evidence is available.
+3. **Performance.** Review the local draft, copy it back to tests/lazarus as below and run serially only when unrelated workers and builds are stopped. It compares fresh settings, two private compilers, alternating launches and three-second idle working set and private bytes. Keep raw data, evaluate any material regression and commit only after verifying the harness.
+4. **Operator gates.** Follow docs/INSTALLER-VALIDATION.md with new fixtures from the latest installed extraction, a separate approved guest and disposable user. Check actual keyboard and Narrator flows, high contrast, mixed DPI, trust rejection, live Python interpreter selection and Unicode native debugging. Complete docs/REDISTRIBUTION.md including exact source archives, missing vendor notices, rights to existing icons and approved signing before any public distribution. No automatic downloads or signing.
+
+PowerShell 7.3+ in the lead. Use new output names for any repeat. The existing private compiler copies are required for the functional Core and Editor suites. SDK and cache inputs remain read-only.
+
+~~~powershell
+Set-Location -LiteralPath 'C:\Users\jazco\Projects\Lapis-CPP\.worktrees\release'
+git status -sb
+git log -1 --format='%H %s'
+git ls-remote origin refs/heads/lapis-release-engineering refs/heads/m8-wip
+$deps = (Resolve-Path ../../third_party).Path
+$sdk = "$deps\lazarus\sdk\{app}"
+$e = 'third_party/out/rc1'
+$app = 'third_party/out/pkg 東-af8c2940/Lapis++'
+$python = 'C:\Users\jazco\AppData\Local\Python\pythoncore-3.14-64\python.exe'
+./tests/lazarus/test-release-functional.ps1 -Dependencies $deps -Exe "$app/devcpp.exe" -Cases debug,Dev,NewProject,CMake,DebugCMake
+./tests/lazarus/test-release-projects.ps1 -ThirdParty $deps -Toolchains -ToolchainRoot "$app/Toolchains" -Python $python
+./tests/lazarus/test-release-functional.ps1 -Dependencies $deps -Exe third_party/out/rc-development/devcpp.exe -Cases window
+# After review, run separately on an idle system
+Copy-Item -LiteralPath "$e/compare-release.ps1" -Destination tests/lazarus/compare-release.ps1
+./tests/lazarus/compare-release.ps1 -Base "$e/ref/third_party/out/Release/devcpp.exe" -Candidate "$e/int/devcpp.exe"
+~~~
+
+Rebuild only when needed. E\int holds the current application binaries. The old default Release folder is stale.
+
+~~~powershell
+$id = [guid]::NewGuid().ToString('N')
+$bin = "third_party/out/build-$id"
+./scripts/build-release.ps1 -Dependencies $deps -Output $bin
+./tests/lazarus/test-toolchain-setup.ps1 -Sdk $sdk -Toolchains "$deps\toolchains"
+./tests/lazarus/test-release-icons.ps1 -Dependencies $deps
+./tests/lazarus/test-release-settings.ps1 -Sdk $sdk
+./tests/lazarus/test-release-functional.ps1 -Dependencies $deps -Exe "$bin/devcpp.exe" -Cases Core,EditorTests
+./scripts/make-release.ps1 -Dependencies $deps -Binaries $bin -Output "dist/ide-$id" -IdeOnly
+./scripts/make-release.ps1 -Dependencies $deps -Binaries $bin -Output "dist/full-$id"
+./tests/lazarus/test-release-package.ps1 -Directory "dist/ide-$id" -Launch
+./tests/lazarus/test-release-package.ps1 -Directory "dist/full-$id" -Launch
+./tests/lazarus/new-msi-fixtures.ps1 -Installed 'third_party/out/pkg 東-0b3641fb/installed' -Output "dist/guest-$id"
+~~~
+
+The last command uses the verified current IDE-only extraction. Substitute a fresh printed installed path for future builds. Keep the test databases separate. Do not run test-msi-disposable.ps1 on the operator host.
+
+---
+
+## Historical first session snapshot
+
 ## Controlled wind-down, 26 December 2026
 
 **Development candidates only. Public release readiness is unproven.** No releases, registry installation, promotion, merge to M8, qualification campaign, graph requests, or dependency downloads were performed. Continue only on **lapis-release-engineering**. The authoritative M8_3A_BATON.md at the base says NO-GO. Leave its gate, worker, evidence, rules, worktrees, SDKs and junctions alone.
