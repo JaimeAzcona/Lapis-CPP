@@ -24,3 +24,21 @@ BEGIN
   END
 END
 MAINICON ICON "../../devcpp.ico"
+// Use RCDATA even for ICOs so these do not alter the shell's application icon
+// ordering. Optional _LIGHT or _DARK siblings take precedence over these defaults.
+LAPIS_OPEN      RCDATA "../Images/blue/Open.bmp"
+LAPIS_SAVE      RCDATA "../Images/blue/Save.bmp"
+LAPIS_COMPILE   RCDATA "../Images/blue/Compile.bmp"
+LAPIS_RUN       RCDATA "../Images/blue/Execute.bmp"
+LAPIS_DEBUG     RCDATA "../Images/blue/Debug.bmp"
+LAPIS_STOP      RCDATA "../Images/blue/Cancel.bmp"
+LAPIS_DOCUMENT  RCDATA "../Images/blue/Document of Project Manager.bmp"
+LAPIS_PYTHON    RCDATA "../Images/newlook/newsrc.bmp"
+LAPIS_FOLDER    RCDATA "../../Icons/Folder.ico"
+LAPIS_PROJECT   RCDATA "../Images/associations/dev.ico"
+LAPIS_C         RCDATA "../Images/associations/c.ico"
+LAPIS_CPP       RCDATA "../Images/associations/cpp.ico"
+LAPIS_H         RCDATA "../Images/associations/h.ico"
+LAPIS_HPP       RCDATA "../Images/associations/hpp.ico"
+LAPIS_RESOURCE  RCDATA "../Images/associations/rc.ico"
+LAPIS_OBJECT    RCDATA "../Images/associations/obj.ico"

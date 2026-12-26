@@ -7,7 +7,7 @@ unit LclMain;
 
 interface
 
-uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
+uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus, Buttons, LclIcons,
   Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, LclResultList, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
   {$IFDEF SPIDER_MEMORY_AUDIT}, LMessages{$ENDIF};
 
@@ -67,7 +67,8 @@ type
     FGit: TGitTab;
     FDebug: TDebugController;
     FPythonDebug: TPythonDebugger;
-    FDebugButton: TButton;
+    FIcons: TLapisIcons;
+    FDebugButton: TBitBtn;
     FDebugItems: array[0..17] of TMenuItem;
     FBuild: TBuild;
     FMessages: TBuildMessages;
@@ -337,16 +338,17 @@ var
       Sub.Add(M);
     end;
   end;
-  procedure Button(const S: String; LeftPos, Id: Integer; Handler: TNotifyEvent);
-  var B: TButton;
+  procedure Button(const S: String; IconId: TLapisIcon; LeftPos, W, Id: Integer; Handler: TNotifyEvent);
+  var B: TBitBtn;
   begin
-    B := TButton.Create(Self);
+    B := TBitBtn.Create(Self);
     B.Parent := CompilerBar;
-    B.SetBounds(LeftPos, 5, 88, 27);
-    B.Caption := S;
+    B.SetBounds(Scale96ToForm(LeftPos), Scale96ToForm(5), Scale96ToForm(W), Scale96ToForm(27));
+    B.Images := FIcons;
+    LabelButton(B, S, IconId);
     B.Tag := Id;
     B.OnClick := Handler;
-    if S='Debug' then FDebugButton := B;
+    if IconId = liDebug then FDebugButton := B;
   end;
 begin
   Menu := MainMenu;
@@ -577,13 +579,13 @@ begin
   Item('&About...', '', 0, AboutAction);
   FEditorPopup := TPopupMenu.Create(Self);
   FEditorPopup.OnPopup := EditorPopupShow;
-  Button('Open', 6, 1, FileAction);
-  Button('Save', 100, 2, FileAction);
-  Button('Compile', 194, 1, ExecuteActionClick);
-  Button('Run', 288, 2, ExecuteActionClick);
-  Button('Debug', 382, 0, DebugAction);
-  cmbCompilers.Left := 476;
-  LanguageStatus.Left := 756;
+  Button('Open', liOpen, 6, 78, 1, FileAction);
+  Button('Save', liSave, 90, 78, 2, FileAction);
+  Button('Compile', liCompile, 174, 98, 1, ExecuteActionClick);
+  Button('Run', liRun, 278, 72, 2, ExecuteActionClick);
+  Button('Debug', liDebug, 356, 114, 0, DebugAction);
+  cmbCompilers.Left := Scale96ToForm(476);
+  LanguageStatus.Left := cmbCompilers.Left + cmbCompilers.Width + Scale96ToForm(16);
   Self.Menu := MainMenu;
 end;
 
@@ -721,6 +723,11 @@ begin
       LogLine('Could not load external tools. ' + E.Message);
     end;
   end;
+  FIcons := TLapisIcons.Create(Self);
+  FIcons.ApplyTheme(FPrefs.InterfaceStyle = 10);
+  ProjectView.Images := FIcons;
+  LeftPageControl.Images := FIcons;
+  LeftProjectSheet.ImageIndex := Ord(liProject);
   CreateMenus;
   FShortcuts := TShortcutManager.Create(MainMenu);
   MenuSettings := ExtractFilePath(FSettings) + ShortcutSettings;
@@ -2110,7 +2117,8 @@ begin
   Live := FPythonDebug.Active;
   Paused := FPythonDebug.State=dsStopped;
   if Assigned(FDebugButton) then
-    if Live then FDebugButton.Caption := 'Stop Debug' else FDebugButton.Caption := 'Debug';
+    if Live then LabelButton(FDebugButton, 'Stop Debug', liStop)
+    else LabelButton(FDebugButton, 'Debug', liDebug);
   for I := 0 to 14 do FDebugItems[I].Enabled := True;
   FDebugItems[0].Enabled := not Live and not FDebug.Running and (FBuild.Stage=bsIdle);
   FDebugItems[15].Enabled := False;
@@ -2209,7 +2217,7 @@ begin
 end;
 
 procedure TMainForm.RefreshTree;
-var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNode; P: TPythonFolder;
+var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py, Node: TTreeNode; P: TPythonFolder;
   // Virtual folders as in TProject.RebuildNodes: 'A/B' is B under A, created on demand.
   function FolderNode(const Folder: String): TTreeNode;
   var I, Slash: Integer; Parent: TTreeNode;
@@ -2220,6 +2228,7 @@ var I: Integer; E: TEditor; Path: String; Units: TArray<TUnitInfo>; Py: TTreeNod
     Parent := nil;
     if Slash > 0 then Parent := FolderNode(Copy(Folder, 1, Slash - 1));
     Result := ProjectView.Items.AddChild(Parent, Copy(Folder, Slash + 1, MaxInt));
+    SetNodeIcon(Result, liFolder);
     FFolderNodes.AddObject(Folder, Result);
   end;
 begin
@@ -2233,24 +2242,29 @@ begin
       for Path in FProject.Folders do
         if Trim(Path) <> '' then FolderNode(Trim(Path));
       Units := FProject.Units;
-      for I := 0 to High(Units) do
-        if Units[I].Folder <> '' then
-          FUnitNodes.Add(ProjectView.Items.AddChild(FolderNode(Units[I].Folder),
-            ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)))
-        else
-          FUnitNodes.Add(ProjectView.Items.AddChild(nil,
-            ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path)));
+      for I := 0 to High(Units) do begin
+        Node := nil;
+        if Units[I].Folder <> '' then Node := FolderNode(Units[I].Folder);
+        Node := ProjectView.Items.AddChild(Node,
+          ExtractRelativePath(IncludeTrailingPathDelimiter(FProject.Root), Units[I].Path));
+        SetNodeIcon(Node, FileIcon(Units[I].Path));
+        FUnitNodes.Add(Node);
+      end;
       ProjectView.FullExpand;
     end;
     for I := 0 to FPythonFolders.Count - 1 do begin
       P := TPythonFolder(FPythonFolders[I]);
       P.Nodes.Clear;
       Py := ProjectView.Items.AddChild(nil, 'Python: ' + ExtractFileName(P.Project.Root));
+      SetNodeIcon(Py, liFolder);
       P.RootNode := Py;
-      for Path in P.Files do
+      for Path in P.Files do begin
+        Node := ProjectView.Items.AddChild(Py, Path);
         if SameFileName(IncludeTrailingPathDelimiter(P.Project.Root) + Path, P.Project.Entry) then
-          P.Nodes.Add(ProjectView.Items.AddChild(Py, Path + '  (entry point)'))
-        else P.Nodes.Add(ProjectView.Items.AddChild(Py, Path));
+          Node.Text := Path + '  (entry point)';
+        SetNodeIcon(Node, FileIcon(Path));
+        P.Nodes.Add(Node);
+      end;
       Py.Expand(False);
     end;
     for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
@@ -2258,7 +2272,7 @@ begin
       P := PythonOwner(E.FileName);
       if (not Assigned(FProject) or not FProject.HasFile(E.FileName)) and
          ((P = nil) or (P.Files.IndexOf(ExtractRelativePath(IncludeTrailingPathDelimiter(P.Project.Root), E.FileName)) < 0)) then
-        ProjectView.Items.AddObject(nil, E.Caption, E);
+        SetNodeIcon(ProjectView.Items.AddObject(nil, E.Caption, E), FileIcon(E.FileName));
     end;
   finally ProjectView.Items.EndUpdate end;
   if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
@@ -3411,6 +3425,7 @@ end;
 procedure TMainForm.ApplyTheme;
 var I: Integer;
 begin
+  FIcons.ApplyTheme(FPrefs.InterfaceStyle = 10);
   for I := 0 to EditorPageControlLeft.PageCount - 1 do
     StyleEditor(TEditor(EditorPageControlLeft.Pages[I]));
   ThemeControls(Self, FPrefs.InterfaceStyle);
@@ -3428,7 +3443,7 @@ begin
   Py := Assigned(Editor) and Editor.IsPython;
   if Id in [0,17] then begin
     if FPythonDebug.Active then begin
-      if (Id=0) and (Sender is TButton) then FPythonDebug.Stop;
+      if (Id=0) and (Sender = FDebugButton) then FPythonDebug.Stop;
       Exit;
     end;
     if Py or (Id=17) or ((Editor=nil) and (ActivePython<>nil)) then StartPythonDebug(Id=17)
@@ -3727,7 +3742,7 @@ begin
         Node.Free;
         E := FindEditor(Path);
         if Assigned(E) and (not Assigned(FProject) or not FProject.HasFile(Path)) then
-          ProjectView.Items.AddObject(nil, E.Caption, E);
+          SetNodeIcon(ProjectView.Items.AddObject(nil, E.Caption, E), FileIcon(E.FileName));
       end;
     for I := 0 to Files.Count - 1 do begin
       if (I < Folder.Files.Count) and SameText(Folder.Files[I], Files[I]) then begin
@@ -3748,6 +3763,7 @@ begin
       N := Folder.Nodes.Count;
       if I < N then Node := ProjectView.Items.Insert(TTreeNode(Folder.Nodes[I]), CaptionFor(Files[I]))
       else Node := ProjectView.Items.AddChild(Folder.RootNode, CaptionFor(Files[I]));
+      SetNodeIcon(Node, FileIcon(Files[I]));
       Folder.Files.Insert(I, Files[I]);
       Folder.Nodes.Insert(I, Node);
     end;
