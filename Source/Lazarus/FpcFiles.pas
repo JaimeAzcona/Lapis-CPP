@@ -9,6 +9,7 @@ uses SysUtils, Classes;
 
 type
   TFile = class
+    class function SettingsTempName(const Path: String): String; static;
     class function ReadAllBytes(const Path: String): TBytes; static;
     class procedure WriteAllBytes(const Path: String; const Data: TBytes); static;
     class function ReadAllText(const Path: String; Encoding: TEncoding = nil): String; static;
@@ -36,6 +37,18 @@ begin
   Result := nil;
   SetLength(Result, List.Count);
   for I := 0 to List.Count - 1 do Result[I] := List[I];
+end;
+
+class function TFile.SettingsTempName(const Path: String): String;
+var ID: TGUID;
+begin
+  // CopyFileW would create a read-only copy which the writer could neither
+  // update nor delete. Reject the target before creating a staging file.
+  if FileExists(Path) and ((FileGetAttr(Path) and faReadOnly) <> 0) then
+    raise EOSError.CreateFmt('Cannot update read-only settings file: %s', [Path]);
+  ForceDirectories(ExtractFileDir(Path));
+  CreateGUID(ID);
+  Result := Path + GUIDToString(ID) + '.tmp';
 end;
 
 class function TFile.ReadAllBytes(const Path: String): TBytes;

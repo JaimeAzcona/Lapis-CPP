@@ -25,12 +25,9 @@ uses Windows, Menus, LapisTheme, LclDarkPaint, LclPrompt, SynEdit;
 
 type
   TDwmSetWindowAttribute = function(Wnd: HWND; Attribute: DWORD; Value: Pointer; Size: DWORD): HRESULT; stdcall;
-  TSetWindowTheme = function(Wnd: HWND; SubApp, SubIdList: PWideChar): HRESULT; stdcall;
 
 var
   DwmSet: TDwmSetWindowAttribute;
-  SetTheme: TSetWindowTheme;
-  Darkened: TFPList; // window handles given the dark Explorer theme, to undo in light styles
 
 // Native dark parts on Windows 10 1809 and later; both calls do nothing where unsupported.
 // DWMWA_USE_IMMERSIVE_DARK_MODE is 20 (19 on builds before 20H1).
@@ -40,20 +37,6 @@ begin
   if not Assigned(DwmSet) then Exit;
   Value := Dark;
   if Failed(DwmSet(Wnd, 20, @Value, SizeOf(Value))) then DwmSet(Wnd, 19, @Value, SizeOf(Value));
-end;
-
-// Scroll bars of lists, trees and edits follow the Explorer dark theme.
-procedure DarkScrollBars(Wnd: HWND; Dark: Boolean);
-var I: Integer;
-begin
-  if not Assigned(SetTheme) then Exit;
-  I := Darkened.IndexOf(Pointer(Wnd));
-  if Dark and (I < 0) then begin
-    if Succeeded(SetTheme(Wnd, 'DarkMode_Explorer', nil)) then Darkened.Add(Pointer(Wnd));
-  end else if not Dark and (I >= 0) then begin
-    SetTheme(Wnd, nil, nil);
-    Darkened.Delete(I);
-  end;
 end;
 
 function TLapisStatusBar.GetMessage: TCaption;
@@ -185,11 +168,6 @@ var Lib: HMODULE;
 
 initialization
   Classes.RegisterClass(TLapisStatusBar);
-  Darkened := TFPList.Create;
   Lib := LoadLibrary('dwmapi.dll');
   if Lib <> 0 then DwmSet := TDwmSetWindowAttribute(GetProcAddress(Lib, 'DwmSetWindowAttribute'));
-  Lib := LoadLibrary('uxtheme.dll');
-  if Lib <> 0 then SetTheme := TSetWindowTheme(GetProcAddress(Lib, 'SetWindowTheme'));
-finalization
-  Darkened.Free;
 end.

@@ -243,17 +243,16 @@ function ParseGitStatus(const Output: String; var Status: TGitStatus): boolean;
 var
   Parts: TArray<String>;
   Fields: TArray<String>;
-  I: integer;
+  I, Count: integer;
   Line, Rest: String;
-  E: TGitEntry;
   List: TArray<TGitEntry>;
 
   procedure Add(const XY, Path, Orig: String);
   begin
-    E.XY := XY;
-    E.Path := Path;
-    E.OrigPath := Orig;
-    List := List + [E];
+    List[Count].XY := XY;
+    List[Count].Path := Path;
+    List[Count].OrigPath := Orig;
+    Inc(Count);
   end;
 
 begin
@@ -262,8 +261,10 @@ begin
   Status.Ahead := 0;
   Status.Behind := 0;
   Status.Initial := False;
-  List := nil;
   Parts := Output.Split([#0]);
+  // Each entry consumes at least one part, including paths with spaces.
+  SetLength(List, Length(Parts));
+  Count := 0;
   I := 0;
   while I < Length(Parts) do begin
     Line := Parts[I];
@@ -297,6 +298,7 @@ begin
     end else if StartsStr('? ', Line) then
       Add('??', Copy(Line, 3, MaxInt), '');
   end;
+  SetLength(List, Count);
   Status.Entries := List;
   Result := True;
 end;

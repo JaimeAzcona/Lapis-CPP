@@ -52,6 +52,7 @@ type
     function Blank: TTerminalCell;
     function NewLine: TTerminalLine;
     procedure InitBuffer(var B: TTerminalBuffer);
+    procedure ClearHistory;
     procedure Remember(const Line: TTerminalLine);
     procedure Scroll(Top, Bottom, Amount: Integer);
     procedure Index(Reverse: Boolean);
@@ -246,7 +247,7 @@ begin
   FAlt := False; FVisible := True; FAppCursor := False; FBracketPaste := False;
   FAutoWrap := True; FState := vtGround; FSequence := ''; FOverflow := False;
   FUtfNeed := 0; FFore := -1; FBack := -1; FAttr := 0;
-  FHistoryStart := 0; FHistoryCount := 0;
+  ClearHistory;
   InitBuffer(FPrimary); InitBuffer(FAlternate);
 end;
 
@@ -278,10 +279,17 @@ begin
   for I := 0 to FRows - 1 do B.Lines[I] := NewLine;
 end;
 
+procedure TTerminalScreen.ClearHistory;
+var I: Integer;
+begin
+  for I := 0 to High(FHistory) do FHistory[I] := nil;
+  FHistoryStart := 0; FHistoryCount := 0;
+end;
+
 procedure TTerminalScreen.Remember(const Line: TTerminalLine);
 var At: Integer;
 begin
-  if FAlt or (FHistoryLimit = 0) then Exit;
+  if FHistoryLimit = 0 then Exit;
   if FHistoryCount = FHistoryLimit then begin
     At := FHistoryStart;
     FHistoryStart := (FHistoryStart + 1) mod FHistoryLimit;
@@ -300,7 +308,7 @@ begin
   N := Min(Abs(Amount), Bottom - Top + 1);
   if Amount > 0 then begin
     for K := 1 to N do begin
-      if (Top = 0) and (Bottom = FRows - 1) then Remember(B^.Lines[Top]);
+      if not FAlt and (Top = 0) and (Bottom = FRows - 1) then Remember(B^.Lines[Top]);
       for I := Top to Bottom - 1 do B^.Lines[I] := B^.Lines[I + 1];
       B^.Lines[Bottom] := NewLine;
     end;
@@ -314,22 +322,32 @@ end;
 
 procedure TTerminalScreen.Resize(Cols, Rows: Integer);
 var OldCols, I, J, X, Keep, Limit: Integer; Old: TTerminalLines;
-  procedure ResizeBuffer(var B: TTerminalBuffer);
-  var L: TTerminalLines; Y, X: Integer;
+  procedure ResizeBuffer(var B: TTerminalBuffer; Primary: Boolean);
+  var L: TTerminalLines; Y, X, Offset: Integer;
   begin
     L := B.Lines;
+    // Discard rows below the cursor first. Keep the prompt visible and save
+    // displaced primary lines even while an alternate-screen app is active.
+    Offset := Max(0, B.Y + 1 - FRows);
+    if Primary then
+      for Y := 0 to Offset - 1 do Remember(L[Y]);
+    Dec(B.Y, Offset);
+    B.SavedY := EnsureRange(B.SavedY - Offset, 0, FRows - 1);
     SetLength(B.Lines, 0);
     SetLength(B.Lines, FRows);
     for Y := 0 to FRows - 1 do begin
       B.Lines[Y] := NewLine;
-      if Y < Length(L) then begin
-        for X := 0 to Min(FCols, Length(L[Y])) - 1 do B.Lines[Y][X] := L[Y][X];
+      if Y + Offset < Length(L) then begin
+        for X := 0 to Min(FCols, OldCols) - 1 do B.Lines[Y][X] := L[Y + Offset][X];
         if B.Lines[Y][FCols - 1].Width = 2 then B.Lines[Y][FCols - 1] := Blank;
       end;
     end;
-    B.X := EnsureRange(B.X, 0, FCols - 1); B.Y := EnsureRange(B.Y, 0, FRows - 1);
-    B.SavedX := EnsureRange(B.SavedX, 0, FCols - 1); B.SavedY := EnsureRange(B.SavedY, 0, FRows - 1);
-    B.Top := 0; B.Bottom := FRows - 1; B.WrapPending := False;
+    // At a pending wrap the next character logically follows the last cell.
+    if B.WrapPending and FAutoWrap and (FCols > OldCols) then Inc(B.X);
+    if FCols <> OldCols then B.WrapPending := False;
+    B.X := EnsureRange(B.X, 0, FCols - 1);
+    B.SavedX := EnsureRange(B.SavedX, 0, FCols - 1);
+    B.Top := 0; B.Bottom := FRows - 1;
   end;
 begin
   Cols := EnsureRange(Cols, 2, MaxTerminalCols);
@@ -337,7 +355,7 @@ begin
   if (Cols = FCols) and (Rows = FRows) then Exit;
   OldCols := FCols;
   FCols := Cols; FRows := Rows;
-  ResizeBuffer(FPrimary); ResizeBuffer(FAlternate);
+  ResizeBuffer(FPrimary, True); ResizeBuffer(FAlternate, False);
   if OldCols <> FCols then begin
     Old := FHistory;
     SetLength(FHistory, 0);
@@ -414,10 +432,7 @@ begin
       1: begin for Y := 0 to B^.Y - 1 do EraseLine(Y, 0, FCols - 1);
         EraseLine(B^.Y, 0, B^.X) end;
       2: for Y := 0 to FRows - 1 do EraseLine(Y, 0, FCols - 1);
-      3: if not FAlt then begin
-        for Y := 0 to High(FHistory) do FHistory[Y] := nil;
-        FHistoryStart := 0; FHistoryCount := 0;
-      end;
+      3: if not FAlt then ClearHistory;
     end;
     'K': case P[0] of
       0: EraseLine(B^.Y, B^.X, FCols - 1);

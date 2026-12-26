@@ -35,7 +35,7 @@ type
 
 implementation
 
-uses IniFiles, Windows;
+uses IniFiles, Windows, FpcFiles;
 
 function IsProject(const Path: String): Boolean;
 begin
@@ -83,11 +83,9 @@ begin
 end;
 
 procedure TRecentFiles.Save(const FileName: String);
-var Tmp: String; ID: TGUID; I: Integer;
+var Tmp: String; I: Integer;
 begin
-  ForceDirectories(ExtractFileDir(FileName));
-  CreateGUID(ID);
-  Tmp := FileName + GUIDToString(ID) + '.tmp';
+  Tmp := TFile.SettingsTempName(FileName);
   try
     if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;

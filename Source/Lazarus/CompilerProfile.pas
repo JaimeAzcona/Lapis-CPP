@@ -24,6 +24,8 @@ type
   TdevCompilerSet = class
   private
     FOptions: array of TCompilerOption;
+    FDetectedBin: String;
+    procedure InitLists;
     procedure SetOptions;
     procedure AddOption(Name, Section: Integer; IsC, IsCpp, IsLinker: Boolean;
       Value: Integer; const Setting: String; Choices: TStringList);
@@ -69,6 +71,9 @@ type
     procedure WriteSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
     // 'CompilerSet <Key>' in the Lazarus IDE's devcpp.ini.
     function SettingsSection: String;
+    // Edit an independent copy without probing the compiler a second time.
+    constructor CreateCopy(Source: TdevCompilerSet);
+    procedure AssignSettings(Source: TdevCompilerSet);
     constructor Create(const Bin: String; Clang: Boolean);
     destructor Destroy; override;
   end;
@@ -219,11 +224,9 @@ begin
 end;
 
 procedure TdevCompilerSet.DefaultSettings;
-var Bin: String;
 begin
-  Bin := BinDir[0];
   BinDir.Clear;
-  BinDir.Add(Bin);
+  BinDir.Add(FDetectedBin);
   LibDir.Clear;
   CDir.Clear;
   CppDir.Clear;
@@ -265,18 +268,21 @@ begin
 end;
 
 procedure WriteList(Ini: TCustomIniFile; const Section, Key, ExeDir: String; List: TStrings);
-var I: Integer; S, Value: String;
+var Parts: TStringList; I: Integer; S: String;
 begin
-  Value := '';
-  for I := 0 to List.Count - 1 do begin
-    S := Trim(List[I]);
-    if S = '' then Continue;
-    if (ExeDir <> '') and SameText(Copy(S, 1, Length(ExeDir)), ExeDir) then
-      S := '%path%\' + Copy(S, Length(ExeDir) + 1, MaxInt);
-    if Value <> '' then Value := Value + ';';
-    Value := Value + S;
-  end;
-  Ini.WriteString(Section, Key, Value);
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := ';';
+    Parts.StrictDelimiter := True;
+    for I := 0 to List.Count - 1 do begin
+      S := Trim(List[I]);
+      if S = '' then Continue;
+      if (ExeDir <> '') and SameText(Copy(S, 1, Length(ExeDir)), ExeDir) then
+        S := '%path%\' + Copy(S, Length(ExeDir) + 1, MaxInt);
+      Parts.Add(S);
+    end;
+    Ini.WriteString(Section, Key, Parts.DelimitedText);
+  finally Parts.Free end;
 end;
 
 procedure TdevCompilerSet.ReadSettings(Ini: TCustomIniFile; const Section, ExeDir: String);
@@ -323,20 +329,58 @@ begin
   Ini.WriteBool(Section, 'LinkAdd', LinkOpt <> '');
 end;
 
-constructor TdevCompilerSet.Create(const Bin: String; Clang: Boolean);
-var
-  Output: String;
+procedure TdevCompilerSet.InitLists;
 begin
-  inherited Create;
   SetOptions;
   BinDir := TStringList.Create;
   LibDir := TStringList.Create;
   CDir := TStringList.Create;
   CppDir := TStringList.Create;
-  BinDir.Add(ExcludeTrailingPathDelimiter(ExpandFileName(Bin)));
+end;
+
+procedure TdevCompilerSet.AssignSettings(Source: TdevCompilerSet);
+begin
+  BinDir.Assign(Source.BinDir);
+  LibDir.Assign(Source.LibDir);
+  CDir.Assign(Source.CDir);
+  CppDir.Assign(Source.CppDir);
+  GccName := Source.GccName;
+  GppName := Source.GppName;
+  MakeName := Source.MakeName;
+  GdbName := Source.GdbName;
+  WindresName := Source.WindresName;
+  GprofName := Source.GprofName;
+  CompOpt := Source.CompOpt;
+  LinkOpt := Source.LinkOpt;
+  CC := Source.CC;
+  CXX := Source.CXX;
+end;
+
+constructor TdevCompilerSet.CreateCopy(Source: TdevCompilerSet);
+begin
+  inherited Create;
+  InitLists;
+  FDetectedBin := Source.FDetectedBin;
+  Name := Source.Name;
+  Key := Source.Key;
+  Version := Source.Version;
+  DumpMachine := Source.DumpMachine;
+  IsClang := Source.IsClang;
+  Custom := Source.Custom;
+  AddCompiler := Source.AddCompiler;
+  AddLinker := Source.AddLinker;
+  AssignSettings(Source);
+end;
+
+constructor TdevCompilerSet.Create(const Bin: String; Clang: Boolean);
+var Output: String;
+begin
+  inherited Create;
+  InitLists;
+  FDetectedBin := ExcludeTrailingPathDelimiter(ExpandFileName(Bin));
   IsClang := Clang;
   if Clang then Name := 'Clang' else Name := 'MinGW GCC';
-  Key := ExtractFileName(ExtractFileDir(BinDir[0])); // <toolchain>\bin
+  Key := ExtractFileName(ExtractFileDir(FDetectedBin)); // <toolchain>\bin
   DefaultSettings;
   CC := IncludeTrailingPathDelimiter(BinDir[0]) + GccName;
   CXX := IncludeTrailingPathDelimiter(BinDir[0]) + GppName;

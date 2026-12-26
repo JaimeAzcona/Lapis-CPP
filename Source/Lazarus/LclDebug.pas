@@ -166,7 +166,9 @@ begin
   FMaps.OwnsObjects := True;
   FMaps.CaseSensitive := False;
   FWatches := TStringList.Create;
+  FWatches.CaseSensitive := True;
   FHistory := TStringList.Create;
+  FHistory.CaseSensitive := True;
   FWatchPane := TTabSheet.Create(Left);
   FWatchPane.Caption := 'Debug';
   FWatchPane.PageControl := Left;

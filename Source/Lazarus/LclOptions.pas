@@ -73,7 +73,7 @@ type
 
 implementation
 
-uses LapisTheme, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt;
+uses LapisTheme, IniFiles, Dialogs, Math, Windows, CMakeSupport, LclPrompt, FpcFiles;
 
 const
   TokenCaptions: array[0..9] of String = ('Assembler', 'Comment', 'Identifier', 'Illegal character',
@@ -173,11 +173,9 @@ begin
 end;
 
 procedure TPreferences.Save(const FileName: String);
-var Tmp: String; ID: TGUID; I: Integer;
+var Tmp: String; I: Integer;
 begin
-  ForceDirectories(ExtractFileDir(FileName));
-  CreateGUID(ID);
-  Tmp := FileName + GUIDToString(ID) + '.tmp';
+  Tmp := TFile.SettingsTempName(FileName);
   try
     if FileExists(FileName) and not CopyFileW(PWideChar(UTF8Decode(FileName)),
       PWideChar(UTF8Decode(Tmp)), True) then RaiseLastOSError;

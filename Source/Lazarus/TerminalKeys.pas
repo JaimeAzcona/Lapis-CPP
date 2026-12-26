@@ -51,7 +51,7 @@ begin
   case VK of
     VK_RETURN: Result.Data := #13;
     VK_BACK: Result.Data := #8;
-    VK_TAB: Result.Data := #9;
+    VK_TAB: if Shift then Result.Data := #27'[Z' else Result.Data := #9;
     VK_ESCAPE: Result.Data := #27;
     VK_DELETE: Result.Data := #27'[3~';
     VK_INSERT: Result.Data := #27'[2~';

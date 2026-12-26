@@ -54,7 +54,7 @@ implementation
 
 uses
   Classes, StrUtils, Math,
-  {$IFDEF FPC}FpcFiles, fpjson, FpcJsonAccess;
+  {$IFDEF FPC}JwaWinBase, FpcFiles, fpjson, FpcJsonAccess;
   {$ELSE}IOUtils, System.JSON, devCFG, SynEditTypes;{$ENDIF}
 
 function ClangFormatExe: String;
@@ -112,18 +112,31 @@ var
   Base: String;
   G: TGUID;
   SA: TSecurityAttributes;
-  hIn, hOut, hErr: THandle;
+  hIn, hOut, hErr, Job: THandle;
   SI: TStartupInfoW;
   PI: TProcessInformation;
   CmdBuf, WideDir: UnicodeString;
 
+  // A successful Git helper may still hold the inherited write handles.
+  // Read a snapshot without requiring exclusive access to the output files.
+  function ReadRedirect(const Name: String): TBytes;
+  var Stream: TFileStream;
+  begin
+    Result := nil;
+    Stream := TFileStream.Create(Name, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(Result, Stream.Size);
+      if Length(Result) > 0 then Stream.ReadBuffer(Result[0], Length(Result));
+    finally Stream.Free end;
+  end;
+
   function OpenFor(const Name: String; Write: boolean): THandle;
   begin
     if Write then
-      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_WRITE, FILE_SHARE_READ, @SA, CREATE_ALWAYS,
+      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_DELETE, @SA, CREATE_ALWAYS,
         FILE_ATTRIBUTE_TEMPORARY, 0)
     else
-      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_READ, FILE_SHARE_READ, @SA, OPEN_EXISTING,
+      Result := CreateFileW(PWideChar({$IFDEF FPC}UTF8Decode(Name){$ELSE}Name{$ENDIF}), GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_DELETE, @SA, OPEN_EXISTING,
         FILE_ATTRIBUTE_TEMPORARY, 0);
   end;
 
@@ -162,25 +175,37 @@ begin
     WideDir := WorkDir;
     {$ENDIF}
     UniqueString(CmdBuf);
-    if not CreateProcessW(nil, PWideChar(CmdBuf), nil, nil, True, CREATE_NO_WINDOW, nil, PWideChar(WideDir), SI, PI) then
-      Exit;
+    // Assign before the program can spawn children that inherit our files.
+    // Only a timeout kills the tree. Successful Git helpers may outlive Git.
+    Job := CreateJobObject(nil, nil);
+    if Job = 0 then Exit;
     try
-      if WaitForSingleObject(PI.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then begin
-        TerminateProcess(PI.hProcess, 1);
-        WaitForSingleObject(PI.hProcess, 2000);
-        Exit;
+      if not CreateProcessW(nil, PWideChar(CmdBuf), nil, nil, True,
+        CREATE_NO_WINDOW or CREATE_SUSPENDED, nil, PWideChar(WideDir), SI, PI) then Exit;
+      try
+        if not AssignProcessToJobObject(Job, PI.hProcess) or
+           (ResumeThread(PI.hThread) = DWORD(-1)) then begin
+          TerminateProcess(PI.hProcess, 1);
+          WaitForSingleObject(PI.hProcess, 2000);
+          Exit;
+        end;
+        if WaitForSingleObject(PI.hProcess, TimeoutMs) <> WAIT_OBJECT_0 then begin
+          TerminateJobObject(Job, 1);
+          WaitForSingleObject(PI.hProcess, 2000);
+          Exit;
+        end;
+        if not GetExitCodeProcess(PI.hProcess, ExitCode) then Exit;
+      finally
+        CloseHandle(PI.hThread);
+        CloseHandle(PI.hProcess);
       end;
-      GetExitCodeProcess(PI.hProcess, ExitCode);
-    finally
-      CloseHandle(PI.hThread);
-      CloseHandle(PI.hProcess);
-    end;
+    finally CloseHandle(Job) end;
     CloseHandle(hOut);
     hOut := INVALID_HANDLE_VALUE;
     CloseHandle(hErr);
     hErr := INVALID_HANDLE_VALUE;
-    StdOut := TFile.ReadAllBytes(Base + '.out');
-    StdErr := TFile.ReadAllBytes(Base + '.err');
+    StdOut := ReadRedirect(Base + '.out');
+    StdErr := ReadRedirect(Base + '.err');
     Result := True;
   finally
     if hIn <> INVALID_HANDLE_VALUE then
@@ -267,6 +292,9 @@ begin
   end;
 
   // With --cursor, the first line is JSON: { "Cursor": N, "IncompleteFormat": false }
+  Error := 'clang-format returned invalid or incomplete output. The buffer was not changed.';
+  if (Length(OutBytes) = 0) or (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+    PAnsiChar(@OutBytes[0]), Length(OutBytes), nil, 0) = 0) then Exit;
   {$IFDEF FPC}
   SetLength(Formatted, Length(OutBytes));
   if Length(OutBytes) > 0 then Move(OutBytes[0], Formatted[1], Length(OutBytes));
@@ -280,14 +308,28 @@ begin
   end;
   Header := Copy(Formatted, 1, P - 1);
   Delete(Formatted, 1, P);
-  NewByte := CaretByte;
-  Json := TJSONObject.ParseJSONValue(Header);
+  // A successful exit alone is not enough for Format on Save. A truncated
+  // response must never turn a nonempty source file into a blank document.
+  if ((Trim(Text) <> '') and (Trim(Formatted) = '')) or (Pos(#0, Formatted) <> 0) then Exit;
   try
-    if Assigned(Json) then
-      Json.TryGetValue<integer>('Cursor', NewByte);
-  finally
-    Json.Free;
+    Json := TJSONObject.ParseJSONValue(Header);
+    try
+      if not (Json is TJSONObject) then Exit;
+      {$IFDEF FPC}
+      if TJSONObject(Json).Find('Cursor') is TJSONFloatNumber then Exit;
+      {$ELSE}
+      if not (TJSONObject(Json).GetValue('Cursor') is TJSONNumber) then Exit;
+      {$ENDIF}
+      if not (Json.TryGetValue<integer>('Cursor', NewByte)) then Exit;
+    finally Json.Free end;
+  except
+    on E: Exception do Exit;
   end;
+  // The cursor is relative to the first byte after the JSON line.
+  {$IFNDEF FPC}P := TEncoding.UTF8.GetByteCount(Header) + 1;{$ENDIF}
+  if (NewByte < 0) or (NewByte > Length(OutBytes) - P) then Exit;
+  if (P + NewByte < Length(OutBytes)) and ((OutBytes[P + NewByte] and $C0) = $80) then Exit;
+  Error := '';
   Result := True;
   if Formatted = Text then
     Exit; // already formatted

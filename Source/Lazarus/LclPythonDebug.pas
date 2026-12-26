@@ -122,6 +122,7 @@ begin
   FInspect := TPythonInspection.Create;
   FNodeData := TObjectList.Create(True);
   FWatchExpressions := TStringList.Create;
+  FWatchExpressions.CaseSensitive := True;
   FStores := TStringList.Create;
   FStores.CaseSensitive := False;
   FStores.OwnsObjects := True;
