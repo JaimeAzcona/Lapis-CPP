@@ -1,3 +1,21 @@
+## Controlled wind-down · 2026-12-26
+
+**NO-GO for qualification readiness. Isolation gate closed.** No production graph requests, M8.3b work, full campaign or short trial were started. The operator requested a stop. All owned agents and test processes have stopped.
+
+- Local and pushed m8-wip at efc2e8a before this baton commit. Resolve the current head with git log -1. The two untracked files sol-m82-code.txt and sol-m82-followup.txt remain untouched.
+- Report regression passed 54/54 after the independently reviewed fixture correction at 0c7918e. The original failure is preserved in third_party/out/m83-report-tests-resume1.log, the passing rerun in m83-report-tests-resume2.log and focused log in m83-report-focused2.log.
+- Serialized decoder results in third_party/out/m83-decoder/run-20261226-073154 and m83-decoder-judge1.log reported no harm under the predefined rule. The worker diagnostic in m83-worker/run-20261226-074033 found no sampled lock wait and showed severe low-priority starvation under synthetic saturation. These measurements predate the worker correction.
+- efc2e8a adds scoped native priority elevation around worker FLock ownership. Independent review covered all four worker acquisition sites. The focused native probe passed 5/5 in third_party/out/m83-priority-probe1/run.log. API failures emit debugger diagnostics and fall back to prior behavior. OS suspension and unrelated heap locks remain possible.
+- Integrated run third_party/out/m83-final-1.log and nested m83-final-1 logs completed Isolation, Core, IDE, editor, documents, Spiderweb, language guards, Python, recovery, diagnostics, debugger, IDE views, locations, file watch and transport successfully. Core 2222 and Spiderweb 1793, editor 638, file watch 387, transport 707. The run began before the worker change and does not qualify the final source. It was interrupted in test-methods.ps1. Partial semantic output remains in third_party/out/methods/run.log. Blind-variant completed, later work did not finish. No ALL PASSED was produced. The interruption is neither a pass nor a test failure. The owned orphan MethodTests process was stopped and no owned benchmark or server remained.
+- Isolation review confirmed that client queue priority cannot guarantee delay40 after an uninterruptible request is sent. Genuine diagnostic overlap remains unproven for sufficient attempts. Preserve actual wire evidence and existing limits. No exception was approved.
+
+### Resume instructions
+
+1. In C:\Users\jazco\.codex\worktrees\m8-wip\Lapis-CPP run git status -sb, git log -1 --oneline and git ls-remote --heads origin m8-wip. Preserve all existing output and untracked files. Read M8_3A_QUALIFICATION.md.
+2. With operator authorization to resume, verify no unrelated measurements are running. Rebuild worker benchmark variants in a fresh output directory from the current source, adapting the preserved m83-takeover-scripts setup without overwriting prior evidence. Repeat the serialized worker diagnostic and affected focused tests. Decoder code was unchanged by the worker correction, but confirm benchmark source correspondence before relying on its earlier result.
+3. Run the complete integrated Git Bash suite on the final committed source with a fresh output name. Inspect nested logs and the actual ALL PASSED marker. Complete bounded semantic cases. Preparation also runs the complete suite, so the documented -Prepare workflow can supply this evidence without a duplicate full run.
+4. Follow M8_3A_QUALIFICATION.md for -Prepare and -Trial -After with the pinned Node and Pyright paths. Preserve failures and investigate any confirmed defect. The trial cannot qualify the gate. Record evidence and update this baton before giving a readiness verdict.
+5. Full main and changed-files campaigns require explicit operator approval. No production graph traffic or M8.3b before the gate passes, independent review and operator approval. Commit and push verified changes only to m8-wip.
 ## Worker correction · 2026-12-26
 
 **NO-GO. Gate closed.** No full qualification or production graph traffic.
