@@ -50,6 +50,10 @@ begin
   Reject(Good, Root + 'kept.dev', 'kept', True, False);
   Reject(Good, Root + 'kept.cpp', 'kept', True, True);
   Check(TFile.ReadAllText(Root + 'kept.exe') = 'existing program', 'Existing binary');
+  TFile.WriteAllText(Root + 'libkept.def', 'existing definition');
+  Reject(Templates + '4-DLL.template', Root + 'kept.dev', 'kept', False, False);
+  Check((TFile.ReadAllText(Root + 'libkept.def') = 'existing definition') and
+    not FileExists(Root + 'dllmain.c'), 'Existing DLL export definition');
   TFile.WriteAllText(Path, 'keep');
   Reject(Good, Path, 'test', True, False);
   Check((TFile.ReadAllText(Path) = 'keep') and not FileExists(Root + 'main.cpp'), 'Existing .dev');
@@ -71,6 +75,26 @@ begin
     Reject(Bad, Path, 'test', False, False);
   end;
   Check(not FileExists(Path) and not FileExists(Root + 'main.c'), 'Broken template');
+end;
+
+procedure ExistingResources;
+var Folder, Path: String; P: TDevProject; Refused: Boolean;
+begin
+  Folder := Root + 'Existing\';
+  ForceDirectories(Folder);
+  Path := Folder + 'notes.dev';
+  TFile.WriteAllText(Path, '[Project]'#13#10'IncludeVersionInfo=1'#13#10'UnitCount=1'#13#10 +
+    '[Unit1]'#13#10'FileName=main.c'#13#10);
+  TFile.WriteAllText(Folder + 'notes.exe.Manifest', 'custom');
+  P := TDevProject.Create(Path);
+  try
+    P.WritePrivateResource;
+    Check(TFile.ReadAllText(Folder + 'notes.exe.Manifest') = 'custom', 'Foreign manifest lost');
+    TFile.WriteAllText(Folder + 'notes_private.h', 'hand-written');
+    Refused := False;
+    try P.WritePrivateResource except on E: Exception do Refused := Pos('overwritten', E.Message) > 0 end;
+    Check(Refused and (TFile.ReadAllText(Folder + 'notes_private.h') = 'hand-written'), 'Foreign header overwritten');
+  finally P.Free end;
 end;
 
 procedure GenerateAll;
@@ -146,6 +170,13 @@ begin
   B := TBuild.Create('', Log.Line, Log.Finish);
   try
     B.CaptureOutput := True;
+    try
+      B.RunPython(Folder + '\missing.exe', Script, '', P.Root, []);
+      raise Exception.Create('Missing interpreter accepted');
+    except
+      on E: Exception do Check((Pos('Python Interpreter', E.Message) > 0) and
+        (B.Stage = bsIdle), 'Interpreter error must be actionable and leave the builder idle');
+    end;
     B.RunPython(Interpreter, Script, '', P.Root, ['PYTHONDONTWRITEBYTECODE=1','PYTHONNOUSERSITE=1']);
     Deadline := GetTickCount64 + 15000;
     while not Log.Done and (GetTickCount64 < Deadline) do CheckSynchronize(10);
@@ -212,6 +243,88 @@ begin
   finally P.Free; B.Free; Log.Free end;
 end;
 
+procedure Compatibility(Profile: TdevCompilerSet);
+var Folder: String; Failures: Integer;
+  procedure Test(const Name: String; Action: TBuildAction; const Expect: String = ''; Failure: Boolean = False);
+  var P: TDevProject; B: TBuild; Log: TBuildLog; Deadline: QWord;
+  begin
+    P := TDevProject.Create(Folder + Name + '.dev');
+    Log := TBuildLog.Create;
+    B := TBuild.Create('', Log.Line, Log.Finish);
+    try
+      try
+        B.CaptureOutput := True;
+        B.Start(Profile, P.Source, Action, P);
+        Deadline := GetTickCount64 + 45000;
+        while not Log.Done and (GetTickCount64 < Deadline) do CheckSynchronize(10);
+        if not Log.Done then begin
+          B.Cancel;
+          while not Log.Done do CheckSynchronize(10);
+          raise Exception.Create('Timeout');
+        end;
+        Check(Log.Success <> Failure, 'Unexpected exit code');
+        Check(FileExists(P.Target) = (Action <> baClean), 'Wrong target: ' + P.Target);
+        if Expect <> '' then Check(EndsStr(Expect, Trim(Log.Output)), 'Unexpected program output');
+        if (Action = baClean) or (Action = baRebuild) then
+          Check(FileExists(Folder + 'did-clean'), 'Custom clean rule skipped');
+        WriteLn('[PASS] ', Name, ' ', Action, IfThen(Failure, ' (expected failure)', ''));
+      except on E: Exception do begin
+        WriteLn('[FAIL] ', Name, ' ', Action, ' ', E.Message, LineEnding, Log.Output);
+        Inc(Failures);
+      end end;
+    finally B.Free; Log.Free; P.Free end;
+  end;
+  procedure MakeProject(const Name, Options, Source: String);
+  begin
+    TFile.WriteAllText(Folder + Name + '.dev', '[Project]'#13#10'Ver=2'#13#10'IsCpp=0'#13#10 +
+      Options + #13#10'UnitCount=1'#13#10'[Unit1]'#13#10'FileName=' + Source + #13#10);
+  end;
+var Original: String;
+begin
+  Failures := 0;
+  Folder := Root + 'Legacy project 東京\';
+  ForceDirectories(Folder);
+  TFile.WriteAllText(Folder + 'hello.c', '#include <stdio.h>'#10'int main(void){puts("custom");return 0;}'#10);
+  TFile.WriteAllText(Folder + 'My Rules.mak',
+    'all:'#10#9'$(CC) hello.c -o custom.exe'#10 +
+    'clean:'#10#9'echo clean > did-clean'#10#9'del /q custom.exe'#10);
+  MakeProject('custom', 'Type=1'#13#10'UseCustomMakefile=1'#13#10'CustomMakefile=My Rules.mak', 'hello.c');
+  Test('custom', baCompileRun, 'custom');
+  Test('custom', baRebuild);
+  if FileExists(Folder + 'did-clean') then DeleteFile(Folder + 'did-clean');
+  Test('custom', baClean);
+  MakeProject('nested 世界', 'Type=1'#13#10'ExeOutput=bin files', 'hello.c');
+  Test('nested 世界', baCompileRun, 'custom');
+  TFile.WriteAllText(Folder + 'math.c', 'int answer(void){return 40;}'#10);
+  MakeProject('math', 'Type=2', 'math.c');
+  Test('math', baCompile);
+  if FileExists(Folder + 'math.a') then begin
+    Original := TFile.ReadAllText(Folder + 'math.a');
+    TFile.WriteAllText(Folder + 'math.c', '#error forced failure'#10);
+    Test('math', baCompile, '', True);
+    if not FileExists(Folder + 'math.a') or (Original <> TFile.ReadAllText(Folder + 'math.a')) then begin
+      Inc(Failures);
+      WriteLn('[FAIL] Build failure replaced archive');
+    end;
+  end;
+  TFile.WriteAllText(Folder + 'add.c', '__declspec(dllexport) int two(void){return 2;}'#10);
+  MakeProject('add', 'Type=3'#13#10'IncludeVersionInfo=1', 'add.c');
+  Test('add', baCompile);
+  TFile.WriteAllText(Folder + 'host.c', '#include <stdio.h>'#10'int answer(void); __declspec(dllimport) int two(void);'#10 +
+    'int main(void){printf("%d\n",answer()+two());return 0;}'#10);
+  MakeProject('host', 'Type=1'#13#10'ObjFiles=math.a;libadd.a', 'host.c');
+  Test('host', baCompileRun, '42');
+  Created.Clear;
+  CreateNewProject(Templates + 'WinAnim.template', Folder + 'Bitmap Example.dev', 'Bitmap Example', False, '', Created, False);
+  Test('Bitmap Example', baCompile);
+  Created.Clear;
+  Folder := Root + 'OpenMP 東京\';
+  ForceDirectories(Folder);
+  CreateNewProject(Templates + 'OpenMP.template', Folder + 'Parallel.dev', 'Parallel', True, '', Created, False);
+  Test('Parallel', baCompileRun);
+  Check(Failures = 0, IntToStr(Failures) + ' compatibility checks failed');
+end;
+
 var Profile: TdevCompilerSet; Cpp: Boolean;
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
@@ -230,6 +343,7 @@ begin
   try
     if ParamCount = 0 then begin
       Safety;
+      ExistingResources;
       GenerateAll;
       PythonStarter('');
     end else if ParamStr(1) = '--python' then PythonStarter(ParamStr(2))
@@ -240,8 +354,12 @@ begin
           Build(Cpp, True, Profile);
           Build(Cpp, False, Profile);
         end;
+        Compatibility(Profile);
       finally Profile.Free end;
     end;
+    // FreeOnTerminate workers resume after the completion callback. Keep
+    // the console harness alive for the last queued delivery before RTL exit.
+    CheckSynchronize(50);
     WriteLn('[PASS] ', Checks, ' project checks');
   finally Created.Free end;
 end.
