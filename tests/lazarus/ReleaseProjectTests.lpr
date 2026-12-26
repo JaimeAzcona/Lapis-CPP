@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 program ReleaseProjectTests;
 {$mode delphi}{$H+}{$codepage utf8}
-uses SysUtils, Classes, StrUtils, FpcFiles, CompilerProfile, DevProject, ProjectTemplates, LclBuild;
+uses SysUtils, Classes, StrUtils, FpcFiles, CompilerProfile, DevProject, ProjectTemplates, LclBuild, PythonProject;
 
 var
   Root, Templates: String;
@@ -119,6 +119,46 @@ begin
   Success := (Code = 0) and not Cancelled;
 end;
 
+procedure PythonStarter(const Interpreter: String);
+var Folder, Script, Data: String; P: TPythonProject; B: TBuild; Log: TBuildLog; Deadline: QWord;
+  procedure RejectFolder;
+  begin
+    try CreatePythonProject(Folder)
+    except on E: Exception do begin Check(E.Message <> '', 'Missing conflict reason'); Exit end end;
+    raise Exception.Create('Overwrote existing Python project');
+  end;
+begin
+  Folder := Root + 'Python 東京';
+  Script := CreatePythonProject(Folder);
+  P.Load(Folder);
+  Check(SameFileName(P.Entry, Script) and (P.Problem = ''), 'Python entry');
+  Data := TFile.ReadAllText(Script);
+  RejectFolder;
+  Check(TFile.ReadAllText(Script) = Data, 'Python project overwritten');
+  Folder := Root + 'existing';
+  ForceDirectories(Folder);
+  TFile.WriteAllText(Folder + '\main.py', 'preserve');
+  RejectFolder;
+  Check((TFile.ReadAllText(Folder + '\main.py') = 'preserve') and
+    not FileExists(Folder + '\' + PythonProjectFile), 'Existing script modified');
+  if Interpreter = '' then Exit;
+  Log := TBuildLog.Create;
+  B := TBuild.Create('', Log.Line, Log.Finish);
+  try
+    B.CaptureOutput := True;
+    B.RunPython(Interpreter, Script, '', P.Root, ['PYTHONDONTWRITEBYTECODE=1','PYTHONNOUSERSITE=1']);
+    Deadline := GetTickCount64 + 15000;
+    while not Log.Done and (GetTickCount64 < Deadline) do CheckSynchronize(10);
+    if not Log.Done then begin
+      B.Cancel;
+      while not Log.Done do CheckSynchronize(10);
+      raise Exception.Create('Python starter timed out');
+    end;
+    Check(Log.Success and EndsStr('Hello from Lapis++', Trim(Log.Output)), Log.Output);
+    WriteLn('[PASS] Python starter ran through TBuild');
+  finally B.Free; Log.Free end;
+end;
+
 procedure Build(Cpp, Single: Boolean; Profile: TdevCompilerSet);
 var Folder, Name, Path, Expected, Original: String;
   P: TDevProject; Log: TBuildLog; B: TBuild; Deadline: QWord;
@@ -191,7 +231,9 @@ begin
     if ParamCount = 0 then begin
       Safety;
       GenerateAll;
-    end else begin
+      PythonStarter('');
+    end else if ParamStr(1) = '--python' then PythonStarter(ParamStr(2))
+    else begin
       Profile := TdevCompilerSet.Create(ParamStr(2), ParamStr(1) = 'llvm-mingw');
       try
         for Cpp := False to True do begin

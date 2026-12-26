@@ -131,26 +131,6 @@ begin
     Result := StringReplace(Value, '#13#10', #13#10, [rfReplaceAll]);
 end;
 
-procedure WriteNew(const Path: String; const Data: RawByteString);
-var H: THandle; Written: DWORD;
-begin
-  H := CreateFileW(PWideChar(UTF8Decode(Path)), GENERIC_WRITE, 0, nil, CREATE_NEW,
-    FILE_ATTRIBUTE_NORMAL, 0);
-  if H = INVALID_HANDLE_VALUE then RaiseLastOSError;
-  try
-    try
-      if Length(Data) > 0 then begin
-        if not WriteFile(H, Data[1], Length(Data), Written, nil) then RaiseLastOSError;
-        if Written <> DWORD(Length(Data)) then raise EWriteError.Create('Incomplete write to ' + Path);
-      end;
-    finally CloseHandle(H) end;
-  except
-    // CREATE_NEW succeeded, but this unit is not in the caller's rollback list yet.
-    SysUtils.DeleteFile(Path);
-    raise;
-  end;
-end;
-
 procedure WriteProject(const Template, DevFile, ProjectName: String; UseCpp: Boolean;
   const CompilerSettings: String; Created: TStrings; SourceOnly, ReplaceConfirmed: Boolean);
 var
@@ -236,7 +216,7 @@ begin
       Texts := Texts + [TemplateText(TemplateDir, Text)];
     end;
     if SourceOnly then begin
-      WriteNew(DevFile, Texts[0]);
+      TFile.WriteNew(DevFile, Texts[0]);
       Created.Add(ExpandFileName(DevFile));
       Exit;
     end;
@@ -306,13 +286,13 @@ begin
 
   try
     for I := 0 to Names.Count - 1 do begin
-      WriteNew(Dir + Names[I], Texts[I]);
+      TFile.WriteNew(Dir + Names[I], Texts[I]);
       Written.Add(Dir + Names[I]);
     end;
     CreateGUID(Id);
     Tmp := Dir + GUIDToString(Id) + '.tmp';
     Dev.LineBreak := #13#10;
-    WriteNew(Tmp, Dev.Text);
+    TFile.WriteNew(Tmp, Dev.Text);
     try
       MoveFlags := $8; // MOVEFILE_WRITE_THROUGH
       if ReplaceConfirmed then MoveFlags := MoveFlags or MOVEFILE_REPLACE_EXISTING;

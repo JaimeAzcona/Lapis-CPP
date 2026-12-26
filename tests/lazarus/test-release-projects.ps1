@@ -1,5 +1,5 @@
 # No downloads or GUI. Use the SDK and toolchains already present under ThirdParty.
-param([string]$ThirdParty, [switch]$Toolchains)
+param([string]$ThirdParty, [switch]$Toolchains, [string]$Python)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot)
 if (!$ThirdParty) { $ThirdParty = Join-Path $repo third_party }
@@ -26,6 +26,10 @@ try {
     Copy-Item -LiteralPath "$repo\Templates" -Destination $app -Recurse
     & "$app\ReleaseProjectTests.exe"
     if ($LASTEXITCODE) { throw 'New Project tests failed' }
+    if ($Python) {
+        & "$app\ReleaseProjectTests.exe" --python (Resolve-Path -LiteralPath $Python).Path
+        if ($LASTEXITCODE) { throw 'Python starter test failed' }
+    }
     if ($Toolchains) {
         foreach ($tool in 'winlibs-gcc','llvm-mingw') {
             $tools = (Resolve-Path -LiteralPath "$ThirdParty\toolchains\$tool\bin").Path

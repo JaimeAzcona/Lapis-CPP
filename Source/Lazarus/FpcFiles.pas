@@ -11,6 +11,7 @@ type
   TFile = class
     class function SettingsTempName(const Path: String): String; static;
     class function ReadAllBytes(const Path: String): TBytes; static;
+    class procedure WriteNew(const Path: String; const Data: RawByteString); static;
     class procedure WriteAllBytes(const Path: String; const Data: TBytes); static;
     class function ReadAllText(const Path: String; Encoding: TEncoding = nil): String; static;
     class function ReadAllLines(const Path: String; Encoding: TEncoding): TArray<String>; static;
@@ -30,6 +31,8 @@ type
 function StringArray(List: TStrings): TArray<String>;
 
 implementation
+
+uses Windows;
 
 function StringArray(List: TStrings): TArray<String>;
 var I: Integer;
@@ -60,6 +63,26 @@ begin
     SetLength(Result, Stream.Size);
     if Length(Result) > 0 then Stream.ReadBuffer(Result[0], Length(Result));
   finally Stream.Free end;
+end;
+
+class procedure TFile.WriteNew(const Path: String; const Data: RawByteString);
+var H: THandle; Written: DWORD;
+begin
+  H := CreateFileW(PWideChar(UTF8Decode(Path)), GENERIC_WRITE, 0, nil, CREATE_NEW,
+    FILE_ATTRIBUTE_NORMAL, 0);
+  if H = INVALID_HANDLE_VALUE then RaiseLastOSError;
+  try
+    try
+      if Length(Data) > 0 then begin
+        if not WriteFile(H, Data[1], Length(Data), Written, nil) then RaiseLastOSError;
+        if Written <> DWORD(Length(Data)) then raise EWriteError.Create('Incomplete write to ' + Path);
+      end;
+    finally CloseHandle(H) end;
+  except
+    // CREATE_NEW succeeded, but this unit is not in the caller's rollback list yet.
+    SysUtils.DeleteFile(Path);
+    raise;
+  end;
 end;
 
 class procedure TFile.WriteAllBytes(const Path: String; const Data: TBytes);
@@ -129,7 +152,7 @@ begin
           if ((SR.Attr and faDirectory <> 0) = Folders) and
              (SR.Name <> '.') and (SR.Name <> '..') then List.Add(Base + SR.Name);
         until FindNext(SR) <> 0;
-      finally FindClose(SR) end;
+      finally SysUtils.FindClose(SR) end;
     List.Sort;
     Result := StringArray(List);
   finally List.Free end;

@@ -39,6 +39,8 @@ function NextPythonIndent(const Line: String; Width: Integer; Spaces: Boolean): 
 
 implementation
 
+uses PythonProject;
+
 function PythonClause(Lines: TStrings; Row: Integer; const Line: String; out Keep: Integer): Boolean;
 var S, Head: String; N: Integer;
 begin
@@ -70,10 +72,8 @@ begin
 end;
 
 function PythonFile(const Path: String): Boolean;
-var Ext: String;
 begin
-  Ext := LowerCase(ExtractFileExt(Path));
-  Result := (Ext = '.py') or (Ext = '.pyw') or (Ext = '.pyi');
+  Result := IsPythonSource(Path);
 end;
 
 function NextPythonIndent(const Line: String; Width: Integer; Spaces: Boolean): String;

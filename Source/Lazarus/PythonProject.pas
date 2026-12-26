@@ -24,18 +24,26 @@ type
     procedure SaveEntry(const Path: String);
   end;
 
+function IsPythonSource(const Path: String): Boolean;
+
 // True for a folder with lapis-project.json, pyproject.toml, pyrightconfig.json,
 // setup.cfg, .venv or venv\pyvenv.cfg.
 function IsPythonFolder(const Folder: String): Boolean;
-// Creates Folder (if needed), main.py (if missing) and lapis-project.json naming it.
-// Refuses a folder that already has a project file.
+// Create main.py and lapis-project.json in a new or empty folder.
 function CreatePythonProject(const Folder: String): String;
 // Python sources under Root, relative paths sorted, skipping environments and caches.
 procedure PythonFolderFiles(const Root: String; Files: TStrings; Limit: Integer = 5000);
 function TryPythonFolderFiles(const Root: String; Files: TStrings; out Problem: String; Limit: Integer = 5000): Boolean;
 
 implementation
-uses fpjson, jsonparser, StrUtils, LclPythonFold, FpcFiles;
+uses fpjson, jsonparser, StrUtils, FpcFiles;
+
+function IsPythonSource(const Path: String): Boolean;
+var Ext: String;
+begin
+  Ext := LowerCase(ExtractFileExt(Path));
+  Result := (Ext = '.py') or (Ext = '.pyw') or (Ext = '.pyi');
+end;
 
 function Inside(const Root, Value: String; out Full: String): Boolean;
 var Rel, Part: String;
@@ -87,7 +95,7 @@ begin
       if Value.JSONType = jtString then S := Value.AsString
       else Problem := 'The Python entry must be a string. It was ignored.';
     if S <> '' then begin
-      if Inside(Root, S, Full) and PythonFile(Full) then Entry := Full
+      if Inside(Root, S, Full) and IsPythonSource(Full) then Entry := Full
       else Problem := 'Entry point "' + S + '" must be a .py file inside the project folder. It was ignored.';
     end;
     Value := TJSONObject(Py).Find('interpreter');
@@ -106,7 +114,7 @@ procedure TPythonProject.SaveEntry(const Path: String);
 var Obj: TJSONObject; Py: TJSONData; Full, Rel, Ignored: String;
 begin
   Rel := ExtractRelativePath(IncludeTrailingPathDelimiter(Root), ExpandFileName(Path));
-  if not Inside(Root, Rel, Full) or not PythonFile(Full) then
+  if not Inside(Root, Rel, Full) or not IsPythonSource(Full) then
     raise Exception.Create('The entry point must be a Python file inside ' + Root);
   Obj := ReadObject(IncludeTrailingPathDelimiter(Root) + PythonProjectFile, Ignored);
   if Ignored <> '' then raise Exception.Create(Ignored + ' Fix or delete it first.');
@@ -134,18 +142,30 @@ begin
 end;
 
 function CreatePythonProject(const Folder: String): String;
-var D: String; P: TPythonProject;
+var D: String; Info: TSearchRec; Code: Integer;
 begin
+  if Trim(Folder) = '' then raise Exception.Create('Choose a folder for the new project.');
   D := IncludeTrailingPathDelimiter(ExpandFileName(Folder));
-  if FileExists(D + PythonProjectFile) then
-    raise Exception.Create('This folder already has ' + PythonProjectFile + '. Open it instead.');
   if not ForceDirectories(D) then raise Exception.Create('Cannot create ' + D);
+  Code := FindFirst(D + '*', faAnyFile, Info);
+  if Code = 0 then
+    try
+      while Code = 0 do begin
+        if (Info.Name <> '.') and (Info.Name <> '..') then
+          raise Exception.Create('Choose an empty folder. To work with existing files use File > Open Folder.');
+        Code := FindNext(Info);
+      end;
+    finally FindClose(Info) end;
+  if not (Code in [2, 18]) then raise Exception.Create('Cannot inspect project folder ' + D);
   Result := D + 'main.py';
-  if not FileExists(Result) then
-    TFile.WriteAllText(Result, 'def main() -> None:'#10'    print("Hello from Lapis++")'#10#10#10 +
-      'if __name__ == "__main__":'#10'    main()'#10);
-  P.Load(D);
-  P.SaveEntry(Result);
+  TFile.WriteNew(Result, 'def main() -> None:'#10'    print("Hello from Lapis++")'#10#10#10 +
+    'if __name__ == "__main__":'#10'    main()'#10);
+  try
+    TFile.WriteNew(D + PythonProjectFile, '{ "format" : 1, "python" : { "entry" : "main.py" } }' + LineEnding);
+  except
+    SysUtils.DeleteFile(Result);
+    raise;
+  end;
 end;
 
 function TryPythonFolderFiles(const Root: String; Files: TStrings; out Problem: String; Limit: Integer): Boolean;
@@ -169,7 +189,7 @@ var List: TStringList;
                not FileExists(IncludeTrailingPathDelimiter(Dir) + Name + '\pyvenv.cfg') and
                ((R.Attr and faSymLink) = 0) then
               Walk(IncludeTrailingPathDelimiter(Dir) + Name, Rel + Name + '\');
-          end else if PythonFile(Name) then List.Add(Rel + Name);
+          end else if IsPythonSource(Name) then List.Add(Rel + Name);
         end;
         Code := FindNext(R);
         if Code <> 0 then Break;
