@@ -985,12 +985,13 @@ end;
 {$ENDIF}
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}15{$ELSE}16{$ENDIF}] of TPart = (
+const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}19{$ELSE}20{$ENDIF}] of TPart = (
   (Name: 'scan'; Run: TestScan), (Name: 'checkers'; Run: TestCheckers), (Name: 'size'; Run: TestSize),
   (Name: 'python'; Run: TestPythonUnits), (Name: 'native'; Run: TestNativeUnits), (Name: 'discovery'; Run: TestDiscovery),
   (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader), (Name: 'pace'; Run: TestPace),
   (Name: 'semantics-c'; Run: TestC), (Name: 'semantics-cpp'; Run: TestCpp), (Name: 'semantics-py'; Run: TestPython),
   (Name: 'attack-c'; Run: TestAttackC), (Name: 'attack-cpp'; Run: TestAttackCpp), (Name: 'attack-py'; Run: TestAttackPython),
+  (Name: 'blind-c'; Run: TestBlindC), (Name: 'blind-cpp'; Run: TestBlindCpp), (Name: 'blind-py'; Run: TestBlindPython), (Name: 'blind-variant'; Run: TestBlindVariant),
   (Name: 'spoiled'; Run: TestSpoiled)
   {$IFNDEF NO_LIVE_SCENARIOS}, (Name: 'live'; Run: TestLive){$ENDIF});
 

@@ -31,7 +31,7 @@ int @[a.numbers]numbers() {
     @[k4]++first;
     int plain = @[k5]second;
     return first@[k6][1] + first@[k7]->value + @[k8]take(first) + Number::@[k9]make(1) + second.@[k10]make(2) + first.@[k11]as<int>() +
-        @[k12]take(12@[k13=operator""_n]_n) + third.value + plain;
+        @[k12]take(12@[k13=operator""_n]_n) + @[k14]take(@[k15=]3) + third.value + plain;
 }
 
 int @[a.compiled]compiled() {
@@ -66,9 +66,23 @@ struct Holder {
     explicit @[a.Holder.ctor.int]Holder(int start) : value(@[i2]other(start)) {}
 };
 
+using Function = int (*)(int);
+struct Held { Function go; };
+Function @[a.pick]pick() { return @[q1]helper; }
+
+// Nothing here says by name what is called.
+int @[a.values]values(Held &held, int n) {
+    Function table[2] = { @[q2]helper, @[q3]other };
+    int (Base::*part)() const = &Base::@[q4]plain;
+    Last last;
+    return @[q5]table[n](1) + @[q6]pick()@[q13=](2) + held.@[q7]go(3) + (last.*@[q8]part)() + (@[q9]n ? @[q10]helper : @[q11]other)(4);
+}
+
 int @[a.main]main() {
     Last last;
+    Held held { @[q12]other };
     delete new @[m1]Number(1);
     return @[m2]local() + @[m3]lambdas() + @[m4]quiet() + @[m5]trailing() + @[m6]defaults() + @[m7]virtuals(last, last, last) + @[m8]numbers() +
-        @[m9]compiled() + @[m10]instance() + @[m11]typed() + @[m12]aliases() + @[m13]passing() + @[m14=]Holder().value + @[m15=]Holder(1).value;
+        @[m9]compiled() + @[m10]instance() + @[m11]typed() + @[m12]aliases() + @[m13]passing() + @[m14=]Holder().value + @[m15=]Holder(1).value +
+        @[m16]values(held, 0);
 }

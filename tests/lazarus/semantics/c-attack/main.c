@@ -71,8 +71,16 @@ static int @[a.members]members(struct table *t) { int other = 1; return t->@[o3]
 
 function @[a.table]table[] = { @[u18]helper };
 
+static function @[a.pick]pick(int n) { return n ? @[u20]helper : @[u21]other; }
+
+/* Nothing here says by name what is called. */
+static int @[a.values]values(struct table *t, int n) {
+    function many[2] = { @[u22]helper, @[u23]other };
+    return @[o4]many[n](1) + @[d15]pick(n)@[o5=](2) + (@[o6]n ? @[u24]helper : @[u25]other)(3) + (*t->@[o7]helper)(4) + @[o8]table[@[c35]helper(0)](5);
+}
+
 int @[a.main]main(void) {
     struct table t = { @[u19]helper, 1 };
     return @[d1]callee(1) + @[d2]chosen(1) + @[d3]compared(1) + @[d4]arguments(1) + @[d5]passed(1) + @[d6]macros(1) + @[d7]generic(1) +
-        @[d8]sizes(1) + @[d9]block(1) + @[d10]branches(1) + @[d11]cleaned() + @[d12]included() + @[d13]long_sum(1) + @[d14]members(&t);
+        @[d8]sizes(1) + @[d9]block(1) + @[d10]branches(1) + @[d11]cleaned() + @[d12]included() + @[d13]long_sum(1) + @[d14]members(&t) + @[d16]values(&t, 0);
 }

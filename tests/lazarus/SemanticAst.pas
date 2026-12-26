@@ -12,6 +12,9 @@ interface
 
 uses SysUtils, Classes, Generics.Collections, fpjson, IsolationMethods;
 
+const
+  ClassKinds = [5, 23]; // class and struct in an outline
+
 type
   TNodePath = TList<TJSONObject>;
   // Absent: there is a tree, and it does not settle this name at the place.
@@ -35,8 +38,10 @@ type
     destructor Destroy; override;
     // F is the function around the place, from the outline.
     function IsCall(const F: TReplyItem; const Site: TPlace; const Name: String; out Found: TInTree; out Why: String): Boolean;
-    // One gap for each call in the tree that is at none of the reported places.
-    procedure Explain(const F: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
+    // One gap for each call, constructor and named function in the tree that is at
+    // none of the reported places. Around is the class of a constructor, which also
+    // runs the default values of the members, or has no name.
+    procedure Explain(const F, Around: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
   end;
 
 implementation
@@ -137,7 +142,8 @@ begin
           Why := 'the tree is of something else';
           // The whole function, or the template around it.
           if SpanOf(TJSONObject(Data), L, C, EL, EC) and (L <= F.Line) and (EL >= F.EndLine) and
-             MatchStr(Kind(TJSONObject(Data)), ['Function', 'FunctionTemplate', 'CXXMethod', 'CXXConstructor', 'CXXDestructor', 'CXXConversion']) then begin
+             (MatchStr(Kind(TJSONObject(Data)), ['Function', 'FunctionTemplate', 'CXXMethod', 'CXXConstructor', 'CXXDestructor', 'CXXConversion']) or
+              (F.Kind in ClassKinds) and MatchStr(Kind(TJSONObject(Data)), ['CXXRecord', 'ClassTemplate'])) then begin
             Inc(Bytes, Length(A.Items[0]));
             Root := TJSONObject(Data);
             FKnown.Add(Key, Root);
@@ -273,8 +279,8 @@ begin
   Result := not Virtuals or not MayBeVirtual(Site, Why);
 end;
 
-procedure TCallTrees.Explain(const F: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
-var Root: TJSONObject; Why: String; L, C, EL, EC: Integer; Lines: TStringList;
+procedure TCallTrees.Explain(const F, Around: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
+var Root: TJSONObject; Why, Where: String; I, L, C, EL, EC: Integer; Lines: TStringList; Callees: TList<TJSONObject>;
 
   // Of t->run the place of run. Read from the text, but only to say where the gap is.
   procedure NameStart(var Line, Col: Integer; EndLine, EndCol: Integer);
@@ -287,8 +293,70 @@ var Root: TJSONObject; Why: String; L, C, EL, EC: Integer; Lines: TStringList;
     if I < EndCol then begin Line := EndLine; Col := I end;
   end;
 
+  // The first bracket after the end, spaces and lines between them left out.
+  procedure Bracket(var Line, Col: Integer; EndLine, EndCol: Integer);
+  var S: String;
+  begin
+    while EndLine < Lines.Count do begin
+      S := UTF8Encode(Copy(UTF8Decode(Lines[EndLine]), EndCol + 1, MaxInt));
+      if Trim(S) <> '' then begin
+        Line := EndLine;
+        Col := EndCol + Length(S) - Length(TrimLeft(S));
+        Exit;
+      end;
+      Inc(EndLine);
+      EndCol := 0;
+    end;
+  end;
+
+  procedure Say(Line, Col: Integer; const What: String);
+  begin D.Gap(gpNotReported, Path, Format('%d:%d %s%s', [Line, Col, Where, What])) end;
+
+  function IsFunction(Node: TJSONObject): Boolean;
+  begin
+    Result := MatchStr(Kind(Node), ['DeclRef', 'Member']) and (ContainsStr(Node.Get('arcana', ''), ' Function 0x') or
+      ContainsStr(Node.Get('arcana', ''), ' CXXMethod 0x') or ContainsStr(Node.Get('arcana', ''), '<bound member function type>'));
+  end;
+
+  // The name itself was reported. A site in what is before it, as in f().g(), or in
+  // its template arguments is another one.
+  function Reported(Node: TJSONObject): Boolean;
+  var Site: TPlace; I: Integer; Inner: Boolean;
+  begin
+    for Site in Sites do begin
+      if not Covers(Node, Site.Line, Site.Col) then Continue;
+      Inner := False;
+      I := 0;
+      while Child(Node, I) <> nil do begin Inner := Inner or Covers(Child(Node, I), Site.Line, Site.Col); Inc(I) end;
+      if not Inner then Exit(True);
+    end;
+    Result := False;
+  end;
+
+  function ReportedAt(Line, Col: Integer): Boolean;
+  var Site: TPlace;
+  begin
+    for Site in Sites do if (Site.Line = Line) and (Site.Col = Col) then Exit(True);
+    Result := False;
+  end;
+
+  // geo::Point(1) is reported at geo. Whoever looks at Point has to learn that.
+  procedure Qualified(Line, Col: Integer);
+  var S: UnicodeString; I, Last: Integer;
+  begin
+    if Line >= Lines.Count then Exit;
+    S := UTF8Decode(Lines[Line]);
+    I := Col + 1;
+    Last := I;
+    while (I <= Length(S)) and (Ord(S[I]) < 128) and (AnsiChar(Ord(S[I])) in ['A'..'Z', 'a'..'z', '0'..'9', '_', ':']) do begin
+      if S[I] = ':' then Last := I + 1;
+      Inc(I);
+    end;
+    if Last > Col + 1 then Say(Line, Last - 1, Format('is reported at %d:%d, where the qualified name starts', [Line, Col]));
+  end;
+
   procedure Walk(Node, Parent: TJSONObject; Nested: Boolean);
-  var I, NL, NC, NEL, NEC: Integer; Callee: TJSONObject; Known: Boolean; Site: TPlace; What: String;
+  var I, NL, NC, NEL, NEC: Integer; Callee: TJSONObject; What: String;
   begin
     // The lines of an included file say nothing about this one.
     if (Parent <> nil) and SpanOf(Node, NL, NC, NEL, NEC) and not Covers(Root, NL, NC) then begin
@@ -302,24 +370,35 @@ var Root: TJSONObject; Why: String; L, C, EL, EC: Integer; Lines: TStringList;
         Callee := Child(Callee, 0);
       // Of an object that is called, the object. The operator is only the bracket.
       if (Callee <> nil) and (Callee.Get('detail', '') = 'operator()') and (Child(Node, 1) <> nil) then begin
+        Callees.Add(Callee);
         Callee := Child(Node, 1);
         while (Kind(Callee) = 'ImplicitCast') and (Child(Callee, 0) <> nil) do Callee := Child(Callee, 0);
       end;
       if Callee = nil then Callee := Node;
+      Callees.Add(Callee);
       if SpanOf(Callee, NL, NC, NEL, NEC) then begin
-        Known := False;
-        for Site in Sites do Known := Known or Covers(Callee, Site.Line, Site.Col);
         What := '';
         if MatchStr(Kind(Callee), ['UnresolvedLookup', 'CXXDependentScopeMember', 'UnresolvedMember']) then What := 'depends on a type'
-        else if Known then
+        // An entry of a table, a returned pointer, a choice: a site inside of it is
+        // not that of this call.
+        else if not IsFunction(Callee) then What := 'through a value'
+        else if Reported(Callee) then
         else if Nested then What := 'in a nested function'
-        else if not ContainsStr(Callee.Get('arcana', ''), ' Function 0x') and not ContainsStr(Callee.Get('arcana', ''), ' CXXMethod 0x') and
-          not ContainsStr(Callee.Get('arcana', ''), '<bound member function type>') then What := 'through a value'
         else What := 'a call that is not in the reply';
-        NameStart(NL, NC, NEL, NEC);
-        if What <> '' then D.Gap(gpNotReported, Path, Format('%d:%d %s', [NL, NC, What]));
+        // Of a choice or a table the start, not the last name in it. Of pick()(1) the
+        // second bracket, because pick() is a call of its own.
+        if MatchStr(Kind(Callee), ['DeclRef', 'Member', 'UnresolvedLookup', 'CXXDependentScopeMember', 'UnresolvedMember']) or
+           MatchStr(Callee.Get('detail', ''), ['.*', '->*']) then NameStart(NL, NC, NEL, NEC)
+        else if MatchStr(Kind(Callee), Callables) then Bracket(NL, NC, NEL, NEC);
+        if What <> '' then Say(NL, NC, What);
       end;
-    end;
+    end
+    else if IsFunction(Node) and (Callees.IndexOf(Node) < 0) and SpanOf(Node, NL, NC, NEL, NEC) and not Reported(Node) then begin
+      NameStart(NL, NC, NEL, NEC);
+      Say(NL, NC, 'names a function');
+    end
+    else if MatchStr(Kind(Node), ['CXXConstruct', 'CXXTemporaryObject', 'CXXUnresolvedConstruct']) and SpanOf(Node, NL, NC, NEL, NEC) then
+      if ReportedAt(NL, NC) then Qualified(NL, NC) else Say(NL, NC, 'a constructor of ' + Node.Get('detail', '?'));
     I := 0;
     while Child(Node, I) <> nil do begin Walk(Child(Node, I), Node, Nested); Inc(I) end;
   end;
@@ -327,10 +406,29 @@ var Root: TJSONObject; Why: String; L, C, EL, EC: Integer; Lines: TStringList;
 begin
   if not Tree(Path, F, Root, Why) then begin D.Gap(gpNotReported, Path, 'not checked, ' + Why); Exit end;
   Lines := TStringList.Create;
+  Callees := TList<TJSONObject>.Create;
   try
     Lines.Text := FRunner.TextOf(Path);
+    Where := '';
     if SpanOf(Root, L, C, EL, EC) then Walk(Root, nil, False);
-  finally Lines.Free end;
+    if Kind(Root) <> 'CXXConstructor' then Exit;
+    if Around.Name = '' then begin
+      D.Gap(gpNotReported, Path, 'default values of members not read, the class is not in this file');
+      Exit;
+    end;
+    if not Tree(Path, Around, Root, Why) then begin
+      D.Gap(gpNotReported, Path, 'default values of members not read, ' + Why);
+      Exit;
+    end;
+    Where := 'in the default value of a member, unless the constructor sets it: ';
+    if Kind(Root) = 'ClassTemplate' then
+      for I := 0 to 99 do if (Child(Root, I) <> nil) and (Kind(Child(Root, I)) = 'CXXRecord') then begin Root := Child(Root, I); Break end;
+    I := 0;
+    while Child(Root, I) <> nil do begin
+      if Kind(Child(Root, I)) = 'Field' then Walk(Child(Root, I), Root, False);
+      Inc(I);
+    end;
+  finally Lines.Free; Callees.Free end;
 end;
 
 end.

@@ -21,6 +21,10 @@ procedure TestPython;
 procedure TestAttackC;
 procedure TestAttackCpp;
 procedure TestAttackPython;
+procedure TestBlindC;
+procedure TestBlindCpp;
+procedure TestBlindPython;
+procedure TestBlindVariant;
 // What is said when answers are missing, cut or wrong.
 procedure TestSpoiled;
 
@@ -550,6 +554,9 @@ var G: TGap;
   end;
 
 begin
+  // The place itself first, so that it does not use up the number of its file.
+  for G in D.Gaps do
+    if (G.Kind = gpNotReported) and SameFileName(G.Path, Site.Path) and StartsStr(Format('%d:%d ', [Site.Line, Site.Col]), G.Detail) then Exit(True);
   for G in D.Gaps do begin
     if G.Kind in [gpRequestLimit, gpStopped] then Exit(True);
     if Incoming then begin
@@ -560,8 +567,7 @@ begin
       if (G.Kind = gpFileUnexplained) and ((G.Path = '') or SameFileName(G.Path, Site.Path)) and Left then Exit(True);
     end else begin
       if (G.Kind = gpNoAnswer) and SameFileName(G.Path, Site.Path) then Exit(True);
-      if (G.Kind = gpNotReported) and SameFileName(G.Path, Site.Path) and (StartsStr('not checked', G.Detail) or
-         StartsStr(Format('%d:%d ', [Site.Line, Site.Col]), G.Detail)) then Exit(True);
+      if (G.Kind = gpNotReported) and SameFileName(G.Path, Site.Path) and StartsStr('not checked', G.Detail) then Exit(True);
       // The line of an included piece is in another file.
       if (G.Kind = gpNotReported) and StartsStr('code of another file', G.Detail) and not SameFileName(G.Path, Site.Path) then Exit(True);
     end;
@@ -577,9 +583,11 @@ begin
 end;
 
 // Each call that the truth has and the discovery has not must be spoken of by a
-// gap for just this place or file. Where none is, the truth has to list it.
+// gap for just this place or file. Where none is, the truth has to list it. A lost
+// use, or a call without a place, is spoken of by such a gap or by the sentence at
+// the end of the answer, and it is counted which.
 procedure TCase.Coverage(Native: Boolean);
-var S, Key: String; D: TDiscovery; F: TFoundCall; E: TTruthEdge; Found, Wanted, Scope, Spent: TStringList; Questions, Empty, Partly, Missed: Integer; Bad: String;
+var S, Key: String; D: TDiscovery; F: TFoundCall; E: TTruthEdge; Found, Wanted, Scope, Spent: TStringList; Questions, Empty, Partly, Missed, Placed, Told: Integer; Bad: String;
   C: TComparison; P: TProver; G: TKnownGap;
 
   procedure Judge(const What, Said: String; Count: Integer; Incoming: Boolean);
@@ -590,9 +598,18 @@ var S, Key: String; D: TDiscovery; F: TFoundCall; E: TTruthEdge; Found, Wanted, 
     if Count = 0 then Inc(Empty);
     Lost := 0;
     for E in FTruth.Edges do begin
-      if not MatchStr(E.Kind, ['call', 'open']) or (IfThen(Incoming, E.Target, E.From) <> S) then Continue;
+      if (E.Kind = 'not') or (IfThen(Incoming, E.Target, E.From) <> S) then Continue;
+      if (E.Kind = 'silent') or (E.Kind = 'use') and (Found.IndexOf(E.Site) < 0) then begin
+        if (E.Kind = 'use') and SpokenOf(D, FTruth.Place(E.Site), Incoming, Spent) then Inc(Placed)
+        else if Pos(NotCovered, Said) > 0 then Inc(Told)
+        else Bad := Bad + LineEnding + '  SILENT ' + What + ': ' + E.Kind + ' ' + E.From + ' > ' + E.Target + ' ' + E.Site;
+        Continue;
+      end;
+      if E.Kind = 'use' then Continue;
       Key := E.Key;
       if Incoming then Key := 'into:' + E.Site;
+      // A macro can call two functions at one place.
+      if Wanted.IndexOf(Key) >= 0 then Key := Key + ',' + E.Target;
       if E.Kind = 'open' then Key := 'open:' + E.Site;
       Wanted.Add(Key);
       // At an open place a target is reported that the prover has to refuse. That is not silence.
@@ -613,7 +630,7 @@ begin
   Spent := TStringList.Create;
   Found.CaseSensitive := True;
   Wanted.CaseSensitive := True;
-  Questions := 0; Empty := 0; Partly := 0; Missed := 0; Bad := '';
+  Questions := 0; Empty := 0; Partly := 0; Missed := 0; Placed := 0; Told := 0; Bad := '';
   C := TComparison.Create(FTruth, 'silence', FCondition);
   P := TProver.Create(FRunner, IfThen(Native, '', Via('')));
   P.Sources := FTruth.Files.ToStringArray;
@@ -626,6 +643,7 @@ begin
         P.Explain(FTruth.Place(S), SitesOf(D.Calls), D);
         if Native then D.SizedCallers(FTruth.Files.ToStringArray, TSizeBound.Standard)
         else D.SearchCallers(FTruth.Files.ToStringArray, TScanLimits.Standard);
+        P.ExplainCallers(FTruth.Place(S), SitesOf(D.Callers), D);
         D.Finish;
         Found.Clear;
         for F in D.Callers do Found.Add(FTruth.LabelAt(F.Site));
@@ -639,6 +657,7 @@ begin
     C.Compare(Wanted, Scope);
     WriteLn(Format('coverage   %-8s %d questions, %d with an empty list, %d calls missed in %d of them. Each answer says it is incomplete: %s',
       [FCondition, Questions, Empty, Missed, Partly, IfThen(Bad = '', 'yes', 'NO')]), Bad);
+    WriteLn(Format('coverage   %-8s lost uses and calls without a place: %d with a gap for the place or its file, %d only by the last sentence', [FCondition, Placed, Told]));
     WriteLn(C.Summary);
     Flush(Output);
     if Bad <> '' then Failures := Failures + ' ' + FCondition + ': coverage';
@@ -1021,6 +1040,7 @@ var Truth: TTruth; R: TMethodRunner; C: TCase; Spoiler: TSpoiler; Native: Boolea
       Q.Explain(Truth.Place(S), SitesOf(D.Calls), D);
       if Native then D.SizedCallers(Truth.Files.ToStringArray, TSizeBound.Standard)
       else D.SearchCallers(Truth.Files.ToStringArray, TScanLimits.Standard);
+      Q.ExplainCallers(Truth.Place(S), SitesOf(D.Callers), D);
       D.Finish;
       for F in D.Calls do Into.Add(Format('call %s %s', [F.Site.Text, BoolToStr(F.Agreed, 'agreed', 'not agreed')]));
       for F in D.Callers do Into.Add('caller ' + F.Site.Text + ' ' + BoolToStr(F.Agreed, 'agreed', 'not agreed'));
@@ -1174,6 +1194,20 @@ begin TestAttack('c-attack', 'clang', '.c') end;
 
 procedure TestAttackCpp;
 begin TestAttack('cpp-attack', 'clang++', '.cpp') end;
+
+// Another reviewer wrote these before reading the prover. The variant is
+// py-blind without the two things that cost the most edges.
+procedure TestBlindC;
+begin TestAttack('c-blind', 'clang', '.c') end;
+
+procedure TestBlindCpp;
+begin TestAttack('cpp-blind', 'clang++', '.cpp') end;
+
+procedure TestBlindPython;
+begin TestAttack('py-blind', '', '.py') end;
+
+procedure TestBlindVariant;
+begin TestAttack('py-variant', '', '.py') end;
 
 procedure TestAttackPython;
 begin TestAttack('py-attack', '', '.py') end;

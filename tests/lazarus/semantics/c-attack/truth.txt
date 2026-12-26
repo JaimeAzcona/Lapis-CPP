@@ -26,6 +26,8 @@ fn a.cleaned
 fn a.included
 fn a.long_sum
 fn a.members
+fn a.pick
+fn a.values
 fn a.main
 
 decl h.helper = l.helper
@@ -108,10 +110,24 @@ call a.main > a.cleaned @ d11
 call a.main > a.included @ d12
 call a.main > a.long_sum @ d13
 call a.main > a.members @ d14
+use  a.pick > l.helper @ u20
+use  a.pick > l.other @ u21
+use  a.values > l.helper @ u22
+use  a.values > l.other @ u23
+use  a.values > l.helper @ u24
+use  a.values > l.other @ u25
+call a.values > a.pick @ d15
+call a.values > l.helper @ c35
+call a.main > a.values @ d16
 
 open a.given @ o1x : a parameter
 open a.sizes @ o2 : a pointer in a variable
 open a.members @ o3 : a pointer in a member
+open a.values @ o4 : an entry of a table
+open a.values @ o5 : what the function gives
+open a.values @ o6 : a condition chooses
+open a.values @ o7 : a pointer in a member
+open a.values @ o8 : an entry of a table
 
 silent a.cleaned > a.tidy : the variable ends
 
@@ -155,3 +171,9 @@ gap calls * missing c34 : the tree is deeper than the JSON limit of the broker
 gap calls * missing c18 c19 : the definition is the macro that stands for the function
 gap calls * missing c17 : the macro names it a second time in a sizeof, at the same place
 gap calls * missing o1 t1 : two programs have a function of this name, and nothing tells which body is meant
+
+gap definition * extra a.values > a.pick @ o5 : at a bracket clangd answers for what is before it
+
+gap outgoing * kind u20 u21 u22 u24 u23 u25 : clangd reports each naming of a function as a call
+
+gap incoming * kind u20 u21 u22 u24 u23 u25 : clangd reports each naming of a function as a call
