@@ -538,7 +538,16 @@ var
   I: integer;
   Commands: TArray<TCompileCommand>;
   Cmd: TCompileCommand;
-  FileName, ObjFileName, DbFile, Err: String;
+  FileName, ObjFileName, DbFile, Err, Input: String;
+  function IsDatabaseInput(const Path: String): Boolean;
+  var Full: String;
+  begin
+    Result := False;
+    if Path = '' then Exit;
+    Full := Path;
+    if not TPath.IsPathRooted(Full) then Full := TPath.Combine(fProject.Directory, Full);
+    Result := SameText(ExpandFileName(Full), ExpandFileName(DbFile));
+  end;
 begin
   Commands := nil;
   for I := 0 to Pred(fProject.Units.Count) do begin
@@ -564,7 +573,21 @@ begin
     Commands := Commands + [Cmd];
   end;
 
-  case CompileCommands.WriteCompileCommands(ExcludeTrailingPathDelimiter(fProject.Directory), Commands, DbFile, Err) of
+  DbFile := TPath.Combine(fProject.Directory, 'compile_commands.json');
+  for I := 0 to Pred(fProject.Units.Count) do
+    if IsDatabaseInput(fProject.Units[I].FileName) then begin
+      DoLogEntry('- Compilation database: kept declared project input ' + DbFile); Exit;
+    end;
+  for Input in fProject.Options.ObjFiles do
+    if IsDatabaseInput(Input) then begin DoLogEntry('- Compilation database: kept ' + DbFile); Exit end;
+  for Input in fProject.Options.MakeIncludes do
+    if IsDatabaseInput(Trim(Input)) then begin DoLogEntry('- Compilation database: kept ' + DbFile); Exit end;
+  if IsDatabaseInput(fProject.Options.Icon) or
+     (fProject.Options.UseCustomMakefile and IsDatabaseInput(fProject.Options.CustomMakefile)) or
+     IsDatabaseInput(fProject.Options.HostApplication) then begin
+    DoLogEntry('- Compilation database: kept declared project input ' + DbFile); Exit;
+  end;
+  case CompileCommands.WriteCompileCommands(ExcludeTrailingPathDelimiter(fProject.Directory), Commands, DbFile, Err, fProject.FileName) of
     ccrWritten, ccrUnchanged:
       DoLogEntry('- Compilation database: ' + DbFile);
     ccrForeignFileKept:

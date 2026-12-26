@@ -31,7 +31,7 @@ type
     function CoordX(X: Integer): Integer;
     function CoordY(Y: Integer): Integer;
     function Selected(X, Y: Integer): Boolean;
-    procedure Send(const Data: RawByteString);
+    procedure Send(const Data: RawByteString; UserInput: Boolean = True);
     procedure Paste;
     procedure CopySelection;
     function CellColor(Value: Integer; IsForeground: Boolean): TColor;
@@ -56,6 +56,7 @@ type
     procedure FocusTerminal;
     procedure ProcessKeyDown(var Key: Word; Shift: TShiftState);
     property Screen: TTerminalScreen read FScreen;
+    property ScrollOffset: Integer read FScrollOffset;
     property Session: TConPtySession read FSession write SetSession;
     property OnInput: TTerminalInputEvent read FOnInput write FOnInput;
     property OnState: TTerminalStateEvent read FOnState write FOnState;
@@ -144,7 +145,7 @@ end;
 
 procedure TTerminalControl.TerminalReply(const Data: RawByteString);
 begin
-  Send(Data);
+  Send(Data, False);
 end;
 
 procedure TTerminalControl.Resize;
@@ -285,9 +286,14 @@ begin Result := EnsureRange(X div FCellWidth, 0, FScreen.Cols - 1) end;
 function TTerminalControl.CoordY(Y: Integer): Integer;
 begin Result := ScreenTop + EnsureRange(Y div FCellHeight, 0, FScreen.Rows - 1) end;
 
-procedure TTerminalControl.Send(const Data: RawByteString);
+procedure TTerminalControl.Send(const Data: RawByteString; UserInput: Boolean);
 begin
   if Data = '' then Exit;
+  // Keystrokes and paste return to the prompt. VT status replies are automatic.
+  if UserInput and (FScrollOffset <> 0) then begin
+    FScrollOffset := 0;
+    Invalidate;
+  end;
   if Assigned(FOnInput) then FOnInput(Data)
   else if (FSession = nil) or not FSession.Send(Data) then
     if Assigned(FOnInputRejected) then

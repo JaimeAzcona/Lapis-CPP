@@ -25,10 +25,14 @@ type
     FFile, FRoot, FTarget, FOriginal, FName: String;
     FFolders: TStringList;
     function Resolve(const Name: String): String;
+    procedure CheckOutputs(const Paths: array of String; const ResourceFile: String = '');
+    function OutputPaths(Profile: TdevCompilerSet; const Settings: TCompilerFlags;
+      Clean, UseMake: Boolean; out Rc: String): TArray<String>;
     procedure Load;
     procedure WriteRaw(const Data: String);
     procedure RewriteUnits(const Remove: String; const Add: array of String; const Folder: String = '');
-    function ResourceUnits: TArray<String>;
+    function PrivateResourcePath: String;
+    function WriteResource(const Path: String): String;
     function ObjectFolder(Profile: TdevCompilerSet): String;
     function UnitOutput(const ObjDir: String; Index: Integer; const U: TUnitInfo; Assembly: Boolean): String;
     function IncludeFlags(Profile: TdevCompilerSet; out LibFlags: String): String;
@@ -125,7 +129,10 @@ begin
       if SameText(Trim(S), '[' + Section + ']') then begin
         Found := True;
         AfterSection := P;
-        if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
+        if P > Length(Data) then begin
+          // A final empty section may end at ']' without a line break.
+          if Pos(#13#10, Data) = 0 then Eol := #10;
+        end else if Copy(Data, P, 2) <> #13#10 then Eol := Copy(Data, P, 1);
       end;
     end else if Found then begin
       Equal := Pos('=', S);
@@ -145,7 +152,7 @@ begin
     Data := Data + Eol + '[' + Section + ']' + Eol + Key + '=' + Value + Eol;
     Exit;
   end;
-  if not Found or (Eol = '') then raise Exception.Create('Missing project section.');
+  if not Found then raise Exception.Create('Missing project section.');
   Insert(Eol + Key + '=' + Value, Data, AfterSection);
 end;
 
@@ -455,6 +462,10 @@ begin
       end;
       if Assigned(Body) then Body.Add(S) else Keep.Add(S);
     end;
+    // Load reads only Unit1..UnitCount. A rewrite must not silently activate
+    // stale sections and then fail to reload the newly saved project.
+    if Units.Count <> Length(FUnits) then
+      raise Exception.Create('UnitCount does not match the unit sections. Check the project file before editing units.');
     // Units in the order of their section numbers, like the reader's UnitN lookup.
     for I := 1 to Units.Count - 1 do
       for J := I downto 1 do
@@ -476,7 +487,7 @@ begin
     end;
     if not Removed then raise Exception.Create('The file is not part of the project: ' + Remove);
     for S in Add do begin
-      Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), ExpandFileName(S));
+      Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), S);
       Body := TStringList.Create;
       Units.Add(Body);
       N := AddedUnitFlags(S);
@@ -508,18 +519,24 @@ begin
 end;
 
 procedure TDevProject.AddUnits(const Paths: array of String; const Folder: String = '');
-var S: String; I: Integer;
+var S: String; I, J: Integer; Added: TArray<String>;
 begin
+  if Length(Paths) = 0 then Exit;
+  SetLength(Added, Length(Paths));
   for I := 0 to High(Paths) do begin
-    S := Paths[I];
+    S := Resolve(Paths[I]);
     if HasFile(S) then raise Exception.Create('The file is already part of the project: ' + S);
+    for J := 0 to I - 1 do
+      if SameFileName(S, Added[J]) then raise Exception.Create('The file is already in the selection: ' + S);
+    if not FileExists(S) then raise Exception.Create('Project file not found: ' + S);
+    Added[I] := S;
   end;
-  if Length(Paths) > 0 then RewriteUnits('', Paths, Folder);
+  RewriteUnits('', Added, Folder);
 end;
 
 procedure TDevProject.RemoveUnit(const Path: String);
 begin
-  RewriteUnits(ExpandFileName(Path), []);
+  RewriteUnits(Resolve(Path), []);
 end;
 
 constructor TDevProject.Create(const Path: String);
@@ -642,9 +659,11 @@ begin
 end;
 
 function TDevProject.HasFile(const Path: String): Boolean;
-var U: TUnitInfo;
+var U: TUnitInfo; FullPath: String;
 begin
-  for U in FUnits do if SameFilePath(Path, U.Path) then Exit(True);
+  if Path = '' then Exit(False);
+  FullPath := Resolve(Path);
+  for U in FUnits do if SameFileName(FullPath, U.Path) then Exit(True);
   Result := False;
 end;
 
@@ -657,18 +676,40 @@ begin
 end;
 
 function TDevProject.Source: String;
-var U: TUnitInfo;
+var U: TUnitInfo; Missing: String;
 begin
-  for U in FUnits do if IsSource(U.Path) and FileExists(U.Path) then Exit(U.Path);
+  Missing := '';
+  for U in FUnits do
+    if IsSource(U.Path) then begin
+      if FileExists(U.Path) then Exit(U.Path);
+      if Missing = '' then Missing := U.Path;
+    end;
+  if Missing <> '' then raise Exception.Create('Project source file not found: ' + Missing);
   raise Exception.Create('No readable source file in project.');
 end;
 
-function TDevProject.ResourceUnits: TArray<String>;
-var U: TUnitInfo;
+function IsResourceUnit(const U: TUnitInfo): Boolean;
 begin
-  Result := nil;
-  for U in FUnits do
-    if U.Compile and SameText(ExtractFileExt(U.Path), '.rc') then Result := Result + [U.Path];
+  Result := U.Compile and SameText(ExtractFileExt(U.Path), '.rc');
+end;
+
+// Resolve once for the writer, windres and Clean. A missing icon alone does not
+// produce a resource, and private resource filenames have spaces replaced.
+function TDevProject.PrivateResourcePath: String;
+var U: TUnitInfo; Needed: Boolean;
+begin
+  Needed := FOptions.SupportXPThemes or FOptions.IncludeVersionInfo or
+    ((FOptions.Icon <> '') and FileExists(Resolve(FOptions.Icon)));
+  if not Needed then
+    for U in FUnits do
+      if IsResourceUnit(U) then begin Needed := True; Break end;
+  if not Needed then Exit('');
+  Result := ChangeFileExt(FFile, '_private.rc');
+  if FOptions.PrivateResource <> '' then begin
+    Result := Resolve(FOptions.PrivateResource);
+    if SameFileName(ChangeFileExt(Result, '.dev'), FFile) then Result := ChangeFileExt(FFile, '_private.rc');
+  end;
+  Result := Resolve(StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Result), ' ', '_', [rfReplaceAll]));
 end;
 
 // Write Text only when it differs, like BuildPrivateResource, so unchanged builds keep timestamps.
@@ -679,23 +720,24 @@ begin
 end;
 
 function TDevProject.WritePrivateResource: String;
+var Rc: String;
+begin
+  Rc := PrivateResourcePath;
+  if Rc = '' then Exit('');
+  CheckOutputs([], Rc);
+  Result := WriteResource(Rc);
+end;
+
+function TDevProject.WriteResource(const Path: String): String;
 var
   R: TStringList;
   Res, Icon, Def, Manifest: String;
-  S: String;
-  Units: TArray<String>;
+  U: TUnitInfo;
 begin
   Result := '';
-  Units := ResourceUnits;
+  if Path = '' then Exit;
+  Res := Path;
   Manifest := FTarget + '.Manifest';
-  if (Length(Units) = 0) and not FOptions.SupportXPThemes and not FOptions.IncludeVersionInfo and
-     (FOptions.Icon = '') then Exit;
-  if FOptions.PrivateResource <> '' then begin
-    Res := Resolve(FOptions.PrivateResource);
-    if SameFileName(ChangeFileExt(Res, '.dev'), FFile) then Res := ChangeFileExt(FFile, '_private.rc');
-  end else
-    Res := ChangeFileExt(FFile, '_private.rc');
-  Res := Resolve(StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), Res), ' ', '_', [rfReplaceAll]));
   R := TStringList.Create;
   try
     R.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
@@ -705,8 +747,9 @@ begin
       R.Add('#include <windows.h> // include for version info constants');
       R.Add('');
     end;
-    for S in Units do
-      R.Add('#include "' + StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), S), '\', '/', [rfReplaceAll]) + '"');
+    for U in FUnits do
+      if IsResourceUnit(U) then
+        R.Add('#include "' + StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(FRoot), U.Path), '\', '/', [rfReplaceAll]) + '"');
     if FOptions.Icon <> '' then begin
       Icon := Resolve(FOptions.Icon);
       if FileExists(Icon) then begin
@@ -892,29 +935,88 @@ begin
   raise Exception.Create(ExtractFileName(Path) + ' is not a unit of this project.');
 end;
 
-function TDevProject.BuildOutputs(Profile: TdevCompilerSet): TArray<String>;
-var U: TUnitInfo; ObjDir, Rc, LibBase: String; Index: Integer;
+procedure TDevProject.CheckOutputs(const Paths: array of String; const ResourceFile: String);
+var Inputs: TStringList; U: TUnitInfo; S: String;
+  procedure Check(const Path: String);
+  begin
+    if Inputs.IndexOf(StringReplace(Path, '/', '\', [rfReplaceAll])) >= 0 then
+      raise Exception.Create('Build output conflicts with a project input: ' + Path);
+  end;
+  procedure IncludeInput(const Path: String);
+  begin
+    if Path <> '' then Inputs.Add(StringReplace(Path, '/', '\', [rfReplaceAll]));
+  end;
 begin
-  Result := nil;
+  // Unit paths and output paths are already absolute. Sort once, after adding
+  // all the inputs, to avoid rescanning every unit for each object file.
+  Inputs := TStringList.Create;
+  try
+    Inputs.CaseSensitive := False;
+    IncludeInput(FFile);
+    for U in FUnits do IncludeInput(U.Path);
+    for S in FOptions.Objfiles do IncludeInput(Resolve(S));
+    for S in FOptions.MakeIncludes do IncludeInput(Resolve(Trim(S)));
+    if FOptions.Icon <> '' then IncludeInput(Resolve(FOptions.Icon));
+    if FOptions.UseCustomMakefile then IncludeInput(Resolve(FOptions.CustomMakefile));
+    if (FOptions.typ = dptDyn) and (FOptions.HostApplication <> '') then
+      IncludeInput(Resolve(FOptions.HostApplication));
+    Inputs.Sorted := True;
+    for S in Paths do Check(S);
+    if ResourceFile <> '' then begin
+      Check(ResourceFile);
+      Check(ChangeFileExt(ResourceFile, '.h'));
+      Check(FTarget + '.Manifest'); // removed when XP themes are off
+    end;
+  finally Inputs.Free end;
+end;
+
+function TDevProject.OutputPaths(Profile: TdevCompilerSet; const Settings: TCompilerFlags;
+  Clean, UseMake: Boolean; out Rc: String): TArray<String>;
+var U: TUnitInfo; ObjDir, LibBase: String; Index, Count: Integer;
+  procedure Add(const Path: String);
+  begin
+    Result[Count] := Path;
+    Inc(Count);
+  end;
+begin
+  Rc := PrivateResourcePath;
   ObjDir := ObjectFolder(Profile);
   Index := 0;
+  Count := 0;
+  Result := nil;
+  SetLength(Result, 2 * Length(FUnits) + 5);
   for U in FUnits do begin
     if not U.Compile or not IsSource(U.Path) then Continue;
-    Result := Result + [UnitOutput(ObjDir, Index, U, False), UnitOutput(ObjDir, Index, U, True)];
+    if Clean or not Settings.SyntaxOnly then
+      Add(UnitOutput(ObjDir, Index, U, Settings.Assembly));
+    if Clean and not (U.OverrideBuild and (Trim(U.BuildCmd) <> '')) then
+      Add(UnitOutput(ObjDir, Index, U, True));
     Inc(Index);
   end;
-  Rc := ChangeFileExt(FFile, '_private.rc');
-  Result := Result + [IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res'), FTarget];
-  if FOptions.typ = dptDyn then begin
-    LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
-    Result := Result + [ChangeFileExt(LibBase, '.def'), ChangeFileExt(LibBase, '.a')];
+  if Clean or not (Settings.SyntaxOnly or Settings.Assembly) then begin
+    if Rc <> '' then Add(IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res'));
+    Add(FTarget);
+    if FOptions.typ = dptDyn then begin
+      LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
+      Add(ChangeFileExt(LibBase, '.def'));
+      Add(ChangeFileExt(LibBase, '.a'));
+    end;
   end;
+  if UseMake then Add(Resolve('Makefile.win'));
+  SetLength(Result, Count);
+  if Clean then CheckOutputs(Result) else CheckOutputs(Result, Rc);
+end;
+
+function TDevProject.BuildOutputs(Profile: TdevCompilerSet): TArray<String>;
+var Rc: String;
+begin
+  Result := OutputPaths(Profile, Default(TCompilerFlags), True, False, Rc);
 end;
 
 procedure TDevProject.Plan(Profile: TdevCompilerSet; Commands, Log: TStrings; Debug: Boolean);
 var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
-  Recipe, CFlagsAll, CppFlagsAll, LibsAll, MakeObjects: String;
+  Recipe, CFlagsAll, CppFlagsAll, LibsAll, MakeObjects, CleanObjects: String;
   Rules, Make: TStringList;
   UseMake: Boolean;
   // A make target or prerequisite: relative to the project, '/' separators, escaped spaces.
@@ -958,6 +1060,9 @@ begin
     if U.Compile and U.OverrideBuild and (Trim(U.BuildCmd) <> '') and IsSource(U.Path) then UseMake := True;
   if UseMake and (Settings.SyntaxOnly or Settings.Assembly) then
     raise Exception.Create('Custom build commands and make includes need a full build. Turn off syntax-only and assembly output.');
+  // Validate every generated path before creating directories, writing resources
+  // or makefiles, or deleting an existing static archive.
+  OutputPaths(Profile, Settings, False, UseMake, Rc);
   Rules := TStringList.Create;
   Make := TStringList.Create;
   try
@@ -997,8 +1102,8 @@ begin
   end;
   if Length(Entries) = 0 then raise Exception.Create('No compilable source in project.');
   // Private resource (Compiler.WriteMakeObjFilesRules): windres -i <project>_private.rc -O coff.
-  Rc := WritePrivateResource;
-  if (Rc <> '') and not Settings.Assembly then begin
+  Res := WriteResource(Rc);
+  if (Res <> '') and not Settings.Assembly then begin
     Tool := Profile.Windres;
     if Settings.SyntaxOnly then Res := 'nul'
     else Res := IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res');
@@ -1014,6 +1119,7 @@ begin
       MakeObjects := MakeObjects + ' ' + MakePath(Res);
     end;
   end;
+  CleanObjects := Objects; // user-supplied objects are link inputs, never generated files
   for S in FOptions.Objfiles do begin
     Objects := Objects + ' ' + Quote(Resolve(S));
     MakeObjects := MakeObjects + ' ' + MakePath(Resolve(S));
@@ -1073,7 +1179,7 @@ begin
       if Trim(S) <> '' then Make.Add('include ' + MakePath(Resolve(Trim(S))));
     Make.Add('');
     Make.Add('clean: clean-custom');
-    Make.Add(#9'-$(DEL)' + StringReplace(Objects, '/', '\', [rfReplaceAll]) + ' ' + Quote(FTarget) + ' 2>nul');
+    Make.Add(#9'-$(DEL)' + StringReplace(CleanObjects, '/', '\', [rfReplaceAll]) + ' ' + Quote(FTarget) + ' 2>nul');
     Make.AddStrings(Rules);
     // Make expects the default goal first; the included files may add all-before/all-after rules.
     Make.SaveToFile(Resolve('Makefile.win'));
@@ -1086,7 +1192,10 @@ begin
     Make.Free;
     Rules.Free;
   end;
-  case WriteCompileCommands(FRoot, Entries, DB, Err) of
+  // The optional database must never replace a declared project input.
+  try CheckOutputs([Resolve('compile_commands.json')])
+  except on E: Exception do begin Log.Add('Compilation database skipped: ' + E.Message); Exit end end;
+  case WriteCompileCommands(FRoot, Entries, DB, Err, FFile) of
     ccrWritten, ccrUnchanged: Log.Add('Compilation database: ' + DB);
     ccrForeignFileKept: Log.Add('Kept foreign compilation database: ' + DB);
     ccrError: Log.Add('Compilation database error: ' + Err);

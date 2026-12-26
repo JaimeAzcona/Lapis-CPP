@@ -357,13 +357,21 @@ end;
 
 // As high as the rows of a list with strings.
 procedure TResultList.FitRows;
-var DC: HDC; Old: HGDIOBJ; M: TTextMetricW;
+var Wnd: HWND; DC: HDC; FontHandle, Old: HGDIOBJ; M: TTextMetricW;
 begin
-  DC := GetDC(Handle);
-  Old := SelectObject(DC, SendMessageW(Handle, WM_GETFONT, 0, 0));
-  if GetTextMetricsW(DC, @M) then SendMessageW(Handle, LB_SETITEMHEIGHT, 0, M.tmHeight);
-  SelectObject(DC, Old);
-  ReleaseDC(Handle, DC);
+  Wnd := Handle;
+  DC := GetDC(Wnd);
+  if DC = 0 then Exit;
+  Old := 0;
+  try
+    // WM_GETFONT returns the handle bits in a signed, pointer-sized LRESULT.
+    FontHandle := HGDIOBJ(SendMessageW(Wnd, WM_GETFONT, 0, 0));
+    if FontHandle <> 0 then Old := SelectObject(DC, FontHandle);
+    if GetTextMetricsW(DC, @M) then SendMessageW(Wnd, LB_SETITEMHEIGHT, 0, M.tmHeight);
+  finally
+    if Old <> 0 then SelectObject(DC, Old);
+    ReleaseDC(Wnd, DC);
+  end;
 end;
 
 // The box tells its parent about every row that goes. Nobody needs that.

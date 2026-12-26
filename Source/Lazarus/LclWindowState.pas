@@ -29,7 +29,7 @@ function ScreenToWorkspace(const R: TRect): TRect;
 
 implementation
 
-uses IniFiles, Windows, MultiMon;
+uses IniFiles, Windows, MultiMon, FpcFiles;
 
 function Offset(const R: TRect): TPoint;
 var M: HMONITOR; Info: TMonitorInfo;
@@ -77,11 +77,9 @@ begin
 end;
 
 procedure TWindowState.Save(const FileName: String);
-var Ini: TMemIniFile; Tmp: String; ID: TGUID;
+var Ini: TMemIniFile; Tmp: String;
 begin
-  ForceDirectories(ExtractFileDir(FileName));
-  CreateGUID(ID);
-  Tmp := FileName + GUIDToString(ID) + '.tmp';
+  Tmp := TFile.SettingsTempName(FileName);
   try
     if FileExists(FileName) and not CopyFileW(PWideChar(UnicodeString(FileName)), PWideChar(UnicodeString(Tmp)), True) then
       RaiseLastOSError;

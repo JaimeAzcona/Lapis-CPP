@@ -148,7 +148,7 @@ type
     function CloseEditors(Keep: TEditor): Boolean;
     procedure DiskTimer(Sender: TObject);
     function DebugStore(const Owner: String): String;
-    procedure SetDebugOwner(const Owner: String);
+    procedure SetDebugOwner(const Owner: String; Incoming: TDevProject = nil);
     procedure LoadFileDebugState(const Path: String);
     // Editor layout as in Delphi's .layout: [Editors] Order (open units, tab order) and Focused,
     // [Editor_N] CursorCol, CursorRow, TopLine, LeftChar (N = unit index), plus FoldState.
@@ -1681,12 +1681,15 @@ begin
   end;
   if SameText(ExtractFileExt(Path), '.dev') then begin
     if FBuild.Stage <> bsIdle then raise Exception.Create('Wait for the current task to finish.');
+    if FDebug.Running or FPythonDebug.Active then
+      raise Exception.Create('Stop debugging before opening a project.');
     Project := TDevProject.Create(Path);
     // Route the initial source using the incoming project, even in a subfolder.
     PreviousRoot := FLanguage.ProjectDir;
     FLanguage.ProjectDir := Project.Root;
     try
       OpenFile(Project.Source);
+      SetDebugOwner(Project.FileName, Project);
     except
       FLanguage.ProjectDir := PreviousRoot;
       Project.Free;
@@ -1702,7 +1705,6 @@ begin
     FLanguage.SettingsChanged(Project.Root);
     LeftProjectSheet.Caption := ExtractFileName(Path);
     RefreshTree;
-    SetDebugOwner(Project.FileName);
     RestoreProjectLayout;
     Exit;
   end;
@@ -1723,7 +1725,8 @@ begin
     FDebug.Bind(E);
     if E.IsPython then FPythonDebug.Bind(E.FileName,PythonBreakpointRoot(E.FileName));
     FLanguage.Attach(E);
-    if not E.IsPython then LoadFileDebugState(E.FileName);
+    if not E.IsPython and not (Assigned(FProject) and FProject.HasFile(E.FileName)) then
+      LoadFileDebugState(E.FileName);
     RestoreEditorLayout(E);
     RefreshTree;
   except
@@ -2419,23 +2422,42 @@ begin
 end;
 
 // Watches and GDB history belong to the open project, otherwise to the active file.
-procedure TMainForm.SetDebugOwner(const Owner: String);
-var Values, Files: TStringList; Path, Root: String;
+procedure TMainForm.SetDebugOwner(const Owner: String; Incoming: TDevProject);
+var Values, Files: TStringList; Path, Root: String; I: Integer; E: TEditor; SameOwner: Boolean;
 begin
-  if not Assigned(FDebug) or SameFileName(Owner, FDebugOwner) or FDebug.Running then Exit;
+  if not Assigned(FDebug) or FDebug.Running then Exit;
+  SameOwner := SameFileName(Owner, FDebugOwner);
+  if SameOwner and ((Incoming = nil) or (FProject = nil)) then Exit;
   SaveDebugState;
   FDebugOwner := Owner;
   if Owner = '' then Exit;
   Values := TStringList.Create;
   Files := TStringList.Create;
   try
-    ReadDebugSection(DebugStore(Owner), Values);
+    // Project switches leave the old source tabs open. Restore standalone
+    // markers for tabs that become independent. On a reopen, keep the live
+    // markers for units still in the same project even if its layout save failed.
+    if Assigned(FProject) and Assigned(Incoming) then begin
+      for Path in FProject.UnitFiles do
+        if not SameOwner or not Incoming.HasFile(Path) then Files.Add(Path);
+      if Files.Count > 0 then FDebug.ImportState(Values, '', Files, False);
+      Files.Clear;
+      for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+        E := TEditor(EditorPageControlLeft.Pages[I]);
+        if not E.IsPython and FProject.HasFile(E.FileName) and not Incoming.HasFile(E.FileName) then
+          LoadFileDebugState(E.FileName);
+      end;
+    end;
     Root := '';
-    if Assigned(FProject) and SameFileName(Owner, FProject.FileName) then begin
-      for Path in FProject.UnitFiles do Files.Add(Path);
-      Root := FProject.Root;
+    if Assigned(Incoming) then begin
+      for Path in Incoming.UnitFiles do
+        if not SameOwner or not FProject.HasFile(Path) then Files.Add(Path);
+      Root := Incoming.Root;
     end else Files.Add(Owner);
-    FDebug.ImportState(Values, Root, Files, True);
+    if not SameOwner or (Files.Count > 0) then begin
+      ReadDebugSection(DebugStore(Owner), Values);
+      FDebug.ImportState(Values, Root, Files, not SameOwner);
+    end;
   finally
     Files.Free;
     Values.Free;
@@ -2596,7 +2618,7 @@ end;
 procedure TMainForm.LoadFileDebugState(const Path: String);
 var Values, Files: TStringList;
 begin
-  if (Path = '') or (Assigned(FProject) and FProject.HasFile(Path)) then Exit;
+  if Path = '' then Exit;
   Values := TStringList.Create;
   Files := TStringList.Create;
   try

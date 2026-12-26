@@ -387,7 +387,7 @@ begin
       Good := not CMakeReadExecutables(Work, Exes);
     end else if What = 'commands' then begin
       Store(Path, Bad);
-      Good := not CompileCommandsReplaceable(Path, Work, nil);
+      Good := not CompileCommandsReplaceable(Path, Work + '\sample.dev');
     end else if What = 'ports' then begin
       Path := Work + '\ports\x\vcpkg.json';
       Store(Path, Bad);

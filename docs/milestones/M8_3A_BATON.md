@@ -1,3 +1,11 @@
+## Owner continuation · 2026-12-26
+
+**NO-GO. Gate closed.** The IDE integration and M8 corrections are being consolidated on `m8-wip`. No production graph requests or M8.3b work. The full campaign has not started.
+
+- Integrated the reviewed tools and transport changes, IDE polish and debugger ownership fixes, and the results-list font correction. The combined checked IDE suite passed 62/62 and core passed 2,222 plus 1,793 Spiderweb checks. Logs are `third_party/out/m83-polish-db.log` and `m83-core-db.log`.
+- Compilation databases now protect declared inputs, require matching project ownership and content, and use exclusive staging with a retained backup if publication races another writer. Legacy unmarked databases are preserved. Delphi input guards were reviewed statically and remain unbuilt.
+- The qualification integrity branch is under independent review and testing. Settings preservation changes are being verified in an isolated worktree. Retain the newer M8 file watcher when integrating the harness.
+- Next run the result-list, tools, transport, isolation and complete functional suites, fresh GUI and recovery smoke. Review SpiderWorker locking and perform the serialized typing measurement and short trial after all workers stop. Keep all failures and update the qualification instructions and verdict. Push only `m8-wip` after verified checkpoints. Full qualification requires explicit operator approval.
 # M8.3a · Baton
 
 M8.3a is the isolation gate. It proves that graph requests can share the editor's language-server connection without harming the editor. **It adds no user-visible feature, and the product sends no graph request until the gate has passed and been reviewed.**

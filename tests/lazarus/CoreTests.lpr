@@ -479,15 +479,17 @@ begin
   Commands[0].Arguments := SplitCommandLine('g++ "-Ia b" "" -c "café😀.cpp"');
   Check((Length(Commands[0].Arguments) = 5) and (Commands[0].Arguments[1] = '-Ia b')
     and (Commands[0].Arguments[2] = ''), 'quoted arguments');
-  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrWritten, 'write ' + Err);
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\sample.dev') = ccrWritten, 'write ' + Err);
   Check(Pos('café😀', TFile.ReadAllText(DB)) > 0, 'UTF-8 source name');
-  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrUnchanged, 'timestamp');
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\sample.dev') = ccrUnchanged, 'timestamp');
   Commands[0].Output := 'main.o';
-  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrWritten, 'replace own');
-  Commands[0].FileName := Root + '\other.cpp';
-  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrForeignFileKept, 'foreign');
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\sample.dev') = ccrWritten, 'replace own');
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\other.dev') = ccrForeignFileKept, 'other owner');
+  Check(CompileCommandsReplaceable(DB, Root + '\sample.dev'), 'owned marker');
+  TFile.WriteAllText(DB, '[]'); // a foreign empty database is never adopted
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\sample.dev') = ccrForeignFileKept, 'foreign');
   TFile.WriteAllText(DB, '{bad');
-  Check(WriteCompileCommands(Root, Commands, DB, Err) = ccrForeignFileKept, 'invalid');
+  Check(WriteCompileCommands(Root, Commands, DB, Err, Root + '\sample.dev') = ccrForeignFileKept, 'invalid');
   Check(TFile.ReadAllText(DB) = '{bad', 'foreign bytes');
 end;
 

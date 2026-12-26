@@ -198,7 +198,8 @@ end;
 function BuildEnvironment(const PathPrefix: String; const Extra: TArray<String>): String;
 var
   P, Block: PWideChar;
-  Entry, E: String;
+  Entry, E, Key: String;
+  I, J: Integer;
   HavePath, Replaced: Boolean;
 begin
   // the IDE's environment with PathPrefix in front of PATH and the Extra NAME=value pairs
@@ -217,7 +218,7 @@ begin
       end;
       Replaced := False;
       for E in Extra do
-        if StartsText(Copy(E, 1, Pos('=', E)), Entry) then
+        if (Pos('=', E) > 1) and StartsText(Copy(E, 1, Pos('=', E)), Entry) then
           Replaced := True;
       if not Replaced then
         Result := Result + Entry + #0;
@@ -225,10 +226,19 @@ begin
   finally
     FreeEnvironmentStringsW(Block);
   end;
+  // Capture defaults precede the user's overrides. Windows environment
+  // names are case insensitive and a duplicate first entry can win.
+  for I := 0 to High(Extra) do begin
+    Key := Copy(Extra[I], 1, Pos('=', Extra[I]));
+    if Length(Key) <= 1 then Continue;
+    if SameText(Key, 'PATH=') then HavePath := True;
+    Replaced := False;
+    for J := I + 1 to High(Extra) do
+      if StartsText(Key, Extra[J]) then begin Replaced := True; Break end;
+    if not Replaced then Result := Result + Extra[I] + #0;
+  end;
   if not HavePath then
     Result := Result + 'PATH=' + PathPrefix + #0;
-  for E in Extra do
-    Result := Result + E + #0;
   Result := Result + #0;
 end;
 
@@ -244,7 +254,7 @@ var
   Raw: TBytes;
   Avail, Got, Code, CreationFlags: DWORD;
   Info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
-  Started, Done, Killed, Contained: Boolean;
+  Started, Done, Killed, Contained, OutputClosed: Boolean;
   I, Cut: integer;
   Lines: TArray<String>;
   {$IFNDEF FPC}
@@ -332,6 +342,7 @@ begin
         ResumeThread(PI.hThread);
         CloseHandle(PI.hThread);
         Done := False;
+        OutputClosed := NewConsole;
         repeat
           if fCancel and not Killed then begin
             Killed := True;
@@ -340,7 +351,7 @@ begin
             else
               TerminateProcess(PI.hProcess, 1);
           end;
-          if NewConsole then begin
+          if OutputClosed then begin
             Done := WaitForSingleObject(PI.hProcess, 50) = WAIT_OBJECT_0;
             Continue;
           end;
@@ -353,8 +364,10 @@ begin
           end;
           {$ENDIF}
           Avail := 0;
+          // A compiler can close both output streams and keep working. Only
+          // the process handle signals completion. Keep checking Cancel.
           if not PeekNamedPipe(ReadPipe, nil, 0, nil, @Avail, nil) then
-            Done := True
+            OutputClosed := True
           else if Avail > 0 then begin
             if Windows.ReadFile(ReadPipe, Buf, SizeOf(Buf), Got, nil) and (Got > 0) then begin
               I := Length(Raw);
@@ -374,7 +387,6 @@ begin
           end;
         until Done;
         if Length(Raw) > 0 then EmitText(TEncoding.UTF8.GetString(Raw));
-        WaitForSingleObject(PI.hProcess, 5000);
         if not GetExitCodeProcess(PI.hProcess, Code) then Code := DWORD(-1);
         CloseHandle(PI.hProcess);
       end;

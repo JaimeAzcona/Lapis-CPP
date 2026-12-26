@@ -23,6 +23,9 @@ var
 
 // False when comctl32 subclassing is unavailable (callers then keep native light parts).
 function DarkPaintAvailable: Boolean;
+// Explorer styling for scroll bars, buttons and edit controls.
+procedure DarkScrollBars(Wnd: HWND; Dark: Boolean);
+function DarkExplorerCount: Integer;
 // Tab control (SysTabControl32): headers, frame and the background of its pages.
 procedure DarkTabs(Wnd: HWND; Dark: Boolean);
 // Combo box: the closed box and the drop-down list.
@@ -63,6 +66,7 @@ const
   GroupId = 4;
   CheckId = 5;
   ArrowsId = 6;
+  ExplorerId = 7;
   EM_GETCUEBANNER = $1502;
   BP_RADIOBUTTON = 2;
   BP_CHECKBOX = 3;
@@ -104,6 +108,7 @@ type
     Flags: DWORD;
   end;
   TGetMenuBarInfo = function(Wnd: HWND; Obj, Item: LONG; var Info: TMenuBarInfo): BOOL; stdcall;
+  TSetWindowTheme = function(Wnd: HWND; SubApp, SubIdList: PWideChar): HRESULT; stdcall;
   TOpenThemeData = function(Wnd: HWND; Classes: PWideChar): THandle; stdcall;
   TCloseThemeData = function(Theme: THandle): HRESULT; stdcall;
   TDrawThemeBackground = function(Theme: THandle; DC: HDC; Part, State: Integer; const R: TRect; Clip: PRect): HRESULT; stdcall;
@@ -128,6 +133,8 @@ var
   ComboInfo: TGetComboBoxInfo;
   SetMenuInfoW: TSetMenuInfo;
   MenuBarInfo: TGetMenuBarInfo;
+  SetTheme: TSetWindowTheme;
+  ExplorerCount: Integer;
   OpenTheme: TOpenThemeData;
   CloseTheme: TCloseThemeData;
   DrawThemeBack: TDrawThemeBackground;
@@ -151,6 +158,39 @@ end;
 function DarkTabStateCount: Integer;
 begin
   Result := TabStates;
+end;
+
+function DarkExplorerCount: Integer;
+begin
+  Result := ExplorerCount;
+end;
+
+// Let the native window own the marker. A closed dialog must never leave a
+// stale numeric handle that suppresses theming on a later control.
+function ExplorerProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
+begin
+  if (Msg = WM_NCDESTROY) and RemoveSubclass(Wnd, ExplorerProc, Id) then Dec(ExplorerCount);
+  Result := DefSubclass(Wnd, Msg, WP, LP);
+end;
+
+procedure DarkScrollBars(Wnd: HWND; Dark: Boolean);
+var Data: DWORD_PTR;
+begin
+  if not Assigned(SetTheme) or (Wnd = 0) then Exit;
+  if not DarkPaintAvailable or not Assigned(GetSubclass) then begin
+    if Dark then SetTheme(Wnd, 'DarkMode_Explorer', nil) else SetTheme(Wnd, nil, nil);
+    Exit;
+  end;
+  if GetSubclass(Wnd, ExplorerProc, ExplorerId, Data) = Dark then Exit;
+  if Dark then begin
+    if not SetSubclass(Wnd, ExplorerProc, ExplorerId, 0) then Exit;
+    Inc(ExplorerCount);
+    if Failed(SetTheme(Wnd, 'DarkMode_Explorer', nil)) and
+      RemoveSubclass(Wnd, ExplorerProc, ExplorerId) then Dec(ExplorerCount);
+  end else if RemoveSubclass(Wnd, ExplorerProc, ExplorerId) then begin
+    Dec(ExplorerCount);
+    SetTheme(Wnd, nil, nil);
+  end;
 end;
 
 function RGBOf(C: TColor): COLORREF;
@@ -193,6 +233,19 @@ begin
   DeleteObject(P);
 end;
 
+type
+  TClientPainter = procedure(Wnd: HWND; DC: HDC);
+
+// WM_PRINTCLIENT borrows a DC. Other controls may use its colours, background
+// mode and drawing position immediately after the message returns.
+procedure PrintDarkClient(Wnd: HWND; DC: HDC; Paint: TClientPainter);
+var Saved: Integer;
+begin
+  Saved := SaveDC(DC);
+  if Saved = 0 then Exit;
+  try Paint(Wnd, DC) finally RestoreDC(DC, Saved) end;
+end;
+
 { Tab controls }
 
 // The two arrows shown when the tabs do not fit.
@@ -228,7 +281,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintArrows(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintArrows);
       Exit(0);
     end;
     WM_ERASEBKGND: Exit(1);
@@ -319,6 +372,7 @@ var
   Hot: Integer;
   Track: TTrackMouseEvent;
   State: PTabState;
+  Saved: Integer;
 begin
   State := PTabState(Data);
   case Msg of
@@ -332,10 +386,15 @@ begin
       Exit(1);
     end;
     WM_PRINTCLIENT: begin
-      DefSubclass(Wnd, Msg, WP, LP);
-      GetClipBox(HDC(WP), R);
-      Fill(HDC(WP), R, DarkColors.Surface);
-      if LP and PRF_CLIENT <> 0 then PaintTabs(Wnd, HDC(WP), State);
+      DC := HDC(WP);
+      Saved := SaveDC(DC);
+      if Saved = 0 then Exit(0);
+      try
+        DefSubclass(Wnd, Msg, WP, LP);
+        GetClipBox(DC, R);
+        Fill(DC, R, DarkColors.Surface);
+        if LP and PRF_CLIENT <> 0 then PaintTabs(Wnd, DC, State);
+      finally RestoreDC(DC, Saved) end;
       Exit(0);
     end;
     WM_PAINT: begin
@@ -429,14 +488,24 @@ var
   Focused, Dropped: Boolean;
   Index: LRESULT;
   Item: TDrawItemStruct;
+  Info: TComboInfo;
+  FocusWnd: HWND;
 begin
   GetClientRect(Wnd, R);
-  Focused := GetFocus = Wnd;
+  // An editable combo passes keyboard focus to its child edit.
+  FocusWnd := GetFocus;
+  Focused := (FocusWnd = Wnd) or IsChild(Wnd, FocusWnd);
   Dropped := SendMessage(Wnd, CB_GETDROPPEDSTATE, 0, 0) <> 0;
   Fill(DC, R, DarkColors.Paper);
   if Focused or Dropped then Frame(DC, R, DarkColors.Accent) else Frame(DC, R, DarkColors.Line);
-  B := R;
-  B.Left := B.Right - GetSystemMetrics(SM_CXVSCROLL);
+  // Match the actual drop button, including the control's current DPI.
+  Info.Size := SizeOf(Info);
+  if Assigned(ComboInfo) and ComboInfo(Wnd, Info) and not IsRectEmpty(Info.Button) then
+    B := Info.Button
+  else begin
+    B := R;
+    B.Left := B.Right - GetSystemMetrics(SM_CXVSCROLL);
+  end;
   if IsWindowEnabled(Wnd) then Chevron(DC, B, DarkColors.Ink, True) else Chevron(DC, B, DarkColors.Dim, True);
   if HasEdit(Wnd) then Exit; // the edit child paints the text
   T := R;
@@ -476,6 +545,10 @@ function ComboProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; D
 var PS: TPaintStruct; DC: HDC;
 begin
   case Msg of
+    WM_PRINTCLIENT: begin
+      PrintDarkClient(Wnd, HDC(WP), PaintCombo);
+      Exit(0);
+    end;
     WM_PAINT: begin
       DC := BeginPaint(Wnd, PS);
       try PaintCombo(Wnd, DC) finally EndPaint(Wnd, PS) end;
@@ -612,7 +685,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintCheck(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintCheck);
       Exit(0);
     end;
     WM_ERASEBKGND: begin
@@ -689,7 +762,7 @@ begin
       Exit(0);
     end;
     WM_PRINTCLIENT: begin
-      PaintGroup(Wnd, HDC(WP));
+      PrintDarkClient(Wnd, HDC(WP), PaintGroup);
       Exit(0);
     end;
     WM_ERASEBKGND: begin
@@ -788,7 +861,7 @@ begin
 end;
 
 function FrameProc(Wnd: HWND; Msg: UINT; WP: WPARAM; LP: LPARAM; Id: UINT_PTR; Data: DWORD_PTR): LRESULT; stdcall;
-var DC: HDC;
+var DC: HDC; Saved: Integer;
 begin
   case Msg of
     WM_PAINT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
@@ -800,8 +873,13 @@ begin
       Exit;
     end;
     WM_PRINTCLIENT: if (Data <> 0) and (GetWindowTextLengthW(Wnd) = 0) then begin
-      Result := DefSubclass(Wnd, Msg, WP, LP);
-      PaintHint(Wnd, HDC(WP));
+      DC := HDC(WP);
+      Saved := SaveDC(DC);
+      if Saved = 0 then Exit(0);
+      try
+        Result := DefSubclass(Wnd, Msg, WP, LP);
+        PaintHint(Wnd, DC);
+      finally RestoreDC(DC, Saved) end;
       Exit;
     end;
     WM_NCPAINT, WM_NCACTIVATE: begin
@@ -978,6 +1056,7 @@ initialization
   MenuBarInfo := TGetMenuBarInfo(GetProcAddress(Lib, 'GetMenuBarInfo'));
   Lib := LoadLibrary('uxtheme.dll');
   if Lib <> 0 then begin
+    SetTheme := TSetWindowTheme(GetProcAddress(Lib, 'SetWindowTheme'));
     OpenTheme := TOpenThemeData(GetProcAddress(Lib, 'OpenThemeData'));
     CloseTheme := TCloseThemeData(GetProcAddress(Lib, 'CloseThemeData'));
     DrawThemeBack := TDrawThemeBackground(GetProcAddress(Lib, 'DrawThemeBackground'));
