@@ -650,24 +650,28 @@ begin
           Due := Last + LspWatchQuiet;
           if Due > First + Most then Due := First + Most;
         end;
+        // What is due does not wait for a moment without notices, which may never come.
         Clock := GetTickCount64;
-        if Clock >= Min(Due, Check) then Time := 0 else Time := Min(Due, Check) - Clock;
-        Got := WaitForMultipleObjects(2, @Handles[0], False, Time);
-        if Got <> WAIT_TIMEOUT then Break;
-        Clock := GetTickCount64;
-        if Clock >= Due then Publish;
-        if Clock >= Check then begin
-          Heard;
-          if not SameRoot then Exit(True);
-          if not (lnSetup in FDue) then
-            for Was in FFiles do
-              if LspFileStamp(Was.Path) <> Was.Stamp then begin
-                Include(FDue, lnSetup);
-                Noticed;
-                Break;
-              end;
-          Check := GetTickCount64 + LspWatchRetry;
+        if Clock >= Due then begin
+          Publish;
+          Continue;
         end;
+        if (Clock < Check) or not FHeard then begin
+          if Clock >= Check then Time := 0 else Time := Min(Due, Check) - Clock;
+          Got := WaitForMultipleObjects(2, @Handles[0], False, Time);
+          if Got <> WAIT_TIMEOUT then Break;
+          if GetTickCount64 < Check then Continue;
+        end;
+        Heard;
+        if not SameRoot then Exit(True);
+        if not (lnSetup in FDue) then
+          for Was in FFiles do
+            if LspFileStamp(Was.Path) <> Was.Stamp then begin
+              Include(FDue, lnSetup);
+              Noticed;
+              Break;
+            end;
+        Check := GetTickCount64 + LspWatchRetry;
       until False;
       if Got <> WAIT_OBJECT_0 + 1 then Exit;
       Busy := False;

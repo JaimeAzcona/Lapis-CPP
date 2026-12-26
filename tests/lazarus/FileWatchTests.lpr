@@ -9,7 +9,7 @@ program FileWatchTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, JwaTlHelp32, SysUtils, StrUtils, Classes, Generics.Collections, Forms, FpcFiles, LspClient, LspDocuments, LspSession, LspLifecycle,
-  LspManager, LspFileWatch, ClangdSupport, PyrightSupport, SpiderBroker, fpjson;
+  LspManager, LspFileWatch, ClangdSupport, PyrightSupport, SpiderBroker, jsonscanner, CMakeSupport, CompileCommands, VcpkgSupport, PythonProject, LclExternalTools, FpcJsonAccess, Process, fpjson;
 
 type
   TSessionAccess = class(TLspSession);
@@ -82,6 +82,9 @@ end;
 
 function IsPy(const Name: String): Boolean;
 begin Result := SameText(ExtractFileExt(Name), '.py') end;
+
+function IsPyOrConfig(const Name: String): Boolean;
+begin Result := IsPy(Name) or SameText(ExtractFileExt(Name), '.json') end;
 
 // What the watch reports within Limit ms, such as "a.py+ b.py~ c.py-!". Also DIR if
 // folders came or went with files in them, SETUP, or MANY.
@@ -272,6 +275,189 @@ end;
 
 function NoThread(Security: Pointer; Stack: SizeUInt; Run: TThreadFunc; P: Pointer; Flags: DWORD; var Id: TThreadID): TThreadID;
 begin Result := 0 end;
+
+var Flooding: Boolean;
+
+function Flooder(P: Pointer): PtrInt;
+var I: Integer;
+begin
+  I := 0;
+  while Flooding do begin
+    Inc(I);
+    Store(Work + '\w' + IntToStr(PtrInt(P)) + '_' + IntToStr(I mod 50) + '.py', StringOfChar('x', 1 + I mod 4));
+  end;
+  Result := 0;
+end;
+
+procedure Slow(Folder: THandle);
+begin
+  if Folder <> 0 then Sleep(30);
+end;
+
+// There is always another notice when the thread comes back.
+procedure TestStorm;
+var N, I: Integer; Changes: TLspFileChanges; News: TLspNews; Facts: IInterface; T: QWord; Threads: array[1..3] of TThreadID;
+begin
+  WriteLn('== storm');
+  LspWatchQuiet := 200;
+  LspWatchLongest := 500;
+  Empty(Work);
+  ForceDirectories(Work);
+  LspWatchProbe := Slow;
+  Watch := TLspFileWatch.Create(Work, IsPy);
+  Sleep(300);
+  Flooding := True;
+  for I := 1 to 3 do Threads[I] := BeginThread(Flooder, Pointer(PtrInt(I)));
+  N := 0;
+  T := GetTickCount64 + 8000;
+  while GetTickCount64 < T do begin
+    if Watch.Take(Changes, News, Facts) then Inc(N);
+    Sleep(5);
+  end;
+  Flooding := False;
+  for I := 1 to 3 do begin
+    WaitForThreadTerminate(Threads[I], 5000);
+    CloseThread(Threads[I]);
+  end;
+  Check(N >= 2, Format('%d reports in 8 s while others write without a pause', [N]));
+  LspWatchProbe := nil;
+  LspWatchLongest := 3000;
+  Stopped;
+end;
+
+// Other programs delete the configuration while it is read, and put a new one there.
+// Windows refuses to put one over it in one step while anybody has it open.
+procedure TestReplace;
+var I, Bad: Integer; Text: String; Changes: TLspFileChanges; News: TLspNews; Facts: IInterface;
+begin
+  WriteLn('== replace');
+  LspWatchQuiet := 1;
+  Empty(Work);
+  Text := '{"include": ["src"], "extends": "base.json"' + StringOfChar(' ', 200000) + '}';
+  Store(Work + '\pyrightconfig.json', Text);
+  Store(Work + '\base.json', '{}');
+  Watch := TLspFileWatch.Create(Work, IsPyOrConfig, PyrightScope);
+  Sleep(300);
+  Bad := 0;
+  for I := 1 to 3000 do begin
+    TFile.WriteAllText(Work + '\new.tmp', Text);
+    if not SysUtils.DeleteFile(Work + '\pyrightconfig.json') or not RenameFile(Work + '\new.tmp', Work + '\pyrightconfig.json') then begin
+      Inc(Bad);
+      Store(Work + '\pyrightconfig.json', Text);
+    end;
+    Watch.Take(Changes, News, Facts);
+  end;
+  Check(Bad = 0, Format('%d of 3,000 were refused', [Bad]));
+  LspWatchQuiet := 200;
+  Stopped;
+end;
+
+{ Files nested so deeply that the parser would end the program }
+
+procedure DeepCase(const What: String; Depth: Integer);
+var Bad, Path, Before: String; Files: TLspFileStamps; Tools: TExternalTools; Exes: TArray<TCMakeExecutable>; T: QWord;
+  Changes: TLspFileChanges; News: TLspNews; Facts: IInterface; Good: Boolean; Project: TPythonProject;
+begin
+  Empty(Work);
+  Bad := StringOfChar('[', Depth);
+  Good := False;
+  Path := Work + '\x.json';
+  Before := Bad;
+  try
+    if (What = 'pyright') or (What = 'extends') then begin
+      Path := Work + '\pyrightconfig.json';
+      if What = 'extends' then begin
+        Store(Path, '{"extends": "x.json"}');
+        Path := Work + '\x.json';
+      end;
+      Store(Path, '{"a": ' + Bad);
+      Before := '{"a": ' + Bad;
+      Store(Work + '\a.py', '1');
+      Watch := TLspFileWatch.Create(Work, IsPy, PyrightScope);
+      T := GetTickCount64 + 10000;
+      while Watch.Opening and (GetTickCount64 < T) do Sleep(5);
+      Watch.Take(Changes, News, Facts);
+      Good := (Facts <> nil) and (TPyrightScope(Facts as TPyrightScope).Roots = nil);
+      Store(Work + '\a.py', '22');
+      Good := Good and (Pos('a.py~', Reported) = 1);
+      Stopped;
+    end else if What = 'cmake' then begin
+      Path := Work + '\.cmake\api\v1\reply\index-1.json';
+      Store(Path, Bad);
+      Good := not CMakeReadExecutables(Work, Exes);
+    end else if What = 'commands' then begin
+      Store(Path, Bad);
+      Good := not CompileCommandsReplaceable(Path, Work, nil);
+    end else if What = 'ports' then begin
+      Path := Work + '\ports\x\vcpkg.json';
+      Store(Path, Bad);
+      Good := LoadVcpkgPorts(Work) = nil;
+    end else begin
+      if What = 'python' then Path := Work + '\' + PythonProjectFile;
+      Store(Path, Bad);
+      if What = 'python' then begin
+        Project := Default(TPythonProject);
+        Project.Load(Work);
+        Good := Project.Problem <> '';
+      end else
+        try
+          if What = 'manifest' then ReadManifestDeps(Path)
+          else if What = 'write' then WriteManifestDeps(Path, ['fmt'])
+          else LoadExternalTools(Path, Tools);
+        except
+          on E: Exception do Good := True;
+        end;
+    end;
+    Good := Good and (TFile.ReadAllText(Path) = Before);
+  except
+    on E: Exception do Good := False;
+  end;
+  if Good then Halt(0) else Halt(3);
+end;
+
+procedure TestDeep;
+var What: String; Depth, I: Integer; P: TProcess; Text, Long: String;
+
+  function Takes(const Text: String): Boolean;
+  begin
+    Result := False;
+    try
+      ParseJson(Text, [joUTF8, joComments]).Free;
+      Result := True;
+    except
+      on E: Exception do ;
+    end;
+  end;
+
+begin
+  WriteLn('== deep');
+  for What in TArray<String>.Create('pyright', 'extends', 'cmake', 'commands', 'ports', 'manifest', 'write', 'python', 'tools') do
+    for Depth in TArray<Integer>.Create(14000, 1000000) do begin
+      P := TProcess.Create(nil);
+      try
+        P.Executable := ParamStr(0);
+        P.Parameters.Add(ExtractFileDir(Work) + '\deep');
+        P.Parameters.Add('--deep');
+        P.Parameters.Add(What);
+        P.Parameters.Add(IntToStr(Depth));
+        P.Options := [poWaitOnExit, poNoConsole];
+        P.Execute;
+        Check(P.ExitCode = 0, Format('%s, %d levels, exit code %x', [What, Depth, P.ExitCode]));
+      finally P.Free end;
+    end;
+  Long := StringOfChar('[', 600);
+  Check(Takes(StringOfChar('[', 512) + StringOfChar(']', 512)), '512 levels are taken');
+  Check(not Takes(StringOfChar('[', 513) + StringOfChar(']', 513)), 'not one more');
+  Check(Takes('["' + Long + '", /* ' + Long + ' */ "\"' + Long + '"'#10' // ' + Long + #10']'), 'strings and comments are no levels');
+  Text := '';
+  for I := 1 to 2000 do Text := Text + '[{"a":[]}],';
+  Check(Takes('[' + Text + '1]'), 'nor are neighbours');
+  Text := '{"a": ["x\"[", /* [ */ {"b": ' + Long + '}]}';
+  Depth := 0;
+  for I := 1 to Length(Text) do if Takes(Copy(Text, 1, I)) then Inc(Depth);
+  for I := 1 to Length(Text) do if Takes(Copy(Text, I, MaxInt)) then Inc(Depth);
+  Check(Depth < 20, 'cut off anywhere it is refused or read, and nothing else happens');
+end;
 
 procedure TestRefusal;
 var N, I: Integer; Changes: TLspFileChanges; News: TLspNews; Facts: IInterface; T: QWord; Old, Bad: TThreadManager; W: TLspFileWatch;
@@ -1414,6 +1600,7 @@ begin
   Application.Initialize;
   Work := ExpandFileName(ParamStr(1)) + '\project';
   Outside := ExpandFileName(ParamStr(1)) + '\outside';
+  if ParamStr(2) = '--deep' then DeepCase(ParamStr(3), StrToInt(ParamStr(4)));
   LogName := GetEnvironmentVariable('LAPIS_LSP_LOG');
   if (ParamStr(1) = '') or (LogName = '') then Halt(2);
   Empty(Work);
@@ -1433,6 +1620,9 @@ begin
     end;
     if Chosen('bare') then TestBare;
     if Chosen('refusal') then TestRefusal;
+    if Chosen('storm') then TestStorm;
+    if Chosen('replace') then TestReplace;
+    if Chosen('deep') then TestDeep;
     LspWatchQuiet := 500;
     if Chosen('failure') then begin
       TestFailure;
