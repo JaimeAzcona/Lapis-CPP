@@ -1,52 +1,51 @@
 # IDE polish handoff
 
-Work is isolated on `lapis-ide-polish` from `13a0288`. Hold for explicit operator approval before qualification or after the campaign. No merge into `m8-wip`. Keep the standalone suite separate from M8.3a. Run builds and tests one at a time after checking that the other team is not measuring performance.
+## Final dedicated session, 2026-12-25
 
-## Controlled wind-down, 2026-12-25
+**Hold for operator approval.** The Win64 IDE built and the recovery smoke passed. The combined checked suite ran all 59 cases with **58 passes, one error and zero skips**. The remaining error is in the M8.3a results list during main form creation. Keep integration and qualification on hold pending the owner review below. No merge or qualification was performed.
 
-Use only `C:\Users\jazco\Projects\Lapis-CPP-polish` on `lapis-ide-polish`. The starting checkout at `C:\Users\jazco\Projects\Lapis-CPP` and all other worktrees are off limits. No merge or qualification. Commit history from base `13a0288` follows.
+Worktree `C:\Users\jazco\Projects\Lapis-CPP-polish` is on `lapis-ide-polish` from `13a0288`. Use this directory explicitly for every command. Do not edit or build in the starting checkout at `C:\Users\jazco\Projects\Lapis-CPP` or another team's worktree. No stash or shared SDK changes. No pending implementation remains outside Git. All review workers finished, and the process check found no running polish jobs. Only ignored local evidence and private binaries remain.
 
-- `4c0e5d5` and `64ca502` cover Round 1 Git, terminal, theme and options work. `679c8d5` preserved the first wind-down record.
-- `5818083` fixed the original nine Round 2 build and project failures. All 22 prior cases also passed.
-- `415686b` is the last pushed code checkpoint. It protects secondary project outputs and Clean, limits selected-only replace, preserves the caret on failure, hardens document opening and recovery, and fixes read-only INI staging and native print state. The subsequent closeout commit changes only this handoff and the [audit ledger](IDE-POLISH-AUDIT.md). Resolve its exact hash with `git log -1 --format=%H -- docs/IDE-POLISH-HANDOFF.md`.
-- All review workers finished. A process inventory found no running polish executables or commands referencing the output folder. No background jobs need restarting or stopping. No other team's processes were touched.
-
-### Evidence retained locally
-
-Paths in this table are relative to `third_party/out`. All runs were sequential with a performance activity check. Counts overlap. No full rerun after combining registrations, fresh IDE build, live compiler/GDB session, Delphi build or qualification is claimed.
-
-| Evidence | Result |
+| Checkpoint | Scope |
 |---|---|
-| PolishRound2Base and PolishRound2WIP | Earlier 31-case baseline had nine failures. Seven preserved files matched on resume. |
-| run-20261225-165841.log | 31 passed, zero failures or errors. |
-| run-20261225-170058.log | 35 run, three failures and no errors. Environment, timeout child and header-only formatter output reproduced. Failed scratch files retained in IdePolish/scratch. |
-| BeforeNative/run.log, BeforeProject/run.log, BeforeSearch/run.log | Respectively 4/4, 5/11 and 2/3 failed against 5818083. Project detail is truncated after the resource overwrite. The summary records all five failures. |
-| AfterFixes/run.log | 16 passed, zero errors. Four native, five document, three formatter and four build cases. This run included local formatter and environment edits. |
-| CloseoutPS/run.log | 14 passed, zero errors. Eleven project and three search tests, including the legal spaced resource control. |
+| `4c0e5d5`, `64ca502` | Git, terminal, native controls and settings. All 22 original cases passed again. |
+| `679c8d5`, `5818083` | Original failure record and nine corrected build and project failures. All 31 cases passed on resumption. |
+| `415686b`, `f00bb46` | Secondary output safety, selection scope, recovery and native resource corrections, followed by the earlier wind-down. |
+| `39254ff` | Reviewed and completed the five preserved files. Formatter timeouts stop descendants, successful helpers can keep inherited handles, damaged output is rejected, Python overrides win and overlapping inline delimiters keep their text. |
+| `7aeaf96` | Unreadable originals recover untitled without blocking other drafts. Includes a standalone startup test. |
+| `32b6b82` | Last source and test checkpoint. Preserve distinct watch and command spellings and outgoing project state. Recheck package completion after modal prompts. Keep all cases in the checked runner. |
 
-### Local work awaiting independent review
+The subsequent closeout commit changes only this handoff and [the audit ledger](IDE-POLISH-AUDIT.md). Resolve the documentation tip with `git log -1 --format=%H -- docs/IDE-POLISH-HANDOFF.md`. The old `PolishReviewPending` snapshot matched all 15 SHA-256 entries on resumption. It and the earlier `PolishRound2Base` and `PolishRound2WIP` folders are historical evidence. Do not reapply them.
 
-The intended local state after the documentation commit is four unstaged modifications and one untracked unit, with no staged changes. The two tested changes below were withheld pending independent review. They are absent from the remote branch.
+## Verification and retained evidence
 
-- `Source/FormatSupport.pas` and new `tests/IdePolishFormatTests.pas` cover timeout descendants, cleanup and rejecting damaged output before replacing a buffer.
-- `Source/ProcessRun.pas` and `tests/IdePolishBuildTests.pas` cover the duplicate Python environment override. The earlier EOF fix is already in `5818083`.
-- `tests/IdePolishTests.lpr` adds only the local formatter unit relative to `415686b`.
+All paths in the table are relative to `third_party/out`. Run one operation at a time after confirming the other team is not taking performance measurements. The logs overlap and must not be added together.
 
-The ignored snapshot `third_party/out/PolishReviewPending` contains these five files at their relative paths, seven logs, three scratch files, `SHA256SUMS.txt` and `base.txt`. All 15 listed copies matched the originals when saved. The extra `runner-before-closeout.lpr` records the previous registration order only. Keep this worktree and its ignored evidence. Cloning the remote will not recover pending work.
+| Local evidence | Outcome |
+|---|---|
+| `run-20261225-165841.log`, `run-20261225-170058.log` | 31 passed, then 35 with three new failures. The original formatter scratch files were preserved. |
+| `BeforeNative`, `BeforeProject`, `BeforeSearch`, `AfterFixes`, `CloseoutPS` | Prior pre-fix counts were 4/4, 5/11 and 2/3 failing. The two focused post-fix runs passed 16 and 14 cases. The old project log has truncated detail. |
+| `PreReview/run.log`, `close-20261225-220324.log` | Inherited handle sharing, split UTF-8 cursor and inline text loss reproduced. All 54 registered cases passed after correction. |
+| `PreDialogs/TDebugStateTests,TDebugOwnerTests.log`, `PrePackages2/run.log` | Three debugger failures, vcpkg access violation and incorrect Python close result reproduced. The initial modal fixture timed out before its native prompt support was corrected. |
+| `PostDialogs/run.log`, `FinalDialogsChecked/run.log` | Five of five passed on both focused builds, including A → B → A, independent standalone breakpoints and both answers to each modal prompt. No live debugger or package service was used. |
+| `close-20261225-221622.log`, `IdePolish/run-20261225-221637.log` | Final single runner with FPC range, overflow and I/O checks. 59 run, 58 passed, 1 error, 0 assertion failures, 0 ignored. Exit was nonzero as intended on an error. The earlier `close-20261225-220643.log` and `close-20261225-221110.log` also show it. |
+| `PolishRealCompiler/run.log` | Local disposable TBuild harness used installed MinGW g++ in `C:\mingw32\bin`. A spaced directory and filename compiled and ran with exit 0. Invalid source produced the expected diagnostic and exit 1 without running a stale executable. Cancelling a running program returned exit 1 with cancelled true. |
+| `PolishFinalIDE/build.log`, `PolishFinalIDE/devcpp.exe` | Fresh direct Win64 build of the final production files, 129 warnings and 151 notes. Verified x64 PE32+ Windows GUI. SHA-256 `F1C4A60868F49FA936A0C2B72CBE67711D6D0D57BE9E0413F814D8851388518A`. Delphi and packaged builds were not run. |
+| `BeforeRecoveryIDE/recovery.log`, `PolishFinalIDE/recovery.log` | The original startup recovered one of two drafts and opened an error dialog. The corrected GUI restored both, retained the healthy filename, opened the binary original's draft untitled and left both originals unchanged. Disposable configurations remain under `PolishRecovery-*`. |
 
-### Resume only when authorized
+## Integration plan for m8-wip
 
-1. Use the explicit polish working directory for every command. Run `git status --short --branch`, `git rev-parse HEAD` and `git ls-remote origin refs/heads/lapis-ide-polish`. Check the five paths against the snapshot with `Get-FileHash -Algorithm SHA256`. If a path is missing, recover only that path from the verified snapshot. Never overwrite divergent edits.
-2. Review `git diff 415686b -- Source/FormatSupport.pas Source/ProcessRun.pas tests/IdePolishBuildTests.pas tests/IdePolishTests.lpr` and read the untracked formatter test separately. Obtain independent review of job assignment, timeouts, successful helper lifetime, formatter byte offsets and environment precedence before staging. Check the shared Delphi branches as well.
-3. Confirm the other team is not measuring performance before every execution. Defer if active or uncertain. Run `.\tests\run-ide-polish.ps1` in the private SDK worktree and retain a new log. Expect 52 registered tests on this local tree, 48 on the pushed code alone. Verify the actual count and zero errors, failures or skips. Then build the Win64 IDE separately using the earlier direct FPC procedure below. Keep the tests standalone. Commit reviewed passing work only and use `git push origin refs/heads/lapis-ide-polish:refs/heads/lapis-ide-polish`.
-4. Start with the ledger's recovery, debugger and package-dialog risks. Reproduce each before editing. Complete the outstanding test-integrity review, real spaced-path compiler failure and cancellation smoke, and manual checks below. Leave protected findings to their owners. No stash, shared SDK changes, protected infrastructure edits, EditorTests.lpr or test-all.sh changes. Integration still requires operator approval.
+1. **Address the results-list error with the M8.3a owner first.** Run `.\tests\run-ide-polish.ps1` from the polish tree in a free measurement window. The error occurs before the project-switch assertions at `Source/Lazarus/LclResultList.pas:363`. See the [ledger](IDE-POLISH-AUDIT.md) for the failing conversion and focused evidence. Keep all compiler checks enabled. The protected code was left untouched.
+2. **Refresh the comparison at integration time.** At closeout both local and remote `m8-wip` pointed at `891b2a56cafa5ef6611bb045eaab738dec6e3bde`. The merge base was `13a0288ade3c28af2e316db0a92eb821ba565411`. Compared with `32b6b82`, the two sides changed 80 and 44 paths respectively, with zero common paths. `git merge-tree --write-tree --name-only origin/m8-wip HEAD` returned 0 and tree `584dbbf8fafa3ca314cfad1181249ca3ca40ccc1`. No textual conflicts. This preview leaves refs, index and checkout alone. Repeat after `git fetch origin` and inspect new overlaps, including any work that was unpublished at review time.
+3. **Review behavior at shared boundaries.** Keep the target branch's protected JSON parser, client, watcher, broker and session work. The formatter consumes the parser. Project changes alter debug ownership around source activation. Recovery opens documents via the normal main form. Recheck malformed formatter responses, switching projects with shared source tabs, standalone breakpoints, project edits and recovery alongside the target's normal document handling. The prospective tree has not been built or tested.
+4. **Only after explicit approval** use a separate integration worktree and branch based on the then-current target. Bring in the polish branch there and review the resulting diff against the target. Do not merge directly into an active team's checkout. Stop for owner review on any protected overlap. Keep integration outside the performance campaign.
+5. **Verify before promotion.** Require 59/59 checked tests without ignored cases, then a fresh GUI build and `.\tests\test-ide-polish-recovery.ps1 -Exe .\third_party\out\PolishFinalIDE\devcpp.exe` using the newly built image. Use the private pinned SDK, regenerate the palette, and pass the runner's package paths and separate unit and executable output directories to FPC as described below. Use a fresh output folder for a new build and adjust the smoke path accordingly. Exercise live Python watches, an attempted project change during debugging, and the outstanding manual items below. Leave the host integration suite and qualification to the authorized campaign.
 
-## Resumed Round 2
+## Remaining limits
 
-Use the separate worktree `C:\Users\jazco\Projects\Lapis-CPP-polish` and explicit working directories. The wind-down handoff at `679c8d5` records the 64ca502 baseline and its local snapshots. All seven preserved files matched on resume. The old snapshots under `third_party/out/PolishRound2WIP` and `PolishRound2Base` are historical evidence only.
+The active-session project guard and Python watch case distinction were reviewed statically. The project switch test uses real forms and debugger stores without a live debug engine. The package fixtures use disposable peers and English Win32 button captions. A localized or unrecognized prompt can trigger the runner timeout. A stale Python watch after an empty thread stack remains a static finding. Named recovery with differing disk line endings, hardlink and reparse aliases, and arbitrary custom build commands remain unverified. The broader historical audit was not reopened.
 
-- Independent review and the checked Win64 runner verified the build and project edits. All 31 tests passed, including all nine previously failing cases and all 22 earlier checks. Build cancellation remains responsive after pipe EOF and the mock compiler's real exit code is reported. Clean rejects non-source selections. Project paths resolve from the project, invalid additions and stale sections fail before rewrite, missing sources are identified, and project and template output collisions are rejected.
-- See [the retrospective ledger](IDE-POLISH-AUDIT.md) for evidence, scope and follow-ups. No historical GO verdict substitutes for a new check.
+## Round 1 reference
 
 ## Git, terminal and dark controls
 
@@ -62,11 +61,11 @@ Use the separate worktree `C:\Users\jazco\Projects\Lapis-CPP-polish` and explici
 - A project ending with an empty `[VersionInfo]` header and no newline incorrectly raised a missing-section error. Insertion now uses the project's line ending. Other keys and the lack of a trailing newline are preserved.
 - Typing `12x` after `12` could silently save the partial priority. Each file keeps the typed text across selection changes. OK identifies the offending file and field before writing anything. Other project validation errors also select the field to repair.
 
-## Verification
+## Earlier verification
 
 With the pinned Win64 Lazarus 4.6 / FPC 3.2.2 SDK installed locally, run `./tests/run-ide-polish.ps1` from the branch root. It writes to `third_party/out`. The initial 13 FPCUnit tests passed. A comparison using original units from `13a0288` failed 8 of 11 compatible cases (two diff, four terminal, two dark combo). The two publish-state tests use the new record and only run on the changed code.
 
-The complete branch passed **22 FPCUnit tests** (5 Git, 7 terminal, 3 dark theme and 7 options) with range, overflow and I/O checks. The options fixture uses the runner for compiler identity probes and a temporary INI beside it. Reproduced the write failure, lost keys, missing-folder fallback, final-header error, invalid priority and split folder on their original implementations. The last two control tests reproduced an offscreen prompt and retained Explorer theme entry before the fixes.
+The first round passed **22 FPCUnit tests** (5 Git, 7 terminal, 3 dark theme and 7 options) with range, overflow and I/O checks. The options fixture uses the runner for compiler identity probes and a temporary INI beside it. Reproduced the write failure, lost keys, missing-folder fallback, final-header error, invalid priority and split folder on their original implementations. The last two control tests reproduced an offscreen prompt and retained Explorer theme entry before the fixes.
 
 The existing `tests/lazarus/test-terminal-backend.ps1` passed **44 checks** with `CoreTests.exe --terminal` only, including cmd, Windows PowerShell, interrupts, process containment, shutdown, resize and 52,428,946 bytes drained. Other CoreTests groups were not run.
 
