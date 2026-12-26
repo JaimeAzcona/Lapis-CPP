@@ -390,6 +390,7 @@ var
   // The timer that ends a break if WakeLoop does not. Windows has no shorter one. 0
   // stands for a Windows without a free timer, for tests.
   LspLateMs: Cardinal = 10;
+  LspWakeOff: Boolean = False; // for tests: as if Windows gave no thread for WakeLoop
 
 const
   // Longest wait for a killed process and the two threads, in ms. Stop takes at
@@ -891,17 +892,21 @@ begin
 end;
 
 // The timer would go on by itself, but then it could be due again before all others.
+// Without the thread it does alone. Then there is no delivery while painting always waits.
 function Rouse(Time: Integer): Boolean;
 var Due: Int64;
 begin
-  if (LspLateMs = 0) or not CanWake then Exit(False);
+  if LspLateMs = 0 then Exit(False);
   LateId := SetTimer(0, LateId, LspLateMs, TIMERPROC(@LateTimer));
   if LateId = 0 then Exit(False);
   BreakBegan := Clock;
   TurnBreak := Time;
-  InterlockedExchange(Asked, 0);
-  Due := -10000 * Int64(Time);
-  Result := SetWaitableTimer(WakeTimer, @Due, LspTurnTime, nil, nil, False);
+  if not LspWakeOff and CanWake then begin
+    InterlockedExchange(Asked, 0);
+    Due := -10000 * Int64(Time);
+    SetWaitableTimer(WakeTimer, @Due, LspTurnTime, nil, nil, False);
+  end;
+  Result := True;
 end;
 
 function EndTurn: Boolean;

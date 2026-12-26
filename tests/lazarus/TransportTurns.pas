@@ -827,9 +827,27 @@ begin
         Always := False;
         Must(S.Notes = Many, Format('all messages come while painting of 120 ms never ends, %d of %d', [S.Notes, Many]));
         Finish;
+
+        // Only the timer of Windows, no thread that wakes. Nothing needs painting.
+        LspWakeOff := True;
+        S := TSink.Create;
+        for K := 1 to 3 do S.Client.Notify('t/spawn', TJSONObject.Create(['ms', Life, 'chatty', True]));
+        S.Loop(5000, @S.Notes, 200);
+        Longest := 0;
+        T := GetTickCount64;
+        repeat
+          First := GetTickCount64;
+          Application.ProcessMessages;
+          First := GetTickCount64 - First;
+          if First > Longest then Longest := First;
+        until GetTickCount64 - T >= 600;
+        Must((Longest < Limit) and (S.Client.Load.Late > 0), Format('ProcessMessages returns without the thread as well: after %d ms at most, %d messages by the timer', [Longest, S.Client.Load.Late]));
+        LspWakeOff := False;
+        Finish;
       end;
   finally
     Always := False;
+    LspWakeOff := False;
     Timer.Free;
     E.Free;
   end;
