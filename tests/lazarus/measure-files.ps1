@@ -7,12 +7,15 @@
 # Conditions: m7 (nobody tells the servers), m7-told (the harness does, with the smallest
 # message that is right), off (this tree without the watch), candidate. The candidate is
 # judged against m7-told, the others are only shown.
-# A result with fewer than 100 attempts is a trial and never accepted.
+# All rounds of a row are judged together, rounds times attempts must be at least 100.
+# With four rounds each condition runs once at each place of the order.
+# Limits for threads and handles are this script's own check for leaks, not limits of the gate.
 param(
     [string]$OutputDir = 'third_party/out/file-load/results',
     [string]$BuildDir = 'third_party/out/file-load',
     [string]$M7Commit = '789d3fd',
     [string]$PythonTools = '',
+    [string]$Manifest = '',
     [switch]$SelfTest, [switch]$Build, [switch]$Run, [switch]$Report,
     [string]$Kinds = 'cpp,py',
     [string]$Scenarios = 'quiet,build,save,burst,switch,steady',
@@ -92,6 +95,16 @@ try {
         $env:LAPIS_ISO_PYRIGHT = "$PythonTools\package\langserver.index.js"
         $env:LAPIS_ISO_CLANGD = $clangd
         $env:LAPIS_LSP_LOG = ''
+        $identity = [ordered]@{}
+        if ($Manifest) {
+            if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
+            $identity.manifest = Hash $Manifest
+            $identity.serverHashes = [ordered]@{
+                clangd = [LapisCampaign]::Hash([string[]]@($clangd))
+                node = Hash $env:LAPIS_ISO_NODE
+                pyright = [LapisCampaign]::Hash([string[]]@("$PythonTools\package", $env:LAPIS_ISO_NODE))
+            }
+        }
         $servers = [ordered]@{
             clangd = "$((& $clangd --version | Select-Object -First 1))"
             node = "$(& $env:LAPIS_ISO_NODE --version)"
@@ -117,7 +130,7 @@ try {
                 $record = [ordered]@{ run = $name; commit = $built.commit; changed = $built.changed; m7Commit = $built.m7Commit
                     program = Hash $program; candidate = $built.candidate; m7 = $built.m7; runner = Hash $PSCommandPath
                     servers = $servers; windows = [Environment]::OSVersion.VersionString; processors = [Environment]::ProcessorCount
-                    attempts = $Attempts; seed = $seed; started = (Get-Date).ToString('o'); status = 'started' }
+                    attempts = $Attempts; seed = $seed; started = (Get-Date).ToString('o'); status = 'started' } + $identity
                 Save-Text "$base.manifest.json" ($record | ConvertTo-Json)
                 # A folder of its own for each run, so that nothing is left from the last one.
                 $work = "$BuildDir\work\$([guid]::NewGuid().ToString('N'))"
@@ -127,6 +140,7 @@ try {
                 if (!$child.WaitForExit(1000 * ($Seconds + 240))) { $child.Kill(); $child.WaitForExit(); "No end of $name" }
                 Get-Content -LiteralPath "$base.log" -Encoding UTF8
                 $record.ended = (Get-Date).ToString('o')
+                $record.log = Hash "$base.log"
                 $record.status = if ($child.ExitCode -eq 0 -and (Test-Path "$base.json")) { 'complete' } else { 'failed' }
                 if (Test-Path "$base.json") { $record.result = Hash "$base.json" }
                 if (Test-Path "$base.writer.log") { $record.writer = Hash "$base.writer.log" }

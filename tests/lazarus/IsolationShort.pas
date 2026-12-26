@@ -9,6 +9,10 @@ interface
 
 uses IsolationScenarios;
 
+// The rest of the editor's commands, see TBench.Live, beside a symbol search. That is
+// no short request, and Pyright's answer is longer than the limit. So only the bench has it.
+procedure AddCommands;
+
 implementation
 
 uses SysUtils, Classes, StrUtils, fpjson, FpcFiles, LspClient;
@@ -111,6 +115,23 @@ begin Result := '{' + Document(F.OtherFile) + ',"position":{"line":1,"character"
 function TinyOk(const R: TReplyFacts): Boolean;
 begin
   Result := R.Indexed and (R.Items = TinyCallers) and (R.Files = 10) and (R.Bytes <= 100000);
+end;
+
+function UseQuery(const F: TLiveFixture; Attempt: Integer): String;
+begin Result := '{"query":"use"}' end;
+
+function SymbolsOk(const R: TReplyFacts): Boolean;
+begin Result := FindScenario('symbols')^.Check(R) end;
+
+procedure AddCommands;
+var S: TLiveScenario;
+begin
+  S := Default(TLiveScenario);
+  S.OnlyNamed := True;
+  S.Kinds := 'cpp,c,py';
+  S.Name := 'commands'; S.Method := 'workspace/symbol';
+  S.Params := UseQuery; S.Place := 'location.uri'; S.Check := SymbolsOk;
+  AddScenario(S);
 end;
 
 procedure AddLive;

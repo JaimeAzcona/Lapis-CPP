@@ -7,27 +7,41 @@
 //   IsolationBench --live  -c <dir> <round> <attempts> <csv> <cpp|c|py> <index 0|1> [scenarios]
 //   IsolationBench --trace -c <dir> <file> <graph 0|1>
 //   IsolationBench --memory -c <dir> <case>
+//   IsolationBench --files -c <dir> <round> <groups of keys> <csv> <cpp|py> <scenario of FileLoad> <m7|off|candidate>
 // The scenario rename-dialog of --peer and --live opens the dialog without a graph.
 program IsolationBench;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
-  JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
-  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort{$IFNDEF CONTROL}, SpiderBroker, IsolationMethods{$ENDIF};
+  JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, Generics.Collections, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
+  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, SpiderBroker, IsolationMethods{$ENDIF};
 
 type
   TSessionAccess = class(TLspSession);
 
 {$I IsolationTimerTypes.inc}
 
+  // Counted attempts of one command.
+  TSpread = record
+    Count: Integer;
+    Halves: Boolean; // decided before the first attempt
+    Quarters: array[0..3] of Integer;
+    procedure Add(const S: TPressureSample; Live: Boolean);
+    function Even(Attempts: Integer): Boolean;
+    function Enough(Attempts: Integer; Live: Boolean): Boolean;
+  end;
+
   TBench = class
     Root, MainFile, OtherFile, SecondFile: String;
     Csv: TextFile;
+    CsvName: String;
     RowCount, PairNo, Phase, KeyNo: Integer;
     Target, RunId: String;
     Round: Integer;
     Stall: TStall;
+    FormWindowProc: TWndMethod;
+    FormPainted: Int64;
     Naive: Integer; // M7: unanswered graph requests
     Ticks, Witness: TSlices;
     Timer: TTimer;
@@ -39,23 +53,34 @@ type
     Samples: array[1..2] of TPressureSample;
     Roots: Integer;
     KeyPress: Boolean;
-    {$IFNDEF CONTROL}Broker: TGraphBroker;{$ENDIF}
+    {$IFNDEF CONTROL}
+    Broker: TGraphBroker;
+    FormTickets: TDictionary<Int64, Boolean>;
+    FormSubmitted, FormSent, FormCompleted, FormUnsent, FormHeld: Integer;
+    Outcomes: array[0..Ord(High(TGraphOutcome))] of Integer; // of the stream
+    Finished, Late: Integer; // single graph requests, and those the product would have given up
+    {$ENDIF}
     Limit: Integer; // clangd's --limit-references, 0: none
     Asked: Integer; // graph requests of the live runs
     NaiveAt: Int64;
     // When the editor's request should reach the server, see Plan.
-    Lags: array[0..4] of Double; // ms from the command to its request
+    Firsts: array[0..8,0..3] of Integer; // see FirstOf
+    Lags: array[0..8] of Double; // ms from the command to its request
     DialogLag, BeforeWait, DialogWait, LastWait, ThinkMs: Double;
     Accepted: Int64; // the dialog was told to close
     Preemptible: Boolean; // the editor may displace a request made outside a row
     AskLate: Boolean; // the graph asks after the command has begun
     LateMethod, LateParams: String;
-    Appeared: Int64; // when the diagnostic was drawn
+    Current: String; // the command of this attempt
+    Clean: Boolean; // nothing of an earlier attempt was under way when it began
+    TurnMs: Double; // from a change to the first answer of the stream
+    Appeared, SentAt: Int64; // when the diagnostic was drawn, and its change was sent
     {$IFNDEF CONTROL}
     // The product's limits and those of the bench. A stream of short requests.
     Default_, Harsh: TGraphLimits;
     Streaming: Boolean;
     StreamUri: String;
+    StreamChanged, StreamWritten, StreamArrived: Int64;
     StreamLine, StreamChar, StreamDone, StreamBad, StreamFrom, StreamAt, StreamSent, StreamAll: Integer;
     {$ENDIF}
     procedure Think(Wait: Double; Messages: Boolean);
@@ -63,6 +88,15 @@ type
     procedure Pause(Wait: Double; Messages: Boolean = True);
     procedure Plan(Op, Quarter: Integer; Answer: Double);
     procedure Learn(Op: Integer);
+    function FirstOf(Op, N: Integer): Integer;
+    procedure CheckSpread(const S: TSpread; const Op: String; Tried, Attempts: Integer; Live: Boolean);
+    procedure TellServers;
+    procedure FormKeyPaint(var Message: TLMessage);
+    procedure FormTyping(const Kind, Scenario, Condition: String; Groups: Integer);
+    {$IFNDEF CONTROL}
+    procedure FormGraphStarted(Ticket: Int64);
+    procedure DrainFormGraph;
+    {$ENDIF}
     procedure Dialogs(const Want, Kind: String; Attempts: Integer);
     {$IFNDEF CONTROL}procedure Memory(const Name: String);{$ENDIF}
     procedure Broken(Sender: TObject; E: Exception);
@@ -96,6 +130,10 @@ type
     function Completion(Expect: Integer; const First: String): Double;
     function Definition(Line, Col: Integer): Double;
     function Hover(const Expect: String): Double;
+    function EditNow(Line, Col: Integer): Double;
+    function CodeAction: Double;
+    function GoBack: Double;
+    function OtherRoot: Double;
     function Diagnostics(const Bad: String): Double;
     function Rename(const Expect: String): Double;
     procedure Row(const Scenario, Op: String; Took: Double; KeyStart: Int64 = 0);
@@ -173,22 +211,24 @@ begin
   if Id = Watched then Stages[Stage] := Counter;
 end;
 
+const OutcomeNames: array[TGraphOutcome] of String = ('answered','empty','capped','error','invalid',
+  'oversized','overloaded','cancelled','preempted','stale','timeout','unsupported','unavailable','disconnected');
+
 function Allow(Session: TLspSession; const Method: String): Boolean;
 begin Result := True end;
 
 procedure TBench.Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
-const Labels: array[TGraphOutcome] of String = ('answered','empty','capped','error','invalid',
-  'oversized','overloaded','cancelled','preempted','stale','timeout','unsupported','unavailable','disconnected');
 var I: Integer;
 begin
   for I := 1 to Roots do if Samples[I].Ticket = Ticket then begin
     Need(Samples[I].Delivery = 'missing', 'single graph callback');
-    Samples[I].Delivery := Labels[Outcome];
+    Samples[I].Delivery := OutcomeNames[Outcome];
+    Samples[I].Taken := Counter;
     if Reply <> nil then Samples[I].Seen := Reply.Seen;
     Exit;
   end;
   if Preemptible and (Outcome in [goCapped, goPreempted, goTimedOut]) then Exit;
-  Need(Outcome = goAnswered, 'graph setup ' + Labels[Outcome]);
+  Need(Outcome = goAnswered, 'graph setup ' + OutcomeNames[Outcome]);
   if Reply <> nil then begin
     Items := Copy(Reply.Items);
     Inc(Got);
@@ -260,6 +300,8 @@ begin
   I.Path := Path;
   I.Params := Params;
   I.Receiver := Graph;
+  // From here on a wait can be the graph's doing.
+  if (Stall <> nil) and (Stall.Work = 0) then Stall.Work := Counter;
   Ticket := Broker.Submit(I);
   Need(Ticket <> 0, 'graph intent');
   if Roots > 0 then Samples[1 + Ord(Path = SecondFile)].Ticket := Ticket;
@@ -363,6 +405,9 @@ begin
   {$IFNDEF CONTROL}
   Broker := TGraphBroker.Create(MainForm.Language.Servers, Allow, False);
   Default_ := Broker.Limits;
+  // The end of a batch gives up what was never sent. Without it each timeout of a stream
+  // is a request that was sent and had no answer within the product's limit.
+  Default_.BatchMs := 3600000;
   // Harsher than the product: no quiet time and no rate limit.
   Broker.Limits.QuietMs := 0;
   Broker.Limits.StartsPerSecond := 1000000;
@@ -375,7 +420,23 @@ begin
   {$ENDIF}
 end;
 
+// One process for each project. A second one would be a restart, or a clone.
+procedure TBench.TellServers;
+var Path, Exe: String; Seen: TArray<TLspSession>; S, Known: TLspSession; N: Integer;
+begin
+  Seen := nil;
+  for Path in TArray<String>.Create(MainFile, OtherFile, SecondFile) do if Path <> '' then begin
+    S := Session(Path);
+    for Known in Seen do if Known = S then S := nil;
+    if S <> nil then Seen := Seen + [S];
+  end;
+  N := WireStarts(Exe);
+  WriteLn('servers starts=', N, ' sessions=', Length(Seen), ' exe=', Exe);
+end;
+
 {$I IsolationSchedule.inc}
+
+{$I IsolationFiles.inc}
 
 {$IFNDEF CONTROL}{$I IsolationMemory.inc}{$ENDIF}
 
@@ -646,7 +707,16 @@ end;
 
 var I: Integer; T: QWord;
 begin
+  AddCommands;
   if Pos('--background-index', ParamStr(1)) = 1 then begin RunIsolationPeer; Halt(0) end;
+  if ParamStr(1) = '--write' then begin WriteFiles; Halt(0) end;
+  {$IFNDEF CONTROL}
+  if ParamStr(1) = '--sample' then begin
+    QueryPerformanceFrequency(Frequency);
+    WatchMemory;
+    Halt(0);
+  end;
+  {$ENDIF}
   QueryPerformanceFrequency(Frequency);
   Need(Frequency = 10000000, 'a clock of 10 MHz, as the report expects');
   Application.Initialize;
@@ -675,7 +745,8 @@ begin
     Bench.RunId := GetEnvironmentVariable('LAPIS_ISO_RUN');
     Need(Bench.RunId <> '', 'missing run id');
     RandSeed := StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED'));
-    AssignFile(Bench.Csv, ExpandFileName(ParamStr(6)));
+    Bench.CsvName := ExpandFileName(ParamStr(6));
+    AssignFile(Bench.Csv, Bench.CsvName);
     Rewrite(Bench.Csv);
     Bench.Round := StrToInt(ParamStr(4));
     Bench.Stall := TStall.Create(True);
@@ -687,28 +758,33 @@ begin
     OnBefore := Bench.BeforeRequest;
     Screen.AddHandlerFormVisibleChanged(Bench.FormShown);
     {$IFNDEF CONTROL}LspProbe := Probe;{$ENDIF}
-    if ParamStr(1) = '--peer' then Bench.Peer(ParamStr(7), StrToInt(ParamStr(5)))
+    if ParamStr(1) = '--files' then Bench.FormTyping(ParamStr(7), ParamStr(8), ParamStr(9), StrToInt(ParamStr(5)))
+    else if ParamStr(1) = '--peer' then Bench.Peer(ParamStr(7), StrToInt(ParamStr(5)))
     else Bench.Live(ParamStr(7), ParamStr(8) = '1', ParamStr(9), StrToInt(ParamStr(5)));
     CloseFile(Bench.Csv);
+    Bench.TellServers;
     Bench.Timer.Enabled := False;
     Bench.Stall.Terminate;
     {$IFNDEF CONTROL}
     with Bench.Broker.Stats do WriteLn(Format('graph started=%d longest_tick_ms=%.3f busiest_tick_ms=%.3f stored_peak=%d decoders=%d',
       [Started, LongestTickUs / 1000, BusiestTick / PerMs, StoredPeak, TGraphBroker.Decoders]));
+    // The bench waits longer than the product. An answer that came after the product's
+    // limit would be a timeout there, so each is counted.
+    WriteLn(Format('graph late=%d of %d limit_ms=%d', [Bench.Late, Bench.Finished, Bench.Default_.RequestMs]));
     with Bench.Session(Bench.MainFile).Load do WriteLn(Format('load inbox_peak=%d inbox_most=%d frame_peak=%d out_peak=%d side_out_peak=%d waits=%d skipped=%d',
       [InboxPeak, InboxMost, FramePeak, OutPeak, SideOutPeak, Waits, Skipped]));
     Bench.Broker.Free;
     {$ENDIF}
     WritePeaks;
     WriteLn('rows ', Bench.RowCount);
-    WriteLn('DONE');
+    if Bench.Failures = 0 then WriteLn('DONE');
     for I := 0 to MainForm.EditorPageControlLeft.PageCount - 1 do
       TEditor(MainForm.EditorPageControlLeft.Pages[I]).Text.Modified := False;
     // The peer ends with this process; nothing here needs a clean exit.
     Flush(Output);
     T := GetTickCount64 + 100;
     while GetTickCount64 < T do Spin;
-    TerminateProcess(GetCurrentProcess, 0);
+    TerminateProcess(GetCurrentProcess, Ord(Bench.Failures > 0));
   except
     on E: Exception do begin
       WriteLn(E.Message);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# All regressions of the Lazarus version, one after another, about 25 minutes. Run it
+# All regressions of the Lazarus version, one after another, up to 2.5 hours. Most of it are the methods. Run it
 # with Git Bash from anywhere:  tests/lazarus/test-all.sh <name of an output folder>
 # Windows open on a hidden desktop only. Logs are in third_party/out/<name>.
 # Ends with exit code 1 if anything failed.
@@ -9,8 +9,15 @@ W=$(cygpath -w "$PWD"); O=third_party/out/${1:?name of an output folder}; mkdir 
 PS="powershell -NoProfile -ExecutionPolicy Bypass -File"
 H=$O/HiddenDesktop.exe; E="$W\\third_party\\out\\EditorTests\\EditorTests.exe"
 [ -f "$H" ] || powershell -NoProfile -Command "Add-Type -Path '$W\\tests\\lazarus\\HiddenDesktop.cs' -OutputAssembly '$WO\\HiddenDesktop.exe' -OutputType ConsoleApplication" || exit 9
+# The truths of the methods need it. Better now than after an hour.
+python -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "Python 3.12 or newer is missing"; exit 9; }
 BAD=0
-told() { [ "$2" = 0 ] || BAD=1; echo "$1 exit $2, pass $(grep -ac '^ *PASS\|^  pass' "$O/$1.log"), fail $(grep -ac '^ *FAIL' "$O/$1.log")  $(grep -aE 'checks passed|not passed' "$O/$1.log" | tail -2 | tr -d '\r' | tr '\n' ' ')"; }
+told() {
+    local failures
+    failures=$(grep -ac '^[[:blank:]]*FAIL' "$O/$1.log")
+    [ "$2" = 0 ] && [ "$failures" = 0 ] || BAD=1
+    echo "$1 exit $2, pass $(grep -ac '^ *PASS\|^  pass' "$O/$1.log"), fail $failures  $(grep -aE 'checks passed|not passed' "$O/$1.log" | tail -2 | tr -d '\r' | tr '\n' ' ')"
+}
 echo "at $(git log --oneline -1)"
 for t in Isolation "Core -Toolchains" IDE; do n=${t%% *}; $PS scripts/build-lazarus.ps1 -Target $t > $O/$n.log 2>&1; told $n $?; done
 "$H" 1700 "$PS $W\\scripts\\build-lazarus.ps1 -Target EditorTests -Toolchains" > $O/editor.log 2>&1; told editor $?
@@ -21,6 +28,9 @@ $PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 > $O/locations.log 2>&1; told 
 $PS tests/lazarus/test-file-watch.ps1 > $O/file-watch.log 2>&1; told file-watch $?
 $PS tests/lazarus/test-transport.ps1 -Out TransportTests > $O/transport.log 2>&1; told transport $?
 grep -a "^  FAIL" $O/transport.log
+$PS tests/lazarus/test-methods.ps1 -Seconds 14400 > $O/methods.log 2>&1; told methods $?
+$PS tests/lazarus/test-pyright-pauses.ps1 > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
+$PS tests/lazarus/test-campaign.ps1 > $O/campaign.log 2>&1; told campaign $?
 # The gate is closed: the program must not contain the graph's requests. The other
 # name is a control, which shows that the search itself works.
 X=third_party/out/IDE/devcpp.exe

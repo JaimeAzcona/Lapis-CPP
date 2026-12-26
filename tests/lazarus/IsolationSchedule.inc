@@ -16,7 +16,8 @@ const
     (Name: 'delay40'; Pressure: '"bytes":262144,"delay":40'; Both: False; Burst: False));
 
 const
-  CommandsByOp: array[0..4] of String = ('completion', 'definition', 'rename', 'hover', 'diagnostics');
+  CommandsByOp: array[0..8] of String = ('completion', 'definition', 'rename', 'hover', 'diagnostics',
+    'edit-now', 'code-action', 'back', 'other-root');
   Sides = {$IFDEF CONTROL}1{$ELSE}2{$ENDIF};
 
 function Selected(const Names, Name: String): Boolean;
@@ -47,7 +48,9 @@ begin
   BeforeWait := -1;
   DialogWait := -1;
   LastWait := -1;
-  if Op = 4 then LastWait := (Quarter + Random) / 4 * Lags[4] // over the usual time
+  // The edit can take longer than the answer. Only then the wait falls into the command.
+  if (Op = 5) and (Wait < Lags[5]) then LastWait := Wait
+  else if Op = 4 then LastWait := (Quarter + Random) / 4 * Lags[4] // over the usual time
   else if Op <> 2 then BeforeWait := Max(0, Wait - Lags[Op])
   else if Wait >= DialogLag + Lags[2] then BeforeWait := Wait - DialogLag - Lags[2]
   else if Wait >= Lags[2] then DialogWait := Wait - Lags[2]
@@ -71,11 +74,57 @@ begin
     Exit;
   end;
   if Samples[1].Foreground = 0 then Exit;
-  if Op <> 2 then Blend(Lags[Op], Ms(Samples[1].Foreground - T0))
+  if Op = 5 then Blend(Lags[5], Ms(Samples[1].Foreground - T0) - ThinkMs)
+  else if Op <> 2 then Blend(Lags[Op], Ms(Samples[1].Foreground - T0))
   else begin
     if LastWait >= 0 then Late := ThinkMs else Late := 0;
     Blend(Lags[2], Ms(Samples[1].Foreground - Accepted) - Late);
   end;
+end;
+
+// An attempt counts if its command met the graph's request. Commands to a real
+// server must also be spread over its work: at least a tenth in each quarter of it,
+// or in each half if Calibrate found less than a millisecond. The report has the
+// same rule, and refuses attempts after it was met.
+procedure TSpread.Add(const S: TPressureSample; Live: Boolean);
+begin
+  Inc(Count);
+  if not Live or S.Loose then Exit;
+  Inc(Quarters[4 * (S.Foreground - S.Written) div (S.First - S.Written)]);
+end;
+
+// Which side of a pair comes first is drawn, but after four pairs the next four turn it
+// round. So both sides are first equally often, also for each quarter (see Plan).
+function TBench.FirstOf(Op, N: Integer): Integer;
+var Q: Integer;
+begin
+  Q := (N - 1) mod 4;
+  if (N - 1) mod 8 < 4 then Firsts[Op, Q] := Random(2)
+  else Firsts[Op, Q] := 1 - Firsts[Op, Q];
+  Result := Firsts[Op, Q];
+end;
+
+function TSpread.Even(Attempts: Integer): Boolean;
+begin
+  if Halves then
+    Result := Min(Quarters[0] + Quarters[1], Quarters[2] + Quarters[3]) >= Attempts div 10
+  else Result := MinIntValue(Quarters) >= Attempts div 10;
+end;
+
+function TSpread.Enough(Attempts: Integer; Live: Boolean): Boolean;
+begin Result := (Count >= Attempts) and (not Live or Even(Attempts)) end;
+
+// Not enough overlap: said here, fails the run at its end, and spoils no other scenario.
+procedure TBench.CheckSpread(const S: TSpread; const Op: String; Tried, Attempts: Integer; Live: Boolean);
+begin
+  if S.Count < Attempts then begin
+    WriteLn('FAIL insufficient overlap ', Target, ' ', Op, ': ', S.Count, ' of ', Attempts, ' in ', Tried, ' tries');
+    Inc(Failures);
+  end else if Live and not S.Even(Attempts) then
+    WriteLn('uneven ', Target, ' ', Op, ': ', S.Quarters[0], '/', S.Quarters[1], '/', S.Quarters[2], '/', S.Quarters[3]);
+  if Tried > 16 * Attempts then
+    WriteLn('note ', Target, ' ', Op, ' needed ', Tried, ' tries for ', S.Count, ' attempts, the limit is ', 32 * Attempts);
+  Flush(Output);
 end;
 
 // M8: does the dialog open more slowly than in M7? No graph takes part.
@@ -106,7 +155,7 @@ end;
 
 procedure TBench.Peer(const Names: String; Attempts: Integer);
 const Edits = '  (2 edit(s))|1:5   area  ->  surface      int area(int, int);|2:21   area  ->  surface      int main() { return area(1, 2); }|';
-var Counts: array[0..3] of Integer; S: TScenario; N, Op, Side, First, Offset, J: Integer; T: Double;
+var Counts: array[0..3] of Integer; Spread: TSpread; S: TScenario; N, Op, Side, First, Offset, J: Integer; T: Double;
   Text, Want, Scenario: String; Began: QWord; Under: Boolean;
 begin
   Began := GetTickCount64;
@@ -146,7 +195,7 @@ begin
       for J := 0 to 3 do begin
         Op := (J + Offset) mod 4;
         if Counts[Op] >= Attempts then Continue;
-        First := Random(2);
+        First := FirstOf(Op, N);
         PairNo := N;
         for Side := 0 to Sides - 1 do begin
           Idle;
@@ -171,7 +220,11 @@ begin
         end;
       end;
     until (MinIntValue(Counts) >= Attempts) or (N >= 32 * Attempts + 3);
-    for Op := 0 to 3 do Need(Counts[Op] >= Attempts, 'insufficient overlap ' + Target + ' ' + CommandsByOp[Op]);
+    for Op := 0 to 3 do begin
+      Spread := Default(TSpread);
+      Spread.Count := Counts[Op];
+      CheckSpread(Spread, CommandsByOp[Op], N - 3, Attempts, False);
+    end;
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);
@@ -190,7 +243,7 @@ end;
 procedure TBench.Typing(const Scenario, Pressure: String; Both: Boolean; Attempts: Integer);
 var N, K, Side, First, Initial, Later: Integer; T: QWord; Under: Boolean; Name: String;
   Keys: array[1..5] of record
-    Start, Worst, Since: Int64;
+    Start, Worst, Since, Late: Int64;
     Busy: QWord;
     Samples: Integer;
     Took: Double;
@@ -203,7 +256,7 @@ begin
   repeat
     Inc(N);
     PairNo := N;
-    First := Random(2);
+    First := FirstOf(0, N);
     for Side := 0 to Sides - 1 do begin
       T := GetTickCount64 + 450;
       while GetTickCount64 < T do Spin;
@@ -223,6 +276,7 @@ begin
         Stall.Finish;
         Keys[K].Worst := Stall.Worst;
         Keys[K].Since := Stall.Since;
+        Keys[K].Late := Stall.Late;
         Keys[K].Busy := Stall.Busy;
         Keys[K].Samples := Stall.Samples;
         Application.ProcessMessages;
@@ -233,6 +287,7 @@ begin
         T0 := Keys[K].Start;
         Stall.Worst := Keys[K].Worst;
         Stall.Since := Keys[K].Since;
+        Stall.Late := Keys[K].Late;
         Stall.Busy := Keys[K].Busy;
         Stall.Samples := Keys[K].Samples;
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(T0))) then
@@ -245,16 +300,22 @@ begin
       Main.Text.Modified := False;
     end;
   until ((Initial >= Attempts) and (Later >= Attempts)) or (N >= 32 * Attempts + 3);
-  Need((Initial >= Attempts) and (Later >= Attempts), 'insufficient overlap ' + Target + ' typing');
+  Keys[1].Samples := Min(Initial, Later);
+  if Keys[1].Samples < Attempts then begin
+    WriteLn('FAIL insufficient overlap ', Target, ' typing: ', Keys[1].Samples, ' of ', Attempts);
+    Inc(Failures);
+  end;
   Idle;
 end;
 
 procedure TBench.Live(const Kind: String; Index: Boolean; const Names: String; Attempts: Integer);
 var F: TLiveFixture; S: PLiveScenario;
   I, N, Op, Line, Col, Side, FirstSide, J, Offset: Integer;
-  Counts: array[0..4] of Integer; Ops: Integer; Bad, Spot, Place, Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Text, Params, At, Want, First, AreaItem: String;
-  Under, Edited: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
+  Counts: array[0..8] of TSpread; Ops, FirstOp: Integer; More: Boolean; Second, Bad, Spot, Place, Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Text, Params, At, Want, First, AreaItem: String;
+  Under, Edited, Loaded, Rebuild: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
   Alone: array[0..4] of Double;
+  Tried: array[0..8] of Integer;
+  Quota, Most: Integer;
 
   function Taken(const S: TLiveScenario): Boolean;
   begin
@@ -296,7 +357,15 @@ var F: TLiveFixture; S: PLiveScenario;
     Result := Items[0];
   end;
 
-  // The time of the same answer without any command. The first may be cold.
+  // The commands of this scenario that need more attempts.
+  function Open_: Integer;
+  var K: Integer;
+  begin
+    Result := 0;
+    for K := FirstOp to FirstOp + Ops - 1 do Inc(Result, Ord(not Counts[K].Enough(Quota, (Sides = 2) and (K <> 4))));
+  end;
+
+  // The time until the same answer begins, without any command. The first may be cold.
   function Calibrate: Double;
   var K, L: Integer; Swap: Double; {$IFDEF CONTROL}Sent: Int64;{$ENDIF}
   begin
@@ -313,7 +382,7 @@ var F: TLiveFixture; S: PLiveScenario;
       Press(S^.Method, NextParams, False);
       FinishPressure;
       Need(Samples[1].Valid and (Samples[1].Wire = 'ok'), 'wrong answer to ' + Target + Samples[1].Fields(True, 0));
-      Swap := Ms(Samples[1].Last - Samples[1].Written);
+      Swap := Ms(Samples[1].First - Samples[1].Written);
       Roots := 0;
       {$ENDIF}
       if K >= 0 then Alone[K] := Swap;
@@ -392,10 +461,22 @@ begin
     TFile.WriteAllText(Root + 'compile_commands.json', '[' + Commands + ']');
     MainForm.Language.Configure(True, False, Index, '');
   end;
+  More := Pos(',commands,', ',' + Names + ',') > 0;
+  if More then begin
+    // Beside this project, not in it.
+    Second := ExtractFilePath(ExcludeTrailingPathDelimiter(Root)) + 'second\';
+    ForceDirectories(Second);
+    SecondFile := Second + 'main' + Ext;
+    if Kind = 'py' then Text := 'def far(n): return n'#10'one = 1'#10'two = far(2)'#10
+    else Text := 'int far_(int n) { return n; }'#10'int one = 1;'#10'int two(void) { return far_(2); }'#10;
+    TFile.WriteAllText(SecondFile, Text);
+    MainForm.OpenFile(SecondFile);
+  end;
   MainForm.OpenFile(OtherFile);
   MainForm.OpenFile(MainFile);
   NewName := 'blend';
   Ready;
+  Need(not More or (Session(SecondFile) <> Session(MainFile)), 'the second project has its own server');
   BeforeWait := -1;
   DialogWait := -1;
   LastWait := -1;
@@ -407,11 +488,15 @@ begin
     T := 0;
     try T := Definition(Line, Col) except on E: Exception do if GetTickCount64 > Deadline then raise end;
   until T > 0;
-  Caret('total = ', 'mix(', 1);
-  try Rename('?') except on Exception do end;
-  Want := Preview;
   // A C header is C++ to clangd, so there the rename stays in the source file. M7 does the same.
-  Need((Pos('main' + Ext + '  (2 edit(s))|', Want) > 0) and ((Kind = 'c') or (Pos(ExtractFileName(OtherFile) + '  (1 edit(s))|', Want) > 0)), 'live preview ' + Want);
+  // The server can know the header a little later than the definition.
+  repeat
+    Caret('total = ', 'mix(', 1);
+    try Rename('?') except on Exception do end;
+    Want := Preview;
+    Loaded := (Pos('main' + Ext + '  (2 edit(s))|', Want) > 0) and ((Kind = 'c') or (Pos(ExtractFileName(OtherFile) + '  (1 edit(s))|', Want) > 0));
+  until Loaded or (GetTickCount64 > Deadline);
+  Need(Loaded, 'live preview ' + Want);
   if Names = 'rename-dialog' then begin
     FillChar(Ticks, SizeOf(Ticks), 0);
     FillChar(Witness, SizeOf(Witness), 0);
@@ -448,23 +533,46 @@ begin
     LateMethod := S^.Method;
     Answer := Calibrate;
     FillChar(Counts, SizeOf(Counts), 0);
+    for Op := 0 to High(Counts) do Counts[Op].Halves := Answer < 1;
     // A change just before would delay the diagnostics by itself.
-    if Edited then begin Ops := 4; Counts[4] := Attempts end else Ops := 5;
+    if Edited then Ops := 4 else Ops := 5;
+    FirstOp := 0;
+    if Target = 'commands' then begin FirstOp := 5; Ops := 4 end;
+    Quota := Attempts;
+    Rebuild := False;
     N := 0;
     repeat
       Inc(N);
       Offset := Random(Ops);
       for J := 0 to Ops - 1 do begin
-        Op := (J + Offset) mod Ops;
-        if Counts[Op] >= Attempts then Continue;
+        Op := FirstOp + (J + Offset) mod Ops;
+        if Counts[Op].Enough(Attempts, (Sides = 2) and (Op <> 4)) then Continue;
         PairNo := N;
-        FirstSide := Random(2);
+        Tried[Op] := N - 3;
+        FirstSide := FirstOf(Op, N);
         Plan(Op, (N - 1) mod 4, Answer);
         for Side := 0 to Sides - 1 do begin
           Change;
           Idle;
+          if Rebuild then begin
+            // The last attempt changed the text and took it back. What a server still
+            // does for that must not fall into this one. An answer shows its end.
+            Rebuild := False;
+            Caret('total = ', 'mix(', 1);
+            Hover('mix');
+            Idle;
+          end;
           if Op = 0 then Caret('total = ', 's.', 2)
-          else if Op = 4 then Caret(Spot, Place, Length(Place)) else Caret('total = ', 'mix(', 1);
+          else if Op = 4 then Caret(Spot, Place, Length(Place))
+          else if Op = 6 then Caret('total = ', 'total', 0)
+          else if Op = 8 then begin
+            MainForm.OpenFile(SecondFile);
+            MainForm.Editor.Text.LogicalCaretXY := Point(Pos('far', MainForm.Editor.Text.Lines[2]) + 1, 3);
+          end else Caret('total = ', 'mix(', 1);
+          if Op = 7 then begin
+            Definition(Line, Col);
+            Idle;
+          end;
           Application.ProcessMessages;
           Under := PressureSide(Side, FirstSide);
           if Under then Scenario := Target
@@ -481,18 +589,23 @@ begin
             2: T := Rename(Want);
             3: T := Hover('mix');
             4: T := Diagnostics(Bad);
+            5: begin T := EditNow(Line, Col); Rebuild := True end;
+            6: T := CodeAction;
+            7: T := GoBack;
+            8: T := OtherRoot;
           end;
           FinishPressure;
           Learn(Op);
           Row(Scenario, CommandsByOp[Op], T);
-          if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Inc(Counts[Op]);
+          if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[Op].Add(Samples[1], Sides = 2);
         end;
       end;
-    until (MinIntValue(Counts) >= Attempts) or (N >= 32 * Attempts + 3);
+    until (Open_ = 0) or (N >= 32 * Attempts + 3);
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);
-    for Op := 0 to 4 do Need(Counts[Op] >= Attempts, 'insufficient overlap ' + Target + ' ' + CommandsByOp[Op]);
+    for Op := FirstOp to FirstOp + Ops - 1 do
+      CheckSpread(Counts[Op], CommandsByOp[Op], Tried[Op], Attempts, (Sides = 2) and (Op <> 4));
   end;
   // Diagnostics while short requests keep coming, at the pace of the product and
   // without its limits.
@@ -501,10 +614,23 @@ begin
     Target := Scenario;
     Began := GetTickCount64;
     AskLate := False;
-    for N := 1 to Attempts + 3 do begin
+    // The second only shows why the pauses are needed.
+    Quota := Attempts;
+    if Target = 'stream-free' then Quota := Min(5, Attempts);
+    // clangd often has the diagnostic ready before the product's pause after the input
+    // ends, and before the one of Pyright the product sends nothing at all, for up to
+    // 3 s. With clangd one try in 6 to 30 overlaps, so 100 of them would take most of a
+    // day. Those attempts count for nothing. If too many are like that, the report asks
+    // the operator for a ruling, so it is no failure of this run.
+    Most := 32;
+    if Target = 'stream' then Most := 3;
+    Counts[4] := Default(TSpread);
+    N := 0;
+    repeat
+      Inc(N);
       PairNo := N;
       Phase := 0;
-      FirstSide := Random(2);
+      FirstSide := FirstOf(4, N);
       for Side := 0 to Sides - 1 do begin
         Idle;
         Caret(Spot, Place, Length(Place));
@@ -518,8 +644,10 @@ begin
         T := Diagnostics(Bad);
         FinishPressure;
         if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
+        if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);
       end;
-    end;
+    until (Counts[4].Count >= Quota) or (N >= Most * Quota + 3);
+    WriteLn('overlap ', Target, ' ', Counts[4].Count, ' of ', Quota, ' in ', N - 3, ' tries');
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);

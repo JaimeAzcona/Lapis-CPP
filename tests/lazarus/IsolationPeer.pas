@@ -31,6 +31,8 @@ unit IsolationPeer;
 interface
 
 procedure RunIsolationPeer;
+// The start of an answer with this many bytes, as the peer sends it.
+function PeerAnswer(const Shape: String; Bytes: Integer): String;
 
 implementation
 
@@ -142,6 +144,14 @@ begin
     Result := Parts.ToString;
   finally Parts.Free end;
   Bodies.Add(Shape + IntToStr(Size), Result);
+end;
+
+function PeerAnswer(const Shape: String; Bytes: Integer): String;
+const Head = '{"jsonrpc":"2.0","id":10';
+begin
+  if Bodies = nil then Bodies := TDictionary<String, String>.Create;
+  Result := Head + Tail(Shape, Bytes - Length(Head));
+  Bodies.Clear;
 end;
 
 procedure PauseReply(const Name: String);

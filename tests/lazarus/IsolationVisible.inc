@@ -50,6 +50,101 @@ begin
     'definition destination ' + MainForm.Statusbar.SimpleText);
 end;
 
+// A definition right after a typed character. The change must reach the server first.
+function TBench.EditNow(Line, Col: Integer): Double;
+var T: QWord; Other: TEditor; Before: String; Version: Integer;
+begin
+  Other := MainForm.FindEditor(OtherFile);
+  Other.Text.LogicalCaretXY := Point(1, 1);
+  Before := Main.BufferText;
+  Caret('total = ', 'total = ', 8);
+  Application.ProcessMessages;
+  ThinkMs := 0;
+  Stall.Arm;
+  try
+    T0 := Counter;
+    Main.Text.CommandProcessor(ecChar, ' ', nil);
+    Main.Text.Update;
+    {$IFNDEF CONTROL}Broker.NoteInput;{$ENDIF}
+    Main.Text.LogicalCaretXY := Point(Pos('mix(', Main.Text.LineText) + 1, Main.Text.CaretY);
+    MenuPath('Search|Goto Implementation').Click;
+    T := GetTickCount64 + 10000;
+    while (MainForm.Editor <> Other) and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if MainForm.Editor <> Other then WaitForInput;
+    end;
+    Other.Text.Update;
+    Result := Ms(Counter - T0) - ThinkMs;
+  finally Stall.Finish end;
+  Need((MainForm.Editor = Other) and (Other.Text.LogicalCaretXY.Y = Line) and (Other.Text.LogicalCaretXY.X = Col),
+    'definition after an edit ' + MainForm.Statusbar.SimpleText);
+  Version := Session(MainFile).DocumentVersion(MainFile);
+  while Main.Text.CanUndo and (Main.BufferText <> Before) do Main.Text.Undo;
+  Need(Main.BufferText = Before, 'the text is restored');
+  Main.Text.Modified := False;
+  T := GetTickCount64 + 10000;
+  while (Session(MainFile).DocumentVersion(MainFile) = Version) and (GetTickCount64 < T) do Spin;
+  Need(Session(MainFile).DocumentVersion(MainFile) <> Version, 'the server has the old text again');
+end;
+
+// At a place without any. The answer is shown in the status bar.
+function TBench.CodeAction: Double;
+const Answer = 'No code action';
+var T: QWord;
+begin
+  MainForm.Statusbar.SimpleText := '';
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Code Actions').Click;
+    T := GetTickCount64 + 10000;
+    while (Pos(Answer, MainForm.Statusbar.SimpleText) <> 1) and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if Pos(Answer, MainForm.Statusbar.SimpleText) <> 1 then WaitForInput;
+    end;
+    MainForm.Statusbar.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need(Pos(Answer, MainForm.Statusbar.SimpleText) = 1, 'code actions: ' + MainForm.Statusbar.SimpleText);
+end;
+
+// The jump was made before, outside the attempt.
+function TBench.GoBack: Double;
+begin
+  Need(MainForm.Editor <> Main, 'a place to go back from');
+  {$IFNDEF CONTROL}FillChar(Stages, SizeOf(Stages), 0);{$ENDIF}
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Navigate Back').Click;
+    MainForm.Editor.Text.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need((MainForm.Editor = Main) and (Pos('total = ', Main.Text.LineText) > 0), 'back at the call');
+end;
+
+// A definition in a second project, which has a server of its own.
+function TBench.OtherRoot: Double;
+var T: QWord; E: TEditor;
+begin
+  E := MainForm.FindEditor(SecondFile);
+  Need(MainForm.Editor = E, 'the second project is in front');
+  Need(E.Text.CaretY = 3, 'the caret is at the call');
+  Stall.Arm;
+  try
+    T0 := Counter;
+    MenuPath('Search|Goto Implementation').Click;
+    T := GetTickCount64 + 10000;
+    while (E.Text.CaretY <> 1) and (GetTickCount64 < T) do begin
+      Application.ProcessMessages;
+      if E.Text.CaretY <> 1 then WaitForInput;
+    end;
+    E.Text.Update;
+    Result := Ms(Counter - T0);
+  finally Stall.Finish end;
+  Need((MainForm.Editor = E) and (E.Text.CaretY = 1), 'definition in the second project ' + MainForm.Statusbar.SimpleText);
+end;
+
 function TBench.Hover(const Expect: String): Double;
 var T: QWord; Tip: TStaticText;
 begin
@@ -104,7 +199,8 @@ end;
 // No messages here: the command is on the stack.
 procedure TBench.BeforeRequest(const Method: String);
 begin
-  if (Method = 'textDocument/rename') and (LastWait >= 0) then Think(LastWait, False);
+  if (LastWait >= 0) and ((Method = 'textDocument/rename') or
+    (Method = 'textDocument/definition') and (Current = 'edit-now')) then Think(LastWait, False);
 end;
 
 procedure TBench.FormShown(Sender: TObject; Form: TCustomForm);

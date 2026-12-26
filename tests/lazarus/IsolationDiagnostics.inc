@@ -8,7 +8,7 @@ const DiagnosticLimit = 10000; // ms. Later counts as a failure, with this time
 // Short requests one after the other, as fast as the broker's limits let them go.
 // Each asks for another place, because the broker joins equal ones.
 procedure TBench.Feed;
-var I: TGraphIntent;
+var I: TGraphIntent; Ticket: Int64;
 begin
   while Broker.Waiting < 2 do begin
     Inc(Asked);
@@ -18,13 +18,34 @@ begin
     I.Params := Format('{%s,"position":{"line":%d,"character":%d}}', [StreamUri, StreamLine + Asked mod 300, StreamChar]);
     I.Receiver := Streamed;
     // The batch of the product ends after a time. The user would begin the next.
-    if Broker.Submit(I) = 0 then Broker.BeginBatch(MaxInt);
+    Ticket := Broker.Submit(I);
+    if Ticket = 0 then Broker.BeginBatch(MaxInt)
+    else if Assigned(FormTickets) and not FormTickets.ContainsKey(Ticket) then begin
+      FormTickets.Add(Ticket, False);
+      Inc(FormSubmitted);
+    end;
   end;
 end;
 
 procedure TBench.Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+var Sent: Boolean;
 begin
-  if Outcome = goAnswered then Inc(StreamDone)
+  if Assigned(FormTickets) then begin
+    Need(FormTickets.TryGetValue(Ticket, Sent), 'a typing graph ticket ended without a matching submission');
+    FormTickets.Remove(Ticket);
+    if Sent then Inc(FormCompleted) else begin
+      Inc(FormUnsent);
+      if Outcome = goTimedOut then begin
+        Inc(FormHeld);
+        Exit;
+      end;
+    end;
+  end;
+  Inc(Outcomes[Ord(Outcome)]);
+  if Outcome = goAnswered then begin
+    Inc(StreamDone);
+    if (StreamChanged <> 0) and (TurnMs = 0) then TurnMs := Ms(Counter - StreamChanged);
+  end
   else if not (Outcome in [goPreempted, goStale, goCancelled]) then begin
     Inc(StreamBad);
     if Reply <> nil then WriteLn('stream outcome ', Ord(Outcome), ' ', Reply.Error)
@@ -38,7 +59,10 @@ begin
   StreamFrom := Broker.Stats.Started;
   StreamDone := 0;
   StreamBad := 0;
+  StreamChanged := 0;
+  TurnMs := 0;
   Broker.Limits := Limits;
+  Stall.Work := Counter;
   Broker.BeginBatch(MaxInt);
   Streaming := True;
   T := GetTickCount64 + 10000;
@@ -84,7 +108,12 @@ begin
     Now := Counter;
     if (Changed = 0) and (Session(MainFile).DocumentVersion(MainFile) > Version) then begin
       Changed := Now;
-      {$IFNDEF CONTROL}StreamAt := Broker.Stats.Started;{$ENDIF}
+      {$IFNDEF CONTROL}
+      StreamAt := Broker.Stats.Started;
+      StreamChanged := Now;
+      TurnMs := 0;
+      if Streaming then WireMark(TSessionAccess(Session(MainFile)).Client, Bad);
+      {$ENDIF}
     end;
     if Seen then Break;
     {$IFNDEF CONTROL}
@@ -106,11 +135,18 @@ begin
   end else Result := DiagnosticLimit;
   Appeared := T0 + System.Round(Result * Frequency / 1000);
   ThinkMs := Ms(Changed - T0);
+  SentAt := Changed;
   {$IFNDEF CONTROL}
   StreamAll := 0;
   if Streaming then begin
     StreamSent := Broker.Stats.Started - StreamAt;
+    WireMarked(StreamWritten, StreamArrived);
+    if Result >= DiagnosticLimit then StreamArrived := Appeared; // never came
+    Need(StreamArrived > 0, 'the diagnostic was seen on its way');
     StreamAll := Broker.Stats.Started - StreamFrom;
+    // How long the graph waits after a change. Not part of the time.
+    while (TurnMs = 0) and (Ms(Counter - Changed) < DiagnosticLimit) do Spin;
+    if TurnMs = 0 then TurnMs := DiagnosticLimit;
     StopStream;
   end;
   {$ENDIF}

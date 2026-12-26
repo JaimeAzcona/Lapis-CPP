@@ -12,205 +12,15 @@ program FileLoadBench;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, JwaTlHelp32, SysUtils, StrUtils, Classes, Math, Generics.Collections, Forms, ExtCtrls, fpjson, jsonparser, FpcFiles,
-  FileLoad, LspClient, LspDocuments, LspSession, LspManager, ClangdSupport, PyrightSupport{$IFNDEF CONTROL}, LspFileWatch, SpiderBroker{$ENDIF};
+  FileLoad, FileWriter, LspClient, LspDocuments, LspSession, LspManager, ClangdSupport, PyrightSupport{$IFNDEF CONTROL}, LspFileWatch, SpiderBroker{$ENDIF};
 
 const
-  Modules = 3500; // files of the project that switch rewrites, deletes and makes
   // From one operation to the next. The graph waits until the editor has been quiet for
   // 500 ms, so that less would leave it nothing to do.
   SlotMs = 900;
 
 type
-  // Between the writer and the measurement. The writer sets all but Stop.
-  PShared = ^TShared;
-  TShared = record
-    Started, Ended: LongInt; // batches
-    EndAt, PartAt: Int64; // the last write of the last batch, and of part
-    PartLine, Wrong: LongInt; // where part has its function, and whether the open file has an error by it
-    Stop, Done: LongInt;
-    Files: LongInt;
-  end;
-
   TSessionAccess = class(TLspSession);
-
-var
-  Frequency: Int64;
-  Shared: PShared;
-
-function Counter: Int64;
-begin QueryPerformanceCounter(Result) end;
-
-function Ms(Ticks: Int64): Double;
-begin Result := Ticks * 1000.0 / Frequency end;
-
-function OpenShared(const Name: String): PShared;
-var Map: THandle;
-begin
-  Map := CreateFileMappingW(INVALID_HANDLE_VALUE, nil, PAGE_READWRITE, 0, SizeOf(TShared), PWideChar(UTF8Decode(Name)));
-  if Map = 0 then RaiseLastOSError;
-  Result := MapViewOfFile(Map, FILE_MAP_ALL_ACCESS, 0, 0, SizeOf(TShared));
-  if Result = nil then RaiseLastOSError;
-end;
-
-{ The project }
-
-function PartText(const Kind: String; Line: Integer; Wrong: Boolean): String;
-begin
-  Result := StringOfChar(#10, Line);
-  if Kind = 'py' then begin
-    Result := Result + 'def place() -> int:'#10'    return 1'#10;
-    if Wrong then Result := Result + 'def size() -> int:'#10'    return 1'#10 else Result := Result + 'def size() -> str:'#10'    return "1"'#10;
-  end else if Wrong then Result := Result + 'int place();'#10'int length();'#10
-  else Result := Result + 'int place();'#10'int size();'#10;
-end;
-
-function ModuleText(const Kind: String; I, Value: Integer): String;
-begin
-  if Kind = 'py' then Result := Format('value_%d = %d'#10, [I, Value]) else Result := Format('#pragma once'#10'const int value_%d = %d;'#10, [I, Value]);
-end;
-
-function Ending(const Kind: String): String;
-begin
-  if Kind = 'py' then Result := '.py' else Result := '.h';
-end;
-
-function ModulePath(const Folder, Kind: String; I: Integer): String;
-begin
-  Result := Format('%s\mod\f%.4d%s', [Folder, I, Ending(Kind)]);
-end;
-
-{ The writer }
-
-procedure WriteFiles;
-var
-  Folder, Kind: String;
-  Scenario: TFileScenario;
-  Log: TextFile;
-  Part, Turn, I, Made: Integer;
-  Next: Int64;
-
-  procedure Put(const Path, Text: String);
-  var T: QWord;
-  begin
-    T := GetTickCount64 + 5000;
-    repeat
-      try
-        TFile.WriteAllText(Path, Text);
-        Break;
-      except
-        on EStreamError do // a server is reading it
-          if GetTickCount64 > T then raise else Sleep(2);
-      end;
-    until False;
-    Inc(Shared^.Files);
-  end;
-
-  // In one step, so that no server reads half of it.
-  procedure PutPart;
-  var Path: String; I: Integer;
-  begin
-    Inc(Part);
-    Path := Folder + '\part' + Ending(Kind);
-    Put(Path + '.new', PartText(Kind, 1 + Random(40), Odd(Part)));
-    // The place is what the text begins with. Read back, so that both agree.
-    Shared^.PartAt := High(Int64);
-    I := 0;
-    while not MoveFileExW(PWideChar(UTF8Decode(Path + '.new')), PWideChar(UTF8Decode(Path)), MOVEFILE_REPLACE_EXISTING) do begin
-      Inc(I);
-      if I > 1000 then RaiseLastOSError;
-      Sleep(2); // a server is reading it
-    end;
-    Shared^.PartLine := Length(TFile.ReadAllText(Path)) - Length(TrimLeft(TFile.ReadAllText(Path)));
-    Shared^.Wrong := Ord(Odd(Part));
-    Shared^.PartAt := Counter;
-  end;
-
-  procedure Pause(Until_: Int64);
-  begin
-    while (Counter < Until_) and (Shared^.Stop = 0) do Sleep(Min(20, Max(1, Trunc(Ms(Until_ - Counter)))));
-  end;
-
-  procedure Batch;
-  var I, At: Integer; Began: Int64;
-  begin
-    Inc(Shared^.Started);
-    WriteLn(Log, Counter, ' begin ', Shared^.Started);
-    Began := Counter;
-    case Scenario of
-      fsSave: PutPart;
-      fsBurst: begin
-        At := Random(49);
-        for I := 0 to 48 do begin
-          if I = At then PutPart;
-          Put(ModulePath(Folder, Kind, 1 + Random(Modules - 500)), ModuleText(Kind, I, Random(MaxInt)));
-          while Ms(Counter - Began) < 200 * (I + 1) / 49 do Sleep(1);
-        end;
-      end;
-      fsSwitch: begin
-        // The last 500 files of one branch are not in the other one.
-        Inc(Turn);
-        for I := 1 to 3000 do begin
-          Put(ModulePath(Folder, Kind, I), ModuleText(Kind, I, Turn));
-          if I = 1500 then PutPart;
-        end;
-        for I := 1 to 500 do begin
-          SysUtils.DeleteFile(ModulePath(Folder, Kind, 3000 + I + 500 * Ord(not Odd(Turn))));
-          Put(ModulePath(Folder, Kind, 3000 + I + 500 * Ord(Odd(Turn))), ModuleText(Kind, I, Turn));
-        end;
-      end;
-    end;
-    Shared^.EndAt := Counter;
-    InterlockedIncrement(Shared^.Ended);
-    WriteLn(Log, Shared^.EndAt, ' end ', Shared^.Ended, ' files ', Shared^.Files, ' line ', Shared^.PartLine, ' wrong ', Shared^.Wrong);
-    Flush(Log);
-  end;
-
-begin
-  Shared := OpenShared(ParamStr(2));
-  Folder := ParamStr(3);
-  Kind := ParamStr(4);
-  Scenario := TFileScenario(IndexStr(ParamStr(5), ScenarioNames));
-  RandSeed := StrToInt(ParamStr(6));
-  AssignFile(Log, ParamStr(7));
-  Rewrite(Log);
-  Part := 0;
-  Turn := 0;
-  Made := 0;
-  ForceDirectories(Folder + '\build');
-  Next := Counter + Frequency;
-  WriteLn(Log, Counter, ' start ', ParamStr(5), ' seed ', ParamStr(6));
-  Pause(Next);
-  while Shared^.Stop = 0 do begin
-    if BatchScenario(Scenario) then begin
-      Batch;
-      Next := Shared^.EndAt + BatchMs[Scenario] * Frequency div 1000;
-    end else begin
-      case Scenario of
-        fsBuild: begin // 200 files in a second
-          I := Made mod 600;
-          Put(Folder + '\build\unit' + IntToStr(I div 3) + Trim(Copy('.o  .d      ', 4 * (I mod 3) + 1, 4)), StringOfChar('x', 200 + Random(4000)));
-          if I mod 30 = 29 then SysUtils.DeleteFile(Folder + '\build\unit' + IntToStr(I div 3));
-          Next := Next + Frequency div 200;
-        end;
-        fsSteady: begin
-          Put(Folder + '\gen' + Ending(Kind), ModuleText(Kind, 0, Made));
-          Next := Next + Frequency div 10;
-        end;
-      else Next := Counter + Frequency div 10;
-      end;
-      if Scenario <> fsQuiet then begin
-        Inc(Made);
-        Shared^.Started := 1;
-        Shared^.Ended := 1;
-        Shared^.EndAt := Counter;
-      end;
-    end;
-    Pause(Next);
-  end;
-  WriteLn(Log, Counter, ' stop files ', Shared^.Files);
-  CloseFile(Log);
-  Shared^.Done := 1;
-end;
 
 { The measurement }
 
@@ -228,8 +38,14 @@ type
     Seen, Answered: Boolean; // the last batch is shown; the last request has its answer
     Batch: Integer; // the last one looked at
     ToldAt, LastTold: Int64;
-    {$IFNDEF CONTROL}Broker: TGraphBroker; Asking: Boolean;{$ENDIF}
+    {$IFNDEF CONTROL}
+    Broker: TGraphBroker;
+    FeedGraph: Boolean;
+    GraphTicket: Int64;
+    SentBefore, GraphSubmitted, GraphSent, GraphUnsent: Integer;
+    {$ENDIF}
     GraphOld, GraphRight: Integer;
+    Outcomes: TJSONObject; // of all graph requests, by name
     constructor Create;
     procedure Setup(S: TLspSession);
     function Read(const FileName: String; out Value: String): Boolean;
@@ -248,6 +64,7 @@ type
     procedure Operate(Op: TFileOp; Keep: Boolean);
     {$IFNDEF CONTROL}
     procedure GraphTick(Sender: TObject);
+    procedure DrainGraph;
     procedure Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     {$ENDIF}
     procedure Run(Seconds: Integer; Seed: Integer; const Output: String; Round: Integer);
@@ -295,6 +112,7 @@ begin
   Served := TList<Double>.Create;
   Ticks := TList<Double>.Create;
   Stalls := TList<Double>.Create;
+  Outcomes := TJSONObject.Create;
 end;
 
 procedure TBench.Setup(S: TLspSession);
@@ -424,16 +242,26 @@ begin
 end;
 
 procedure TBench.Completed(const Items: TLspCompletionItems; Incomplete: Boolean);
-begin Answered := Length(Items) > 0 end;
+var Item: TLspCompletionItem;
+begin
+  for Item in Items do
+    if Item.Name = 'alpha_one' then begin Answered := True; Exit end;
+end;
 
 procedure TBench.Hovered(const Value: String);
-begin Answered := Value <> '' end;
+begin Answered := Pos('alpha_one', Value) > 0 end;
 
 procedure TBench.Located(const FileName: String; Line, Char: Integer);
-begin Answered := FileName <> '' end;
+var Before: String;
+begin
+  Before := Copy(Text, 1, Pos('alpha_one', Text) - 1);
+  Answered := SameText(FileName, MainFile) and
+    (Line = 1 + Length(Before) - Length(StringReplace(Before, #10, '', [rfReplaceAll]))) and
+    (Char = Length(Before) - LastDelimiter(#10, Before) + 1);
+end;
 
 procedure TBench.Operate(Op: TFileOp; Keep: Boolean);
-var Due, T, Last: Int64; Line, Column: Integer; Took: Double;
+var Due, Last: Int64; Line, Column: Integer; Took: Double;
 
   function Send: Boolean;
   begin
@@ -476,30 +304,26 @@ begin
     Column := Column - LastDelimiter(#10, Copy(Text, 1, Column - 1));
     Answered := False;
     Last := Due + 15 * Frequency;
-    // A request that the session cannot send now is what the user would repeat.
+    // A refused submission has not been sent. Once sent, judge that request alone.
     while not Send and (Counter < Last) do Wait(Counter + Frequency div 1000);
-    T := Counter;
     while not Answered and (Counter < Last) do begin
       Pump;
       if Answered then Break;
       MsgWaitForMultipleObjects(0, THandle(nil^), False, 1, QS_ALLINPUT);
-      // Dropped, because the text or the server changed.
-      if Ms(Counter - T) > 3000 then begin
-        Send;
-        T := Counter;
-      end;
     end;
     if Answered then Took := Ms(Counter - Due) else Took := NaN;
   end;
-  if not Keep then Exit;
-  if IsNan(Took) then Inc(Failures) else Samples[Op].Add(Took);
+  if IsNan(Took) then begin
+    Inc(Failures);
+    WriteLn('FAIL no editor answer: ', OpNames[Op]);
+  end else if Keep then Samples[Op].Add(Took);
 end;
 
 {$IFNDEF CONTROL}
 procedure TBench.GraphTick(Sender: TObject);
 var T: Int64; I: TGraphIntent; At: Integer; Before: String;
 begin
-  if not Asking and (Session.State = csReady) then begin
+  if FeedGraph and (GraphTicket = 0) and (Session.State = csReady) then begin
     At := Pos('+ place()', Text) + 2;
     Before := Copy(Text, 1, At - 1);
     I := Default(TGraphIntent);
@@ -508,19 +332,43 @@ begin
     I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":%d}}', [PathToUri(MainFile),
       Length(Before) - Length(StringReplace(Before, #10, '', [rfReplaceAll])), Length(Before) - LastDelimiter(#10, Before) + 1]);
     I.Receiver := Got;
-    Asking := True;
     Broker.BeginBatch(1);
-    Broker.Submit(I);
+    SentBefore := Broker.Stats.Started;
+    GraphTicket := Broker.Submit(I);
+    if GraphTicket = 0 then raise Exception.Create('the graph submission was refused');
+    Inc(GraphSubmitted);
   end;
   T := Counter;
   Broker.Tick;
   Ticks.Add(Ms(Counter - T));
 end;
 
+procedure TBench.DrainGraph;
+var Limit: Int64;
+begin
+  FeedGraph := False;
+  if (GraphTicket <> 0) and (Broker.Stats.Started = SentBefore) then Broker.Cancel(GraphTicket);
+  Limit := Counter + Int64(Broker.Limits.RequestMs + 2000) * Frequency div 1000;
+  while (GraphTicket <> 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+  if (GraphTicket <> 0) or (GraphSubmitted <> GraphSent + GraphUnsent) then
+    raise Exception.Create('changed-file graph requests did not drain');
+end;
+
 procedure TBench.Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+const Labels: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded', 'cancelled',
+  'preempted', 'stale', 'timeout', 'unsupported', 'unavailable', 'disconnected');
 var S: String; At, Stop, Line: Integer;
 begin
-  Asking := False;
+  if Ticket <> GraphTicket then raise Exception.Create('a graph ticket ended without a matching submission');
+  GraphTicket := 0;
+  // None is left out. What the product would report as a gap is one here, too. A timeout
+  // was sent and had no answer in time. What was held back until the batch ended was not.
+  S := Labels[Outcome];
+  if Broker.Stats.Started = SentBefore then begin
+    Inc(GraphUnsent);
+    if Outcome = goTimedOut then S := 'held';
+  end else Inc(GraphSent);
+  Outcomes.Integers[S] := Outcomes.Get(S, 0) + 1;
   if (Outcome <> goAnswered) or (Reply = nil) then Exit;
   for S in Reply.Items do begin
     At := Pos('"line":', S);
@@ -570,9 +418,7 @@ procedure TBench.Run(Seconds, Seed: Integer; const Output: String; Round: Intege
 var
   R: TJSONObject;
   Writer: TProcessInformation;
-  Start: TStartupInfoW;
-  Command: UnicodeString;
-  Name, Error: String;
+  Error: String;
   I, Slot: Integer;
   Op: TFileOp;
   Began, Base, Limit: Int64;
@@ -594,10 +440,7 @@ begin
       {$IFNDEF CONTROL}LspWatchOff := Condition = fcOff;{$ENDIF}
       if ({$IFDEF CONTROL}Condition in [fcOff, fcCandidate]{$ELSE}Condition in [fcM7, fcM7Told]{$ENDIF}) then
         raise Exception.Create('this condition needs the other program');
-      ForceDirectories(Folder + '\mod');
-      for I := 1 to Modules do TFile.WriteAllText(ModulePath(Folder, Kind, I), ModuleText(Kind, I, 0));
-      TFile.WriteAllText(Folder + '\part' + Ending(Kind), PartText(Kind, 1, False));
-      TFile.WriteAllText(Folder + '\gen' + Ending(Kind), ModuleText(Kind, 0, 0));
+      MakeProject(Folder, Kind);
       if Kind = 'py' then begin
         MainFile := Folder + '\main.py';
         Text := 'from part import size, place'#10'import gen'#10#10'class Local:'#10'    alpha_one = 1'#10'    alpha_two = 2'#10#10 +
@@ -608,9 +451,6 @@ begin
           'int user(Local value) { return value.alpha_one; }'#10'int two() { return size() + value_0 + place(); }'#10'// key 0'#10;
       end;
       TFile.WriteAllText(MainFile, Text);
-      Name := 'LapisFileLoad' + IntToStr(GetCurrentProcessId);
-      Shared := OpenShared(Name);
-      Shared^.PartLine := 1;
       Manager := TLspManager.Create(Setup);
       if Kind = 'py' then Session := Manager.Bind(MainFile, Folder, TToldPyright) else Session := Manager.Bind(MainFile, Folder, TToldClangd);
       DiskTimer := TTimer.Create(nil);
@@ -621,6 +461,7 @@ begin
       Timer := TTimer.Create(nil);
       Timer.Interval := 15;
       Timer.OnTimer := GraphTick;
+      FeedGraph := True;
       {$ENDIF}
       Limit := Counter + 30 * Frequency;
       while (Session.State <> csReady) and (Counter < Limit) do Wait(Counter + Frequency div 100);
@@ -628,6 +469,10 @@ begin
       Wait(Counter + 3 * Frequency);
       for Op := Low(Op) to High(Op) do Operate(Op, False);
       Wait(Counter + 2 * Frequency);
+      {$IFNDEF CONTROL}
+      DrainGraph;
+      FeedGraph := True;
+      {$ENDIF}
       Told.Clear;
       Ticks.Clear;
       Stalls.Clear;
@@ -636,11 +481,7 @@ begin
       R.Add('threadsBefore', ThreadCount);
       R.Add('handlesBefore', HandleCount);
 
-      FillChar(Start, SizeOf(Start), 0);
-      Start.cb := SizeOf(Start);
-      Command := UTF8Decode(Format('"%s" --write %s "%s" %s %s %d "%s"', [ParamStr(0), Name, Folder, Kind, ScenarioNames[Scenario], Seed,
-        ChangeFileExt(Output, '.writer.log')]));
-      if not CreateProcessW(nil, PWideChar(Command), nil, nil, False, CREATE_NO_WINDOW, nil, nil, @Start, @Writer) then RaiseLastOSError;
+      Writer := StartWriter(Folder, Kind, ScenarioNames[Scenario], Seed, ChangeFileExt(Output, '.writer.log'));
       Began := Counter;
       Limit := Began + Int64(Seconds) * Frequency;
       Base := Began;
@@ -665,6 +506,7 @@ begin
       Writing := Ms(Counter - Began) / 1000 - 1;
       During := GraphRight;
       Shared^.Stop := 1;
+      {$IFNDEF CONTROL}DrainGraph;{$ENDIF}
       Limit := Counter + 60 * Frequency;
       while (Shared^.Done = 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
       if Shared^.Done = 0 then Error := 'the writer did not end';
@@ -674,8 +516,14 @@ begin
       R.Add('handlesAfter', HandleCount);
       {$IFNDEF CONTROL}
       I := GraphRight;
+      // One post-write request checks recovery without feeding the teardown.
       Limit := Counter + 10 * Frequency;
-      while (GraphRight = I) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      while (Session.State <> csReady) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      FeedGraph := True;
+      GraphTick(nil);
+      FeedGraph := False;
+      while (GraphTicket <> 0) and (Counter < Limit) do Wait(Counter + Frequency div 100);
+      DrainGraph;
       After := GraphRight > I;
       Timer.Free;
       Broker.Free;
@@ -716,8 +564,13 @@ begin
     R.Add('graphRight', During); // answers beside the operations
     R.Add('graphOld', GraphOld);
     R.Add('graphAfter', After);
+    {$IFNDEF CONTROL}
+    R.Add('graphAccounting', TJSONObject.Create(['submitted', GraphSubmitted, 'sent', GraphSent, 'finished', GraphSent, 'unsent', GraphUnsent]));
+    {$ENDIF}
+    Outcomes.Integers['timeout'] := Outcomes.Get('timeout', 0);
+    R.Add('graph', Outcomes);
     R.Add('error', Error);
-    if Error = '' then R.Add('status', 'complete') else R.Add('status', 'failed');
+    if (Error = '') and (Failures = 0) then R.Add('status', 'complete') else R.Add('status', 'failed');
     L.Text := R.AsJSON;
     L.SaveToFile(Output);
   finally
@@ -726,7 +579,7 @@ begin
   end;
   WriteLn(Format('%s %s %s: batches %d, failures %d, graph %d right %d old %s', [Kind, ScenarioNames[Scenario], ConditionNames[Condition], Batch,
     Failures, GraphRight, GraphOld, Error]));
-  if Error <> '' then Halt(1);
+  if (Error <> '') or (Failures > 0) then Halt(1);
 end;
 
 { The check of the check }
@@ -734,9 +587,9 @@ end;
 function SelfTest(const Folder: String): Boolean;
 var Failed: Integer;
 
-  function Path(const Kind: String; S: TFileScenario; C: TFileCondition): String;
+  function Path(const Kind: String; S: TFileScenario; C: TFileCondition; Round: Integer = 1): String;
   begin
-    Result := Format('%s\%s-%s-%s-r1.json', [Folder, Kind, ScenarioNames[S], ConditionNames[C]]);
+    Result := Format('%s\%s-%s-%s-r%d.json', [Folder, Kind, ScenarioNames[S], ConditionNames[C], Round]);
   end;
 
   function Fill(Count: Integer; Value: Double): TJSONArray;
@@ -753,21 +606,32 @@ var Failed: Integer;
   end;
 
   // A good result of every run.
-  procedure Good;
-  var Kind: String; S: TFileScenario; C: TFileCondition; Op: TFileOp; R: TJSONObject;
+  procedure Good(Rounds: Integer = 1; Attempts: Integer = 100);
+  var Kind: String; S: TFileScenario; C: TFileCondition; Op: TFileOp; R: TJSONObject; Round: Integer;
   begin
-    for Kind in KindNames do for S := Low(S) to High(S) do for C := Low(C) to High(C) do begin
-      R := TJSONObject.Create(['kind', Kind, 'scenario', ScenarioNames[S], 'condition', ConditionNames[C], 'round', 1, 'status', 'complete',
+    for Round := 1 to Rounds do for Kind in KindNames do for S := Low(S) to High(S) do for C := Low(C) to High(C) do begin
+      R := TJSONObject.Create(['kind', Kind, 'scenario', ScenarioNames[S], 'condition', ConditionNames[C], 'round', Round, 'status', 'complete',
         'error', '', 'failures', 0, 'batches', 20, 'writing', 70.0, 'graphRight', 9, 'graphOld', 0, 'graphAfter', True, 'threadsBefore', 9,
         'threadsAfter', 9, 'handlesBefore', 200, 'handlesAfter', 201, 'watchesLeft', 0]);
-      for Op := Low(Op) to High(Op) do R.Add(OpNames[Op], Fill(100, 30));
+      R.Add('graph', TJSONObject.Create(['answered', 9, 'timeout', 0]));
+      for Op := Low(Op) to High(Op) do R.Add(OpNames[Op], Fill(Attempts, 30));
       if BatchScenario(S) then R.Add('told', Fill(20, 1)) else R.Add('told', Fill(1, 20 * Ord(S = fsSteady)));
       R.Add('right', Fill(20 * Ord(BatchScenario(S)), 1400));
       R.Add('served', Fill(20 * Ord(BatchScenario(S)), 200));
       R.Add('ticks', Fill(50, 0.1));
       R.Add('stalls', Fill(2, 9));
-      Save(Path(Kind, S, C), R);
+      Save(Path(Kind, S, C, Round), R);
     end;
+  end;
+
+  // Another time for the hover of the candidate in one round only.
+  procedure Lone(Round: Integer; Value: Double);
+  var R: TJSONObject;
+  begin
+    R := GetJSON(TFile.ReadAllText(Path('cpp', fsSave, fcCandidate, Round))) as TJSONObject;
+    R.Delete('hover');
+    R.Add('hover', Fill(25, Value));
+    Save(Path('cpp', fsSave, fcCandidate, Round), R);
   end;
 
   // Why: '' if it must be accepted, or a part of the reason.
@@ -804,7 +668,7 @@ var Failed: Integer;
     Result := A;
   end;
 
-var S: TFileScenario; C: TFileCondition; Kind: String;
+var S: TFileScenario; C: TFileCondition; Kind: String; Round: Integer;
 begin
   Failed := 0;
   ForceDirectories(Folder);
@@ -812,6 +676,18 @@ begin
   Expect('good results are accepted', '');
   Expect('a round that was not made', 'REFUSED cpp-quiet-r2', 100, 2);
   Expect('fewer attempts than the gate wants', 'too few', 50);
+  // Four rounds of 25, each condition at each place once. They count as one row.
+  Good(4, 25);
+  Expect('four rounds of 25', '', 25, 4);
+  Expect('three of them', 'too few', 25, 3);
+  Lone(3, 60);
+  Expect('one slow round does not pass alone', 'hover is 30.0 ms slower', 25, 4);
+  Good(4, 25);
+  SysUtils.DeleteFile(Path('py', fsSave, fcM7, 3));
+  Expect('a round that is missing', 'REFUSED py-save-r3: m7', 25, 4);
+  Good(4, 24);
+  Expect('short rounds', '24 attempts of hover instead of 25', 25, 4);
+  for Round := 1 to 4 do for Kind in KindNames do for S := Low(S) to High(S) do for C := Low(C) to High(C) do SysUtils.DeleteFile(Path(Kind, S, C, Round));
   for Kind in KindNames do for S := Low(S) to High(S) do for C := Low(C) to High(C) do begin
     Good;
     SysUtils.DeleteFile(Path(Kind, S, C));
@@ -852,6 +728,8 @@ begin
   Change('a graph that stays silent', 'after the end of the writing', 'graphAfter', TJSONBoolean.Create(False));
   Change('a thread too many', 'threads 9 -> 12', 'threadsAfter', TJSONIntegerNumber.Create(12));
   Change('handles that stay', 'handles 200 -> 217', 'handlesAfter', TJSONIntegerNumber.Create(217));
+  Change('graph requests that nobody counted', 'not counted', 'graph', nil);
+  Change('graph requests that timed out are told, not refused', '', 'graph', TJSONObject.Create(['answered', 9, 'timeout', 3]));
   Change('a watch that stays', 'did not end', 'watchesLeft', TJSONIntegerNumber.Create(1));
   for Kind in KindNames do for S := Low(S) to High(S) do for C := Low(C) to High(C) do SysUtils.DeleteFile(Path(Kind, S, C));
   WriteLn(Failed, ' failed');
@@ -862,7 +740,6 @@ function timeBeginPeriod(Period: DWORD): DWORD; stdcall; external 'winmm.dll';
 
 var L: TStringList; Ok: Boolean;
 begin
-  QueryPerformanceFrequency(Frequency);
   try
     if ParamStr(1) = '--write' then WriteFiles
     else if ParamStr(1) = '--selftest' then begin

@@ -36,6 +36,7 @@ function BatchScenario(Scenario: TFileScenario): Boolean;
 function Percentile95(const Values: TArray<Double>): Double;
 // Reads all results in Folder. Lines: a table and every reason to refuse them.
 // True only if every kind, scenario, condition and round is there and within the limits.
+// All rounds of a row count together: Rounds times Attempts must be at least 100.
 function CheckResults(const Folder: String; Rounds, Attempts: Integer; Lines: TStrings): Boolean;
 
 implementation
@@ -91,7 +92,7 @@ var
   Round: Integer;
   S: TFileScenario;
   C: TFileCondition;
-  Runs: array[TFileCondition] of TJSONObject;
+  All: array of array[TFileCondition] of TJSONObject; // by round
   Ok, Complete: Boolean;
 
   procedure Refuse(const Why: String);
@@ -100,9 +101,17 @@ var
     Ok := False;
   end;
 
+  // Of this round.
   function Samples(C: TFileCondition; const Key: String): TArray<Double>;
   begin
-    Result := Numbers(Runs[C].Find(Key));
+    Result := Numbers(All[Round - 1][C].Find(Key));
+  end;
+
+  function Pooled(C: TFileCondition; const Key: String): TArray<Double>;
+  var I: Integer;
+  begin
+    Result := nil;
+    for I := 0 to High(All) do Result := Result + Numbers(All[I][C].Find(Key));
   end;
 
   function Highest(const Values: TArray<Double>): Double;
@@ -116,7 +125,7 @@ var
   procedure CheckRun(C: TFileCondition);
   var R: TJSONObject; Op: TFileOp; Told: TArray<Double>; I, Batches: Integer; Seconds: Double;
   begin
-    R := Runs[C];
+    R := All[Round - 1][C];
     if (R.Get('kind', '') <> Kind) or (R.Get('scenario', '') <> ScenarioNames[S]) or (R.Get('condition', '') <> ConditionNames[C]) or
       (R.Get('round', 0) <> Round) then Refuse('the result belongs to another run');
     if R.Get('status', '') <> 'complete' then Refuse('not complete: ' + R.Get('error', ''));
@@ -128,6 +137,11 @@ var
     Seconds := R.Get('writing', -1.0);
     if (Batches < 1) and (S <> fsQuiet) then Refuse('nothing was written');
     if not BatchScenario(S) and (Seconds < 60) then Refuse(Format('%.0f s of writing instead of 60', [Seconds]));
+    if C in [fcOff, fcCandidate] then begin
+      if not (R.Find('graph') is TJSONObject) then raise Exception.Create('the graph requests were not counted');
+      if R.Objects['graph'].Get('timeout', 0) > 0 then
+        Lines.Add(Format('GRAPH TIMEOUTS %s %s: %s', [Name, ConditionNames[C], R.Objects['graph'].AsJSON]));
+    end;
     if C in [fcM7, fcOff] then Exit; // these servers are not told
     Told := Samples(C, 'told'); // messages for each batch, or in all
     if BatchScenario(S) then begin
@@ -147,19 +161,25 @@ var
   end;
 
   procedure Compare;
-  var Op: TFileOp; A, B, Limit, Base: Double; Text: String; Ticks: TArray<Double>; I: Integer; Right: TArray<Double>; R: TJSONObject;
+  var Op: TFileOp; A, B, Limit, Base: Double; Text: String;
   begin
     for Op := Low(Op) to High(Op) do begin
-      A := Percentile95(Samples(fcM7Told, OpNames[Op]));
-      B := Percentile95(Samples(fcCandidate, OpNames[Op]));
+      A := Percentile95(Pooled(fcM7Told, OpNames[Op]));
+      B := Percentile95(Pooled(fcCandidate, OpNames[Op]));
       Base := A;
       if Op = foDiagnostics then Base := Max(0, A - Debounce);
       if Op = foTyping then Limit := TypingMs else Limit := Max(MostMs, MostShare * Base);
-      Text := Format('| %s | %s | %.1f | %.1f | %.1f | %.1f | %+.1f of %.1f |', [Name, OpNames[Op], Percentile95(Samples(fcM7, OpNames[Op])), A,
-        Percentile95(Samples(fcOff, OpNames[Op])), B, B - A, Limit]);
+      Text := Format('| %s | %s | %.1f | %.1f | %.1f | %.1f | %+.1f of %.1f |', [Name, OpNames[Op], Percentile95(Pooled(fcM7, OpNames[Op])), A,
+        Percentile95(Pooled(fcOff, OpNames[Op])), B, B - A, Limit]);
       Lines.Add(Text);
       if B - A > Limit then Refuse(Format('%s is %.1f ms slower at p95, at most %.1f', [OpNames[Op], B - A, Limit]));
     end;
+  end;
+
+  // What a single moment of a single run decides.
+  procedure CheckCandidate;
+  var Base: Double; Ticks, Right: TArray<Double>; I: Integer; R: TJSONObject;
+  begin
     Ticks := Samples(fcCandidate, 'ticks');
     if Ticks = nil then Refuse('no graph ticks');
     if Highest(Ticks) > TickMs then Refuse(Format('a graph tick took %.1f ms', [Highest(Ticks)]));
@@ -171,35 +191,37 @@ var
       for I := 0 to High(Right) do
         if Right[I] > LateMs + Base then Refuse(Format('diagnostics were right %.0f ms after batch %d, at most %.0f', [Right[I], I + 1, LateMs + Base]));
     end;
-    R := Runs[fcCandidate];
+    R := All[Round - 1][fcCandidate];
     if R.Get('graphOld', -1) <> 0 then Refuse(Format('%d graph answers with an old position', [R.Get('graphOld', -1)]));
     // While somebody writes all the time, there is no moment at which an answer would hold.
     if (S <> fsSteady) and (R.Get('graphRight', 0) < 1) then Refuse('the graph had no answer');
     if not R.Get('graphAfter', False) then Refuse('the graph does not answer after the end of the writing');
+    // The author's own check for leaks. The gate has no such limits.
     if (R.Get('threadsAfter', 999999) > R.Get('threadsBefore', 0) + 2) or (R.Get('handlesAfter', 999999) > R.Get('handlesBefore', 0) + 16) then
-      Refuse(Format('threads %d -> %d, handles %d -> %d', [R.Get('threadsBefore', -1), R.Get('threadsAfter', -1), R.Get('handlesBefore', -1), R.Get('handlesAfter', -1)]));
+      Refuse(Format('leak check: threads %d -> %d, handles %d -> %d', [R.Get('threadsBefore', -1), R.Get('threadsAfter', -1), R.Get('handlesBefore', -1), R.Get('handlesAfter', -1)]));
     if R.Get('watchesLeft', -1) <> 0 then Refuse('a watch did not end');
   end;
 
 begin
   Ok := True;
   if Rounds < 1 then Rounds := 1;
-  if Attempts < LeastAttempts then begin
+  if Rounds * Attempts < LeastAttempts then begin
     Name := 'the check';
-    Refuse(Format('%d attempts are too few, at least %d', [Attempts, LeastAttempts]));
+    Refuse(Format('%d attempts are too few, at least %d', [Rounds * Attempts, LeastAttempts]));
   end;
   Lines.Add('| Run | Operation | M7, p95 ms | M7 told | Watch off | Candidate | Candidate - M7 told |');
   Lines.Add('|---|---|---|---|---|---|---|');
   for Kind in KindNames do
-    for S := Low(S) to High(S) do
-      for Round := 1 to Rounds do begin
-        Name := Format('%s-%s-r%d', [Kind, ScenarioNames[S], Round]);
-        FillChar(Runs, SizeOf(Runs), 0);
-        try
-          Complete := True;
+    for S := Low(S) to High(S) do begin
+      All := nil;
+      SetLength(All, Rounds);
+      try
+        Complete := True;
+        for Round := 1 to Rounds do begin
+          Name := Format('%s-%s-r%d', [Kind, ScenarioNames[S], Round]);
           for C := Low(C) to High(C) do
             try
-              Runs[C] := Load(Folder + '\' + Format('%s-%s-%s-r%d.json', [Kind, ScenarioNames[S], ConditionNames[C], Round]));
+              All[Round - 1][C] := Load(Folder + '\' + Format('%s-%s-%s-r%d.json', [Kind, ScenarioNames[S], ConditionNames[C], Round]));
               CheckRun(C);
             except
               on E: Exception do begin
@@ -207,16 +229,22 @@ begin
                 Complete := False;
               end;
             end;
-          if Complete then
-            try
-              Compare;
-            except
-              on E: Exception do Refuse(E.Message);
-            end;
-        finally
-          for C := Low(C) to High(C) do Runs[C].Free;
         end;
+        if Complete then
+          try
+            for Round := 1 to Rounds do begin
+              Name := Format('%s-%s-r%d', [Kind, ScenarioNames[S], Round]);
+              CheckCandidate;
+            end;
+            Name := Format('%s-%s', [Kind, ScenarioNames[S]]);
+            Compare;
+          except
+            on E: Exception do Refuse(E.Message);
+          end;
+      finally
+        for Round := 1 to Rounds do for C := Low(C) to High(C) do All[Round - 1][C].Free;
       end;
+    end;
   if Ok then Lines.Add('ACCEPTED') else Lines.Add('REFUSED');
   Result := Ok;
 end;
