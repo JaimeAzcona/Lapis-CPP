@@ -90,6 +90,7 @@ type
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
     FExternalTools: TExternalTools;
+    FExternalUnread: Boolean; // the file could not be read, so FExternalTools is not its content
     FExternalRunner: TExternalRunner;
     FExternalMenu, FExternalStop: TMenuItem;
     FCompileItem, FRunItem, FCompileRunItem: TMenuItem;
@@ -678,6 +679,7 @@ begin
   except
     on E: Exception do begin
       FExternalTools := nil;
+      FExternalUnread := True;
       LogLine('Could not load external tools. ' + E.Message);
     end;
   end;
@@ -1171,13 +1173,25 @@ begin
 end;
 
 procedure TMainForm.ExternalConfigAction(Sender: TObject);
-var D: TExternalToolsDialog; Tools: TExternalTools;
+var D: TExternalToolsDialog; Tools: TExternalTools; FileName, Kept: String;
 begin
+  FileName := ExtractFilePath(FSettings) + 'external-tools.json';
+  if FExternalUnread then
+    try
+      LoadExternalTools(FileName, Tools);
+      FExternalTools := Tools;
+      FExternalUnread := False;
+      RebuildExternalMenu;
+    except
+      on E: Exception do LogLine('Could not load external tools. ' + E.Message);
+    end;
   D := TExternalToolsDialog.CreateFor(FExternalTools);
   try
     if not D.Edit(Tools) then Exit;
     try
-      SaveExternalTools(ExtractFilePath(FSettings) + 'external-tools.json', Tools);
+      Kept := SaveExternalTools(FileName, Tools, FExternalUnread);
+      if Kept <> '' then LogLine('The external tools file that could not be read was kept as ' + Kept);
+      FExternalUnread := False;
       FExternalTools := Tools;
       RebuildExternalMenu;
     except
