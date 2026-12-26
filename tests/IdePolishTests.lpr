@@ -5,7 +5,7 @@ program IdePolishTests;
 uses Interfaces, Forms, ConsoleTestRunner,
   IdePolishGitTests, IdePolishTerminalTests, IdePolishThemeTests, IdePolishOptionsTests,
   IdePolishBuildTests, IdePolishProjectTests, IdePolishDocumentTests,
-  IdePolishNativeTests, IdePolishSearchTests;
+  IdePolishNativeTests, IdePolishSearchTests, IdePolishFormatTests;
 
 var Runner: TTestRunner;
 begin

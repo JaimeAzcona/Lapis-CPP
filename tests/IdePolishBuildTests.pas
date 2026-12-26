@@ -21,6 +21,7 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
+    procedure EnvironmentOverridesCaptureDefaults;
     procedure CleanRefusesUnrelatedExecutable;
     procedure CompilerFailureAfterClosingOutput;
     procedure CancelAfterClosingOutput;
@@ -28,7 +29,23 @@ type
 
 implementation
 
-uses CompilerProfile, FpcFiles;
+uses CompilerProfile, FpcFiles, ProcessRun;
+
+procedure TBuildTests.EnvironmentOverridesCaptureDefaults;
+var Entry, Env: String; Count: Integer;
+begin
+  Env := BuildEnvironment('', ['PYTHONIOENCODING=utf-8', 'PythonIOEncoding=ascii', 'KEY=a=b', 'invalid', '=empty']);
+  Count := 0;
+  for Entry in Env.Split([#0]) do
+    if SameText(Copy(Entry, 1, Pos('=', Entry) - 1), 'PYTHONIOENCODING') then begin
+      Inc(Count);
+      AssertEquals('PythonIOEncoding=ascii', Entry);
+    end;
+  AssertEquals(1, Count);
+  AssertTrue(Pos(#0'KEY=a=b'#0, Env) > 0);
+  AssertEquals(0, Pos(#0'invalid'#0, Env));
+  AssertEquals(0, Pos(#0'=empty'#0, Env));
+end;
 
 // Act as the compiler, checking the exact argument boundaries and working
 // directory. Closing the last pipe writer does not end this process.

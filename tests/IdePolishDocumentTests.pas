@@ -18,6 +18,7 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
+    procedure OverlappingDelimitersPreserveSelection;
     procedure UTF16WithoutNullBytesRejected;
     procedure LockedDestinationKeepsUnsavedEdit;
     procedure UnrepresentableEditKeeps1252File;
@@ -63,6 +64,20 @@ begin
   SysUtils.DeleteFile(FCopy);
   RemoveDir(FDir + '\recovery');
   RemoveDir(FDir);
+end;
+
+procedure TDocumentTests.OverlappingDelimitersPreserveSelection;
+begin
+  E.Text.SelText := '/*/';
+  E.Text.SelectAll;
+  E.Comment(ccInline);
+  AssertEquals('/*' + '/*/' + '*/', E.BufferText);
+  E.Text.Undo;
+  AssertEquals('/*/', E.BufferText);
+  E.Text.Redo;
+  E.Text.SelectAll;
+  E.Comment(ccInline);
+  AssertEquals('/*/', E.BufferText);
 end;
 
 procedure TDocumentTests.UTF16WithoutNullBytesRejected;

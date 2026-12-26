@@ -341,7 +341,7 @@ begin
       while (X <= Length(S)) and (S[X] in [#9, ' ']) do Inc(X);
       Y := Length(S);
       while (Y > 0) and (S[Y] in [#9, ' ']) do Dec(Y);
-      if (Copy(S, X, 2) = '/*') and (Y - 1 > X) and (Copy(S, Y - 1, 2) = '*/') then begin
+      if (Copy(S, X, 2) = '/*') and (Y - X >= 3) and (Copy(S, Y - 1, 2) = '*/') then begin
         S := Copy(S, 1, X - 1) + Copy(S, X + 2, Y - X - 3) + Copy(S, Y + 1, MaxInt);
         FText.SelText := S;
         if E.Y = B.Y then Dec(E.X, 4) else Dec(E.X, 2);
