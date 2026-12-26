@@ -201,7 +201,7 @@ foreach ($pass in 1,2) {
     try {
         $main = Find-Window '\|Window\|.*theme.cpp - Lapis'
         $all = [LapisIde]::Children($main)
-        $status = $all | Where-Object { $_ -match '\|Static\|\s*Ready$' } | Select-Object -First 1
+        $status = $all | Where-Object { $_ -match '\|Static\|\s*(Ready|Using .+\. Check compilers, debugging and Python in Tools > Toolchain Setup\.)$' } | Select-Object -First 1
         if (!$status) { throw "Missing status area. $all" }
         $status = [IntPtr][long]($status -split '\|')[0]
         $tabs = $all | Where-Object { $_ -match '\|SysTabControl32\|' } |
