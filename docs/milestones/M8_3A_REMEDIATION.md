@@ -170,12 +170,12 @@ Definitions, symbols and other replies still use a tree. The limit of 512 MiB is
 | A server exits with 0 while a child holds its pipes | Waiting requests end with an error, and the session restarts |
 | A reply was lost and its owner is not clear | Only requests that were really sent can end. If several are possible, the client waits until the server has been quiet for 1 s |
 | A length that cannot be read | Its request ends with an error instead of waiting for ever |
-| A request that is never answered | Ends after 120 s in which the server did nothing at all |
-| A server that writes without a pause | Held the UI thread for up to 20.5 s. The reader now pauses, longest wait 0.66 s in the test. This was also the hang at the end of the program |
+| A request that is never answered | Ends after the server was silent for 120 s in sum. Work turns this clock back as fast as rest advances it |
+| A server that writes without a pause | Held the UI thread for up to 20.5 s. Messages now come in turns, [see below](#transport-merged). This was also the hang at the end of the program |
 | The note about missing references | Uses the real limit of the running clangd, and says when the index is still being built |
 | A wrongly encoded path, or a number out of range, in a reply | Raised an exception, and the command got no answer. The path is now taken literally, and a place with such a number is left out (`eead26c`) |
 
-**Still open there:** up to 1,024 waiting messages are still delivered in one go.
+The delivery of up to 1,024 waiting messages in one go was corrected [on 2026-12-25](#transport-merged).
 
 **What the servers really report (merged with `759c98e`).** Tests with hand-written truth for C, C++ and Python are described in [their own page](M8_3A_SEMANTICS.md). No false edge passed the new check. It confirms that a place names a symbol, never that it calls it.
 
@@ -301,7 +301,35 @@ Each audit was made by a reviewer who had not written the code. The lead checked
 
 On the merged source 1,615 isolation, 2,117 core, 1,793 Spiderweb and 83 location checks pass, and the IDE builds. The number of isolation checks differs by a few from run to run, and the reason has not been looked into.
 
+### Transport, merged
+
+- **Input and painting get their turn.** One window message used to deliver everything that waited, up to 1,024 messages. Now the window looks for input and painting after about 12 ms, at most about 50 ms, unless one callback takes longer. While they always wait, delivery gets about half of the time. All servers share these turns, and the order of the messages stays.
+- **The message loop always comes to its end.** A server that never stops, whose messages cause slow painting, kept `ProcessMessages`, `ShowModal` and the end of the program waiting for 11 to 15 s in the test. Now each returns within about 0.3 s, by a longer rest every 100 ms.
+- **The thread that reads graph replies runs at normal priority.** It ran below, to protect typing. Programs that used every processor then kept it from running, and requests ended after 5 s although their replies had arrived: 10 of 16 replies of 8 MiB with 32 busy processes, now none. Whether typing suffers is still to be measured. The architecture asks for low-priority workers, so the operator should confirm this exception.
+- **The price:** if painting always waits, the reply behind 900 messages takes 379 ms instead of 188 ms on an idle machine, and about 1,360 instead of 1,070 ms on a busy one. Before, the window was painted once in that time. Without painting it is 198 instead of 187 ms, and 650 instead of 1,050 ms on a busy machine. These are diagnostic values.
+- Diagnostics with a version out of range are ignored.
+- Tests: `TransportTurns.pas` and `siderank` in `SideLaneTests.pas`, both in `TransportTests`.
+
+### File monitoring, merged
+
+- **Pyright's configuration** is noticed also above the project, and in files that it `extends`. It no longer makes Python start again and again: at most once in 10 s, and only when nothing cheaper works.
+- **Folders without sources** no longer count as changes. A lost notice, a refused watch, a replaced project folder and a server that is ready too early are handled.
+- **A broken file could end the IDE.** The JSON parser went down one level for each bracket, without a limit. About 14,000 in `pyrightconfig.json`, or a million in a file of CMake, vcpkg, the compile commands, the project settings or the external tools, were enough. Every reader of JSON text now refuses more than 512 levels.
+- Tests: `FileWatchTests`, 387 checks.
+- **Its cost has not been measured.** The measurement exists, but has not been run.
+
+### Semantics, merged
+
+The check for edges is stricter, in the test harness only, see [its page](M8_3A_SEMANTICS.md). Another reviewer then wrote C, C++ and Python projects before reading it. No false edge was accepted, and no use was taken for a call. Of 63 true edges in Python only 25 were accepted. One missing call was not mentioned, which is being corrected.
+
 ### Known limits found by the audits
+
+- If Windows gives neither a timer nor a thread, messages are delivered without breaks, as before. With the timer alone, nothing is delivered while painting never stops.
+- Changes behind a junction or link inside the project are not seen. File systems that send no notifications are not watched, and nothing says so. Network folders were not tested.
+- A changed configuration above the project, or one named by `extends`, is noticed within about 6 s. If the project folder is missing, or while a program keeps writing matching files, the graph waits. If a file system refuses the watch, the graph waits 10 to 15 s when a project opens.
+- After an external change, corrected diagnostics get no priority of 3 s over the graph, because only missing diagnostics count.
+- While Lapis++ looks into a new folder or reads Pyright's configuration, Windows can briefly refuse another program that renames or deletes that folder, or replaces that file in one step.
+- A very large number of changes at once, also in folders such as `.git`, makes the servers look at everything again.
 
 - If Windows has no memory left even for small blocks, the program can end without a message. Raising an exception needs memory in FPC 3.2.2, and that fails again without end. Large replies that do not fit are normally refused with an error.
 - The limits of 512 MiB for one message and 64 MiB for waiting messages do not bound the whole program. A message no longer counts once its callback runs, and an empty queue admits one message of any allowed size. So one tree in use and one waiting can exist together, plus their text.

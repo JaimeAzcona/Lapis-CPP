@@ -34,7 +34,7 @@ Every point was confirmed in the code of M7, which M8.2 had not changed.
 | `Source/Lazarus/LspOutbox.pas` | A second, small queue for graph frames, used only when no editor frame waits. A graph frame that has not been written can be taken back. The UI thread wakes nobody for it: a timer wakes the writer, see [long graph ticks](#long-graph-ticks) |
 | `Source/LspDocuments.pas` | Counts every change to any open document. Holds edits back while the server is far behind, then sends the latest text once |
 | `Source/LspSession.pas` | A lease that names one connection and is never reused, and the narrow set of calls the broker uses |
-| `Source/Lazarus/SpiderBroker.pas` (new) | Admission, scheduling, fences, cancellation, time limits and one outcome for each ticket. Replies are cut into items on a low-priority thread |
+| `Source/Lazarus/SpiderBroker.pas` (new) | Admission, scheduling, fences, cancellation, time limits and one outcome for each ticket. Replies are cut into items on one thread at normal priority, without the boost that Windows gives a woken thread |
 
 **Editor first.** An editor request or edit ends all graph work on that connection first: a waiting graph frame is taken back, and one already sent is cancelled ahead of the editor's message. No new graph request starts while an editor request is pending, during 500 ms after input, or while any buffer of that language is unsent.
 

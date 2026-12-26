@@ -20,17 +20,21 @@ The operator [decided all open questions](M8_3A_QUALIFICATION.md#decisions-of-th
 - Each works in its own worktree below `C:\Users\jazco\.codex\worktrees\m83a-audit`, branch `m83a-audit-<name>`.
 - Reports are in `third_party/out/m83/audit` of the `m8-wip` worktree. Git ignores them, so the results also go into the remediation page.
 
-State at 15:07 on 2026-12-25. Only the corrections named as merged are on `m8-wip`. The others are committed on their branches.
+State at 20:40 on 2026-12-25. Only the corrections named as merged are on `m8-wip`. The others are on their branches.
 
 | Audit | Findings | Correction |
 |---|---|---|
-| Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Two P3 | **Not merged.** Delivery in turns is written. A second reviewer found four defects, which are fixed. That version made editor replies slower under constant painting and under load, so its values were changed again. Open: the figures for them, and the final review |
+| Transport | One window message delivers all waiting messages, 900 of 900 in the test (P1). The reader pauses although the editor is idle (P2). Later reviews: a message loop that did not end during a flood (P2), and graph replies that timed out on a busy machine because their thread had a low priority (P2) | Merged, `0b9b03a` and `93e02a8`, after three reviews. Open: a measurement of typing with the new priority, and a test for one small correction |
 | Memory | A damaged message of 100 KB can end the IDE, past the depth guard (rated P1). The memory estimate is up to 11% too low. Four P3 | Merged, `e960319`. Isolation, core and location tests pass, and the IDE builds |
-| File monitoring | Six P2, no P0 or P1. The review of the corrections found eight more, three of them P2 | **Not merged.** All corrections are committed. Open: the test runs, the check of the last corrections, and the measurement of the cost, which has never run |
-| Qualification | 13, five of them P1. The review of the new harness found that it could still say "passed" wrongly, for example by repeating rounds | **Not merged.** Corrections are committed. Open: the check by the same reviewer. The operator will have to rule on `delay40`, and perhaps on clangd `stream` |
-| Semantics | The prover accepted 15 false edges in new fixtures | Merged, `dfa8ff3`, harness only. No known false edge passes, but the author of the check also wrote its tests. A blind test by another reviewer is under way |
-| Concurrency | Three P2: the UI thread could wait for a suspended reader, also without a graph; a failed allocation ended the graph decoder, or restarted the editor's connection. Four P3 | `2b6efa2`, `551bcb9`, `58818a7`. Isolation tests pass (1,617) and the IDE builds. `SideLaneTests` is not yet called by `TransportTests.lpr`, and the real servers were not run |
+| File monitoring | Six P2, no P0 or P1. Two reviews of the corrections found thirteen more, four of them P2. One was a broken configuration file that ends the IDE | Merged, `8169445`. Open: **the measurement of the cost, which has never run** |
+| Qualification | 13, five of them P1. The review of the new harness found five more. The worst: a failed step could be repeated until it passed | **Not merged.** The five are being corrected. The operator will have to rule on `delay40`, and probably on `stream` |
+| Semantics | The prover accepted 15 false edges in new fixtures | Merged, `dfa8ff3`, harness only. A blind test by another reviewer found no false edge, but one missing call without a word. That is being corrected on the branch |
+| Concurrency | Three P2: the UI thread could wait for a suspended reader, also without a graph; a failed allocation ended the graph decoder, or restarted the editor's connection. Four P3 | Merged. `SideLaneTests` now runs with `TransportTests` |
 | Rename prompt, found by the qualification audit | It opened in more than 50 ms, in M7 too | `70a8136`: plain buttons. `EditorTests` 626 of 626. The gain is only a diagnostic value so far |
+
+**Tests of the merged source** (`f68d5af`, `test-all.sh`, 2026-12-25): everything passed but one of the isolation checks, among it 626 editor, 2,222 core, 1,793 Spiderweb, 249 location, 387 file and 705 transport checks. The program contains no graph requests. The failed check looked for a request that had already been answered. With a pause of 50 ms before it, it failed 3 of 3 times, and each time the answer was there. It now accepts the answer too, and the isolation tests passed 3 of 3 times. An earlier full run, before the thread of the graph replies got the normal priority, failed twice beside 32 busy processes.
+
+**Found on the way, older than this work:** if `external-tools.json` cannot be read, the next OK in the tools dialog overwrites it. Branch `m83a-audit-tools`.
 
 ### For the next session
 
