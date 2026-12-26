@@ -209,6 +209,9 @@ const
   GapName: array[TGapKind] of String = ('callers not searched', 'callers by other names not searched',
     'calls outside functions not reported', 'calls through values not reported', 'too many callers', 'file not read', 'name in the file not explained',
     'no answer', 'definition does not agree', 'unsaved header', 'request limit', 'stopped', 'calls in the text not reported');
+  // Part of every answer. Nothing in the text or in a reply gives these a place.
+  NotCovered = 'also not covered: uses of a function that do not call it, and calls that nothing in the text stands for, ' +
+    'like constructors, destructors, operators and what a library calls back';
   VerdictName: array[TVerdict] of String = ('right', 'incomplete', 'wrong', 'no answer');
   OutcomeText: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized',
     'overloaded', 'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected');
@@ -1166,13 +1169,13 @@ end;
 function TDiscovery.CallersText: String;
 begin
   if Callers.Count = 0 then Result := 'Callers not known: ' else Result := Format('%d callers, incomplete: ', [Callers.Count]);
-  Result := Result + GapList(Gaps, gpIndirect);
+  Result := Result + GapList(Gaps, gpIndirect) + '; ' + NotCovered;
 end;
 
 function TDiscovery.CallsText: String;
 begin
   if Calls.Count = 0 then Result := 'Calls not known: ' else Result := Format('%d calls, incomplete: ', [Calls.Count]);
-  Result := Result + GapList(Gaps, gpCallersNotSearched);
+  Result := Result + GapList(Gaps, gpCallersNotSearched) + '; ' + NotCovered;
 end;
 
 procedure TDiscovery.Finish;

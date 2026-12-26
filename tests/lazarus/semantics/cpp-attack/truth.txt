@@ -24,6 +24,8 @@ fn a.apply
 fn a.passing
 fn a.Holder.ctor
 fn a.Holder.ctor.int
+fn a.pick
+fn a.values
 fn a.main
 fn h.constant
 fn h.Base.dtor
@@ -109,6 +111,9 @@ call a.numbers > l.Number.convert @ k5
 call a.numbers > l.Number.index @ k6
 call a.numbers > l.Number.arrow @ k7
 call a.numbers > l.take @ k8
+call a.numbers > l.take @ k14
+# The argument is converted.
+call a.numbers > l.Number.ctor @ k15
 call a.numbers > l.Number.make @ k9
 call a.numbers > l.Number.make @ k10
 call a.numbers > h.Number.as @ k11
@@ -152,6 +157,15 @@ call a.main > a.aliases @ m12
 call a.main > a.passing @ m13
 call a.main > a.Holder.ctor @ m14
 call a.main > a.Holder.ctor.int @ m15
+use  a.pick > l.helper @ q1
+use  a.values > l.helper @ q2
+use  a.values > l.other @ q3
+use  a.values > l.Base.plain @ q4
+call a.values > a.pick @ q6
+use  a.values > l.helper @ q10
+use  a.values > l.other @ q11
+use  a.main > l.other @ q12
+call a.main > a.values @ m16
 
 open a.dependent @ t1 : depends on the type of value, also through its namespace
 open a.dependent @ t3 : depends on the type of value
@@ -160,9 +174,13 @@ open a.lambdas @ a8 : a lambda, which is no named function
 open a.aliases @ s3 : a reference to a function
 open a.aliases @ s4 : a constant that holds a function
 open a.apply @ p1 : a parameter
+open a.values @ q5 : an entry of a table
+open a.values @ q13 : what the function gives
+open a.values @ q7 : a pointer in a member
+open a.values @ q8 : a pointer to a member
+open a.values @ q9 : a condition chooses
 
 silent a.numbers > l.Number.dtor : the variables end
-silent a.numbers > l.Number.ctor : an argument that is converted
 silent l.literal > l.Number.dtor : when something goes wrong
 silent a.aliases > l.Number.dtor : the temporary objects end
 silent a.main > l.Number.dtor : delete
@@ -255,4 +273,13 @@ gap calls * missing v7 : a virtual method, and the tokens do not tell that the c
 gap calls * missing v3 v8 : other classes override the method, and clangd merges what calls them
 gap calls * missing h1 : the type of the conversion depends on the template
 
-gap silence * missing i1 : a member has the call as its default value, and the constructor does not show it
+gap definition * extra a.values > a.pick @ q13 : at a bracket clangd answers for what is before it
+
+gap outgoing * kind q12 q1 q4 q10 q2 q11 q3 : clangd reports each naming of a function as a call
+
+gap incoming * kind q12 q1 q4 q10 q2 q11 q3 : clangd reports each naming of a function as a call
+
+gap definition * extra a.numbers > l.take @ k15 : at a converted argument clangd names the function that takes it
+gap definition * missing k15 : at a converted argument clangd names the function that takes it
+gap proof * missing k15 : at a converted argument clangd names the function that takes it
+gap calls * missing k15 : at a converted argument clangd names the function that takes it

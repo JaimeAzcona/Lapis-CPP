@@ -18,6 +18,7 @@ type
   TPythonText = class
   private
     FCode, FRaw: TArray<UnicodeString>;
+    FCalls: UnicodeString;    // the whole, where only what an f-string computes is left of strings
     FInside: TArray<Boolean>; // the line starts inside of brackets or of a string
     function LastWord(const S: UnicodeString): UnicodeString;
     function Start(Line: Integer): Integer; // of the statement
@@ -61,13 +62,17 @@ type
     function Settled(const Site, Target: TPlace; out Loose: Boolean; out Why: String): Boolean;
     // For a settled place that the server reports as a call.
     function IsCall(const Site, Target: TPlace; Loose: Boolean; out Why: String): Boolean;
-    // How many places with a name before a bracket are at none of the sites.
+    // A gap for each bracket that looks like a call and is at none of the sites, also
+    // if an entry of a table, a result or a choice is before it. Text only says here
+    // that something is missing.
     procedure Explain(const F: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
+    // A gap for each place of a name that was bound to the target.
+    procedure ExplainCallers(const Target: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
   end;
 
 implementation
 
-uses StrUtils, SpiderBroker, CandidateScan;
+uses StrUtils, Math, SpiderBroker, CandidateScan;
 
 const
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_'];
@@ -80,6 +85,68 @@ function Among(const Word: UnicodeString; const Words: array of String): Boolean
 begin Result := MatchStr(UTF8Encode(Word), Words) end;
 
 { The text }
+
+// Strings become marks and comments spaces, but what stands in the braces of an
+// f-string stays.
+function MaskedCalls(const S: UnicodeString): UnicodeString;
+var Masked: UnicodeString;
+
+  procedure Code(var I: Integer; InBraces: Boolean); forward;
+
+  procedure Text(var I: Integer);
+  var Quote: WideChar; Long, Computed: Boolean; K: Integer;
+  begin
+    K := I - 1;
+    while (K > 0) and IsLetter(S[K]) do Dec(K);
+    Computed := (I - K <= 3) and (Pos('f', LowerCase(UTF8Encode(Copy(S, K + 1, I - K - 1)))) + Pos('t', LowerCase(UTF8Encode(Copy(S, K + 1, I - K - 1)))) > 0);
+    Quote := S[I];
+    Long := (Copy(S, I + 1, 1) = Quote) and (Copy(S, I + 2, 1) = Quote);
+    for K := 0 to 2 * Ord(Long) do begin Masked[I] := InString; Inc(I) end;
+    while I <= Length(S) do begin
+      if S[I] = #10 then begin
+        if not Long and (S[I - 1] <> '\') then Exit;
+        Inc(I);
+      end else if (S[I] = '\') and (I < Length(S)) then begin
+        Masked[I] := InString;
+        if S[I + 1] <> #10 then Masked[I + 1] := InString;
+        Inc(I, 2);
+      end else if (S[I] = Quote) and (not Long or (Copy(S, I + 1, 1) = Quote) and (Copy(S, I + 2, 1) = Quote)) then begin
+        for K := 0 to 2 * Ord(Long) do begin Masked[I] := InString; Inc(I) end;
+        Exit;
+      end else if Computed and (S[I] = '{') then begin
+        if Copy(S, I + 1, 1) = '{' then begin Masked[I] := InString; Masked[I + 1] := InString; Inc(I, 2); Continue end;
+        Inc(I);
+        Code(I, True);
+      end else begin Masked[I] := InString; Inc(I) end;
+    end;
+  end;
+
+  procedure Code(var I: Integer; InBraces: Boolean);
+  var Depth: Integer;
+  begin
+    Depth := 0;
+    while I <= Length(S) do begin
+      if S[I] = '#' then begin
+        while (I <= Length(S)) and (S[I] <> #10) do begin Masked[I] := ' '; Inc(I) end;
+        Continue;
+      end;
+      if (S[I] = '"') or (S[I] = '''') then begin Text(I); Continue end;
+      if S[I] = '{' then Inc(Depth);
+      if S[I] = '}' then begin
+        Dec(Depth);
+        if InBraces and (Depth < 0) then begin Inc(I); Exit end;
+      end;
+      Inc(I);
+    end;
+  end;
+
+var I: Integer;
+begin
+  Masked := S;
+  I := 1;
+  Code(I, False);
+  Result := Masked;
+end;
 
 constructor TPythonText.Create(const Text: String);
 var Whole, Code: UnicodeString; I, K, N, Depth: Integer; Quote: WideChar; C: AnsiChar; Long: Boolean; Starts: TList<Boolean>;
@@ -102,6 +169,7 @@ begin
   inherited Create;
   Whole := UTF8Decode(Text);
   Code := Whole;
+  FCalls := MaskedCalls(Whole);
   Starts := TList<Boolean>.Create;
   try
     Starts.Add(False);
@@ -586,25 +654,204 @@ begin
 end;
 
 procedure TBinding.Explain(const F: TReplyItem; const Path: String; const Sites: TArray<TPlace>; D: TDiscovery);
-var Text: TPythonText; L, C: Integer; Name: UnicodeString; Site: TPlace; Known: Boolean;
+var Text: TPythonText; S: UnicodeString; Starts: TArray<Integer>; I, J, K, First, Last, L: Integer;
+
+  function LineOf(At: Integer): Integer;
+  begin
+    Result := 0;
+    while (Result < High(Starts)) and (Starts[Result + 1] <= At) do Inc(Result);
+  end;
+
+  // The last sign before At in the same statement, or 0.
+  function Previous(At: Integer): Integer;
+  begin
+    Result := At - 1;
+    while Result > 0 do
+      if (S[Result] = ' ') or (S[Result] = #9) or (S[Result] = #13) or (S[Result] = '\') then Dec(Result)
+      else if (S[Result] = #10) and Text.FInside[LineOf(Result + 1)] then Dec(Result)
+      else Break;
+    if (Result > 0) and (S[Result] = #10) then Result := 0;
+  end;
+
+  function NameFrom(At: Integer): Integer;
+  begin
+    Result := At;
+    while (Result > 1) and IsLetter(S[Result - 1]) do Dec(Result);
+  end;
+
+  function Before(At: Integer): UnicodeString;
+  var P: Integer;
+  begin
+    P := Previous(At);
+    if (P = 0) or not IsLetter(S[P]) then Exit('');
+    Result := Copy(S, NameFrom(P), P - NameFrom(P) + 1);
+  end;
+
+  // A word that no value can be. After a point each word is a name.
+  function Keyword(From, Till: Integer): Boolean;
+  var Word: UnicodeString; P, L: Integer;
+  begin
+    Word := Copy(S, From, Till - From + 1);
+    P := Previous(From);
+    if (P > 0) and (S[P] = '.') then Exit(False);
+    // match (x): and case (x): are statements, match(x) is a call.
+    L := LineOf(From);
+    if Among(Word, ['match', 'case']) then Exit((Trim(Text.Left(L, From - Starts[L])) = '') and EndsStr(':', UTF8Encode(Text.FCode[L])));
+    Result := Among(Word, ['def', 'class', 'if', 'elif', 'while', 'for', 'in', 'and', 'or', 'not', 'is', 'return', 'yield', 'await', 'lambda',
+      'assert', 'with', 'except', 'import', 'from', 'del', 'raise', 'else', 'as', 'global', 'nonlocal', 'async']);
+  end;
+
+  // Where the expression starts that ends at At: a.b[c](d) from a.
+  function StartOf(At: Integer): Integer;
+  var Depth, P: Integer;
+  begin
+    Result := At;
+    repeat
+      if (S[Result] = ')') or (S[Result] = ']') or (S[Result] = '}') then begin
+        Depth := 0;
+        while Result > 0 do begin
+          if (S[Result] = ')') or (S[Result] = ']') or (S[Result] = '}') then Inc(Depth);
+          if (S[Result] = '(') or (S[Result] = '[') or (S[Result] = '{') then Dec(Depth);
+          if Depth = 0 then Break;
+          Dec(Result);
+        end;
+        if Result = 0 then Exit(At);
+        P := Previous(Result);
+        // What the bracket belongs to, if there is something.
+        if (P = 0) or not (IsLetter(S[P]) or (S[P] = ')') or (S[P] = ']') or (S[P] = '}') or (S[P] = InString)) then Exit;
+        if IsLetter(S[P]) and Keyword(NameFrom(P), P) then Exit;
+        Result := P;
+        Continue;
+      end;
+      if S[Result] = InString then begin
+        while (Result > 1) and (S[Result - 1] = InString) do Dec(Result);
+        Result := NameFrom(Result);
+      end else Result := NameFrom(Result);
+      P := Previous(Result);
+      if (P = 0) or (S[P] <> '.') then Exit;
+      P := Previous(P);
+      if (P = 0) or not (IsLetter(S[P]) or (S[P] = ')') or (S[P] = ']') or (S[P] = '}') or (S[P] = InString)) then Exit;
+      Result := P;
+    until False;
+  end;
+
+  // The round bracket that ends here belongs to something before it.
+  function IsCall(At: Integer): Boolean;
+  var Depth, P: Integer;
+  begin
+    Depth := 0;
+    repeat
+      if (S[At] = ')') or (S[At] = ']') or (S[At] = '}') then Inc(Depth);
+      if (S[At] = '(') or (S[At] = '[') or (S[At] = '{') then Dec(Depth);
+      if Depth > 0 then Dec(At);
+    until (Depth = 0) or (At = 0);
+    P := 0;
+    if At > 0 then P := Previous(At);
+    Result := (P > 0) and ((S[P] = ')') or (S[P] = ']') or (S[P] = '}') or (S[P] = InString) or IsLetter(S[P]) and not Keyword(NameFrom(P), P));
+  end;
+
+  function Known(At: Integer): Boolean;
+  var Site: TPlace;
+  begin
+    for Site in Sites do if (Site.Line = LineOf(At)) and (Site.Col = At - Starts[LineOf(At)]) then Exit(True);
+    Result := False;
+  end;
+
+  procedure Say(At: Integer; const What: String);
+  begin D.Gap(gpNotReported, Path, Format('%d:%d %s', [LineOf(At), At - Starts[LineOf(At)], What])) end;
+
 begin
   Text := TextOf(Path);
-  for L := F.Line to F.EndLine do begin
-    if L >= Text.Lines then Break;
-    C := 0;
-    while C < Length(Text.FCode[L]) do begin
-      Name := Text.NameAt(L, C);
-      if Name = '' then begin Inc(C); Continue end;
-      if ((Copy(Text.Right(L, C), 1, 1) = '(') or (Text.Right(L, C) = '') and (Copy(Trim(Text.FCode[L]), 1, 1) = '@')) and not Among(Name, ['def', 'class', 'if', 'elif', 'while', 'for', 'in', 'and', 'or', 'not', 'is',
-         'return', 'yield', 'await', 'lambda', 'print', 'assert', 'with', 'match', 'case', 'except', 'import', 'from', 'del', 'raise', 'else', 'as']) and
-         not Among(Text.LastWord(Text.Left(L, C)), ['def', 'class']) then begin
-        Known := False;
-        for Site in Sites do Known := Known or (Site.Line = L) and (Site.Col = C);
-        if not Known then D.Gap(gpNotReported, Path, Format('%d:%d looks like a call', [L, C]));
-      end;
-      Inc(C, Length(Name));
+  S := Text.FCalls;
+  SetLength(Starts, 1);
+  Starts[0] := 1;
+  for I := 1 to Length(S) do
+    if S[I] = #10 then begin SetLength(Starts, Length(Starts) + 1); Starts[High(Starts)] := I + 1 end;
+  if F.Line > High(Starts) then Exit;
+  First := Starts[F.Line];
+  Last := Length(S);
+  if F.EndLine < High(Starts) then Last := Starts[F.EndLine + 1] - 1;
+  for I := First to Last do begin
+    if S[I] <> '(' then Continue;
+    J := Previous(I);
+    if J = 0 then Continue;
+    if IsLetter(S[J]) then begin
+      K := NameFrom(J);
+      if (Ord(S[K]) < 128) and (AnsiChar(S[K]) in ['0'..'9']) or Keyword(K, J) or Among(Before(K), ['def', 'class']) then Continue;
+      if not Known(K) then Say(K, 'looks like a call');
+    end else if (S[J] = ')') or (S[J] = ']') or (S[J] = '}') or (S[J] = InString) then begin
+      K := StartOf(J);
+      if Among(Before(K), ['def', 'class']) then Continue; // with parameters for types
+      // Of pick()(1) the second bracket, because pick() is a call of its own.
+      if (S[J] = ')') and IsCall(J) then K := I;
+      Say(K, 'looks like a call through a value');
     end;
   end;
+  // A decorator is called without a bracket, and so is what tagged("x") gives.
+  for L := F.Line to Min(F.EndLine, High(Starts)) do begin
+    if Text.FInside[L] or (Copy(TrimLeft(Text.FCode[L]), 1, 1) <> '@') then Continue;
+    K := L;
+    while (K < High(Starts)) and Text.FInside[K + 1] do Inc(K);
+    I := Length(S) + 1;
+    if K < High(Starts) then I := Starts[K + 1] - 1;
+    J := Previous(I);
+    if J <= Starts[L] then Continue;
+    if IsLetter(S[J]) then begin
+      if not Known(NameFrom(J)) then Say(NameFrom(J), 'looks like a call');
+    end else Say(StartOf(J), 'looks like a call through a value');
+  end;
+end;
+
+// Goes from name to name: import target as X, X = target, a.X = b.target. What sits
+// in a table or was given to somebody else has no other name that could be found.
+procedure TBinding.ExplainCallers(const Target: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
+const MostNames = 8; MostPlaces = 200;
+var Names: TList<UnicodeString>; I, Said, Unsaid: Integer; F: TScanItem; P: TPoint; Text: TPythonText; Name, S, Other: UnicodeString; Site: TPlace; Known: Boolean;
+begin
+  Name := TextOf(Target.Path).NameAt(Target.Line, Target.Col);
+  if Name = '' then Exit;
+  Said := 0;
+  Unsaid := 0;
+  Names := TList<UnicodeString>.Create;
+  try
+    Names.Add(Name);
+    I := 0;
+    while I < Names.Count do begin
+      Name := Names[I];
+      for F in ScanAll(Sources, UTF8Encode(Name), FRunner.Unsaved, TScanLimits.Standard, FRunner) do begin
+        if F.State = ssNoMatch then Continue;
+        if F.State <> ssAsk then begin D.Gap(gpFileNotRead, F.Path, ScanStateName[F.State]); Continue end;
+        Text := TextOf(F.Path);
+        for P in Text.Places(Name) do begin
+          Known := False;
+          for Site in Sites do Known := Known or (Site.Line = P.Y) and (Site.Col = P.X) and SameFileName(ExpandFileName(Site.Path), ExpandFileName(F.Path));
+          if (I > 0) and not Known then
+            if Said < MostPlaces then begin
+              Inc(Said);
+              D.Gap(gpNotReported, F.Path, Format('%d:%d may be this function under the name %s', [P.Y, P.X, UTF8Encode(Name)]));
+            end else Inc(Unsaid);
+          Other := '';
+          S := Text.Right(P.Y, P.X);
+          if Pos('as ', S) = 1 then Other := Text.NameAt(P.Y, Length(Text.FCode[P.Y]) - Length(TrimLeft(Copy(S, 4, MaxInt))))
+          else if (S = '') or (S[1] = ';') or (S[1] = ')') then begin
+            S := Text.Before(P.Y, P.X);
+            while (S <> '') and (IsLetter(S[Length(S)]) or (S[Length(S)] = '.')) do SetLength(S, Length(S) - 1);
+            S := TrimRight(S);
+            if (Length(S) > 1) and (S[Length(S)] = '=') and not (AnsiChar(S[Length(S) - 1]) in ['=', '!', '<', '>']) then begin
+              SetLength(S, Length(S) - 1);
+              if (S <> '') and (S[Length(S)] = ':') then SetLength(S, Length(S) - 1);
+              Other := Text.LastWord(TrimRight(S));
+            end;
+          end;
+          if (Other = '') or (Names.IndexOf(Other) >= 0) then Continue;
+          if Names.Count < MostNames then Names.Add(Other)
+          else D.Gap(gpNotReported, F.Path, Format('%d:%d gives the function one more name', [P.Y, P.X]));
+        end;
+      end;
+      Inc(I);
+    end;
+    if Unsaid > 0 then D.Gap(gpFileUnexplained, '', Format('%d places of its other names', [Unsaid]));
+  finally Names.Free end;
 end;
 
 end.

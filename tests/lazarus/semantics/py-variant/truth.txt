@@ -1,0 +1,236 @@
+# Blind: written from the rules of Python before the prover was read.
+class s.Shape
+class s.Square
+class s.Circle
+class m.Body
+class m.Inner
+fn t.clean
+fn t.count
+fn t.logged
+fn t.wrapper
+fn t.tagged
+fn t.dress
+fn t.wrapped
+fn t.labelled
+fn t.replaced
+fn t.fancy
+fn s.Shape.init
+fn s.Shape.area
+fn s.Shape.describe
+fn s.Shape.half
+fn s.Shape.small
+fn s.Shape.unit
+fn s.Square.init
+fn s.Square.area
+fn s.Square.unit
+fn s.Circle.area
+fn s.Circle.call
+fn c.total
+fn c.price
+fn k.price
+fn k.total
+fn k.private
+fn m.imports
+fn m.objects
+fn m.classes
+fn m.typed
+fn m.unknown
+fn m.shadowed
+fn m.comprehended
+fn m.closure
+fn m.step
+fn m.clean
+fn m.dressed
+fn m.sorted_out
+fn m.partly
+fn m.by_name
+fn m.table
+fn m.defaults
+fn m.generated
+fn m.Body.count
+fn m.Body.price
+fn m.Inner.price
+fn m.bodies
+fn m.patched
+fn m.clean_none
+fn m.late
+fn m.late.last
+fn m.uses_late
+fn m.either.one
+fn m.either.two
+fn m.uses_either
+fn m.twins
+
+open t.wrapper @ t1 : a parameter
+call - > t.logged @ t2
+call t.wrapped > t.clean @ t3
+call - > t.tagged @ t4
+call t.labelled > t.count @ t5
+call t.replaced > t.count @ t6
+call s.Shape.init > t.count @ s1
+use s.Shape.describe > s.Shape.area @ s2
+use s.Shape.describe > s.Shape.half @ s3
+open s.Shape.small @ s4 : the class it is called on
+call s.Shape.unit > t.count @ s5
+call s.Square.init > s.Shape.init @ s6
+call s.Square.area > s.Shape.area @ s7
+call s.Square.unit > s.Shape.unit @ s8
+call c.total > c.price @ c1
+call c.total > k.price @ c2
+call k.total > k.price @ k1
+call m.imports > t.clean @ m1
+call m.imports > t.clean @ m2
+call m.imports > c.total @ m3
+call m.imports > k.total @ m4
+call m.imports > k.total @ m5
+call m.imports > k.price @ m6
+call m.objects > s.Square @ m7
+call m.objects > s.Circle @ m8
+call m.objects > s.Shape @ m59
+call m.objects > s.Square.area @ m9
+call m.objects > s.Circle.area @ m10
+call m.objects > s.Shape.describe @ m11
+call m.objects > s.Shape.half @ m12
+open m.objects @ m13 : an object with __call__
+call m.classes > s.Shape.unit @ m14
+call m.classes > s.Shape.small @ m15
+call m.classes > s.Shape.area @ m16
+use m.typed > s.Shape.area @ m17
+open m.unknown @ m18 : a parameter without a type
+open m.shadowed @ m19 : a parameter
+open m.shadowed @ m20 : a variable
+call m.comprehended > t.count @ m21
+open m.comprehended @ m22 : the variable of the comprehension
+use m.comprehended > t.count @ m23
+call m.step > t.count @ m24
+call m.closure > m.step @ m25
+call m.closure > m.clean @ m26
+call m.closure > t.clean @ m27
+use m.dressed > t.wrapped @ m28
+call m.dressed > t.labelled @ m29
+open m.dressed @ m30 : an import that may fail
+call m.sorted_out > t.count @ m31
+open m.sorted_out @ m32 : a lambda in a variable
+use m.partly > t.count @ m33
+open m.partly @ m34 : an object of the library
+call m.by_name > t.clean @ m35
+use m.table > t.clean @ m36
+use m.table > t.count @ m37
+open m.table @ m38 : an entry of a table
+call - > t.count @ m39
+use - > t.clean @ m40
+open m.defaults @ m41 : a parameter
+call m.generated > t.clean @ m42
+call m.generated > t.clean @ m43
+call - > t.count @ m44
+call m.Body.count > t.count @ m45
+use m.Body.count > m.Body.price @ m46
+call m.Inner.price > k.price @ m47
+call m.bodies > m.Body @ m48
+call m.bodies > m.Body.count @ m49
+call m.bodies > m.Inner @ m50
+call m.bodies > m.Inner.price @ m51
+open m.patched @ m52 : the attribute was replaced
+call m.patched > t.replaced @ m53
+call - > m.late @ m54
+call m.uses_late > m.late.last @ m55
+open m.uses_either @ m56 : two definitions, a condition chooses
+call m.twins > s.Circle @ m57
+call m.twins > s.Circle.area @ m58
+silent m.objects > s.Square.init : creating the object
+silent m.objects > s.Shape.init : creating the object
+silent m.objects > s.Circle.call : calling the object
+silent s.Shape.small > s.Shape.init : creating the object
+silent m.dressed > t.wrapper : through the decorator
+silent t.wrapper > t.wrapped : the parameter
+silent m.by_name > t.clean : a name in a string
+silent m.table > t.clean : an entry of a table
+reached s2 s3 m17 m46 : this run used objects of just these classes, and the module is missing
+
+run import main, shapes, tools
+run main.imports(), main.objects(), main.classes(), main.typed(shapes.Shape(1)), main.unknown(shapes.Circle()), main.shadowed(abs)
+run main.comprehended(), main.closure(), main.dressed(), main.sorted_out(), main.partly(), main.by_name('clean'), main.table('clean')
+run main.defaults(), list(main.generated()), main.bodies(), main.patched(), main.uses_late(), main.uses_either(), main.twins()
+run shapes.Shape(1).describe(), shapes.Square(1).unit(), tools.replaced()
+
+not s.Shape.describe > s.Square.area @ s2 : may run, but nothing here names it
+not s.Square.area > s.Square.area @ s7 : super() starts above the class
+not s.Square.unit > s.Square.unit @ s8 : another class
+not c.total > k.price @ c1 : the same name in another module
+not c.total > c.price @ c2 : the same name in another module
+not m.imports > c.total @ m4 : the same name in another module
+not m.imports > c.total @ m5 : the same name in another module
+not m.imports > c.price @ m6 : the same name in another module
+not m.objects > s.Shape.area @ m9 : overridden
+not m.objects > s.Square.area @ m10 : another class
+not m.typed > s.Square.area @ m17 : may run, but nothing here names it
+not m.typed > s.Circle.area @ m17 : no relation of the class
+not m.unknown > s.Shape.area @ m18 : any class may come
+not m.unknown > s.Circle.area @ m18 : any class may come
+not m.shadowed > t.clean @ m19 : a parameter of the same name
+not m.shadowed > t.count @ m20 : a variable of the same name
+not m.comprehended > t.clean @ m22 : a variable of the same name
+not m.closure > t.clean @ m26 : a function inside of the same name
+not m.closure > t.count @ m24 : the function inside calls it
+not m.by_name > t.clean @ x2 : in a comment
+not m.by_name > t.clean @ x3 : in a string
+not m.generated > t.count @ x4 : a variable of the same name
+not m.Body.count > m.Body.count @ m45 : a method is no name of its body
+not m.Inner.price > m.Inner.price @ m47 : a method is no name of its body
+not m.Inner.price > m.Body.price @ m47 : another class
+not m.patched > t.replaced @ m52 : replaced a line before
+not m.patched > t.replaced @ x5 : it is set, not called
+not - > m.late.last @ m54 : not defined yet
+not m.uses_late > m.late @ m55 : defined anew
+not m.uses_either > m.either.one @ m56 : a condition chooses
+not m.uses_either > m.either.two @ m56 : a condition chooses
+not m.partly > t.count @ m34 : the object of the library does it
+
+# Differences of the servers, and what the prover leaves open.
+gap outline * missing m.either.one m.late : of two functions of one name in one scope Pyright names the last
+
+gap prepare * missing m.either.one m.late : of two functions of one name in one scope Pyright names the last
+gap prepare * twice m.either.two m.late.last : of two functions of one name in one scope Pyright names the last
+
+gap definition * extra - > m.late.last @ m54 : of two functions of one name in one scope Pyright names both
+gap definition * extra m.patched > t.replaced @ m52 : another function was put in its place
+gap definition * extra m.patched > t.replaced @ x5 : another function was put in its place
+gap definition * extra m.twins > shapes.py:47:4 @ m58 : the name is a second one for the method, and Pyright names the variable
+gap definition * extra m.uses_either > m.either.one @ m56 : a condition chooses, and Pyright names both
+gap definition * extra m.uses_either > m.either.two @ m56 : a condition chooses, and Pyright names both
+gap definition * extra m.uses_late > m.late @ m55 : of two functions of one name in one scope Pyright names both
+gap definition * missing m58 : the name is a second one for the method, and Pyright names the variable
+
+gap outgoing * extra m.by_name > outside.getattr @ main.py:74:28 : a function of a library, called at a place without a mark
+gap outgoing * extra m.by_name > outside.str @ main.py:74:24 : a function of a library, called at a place without a mark
+gap outgoing * extra m.closure > t.count @ m24 : what a function inside calls counts for the outer one too
+gap outgoing * extra m.comprehended > outside.list @ main.py:41:28 : a function of a library, called at a place without a mark
+gap outgoing * extra m.comprehended > outside.map @ main.py:41:33 : a function of a library, called at a place without a mark
+gap outgoing * extra m.comprehended > outside.range @ main.py:38:32 : a function of a library, called at a place without a mark
+gap outgoing * extra m.defaults > t.count @ m39 : a default value or a decorator is computed outside, but counts for the function
+gap outgoing * extra m.partly > outside.partial @ main.py:68:22 : a function of a library, called at a place without a mark
+gap outgoing * extra m.patched > t.replaced @ m52 : another function was put in its place
+gap outgoing * extra m.sorted_out > outside.sorted @ main.py:64:11 : a function of a library, called at a place without a mark
+gap outgoing * extra m.uses_either > m.either.one @ m56 : a condition chooses, and Pyright names both
+gap outgoing * extra m.uses_either > m.either.two @ m56 : a condition chooses, and Pyright names both
+gap outgoing * extra m.uses_late > m.late @ m55 : of two functions of one name in one scope Pyright names both
+gap outgoing * extra s.Square.area > outside.super @ shapes.py:34:15 : a function of a library, called at a place without a mark
+gap outgoing * extra s.Square.init > outside.super @ shapes.py:30:8 : a function of a library, called at a place without a mark
+gap outgoing * extra t.labelled > t.tagged @ t4 : a default value or a decorator is computed outside, but counts for the function
+gap outgoing * kind m46 m28 m17 s2 s3 : Pyright reports an attribute, or a call whose target only a run decides, as a call
+gap outgoing * missing m58 : the name is a second one for the method, and Pyright names the variable
+gap outgoing * twice m.by_name > outside.getattr @ main.py:74:28 : a function of a library, called at a place without a mark
+gap outgoing * twice m.sorted_out > outside.sorted @ main.py:64:11 : a function of a library, called at a place without a mark
+
+gap proof * missing m35 : the name is in an f-string, which the scan of the text does not read
+gap proof * missing m6 m4 m5 m47 : shop.stock may be a module or a name that the package binds, and the check does not decide
+gap proof * missing m53 : the file sets the attribute, which may replace the function
+gap proof * missing m55 : of two functions of one name in one scope Pyright names both
+
+gap calls * missing c2 m49 m51 m16 m10 m11 m12 m9 s7 s6 : called as an attribute, so the object decides what runs
+gap calls * missing m35 : the name is in an f-string, which the scan of the text does not read
+gap calls * missing m29 : the function is decorated, so another one may run
+gap calls * missing m6 m4 m5 m47 : shop.stock may be a module or a name that the package binds, and the check does not decide
+gap calls * missing m53 : the file sets the attribute, which may replace the function
+gap calls * missing m31 : a lambda is around it, and who runs that is open
+gap calls * missing m55 : of two functions of one name in one scope Pyright names both

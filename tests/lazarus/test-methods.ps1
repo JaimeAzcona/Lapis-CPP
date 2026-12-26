@@ -5,7 +5,8 @@
 # Parts: truth (the hand-written truths against clang and a real run of Python), scan, checkers, size, python, native, discovery, callers, header, pace,
 # semantics-c, semantics-cpp, semantics-py (relations against the hand-written truths in
 # tests/lazarus/semantics, about ten minutes together), attack-c, attack-cpp, attack-py (the same with
-# sources made to deceive the servers, about five minutes), spoiled (bad answers and few requests), live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
+# sources made to deceive the servers, about five minutes), blind-c, blind-cpp, blind-py, blind-variant (the same with
+# sources of another reviewer, about ten minutes), spoiled (bad answers and few requests), live (the records of the measurement harness, needs IsolationScenarios.pas here or in -Scenarios)
 param([string[]]$Only = @(), [string]$Out = 'methods', [string]$Clangd, [string]$PythonTools, [string]$Scenarios = 'tests\lazarus', [int]$Seconds = 3000,
     [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'

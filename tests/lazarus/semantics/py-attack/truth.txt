@@ -70,6 +70,8 @@ fn a.yielded
 fn a.compound
 fn a.Caller.go
 fn a.Caller.stop
+fn a.chooser
+fn a.values
 class a.Local
 class a.Caller
 
@@ -79,7 +81,7 @@ other l.alias
 run import main, lib, asyncio
 run main.outer(), main.local_class(), main.aliases(), main.branches(), main.objects(lib.Base()), main.dressed()
 run main.rebound(), main.set_third(), main.use_third(), main.shadowed(), main.annotated(), main.typed(), main.collected()
-run asyncio.run(main.waiting()), list(main.yielded()), main.compound(None), main.Caller().go()
+run asyncio.run(main.waiting()), list(main.yielded()), main.compound(None), main.Caller().go(), main.values(0)
 
 call l.wrap > outside.wraps @ l1
 call - > l.wrap @ l3
@@ -162,6 +164,12 @@ call a.compound > l.hub @ j12
 call a.compound > l.hub @ j13
 call a.Caller.go > l.hub @ k1
 use  a.Caller.go > a.Caller.stop @ k2
+use  a.chooser > l.hub @ q1
+use  a.values > l.hub @ q2
+use  a.values > l.other @ q3
+call a.values > a.chooser @ q5
+use  a.values > l.other @ q7
+call a.values > outside.getattr @ q8
 
 open l.wrapper @ l2 : a parameter
 open a.aliases @ d5 : an object that calls another function
@@ -170,6 +178,12 @@ open a.objects @ f3 : an object
 open a.rebound @ h5 : a variable that a nested function binds anew
 open a.change @ h3 : a variable
 open a.use_third @ h7 : another function binds the name anew
+open a.values @ q4 : an entry of a table
+open a.values @ q11 : what the function gives
+open a.values @ q6 : what `or` gives
+open a.values @ q12 : an attribute with a name that is computed
+open a.values @ q9 : an entry of a table, on two lines
+open a.values @ q10 : an entry of a table, in an f-string
 
 silent a.aliases > l.hub : through functools.partial
 silent a.objects > l.Base.call : calling an object
@@ -184,6 +198,8 @@ silent l.Child.run > l.Mixed.run : what super() gives for an object of Both
 silent a.use_third > l.hub : bound anew
 silent a.rebound > l.other : the variable
 silent a.change > l.other : the variable
+silent a.values > l.hub : entries of a table, a result and an attribute
+silent a.values > l.other : an entry of a table, and what `or` gives
 
 not a.outer > l.hub @ c1 : the nested function calls it
 not a.outer > a.inner @ c2 : defined later
@@ -289,4 +305,12 @@ gap calls * missing f11 f6 : a method, so the class of the object decides
 gap calls * missing i7 : a head or a decorator is computed outside, but counts for the function
 gap calls * missing l5 l1 : the function of a library, which is no file of the project
 
-gap silence * missing into:d4 : called through a variable of another name. Only the general sentence of each answer, that other names were not searched, covers it
+gap definition * twice q8 : the function of a library, which is no file of the project
+
+gap outgoing * extra a.values > outside.get @ main.py:141:52 : the function of a library, which is no file of the project
+gap outgoing * twice a.values > outside.get @ main.py:141:52 : the function of a library, which is no file of the project
+gap outgoing * twice q8 : the function of a library, which is no file of the project
+
+gap proof * missing q8 : the function of a library, which is no file of the project
+
+gap calls * missing q8 : the function of a library, which is no file of the project

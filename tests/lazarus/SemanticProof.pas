@@ -54,6 +54,9 @@ type
     // Says of each call in the function around At that is at none of the places why
     // it is missing, or that nobody could look.
     procedure Explain(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
+    // Says where the function may be called under another name. Python only: clangd
+    // counts its references itself.
+    procedure ExplainCallers(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
     property Trees: TCallTrees read FTrees;
   end;
 
@@ -443,11 +446,24 @@ begin
 end;
 
 procedure TProver.Explain(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
-var Items: TReplyItems; F: TReplyItem; Why: String;
+var Items, All: TReplyItems; F, Item, Around: TReplyItem; Why: String;
 begin
   if not Functions(At.Path, Items, Why) then begin D.Gap(gpNotReported, At.Path, 'not checked, outline: ' + Why); Exit end;
   if not Innermost(Items, At, F) then begin D.Gap(gpNotReported, At.Path, 'not checked, no function at ' + At.Text); Exit end;
-  if TPyright.LanguageId(At.Path) <> '' then FBinding.Explain(F, At.Path, Sites, D) else FTrees.Explain(F, At.Path, Sites, D);
+  if TPyright.LanguageId(At.Path) <> '' then begin FBinding.Explain(F, At.Path, Sites, D); Exit end;
+  Around := Default(TReplyItem);
+  // The class or struct that a constructor is in, for the default values of its members.
+  if (F.Kind = 9) and FRunner.Outline(At.Path, IfThen(FVia = '', At.Path, FVia), Why, All) then
+    for Item in All do
+      if (Item.Kind in ClassKinds) and Inside(Item, At) and ((Around.Name = '') or Inside(Around, PlaceOf(At.Path, Item.Line, Item.Col))) then Around := Item;
+  FTrees.Explain(F, Around, At.Path, Sites, D);
+end;
+
+procedure TProver.ExplainCallers(const At: TPlace; const Sites: TArray<TPlace>; D: TDiscovery);
+begin
+  if TPyright.LanguageId(At.Path) = '' then Exit;
+  FBinding.Sources := Sources;
+  FBinding.ExplainCallers(At, Sites, D);
 end;
 
 end.

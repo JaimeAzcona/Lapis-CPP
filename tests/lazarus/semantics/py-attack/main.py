@@ -131,3 +131,15 @@ class @[a.Caller]Caller:
 
     def @[a.Caller.stop]stop(self):
         return 1
+
+
+def @[a.chooser]chooser():
+    return @[q1]hub
+
+
+def @[a.values]values(which):
+    table = {"hub": @[q2]hub, "other": @[q3]other}
+    first = @[q4]table["hub"](1) + @[q5]chooser()@[q11=](2) + @[q6=](table.get(which) or @[q7]other)(3)
+    second = @[q8]getattr(lib, "hub")@[q12=](4) + @[q9]table[  # not called (here)
+        "other"](5)
+    return first + second, f"{@[q10]table['hub'](6)} and {{table[0](7)}}", "table[0](8)"

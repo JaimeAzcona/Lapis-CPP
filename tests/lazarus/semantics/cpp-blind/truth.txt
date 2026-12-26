@@ -1,0 +1,215 @@
+# Blind: written from the rules of C++ before the prover was read.
+fn c.unit
+fn k.measure
+fn c.red.tick
+fn c.blue.tick
+fn c.adl
+fn c.show.int
+fn c.show.long
+fn c.show.text
+fn c.show.two
+fn c.Base.cost
+fn c.Derived.cost
+fn k.red.only
+fn k.largest
+fn k.largest.char
+fn k.visit
+fn k.through
+fn k.Base.total
+fn k.Base.fixed
+fn k.Base.take.int
+fn k.Base.make
+fn k.Derived.fixed
+fn k.Derived.take.text
+fn m.Apple.cost
+fn m.Pear.cost
+fn m.Money.ctor
+fn m.Money.ctor.two
+fn m.Money.equal
+fn m.Money.index
+fn m.Money.read
+fn m.Money.read.const
+fn m.Guard.dtor
+fn m.overloads
+fn m.defaults
+fn m.spaces
+fn m.directive
+fn m.adl
+fn m.templates
+fn m.argument
+fn m.members
+fn m.fruit
+fn m.money
+fn m.shadows
+fn m.local
+fn m.local.cost
+fn m.closures
+fn m.pointers
+fn m.unevaluated
+fn m.branches
+fn m.main
+decl k.h.unit = c.unit
+decl k.h.red.tick = c.red.tick
+decl k.h.blue.tick = c.blue.tick
+decl k.h.adl = c.adl
+decl k.h.show.int = c.show.int
+decl k.h.show.long = c.show.long
+decl k.h.show.text = c.show.text
+decl k.h.show.two = c.show.two
+decl k.h.Base.cost = c.Base.cost
+decl k.h.Derived.cost = c.Derived.cost
+
+call - > c.unit @ k1
+open k.visit @ k2 : depends on the type of item
+call k.visit > c.unit @ k3
+open k.through @ k4 : a template argument
+use k.Base.total > c.Base.cost @ k5
+call k.Base.total > k.Base.fixed @ k6
+call k.Base.make > c.unit @ k7
+call k.Derived.fixed > k.Base.fixed @ k8
+call k.Derived.take.text > k.Derived.fixed @ k9
+call c.red.tick > k.red.only @ c1
+call c.adl > c.blue.tick @ c2
+call c.show.long > c.show.int @ c3
+call c.show.two > c.show.int @ c4
+call c.show.two > c.show.int @ c5
+call c.Derived.cost > c.Base.cost @ c6
+call c.Derived.cost > c.unit @ c7
+call m.Money.ctor.two > m.Money.ctor @ m1
+call m.overloads > c.show.int @ m2
+call m.overloads > c.show.long @ m3
+call m.overloads > c.show.text @ m4
+call m.overloads > c.show.two @ m5
+call m.overloads > c.show.int @ m6
+call m.defaults > k.measure @ m7
+call m.defaults > k.measure @ m8
+call m.spaces > c.blue.tick @ m9
+call m.spaces > c.red.tick @ m10
+call m.spaces > k.red.only @ m11
+call m.directive > c.red.tick @ m12
+call m.adl > c.adl @ m13
+call m.templates > k.largest @ m14
+call m.templates > k.largest.char @ m15
+call m.templates > k.largest @ m16
+call m.templates > k.visit @ m17
+call m.templates > k.visit @ m18
+call m.argument > k.through @ m19
+use m.argument > c.red.tick @ m20
+use m.members > c.Base.cost @ m21
+call m.members > k.Derived.fixed @ m22
+call m.members > k.Base.fixed @ m23
+call m.members > k.Derived.take.text @ m24
+call m.members > k.Base.take.int @ m25
+call m.members > k.Base.total @ m26
+call m.members > k.Base.make @ m27
+call m.fruit > m.Apple.cost @ m28
+call m.fruit > m.Pear.cost @ m29
+call m.money > m.Money.ctor @ m30
+call m.money > m.Money.ctor.two @ m31
+call m.money > m.Money.equal @ m32
+call m.money > m.Money.index @ m33
+call m.money > m.Money.read @ m34
+call m.money > m.Money.read.const @ m35
+open m.shadows @ m36 : a lambda in a variable
+call m.local > m.local.cost @ m38
+call m.closures > c.show.int @ m39
+call m.closures > c.unit @ m40
+open m.closures @ m41 : a lambda in a variable
+use m.pointers > c.show.long @ m42
+use m.pointers > m.Apple.cost @ m43
+open m.pointers @ m44 : a pointer in a variable
+open m.pointers @ m45 : a pointer to a member
+use m.unevaluated > c.unit @ m46
+use m.unevaluated > c.unit @ m47
+use m.unevaluated > c.show.int @ m48
+call m.branches > c.unit @ m49
+call m.branches > c.red.tick @ m50
+call m.main > m.overloads @ m51
+call m.main > m.defaults @ m52
+call m.main > m.spaces @ m53
+call m.main > m.directive @ m54
+call m.main > m.adl @ m55
+call m.main > m.templates @ m56
+call m.main > m.argument @ m57
+call m.main > m.members @ m58
+call m.main > m.fruit @ m59
+call m.main > m.money @ m60
+call m.main > m.shadows @ m61
+call m.main > m.local @ m62
+call m.main > m.closures @ m63
+call m.main > m.pointers @ m64
+call m.main > m.unevaluated @ m65
+call m.main > m.branches @ m66
+call m.main > m.branches @ m67
+call m.Guard.dtor > c.unit @ m68
+unchecked m20 : the tree that clang prints does not show template arguments
+unchecked m46 : the tree that clang prints has no types, and this is in one
+silent m.main > m.Guard.dtor : the end of a local object
+
+not m.overloads > c.show.long @ m2 : another overload
+not m.overloads > c.show.int @ m3 : another overload
+not m.overloads > c.show.int @ m4 : another overload, the name is in the string
+not m.overloads > c.show.long @ m6 : a promotion to int is better than a conversion
+not c.show.long > c.show.long @ c3 : the cast chooses the other overload
+not m.defaults > c.unit @ m8 : the argument is given
+not m.spaces > c.red.tick @ m9 : the using declaration names the other one
+not m.directive > c.blue.tick @ m12 : the directive opens the other one
+not m.templates > k.largest @ m15 : specialized
+not m.templates > k.largest.char @ m16 : another type is given
+not m.templates > m.Apple.cost @ m17 : the template calls it
+not k.visit > m.Apple.cost @ k2 : only one of the types
+not k.visit > c.Base.cost @ k2 : no such type here
+not k.through > c.red.tick @ k4 : the argument chooses
+not k.Base.total > c.Derived.cost @ k5 : may run, but nothing here names it
+not k.Base.total > k.Derived.fixed @ k6 : not virtual
+not k.Derived.fixed > k.Derived.fixed @ k8 : the qualified name is that of the base
+not m.members > c.Derived.cost @ m21 : may run, but nothing here names it
+not m.members > k.Base.fixed @ m22 : hidden
+not m.members > k.Derived.fixed @ m23 : not virtual
+not m.members > k.Base.take.int @ m24 : hidden
+not m.fruit > m.Pear.cost @ m28 : another class
+not m.fruit > m.Apple.cost @ m29 : another class
+not m.money > m.Money.read.const @ m34 : the object is not constant
+not m.money > m.Money.read @ m35 : the object is constant
+not m.shadows > c.show.int @ x1 : a variable of the same name
+not m.shadows > c.unit @ x2 : a parameter of the same name
+not m.shadows > k.measure @ m36 : a variable of the same name
+not m.local > m.Pear.cost @ m38 : a local class of the same name
+not m.closures > c.show.int @ m41 : the lambda calls it, not this place
+not m.pointers > c.show.int @ m42 : the type chooses the other overload
+not m.pointers > c.show.long @ m44 : the pointer, not the function
+
+# Differences of the servers, and what the prover leaves open.
+gap outline * missing m.local.cost : clangd leaves out what is inside a function
+
+gap definition * extra k.visit > c.Base.cost @ k2 : clangd guesses from the types it has seen in the file
+gap definition * extra k.visit > c.Derived.cost @ k2 : clangd guesses from the types it has seen in the file
+gap definition * extra k.visit > m.Apple.cost @ k2 : clangd guesses from the types it has seen in the file
+gap definition * extra k.visit > m.local.cost @ k2 : clangd guesses from the types it has seen in the file
+gap definition * extra k.visit > m.Pear.cost @ k2 : clangd guesses from the types it has seen in the file
+gap definition * extra m.money > m30 @ m30 : the name at the place is the class or the variable, not the constructor
+gap definition * extra m.money > m31 @ m31 : the name at the place is the class or the variable, not the constructor
+gap definition * extra m.Money.ctor.two > main.cpp:5:7 @ m1 : the name at the place is the class or the variable, not the constructor
+gap definition * extra m.spaces > main.cpp:26:16 @ m9 : the using-declaration is named beside the function
+gap definition * missing m30 m31 m1 : the name at the place is the class or the variable, not the constructor
+
+gap outgoing * extra k.measure > c.unit @ k1 : a default value counts for the function that has it
+gap outgoing * extra m.spaces > c.blue.tick @ main.cpp:26:16 : the using-declaration counts as a use
+gap outgoing * kind k5 m20 m21 m42 m43 m48 m46 m47 : clangd reports each naming of a function as a call
+
+gap incoming * extra c.Derived.cost > c.Derived.cost @ c6 : uses of a method count for those that override it
+gap incoming * extra k.Base.total > c.Derived.cost @ k5 : uses of a method count for those that override it
+gap incoming * extra k.measure > c.unit @ k1 : a default value counts for the function that has it
+gap incoming * extra m.members > c.Derived.cost @ m21 : uses of a method count for those that override it
+gap incoming * extra m.spaces > c.blue.tick @ main.cpp:26:16 : the using-declaration counts as a use
+gap incoming * kind k5 m20 m21 m42 m43 m48 m46 m47 : clangd reports each naming of a function as a call
+gap incoming * missing k1 : a default value counts for the function that has it
+
+gap proof * missing k5 m21 : other classes override the method, and clangd merges what calls them
+gap proof * missing m30 m31 m1 : the name at the place is the class or the variable, not the constructor
+gap proof * missing m9 : the definition gives two targets, the using-declaration and the function
+
+gap calls * missing m39 m40 : a lambda is around it, and the tree does not show who runs that
+gap calls * missing m30 m31 m1 : the name at the place is the class or the variable, not the constructor
+gap calls * missing m32 m33 : the tokens do not tell whether an operator is virtual
+gap calls * missing m9 : the definition gives two targets, the using-declaration and the function

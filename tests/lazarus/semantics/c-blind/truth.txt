@@ -1,0 +1,157 @@
+# Blind: written from the rules of C before the prover was read.
+fn u.clamp
+fn u.finish
+fn u.scale
+fn u.grow
+fn u.each
+fn u.choose
+fn m.finish
+fn m.opener
+fn m.closer
+fn m.plain
+fn m.local_name
+fn m.taken
+fn m.gives
+fn m.table
+fn m.uses_table
+fn m.variable
+fn m.macros
+fn m.conditional
+fn m.selected
+fn m.sizes
+fn m.declares
+fn m.ping
+fn m.pong.body
+fn m.jumps
+fn m.brackets
+fn m.generic
+fn m.returned
+fn m.loops
+fn m.quoted
+fn m.main
+decl u.h.scale = u.scale
+decl u.h.grow = u.grow
+decl u.h.each = u.each
+decl u.h.choose = u.choose
+decl m.grow.local = u.grow
+decl m.pong = m.pong.body
+
+call u.scale > u.finish @ u1
+open u.each @ u2 : a parameter
+use u.choose > u.grow @ u3
+use u.choose > u.finish @ u4
+call m.closer > m.finish @ m1
+use - > m.opener @ m2
+use - > m.closer @ m3
+call m.plain > u.scale @ m4
+call m.plain > u.grow @ m5
+call m.plain > u.clamp @ m6
+call m.plain > m.finish @ m7
+open m.taken @ m8 : a parameter
+call m.gives > m.taken @ m9
+use m.gives > u.scale @ m10
+open m.table @ m11 : a pointer in a structure
+open m.table @ m12 : a pointer in a structure
+call m.uses_table > m.table @ m13
+use m.variable > u.grow @ m14
+use m.variable > m.opener @ m15
+open m.variable @ m16 : a pointer in a variable
+call m.macros > u.clamp @ m17
+call m.macros > u.scale @ m18
+call m.macros > u.grow @ m18
+call m.macros > m.opener @ m19
+call m.macros > u.grow @ m20
+call m.conditional > m.closer @ m21
+use m.selected > u.grow @ m22
+use m.selected > m.opener @ m23
+use m.sizes > u.grow @ m24
+use m.sizes > m.closer @ m25
+call m.declares > u.grow @ m26
+call m.ping > m.pong.body @ m27
+call m.pong.body > m.ping @ m28
+call m.brackets > u.grow @ m29
+call m.brackets > m.opener @ m30
+call m.brackets > m.closer @ m31
+call m.generic > u.grow @ m32
+use m.generic > m.opener @ m33
+call m.returned > u.choose @ m34
+call m.loops > u.grow @ m35
+call m.loops > u.grow @ m36
+call m.loops > m.opener @ m37
+call m.loops > u.grow @ m38
+call m.loops > u.grow @ m39
+call m.loops > u.each @ m40
+use m.loops > u.clamp @ m41
+call m.loops > m.closer @ m42
+call m.loops > m.finish @ m43
+call m.loops > m.opener @ m44
+call m.loops > m.finish @ m45
+call m.main > m.plain @ m46
+call m.main > m.local_name @ m47
+call m.main > m.gives @ m48
+call m.main > m.uses_table @ m49
+call m.main > m.variable @ m50
+call m.main > m.macros @ m51
+call m.main > m.conditional @ m52
+call m.main > m.selected @ m53
+call m.main > m.sizes @ m54
+call m.main > m.declares @ m55
+call m.main > m.ping @ m56
+call m.main > m.jumps @ m57
+call m.main > m.brackets @ m58
+call m.main > m.generic @ m59
+call m.main > m.returned @ m60
+call m.main > m.loops @ m61
+call m.main > m.quoted @ m62
+
+not u.grow > u.scale @ x1 : in a comment
+not u.scale > m.finish @ u1 : a static function of the same name in the other file
+not m.closer > u.finish @ m1 : a static function of the same name in the other file
+not m.local_name > u.grow @ x2 : a variable of the same name
+not m.local_name > u.scale @ x3 : a variable of the same name
+not m.local_name > u.grow @ x4 : a member of the same name
+not m.taken > u.scale @ m8 : a parameter of the same name
+not m.table > m.opener @ m11 : a member, whatever it holds
+not m.table > m.closer @ m12 : a member, whatever it holds
+not m.variable > u.grow @ m16 : the variable, not the function
+not m.macros > u.grow @ x5 : the macro makes a string of it
+not m.conditional > u.grow @ x6 : an inactive branch
+not m.conditional > m.opener @ x7 : an inactive branch
+not m.jumps > u.grow @ x8 : a label
+not m.quoted > u.grow @ x9 : in a string
+not m.quoted > m.opener @ x10 : in a comment
+not u.each > u.clamp @ u2 : only one caller passes it
+
+# Differences of the servers, and what the prover leaves open.
+gap outline * missing m.grow.local : declared inside of a function
+
+gap definition * extra m.conditional > m.opener @ x7 : an inactive branch, and clangd answers for the word
+gap definition * extra m.conditional > u.grow @ x6 : an inactive branch, and clangd answers for the word
+gap definition * extra m.macros > u.grow @ x5 : the macro makes a string of it, and clangd answers for the word
+gap definition * extra m.macros > util.h:12:8 @ m17 : the definition is the macro that stands for the function
+gap definition * extra m.macros > util.h:13:8 @ m18 : the definition is the macro that stands for the function
+gap definition * extra m.macros > util.h:14:8 @ m19 : the definition is the macro that stands for the function
+gap definition * extra m.macros > util.h:16:8 @ m20 : the definition is the macro that stands for the function
+gap definition * extra m.quoted > m.opener @ x10 : in a comment, and clangd answers for the word
+gap definition * extra u.grow > u.scale @ x1 : in a comment, and clangd answers for the word
+gap definition * missing m19 m17 m20 : the definition is the macro that stands for the function
+gap definition * missing m.macros > u.scale @ m18 : the definition is the macro that stands for the function
+
+gap outgoing * kind m33 m10 m41 m23 m22 m25 m24 m15 m14 u4 u3 : clangd reports each naming of a function as a call
+
+gap incoming * extra main.c:10:24 > m.closer @ m3 : the table counts as the caller
+gap incoming * extra main.c:10:24 > m.opener @ m2 : the table counts as the caller
+gap incoming * kind m33 m10 m41 m23 m22 m25 m24 m15 m14 u4 u3 : clangd reports each naming of a function as a call
+
+gap proof * missing m19 m17 m20 : the definition is the macro that stands for the function
+gap proof * missing m.macros > u.grow @ m18 : the definition is the macro that stands for the function
+gap proof * missing m.macros > u.scale @ m18 : the definition is the macro that stands for the function
+gap proof * missing m34 : the text of its head looks like a second body
+gap proof * missing u4 u3 : a function that returns a pointer, and the end of its head is not sure
+
+gap calls * missing m31 : the value is thrown away, and the tree of a cast is not on the list of plain ones
+gap calls * missing m32 : a _Generic is around it, which computes only one of its parts
+gap calls * missing m19 m17 m20 : the definition is the macro that stands for the function
+gap calls * missing m.macros > u.grow @ m18 : the definition is the macro that stands for the function
+gap calls * missing m.macros > u.scale @ m18 : the definition is the macro that stands for the function
+gap calls * missing m34 : the text of its head looks like a second body

@@ -213,4 +213,3 @@ gap calls open,edited,indexed,tworoots missing m16 m15 : the tokens do not tell 
 gap calls open,edited,single,indexed,closed,bodies,tworoots missing m13 : the definition is the object or the class, not the constructor
 gap calls open,edited,indexed,closed missing s1 : the definition is the object or the class, not the constructor
 gap calls open,edited,indexed,tworoots missing m17 : the tokens have no name of the class at a destructor, so nothing tells whether it is virtual
-gap silence open,edited,single,indexed,bodies,tworoots missing m14 : it is reported, but at the start of the qualified name
