@@ -51,7 +51,7 @@ var
 function PyrightScope(const Root: String; const Before: IInterface; out Files: TLspFileStamps): IInterface;
 
 implementation
-uses LclPythonFold, StrUtils, jsonscanner, jsonparser, PythonEnvironment, LspClient, LspDocuments;
+uses LclPythonFold, StrUtils, Windows, jsonscanner, FpcJsonAccess, PythonEnvironment, LspClient, LspDocuments;
 
 // Without pythonPath Pyright runs a bare "python" with the workspace as its current
 // directory, which on Windows can execute a project-local python.exe. When nothing
@@ -117,11 +117,15 @@ begin
 end;
 
 function TextOf(const Path: String; out Text: String): Boolean;
-var S: TFileStream;
+var S: THandleStream; Handle: THandle;
 begin
   Result := False;
+  // Other programs can also replace it meanwhile.
+  Handle := CreateFileW(PWideChar(UTF8Decode(Path)), GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, 0, 0);
+  if Handle = INVALID_HANDLE_VALUE then Exit;
   try
-    S := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+    S := THandleStream.Create(Handle);
     try
       if S.Size > 1024 * 1024 then Exit;
       SetLength(Text, S.Size);
@@ -131,6 +135,7 @@ begin
   except
     on EStreamError do Result := False; // another program is writing it
   end;
+  CloseHandle(Handle);
 end;
 
 type
@@ -161,13 +166,12 @@ begin
 end;
 
 procedure ReadJson(const Text: String; var S: TSetup);
-var Parser: TJSONParser; Data, Value: TJSONData; I: Integer;
+var Data, Value: TJSONData; I: Integer;
 begin
   Data := nil;
   try
     try
-      Parser := TJSONParser.Create(Text, [joUTF8, joComments, joIgnoreTrailingComma]);
-      try Data := Parser.Parse finally Parser.Free end;
+      Data := ParseJson(Text, [joUTF8, joComments, joIgnoreTrailingComma]);
       if (Data = nil) or (Data.JSONType <> jtObject) then Exit;
       S.Excludes := TJSONObject(Data).IndexOfName('exclude') >= 0;
       Value := TJSONObject(Data).Find('extends');
@@ -183,7 +187,7 @@ begin
       S.Known := True;
     finally Data.Free end;
   except
-    on E: Exception do ; // no JSON, or not yet
+    on E: Exception do ; // no JSON, or not yet, or too deep
   end;
 end;
 
@@ -436,13 +440,13 @@ begin
   Base := ExtractFilePath(ParamStr(0)) + 'Tools\Python\';
   Candidate(Result, Base + 'node.exe');
   Candidate(FScript, Base + 'package\langserver.index.js');
-  Candidate(Result, GetEnvironmentVariable('ProgramFiles') + '\nodejs\node.exe');
-  Candidate(FScript, GetEnvironmentVariable('APPDATA') + '\npm\node_modules\pyright\langserver.index.js');
+  Candidate(Result, SysUtils.GetEnvironmentVariable('ProgramFiles') + '\nodejs\node.exe');
+  Candidate(FScript, SysUtils.GetEnvironmentVariable('APPDATA') + '\npm\node_modules\pyright\langserver.index.js');
   Paths := TStringList.Create;
   try
     Paths.StrictDelimiter := True;
     Paths.Delimiter := ';';
-    Paths.DelimitedText := GetEnvironmentVariable('PATH');
+    Paths.DelimitedText := SysUtils.GetEnvironmentVariable('PATH');
     for Dir in Paths do begin
       if (ExtractFileDrive(Dir) = '') or ContainsText(Dir, '\WindowsApps\') then Continue;
       Candidate(Result, IncludeTrailingPathDelimiter(Dir) + 'node.exe');
