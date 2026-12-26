@@ -225,6 +225,7 @@ procedure TestSideFull;
 const Slots = 64;
 var W: TWire; Lane: TPlainLane; Hold: ILspSideLane; I, Sent, Id: Integer; H: THost; S: TPeerSession; T: QWord; Ticket, Lease: Int64; Pid: DWORD;
   function Room: Boolean; begin Result := W.Client.SideOwed < Slots end;
+  function Gone: Boolean; begin Result := W.Client.OutboxIdle end;
   function Written: Boolean; begin Result := S.Quiet end;
   function Again: Boolean; begin Result := (S.State = csReady) and (S.Lease <> Lease) end;
 begin
@@ -238,7 +239,7 @@ begin
     for I := 1 to Slots - 1 do begin
       Id := W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
       if Id <> 0 then Inc(Sent);
-      Pump; // it leaves the queue
+      Await(Gone, 5000); // out of the queue, or cancelling it would give its place back
       if I mod 8 = 0 then PumpFor(20);
       W.Client.SideCancel(Id);
     end;

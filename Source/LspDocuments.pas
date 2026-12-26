@@ -397,7 +397,8 @@ begin
   Result := FItems.TryGetValue(Key(Path), D) and (D.Version > 0) and not D.Dirty;
   if not Result or not Assigned(Version) or (Version is TJSONNull) then Exit;
   {$IFDEF FPC}
-  Result := (Version is TJSONNumber) and (Version.AsInt64 = D.Version);
+  // AsInt64 would raise for a number out of its range.
+  Result := FitsInteger(Version) and (Version.AsFloat = D.Version);
   {$ELSE}
   Result := (Version is TJSONNumber) and (TJSONNumber(Version).AsInt = D.Version);
   {$ENDIF}

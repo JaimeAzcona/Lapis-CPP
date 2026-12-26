@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Regression tests for the findings of the M8.3a review, written from the
-// review and the contract, without a look at the fixes. Shows no window.
+// review and the contract, without a look at the fixes. Shows no window: those that
+// some tests open are on a desktop of their own.
 //
 //   TransportTests [names]    runs all tests, or those named: i5 i12
 //   TransportTests --list
@@ -17,11 +18,11 @@ program TransportTests;
 {$mode delphi}{$H+}{$modeswitch nestedprocvars}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer, TransportKit, TransportFrames, TransportLife, TransportBroker, ReferenceTests
-  {$IFNDEF BASE}, TransportAttack, TransportGuards{$ENDIF};
+  {$IFNDEF BASE}, TransportAttack, TransportGuards, TransportTurns, SideLaneTests{$ENDIF};
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..{$IFDEF BASE}21{$ELSE}38{$ENDIF}] of TTest = (
+const Tests: array[0..{$IFDEF BASE}21{$ELSE}53{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -61,7 +62,22 @@ const Tests: array[0..{$IFDEF BASE}21{$ELSE}38{$ENDIF}] of TTest = (
   (Name: 'ended'; Run: TestEnded; Seconds: 120; About: 'an answer that a server which ended, or does nothing, still owes'),
   (Name: 'exact'; Run: TestExact; Seconds: 120; About: 'who is told when a reply cannot be matched'),
   (Name: 'notes'; Run: TestNotes; Seconds: 400; About: 'what is said about an incomplete list of uses, with the real clangd'),
-  (Name: 'wild'; Run: TestWild; Seconds: 400; About: 'long random sequences with fixed seeds')
+  (Name: 'wild'; Run: TestWild; Seconds: 400; About: 'long random sequences with fixed seeds'),
+    (Name: 'turns'; Run: TestTurns; Seconds: 60; About: 'painting and timers while 900 messages wait'),
+    (Name: 'order'; Run: TestOrder; Seconds: 240; About: 'callbacks that pump, free, stop, close, ask or raise while others wait'),
+    (Name: 'alone'; Run: TestAlone; Seconds: 60; About: 'no delay by the timer while nothing else waits'),
+    (Name: 'ending'; Run: TestEnding; Seconds: 90; About: 'what was sent before the end of a connection, and a timer that must stop'),
+    (Name: 'rests'; Run: TestRests; Seconds: 60; About: 'a server that works and rests in turn keeps its request'),
+    (Name: 'version'; Run: TestVersion; Seconds: 60; About: 'diagnostics with a version out of range'),
+    (Name: 'wake'; Run: TestWake; Seconds: 60; About: 'late messages when the message loop sleeps, aborts or is busy'),
+    (Name: 'crash'; Run: TestCrash; Seconds: 120; About: 'a crash while the reader waits for room'),
+    (Name: 'spoiled'; Run: TestSpoiled; Seconds: 60; About: 'a graph reply of no use while there is no memory'),
+    (Name: 'freed'; Run: TestFreed; Seconds: 90; About: 'a message is freed before the exception of its callback is handled'),
+    (Name: 'quick'; Run: TestQuick; Seconds: 40; About: 'a flood of messages that take no time'),
+    (Name: 'sidewait'; Run: TestSideWait; Seconds: 240; About: 'the UI thread and a suspended reader'),
+    (Name: 'siderace'; Run: TestSideRace; Seconds: 120; About: 'reader and UI thread at the same graph request'),
+    (Name: 'sidefull'; Run: TestSideFull; Seconds: 120; About: 'a server that never answers the graph'),
+    (Name: 'sidememory'; Run: TestSideMemory; Seconds: 180; About: 'allocations that fail in graph work')
   {$ENDIF});
 
 type
@@ -105,9 +121,13 @@ end;
 
 type TResult = record MustPassed, MustFailed, KeepPassed, KeepFailed, Skipped: Integer; Problem: String; Ms: QWord end;
 
+function CreateDesktopA(Name, Device: PChar; Mode: Pointer; Flags, Access: DWORD; Security: Pointer): THandle; stdcall; external 'user32.dll';
+
+var Desktop: THandle; // for the windows of the tests, never shown
+
 function RunChild(const Test: TTest): TResult;
 var Job, Print: THandle; Limits: TLimits; SI: TStartupInfoA; PI: TProcessInformation; SA: TSecurityAttributes;
-    Command, FileName, Line: String; Code: DWORD; Lines: TStringList; Text: TFileStream; Raw: String;
+    Command, FileName, Line, Place: String; Code: DWORD; Lines: TStringList; Text: TFileStream; Raw: String;
 begin
   Result := Default(TResult);
   Result.Ms := GetTickCount64;
@@ -127,6 +147,10 @@ begin
   SI.dwFlags := STARTF_USESTDHANDLES;
   SI.hStdOutput := Print;
   SI.hStdError := Print;
+  Place := Format('TransportTests-%d', [GetCurrentProcessId]);
+  if Desktop = 0 then Desktop := CreateDesktopA(PChar(Place), nil, nil, 0, GENERIC_ALL, nil);
+  if Desktop = 0 then RaiseLastOSError;
+  SI.lpDesktop := PChar(Place);
   Command := '"' + ParamStr(0) + '" --transport-test ' + Test.Name;
   UniqueString(Command);
   if not CreateProcessA(nil, PChar(Command), nil, nil, True, CREATE_NO_WINDOW or CREATE_SUSPENDED, nil, nil, SI, PI) then RaiseLastOSError;
