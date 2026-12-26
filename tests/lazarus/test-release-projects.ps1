@@ -1,5 +1,5 @@
 # No downloads or GUI. Use the SDK and toolchains already present under ThirdParty.
-param([string]$ThirdParty, [switch]$Toolchains)
+param([string]$ThirdParty, [switch]$Toolchains, [string]$ToolchainRoot)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot)
 if (!$ThirdParty) { $ThirdParty = Join-Path $repo third_party }
@@ -8,6 +8,8 @@ $bin = "$sdk\fpc\3.2.2\bin\x86_64-win64"
 $out = (New-Item -ItemType Directory -Path "$repo\third_party\out\projects-$([guid]::NewGuid().ToString('N').Substring(0,8))").FullName
 $app = (New-Item -ItemType Directory -Path "$out\Portable Lapis").FullName
 $oldPath = $env:Path
+$oldCC = $env:CC
+$oldCXX = $env:CXX
 Push-Location $repo
 try {
     $env:Path = "$bin;$sdk;$oldPath"
@@ -27,9 +29,12 @@ try {
     & "$app\ReleaseProjectTests.exe"
     if ($LASTEXITCODE) { throw 'New Project tests failed' }
     if ($Toolchains) {
+        $env:CC = $null
+        $env:CXX = $null
+        if (!$ToolchainRoot) { $ToolchainRoot = Join-Path $ThirdParty toolchains }
         foreach ($tool in 'winlibs-gcc','llvm-mingw') {
-            $tools = (Resolve-Path -LiteralPath "$ThirdParty\toolchains\$tool\bin").Path
-            $env:Path = "$tools;$oldPath"
+            $tools = (Resolve-Path -LiteralPath "$ToolchainRoot\$tool\bin").Path
+            $env:Path = "$tools;$env:SystemRoot\System32;$env:SystemRoot"
             & "$app\ReleaseProjectTests.exe" $tool $tools
             if ($LASTEXITCODE) { throw "Generated project build failed with $tool" }
         }
@@ -38,4 +43,6 @@ try {
 } finally {
     Pop-Location
     $env:Path = $oldPath
+    $env:CC = $oldCC
+    $env:CXX = $oldCXX
 }

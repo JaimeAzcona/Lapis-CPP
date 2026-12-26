@@ -10,7 +10,7 @@ interface
 uses Classes, SysUtils, ProjectTypes, CompilerProfile, CompileCommands;
 
 type
-  // Optional coordinator-managed output for the final direct executable link.
+  // Optional coordinator-managed output for a direct executable link or archive.
   TLinkOutput = function: String of object;
 
   TUnitInfo = record
@@ -90,6 +90,11 @@ procedure RenameVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; c
 // Remove Folder and its subfolders; their units move to Folder's parent. Files stay on disk.
 procedure RemoveVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; const Folder: String);
 
+// Use an existing DOS alias only for programs that lose UTF-8 paths.
+function BuildDirectory(const Dir: String): String;
+function BuildProgram(const Path: String): String;
+function BuildDriver(const Path: String; Clang: Boolean): String;
+
 implementation
 
 uses Windows, IniFiles, StrUtils, FpcFiles, CMakeSupport, VcpkgSupport;
@@ -97,6 +102,35 @@ uses Windows, IniFiles, StrUtils, FpcFiles, CMakeSupport, VcpkgSupport;
 function Quote(const S: String): String;
 begin
   Result := '"' + S + '"';
+end;
+
+function BuildDirectory(const Dir: String): String;
+var Alias: UnicodeString; N: DWORD;
+begin
+  Result := Dir;
+  if Length(Dir) = Length(UTF8Decode(Dir)) then Exit;
+  SetLength(Alias, Length(Dir) + MAX_PATH);
+  N := GetShortPathNameW(PWideChar(UTF8Decode(Dir)), PWideChar(Alias), Length(Alias));
+  if (N = 0) or (N >= DWORD(Length(Alias))) then Exit;
+  SetLength(Alias, N);
+  Result := UTF8Encode(Alias);
+end;
+
+function BuildProgram(const Path: String): String;
+var Dir: String;
+begin
+  Dir := ExtractFileDir(Path);
+  if Dir = '' then Exit(Path);
+  // Retain the executable name. Compiler wrappers dispatch by basename.
+  Result := IncludeTrailingPathDelimiter(BuildDirectory(Dir)) + ExtractFileName(Path);
+end;
+
+function BuildDriver(const Path: String; Clang: Boolean): String;
+begin
+  Result := Quote(BuildProgram(Path));
+  // Without this GCC expands the alias before passing its plugin path
+  // to collect2, which then cannot find ld or liblto_plugin.dll.
+  if not Clang and (Length(Path) <> Length(UTF8Decode(Path))) then Result := Result + ' -no-canonical-prefixes';
 end;
 
 function TDevProject.Resolve(const Name: String): String;
@@ -737,11 +771,20 @@ var
   R: TStringList;
   Res, Icon, Def, Manifest: String;
   U: TUnitInfo;
+  procedure CheckGenerated(const Name, Signature: String);
+  begin
+    if FileExists(Name) and (Pos(Signature, TFile.ReadAllText(Name)) = 0) then
+      raise Exception.Create('Existing project file would be overwritten: ' + Name);
+  end;
 begin
   Result := '';
   if Path = '' then Exit;
   Res := Path;
   Manifest := FTarget + '.Manifest';
+  // A user's hand-written header or manifest need not be a listed unit.
+  CheckGenerated(Res, '/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+  CheckGenerated(ChangeFileExt(Res, '.h'), '/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+  if FOptions.SupportXPThemes then CheckGenerated(Manifest, 'name="DevCpp.Apps.');
   R := TStringList.Create;
   try
     R.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
@@ -835,8 +878,7 @@ begin
       R.Add('</assembly>');
       ForceDirectories(ExtractFileDir(Manifest));
       WriteIfChanged(Manifest, R);
-    end else if FileExists(Manifest) then
-      SysUtils.DeleteFile(Manifest);
+    end;
     Res := ChangeFileExt(Res, '.h');
     Def := StringReplace(ExtractFileName(UpperCase(Res)), '.', '_', [rfReplaceAll]);
     R.Clear;
@@ -932,8 +974,8 @@ begin
     if SameFileName(U.Path, Path) then begin
       if not IsSource(U.Path) then raise Exception.Create('Select a C or C++ source file to check.');
       Settings := Profile.Flags(FOptions.CompilerOptions, False);
-      if U.Cpp then Flags := Quote(Profile.CXX) + ' ' + Settings.Cpp + ' ' + FOptions.CppCompilerCmd
-      else Flags := Quote(Profile.CC) + ' ' + Settings.C + ' ' + FOptions.CompilerCmd;
+      if U.Cpp then Flags := BuildDriver(Profile.CXX, Profile.IsClang) + ' ' + Settings.Cpp + ' ' + FOptions.CppCompilerCmd
+      else Flags := BuildDriver(Profile.CC, Profile.IsClang) + ' ' + Settings.C + ' ' + FOptions.CompilerCmd;
       Exit(Trim(Flags + IncludeFlags(Profile, Libs)) + ' -fsyntax-only ' + Quote(U.Path));
     end;
   raise Exception.Create(ExtractFileName(Path) + ' is not a unit of this project.');
@@ -969,7 +1011,7 @@ begin
     if ResourceFile <> '' then begin
       Check(ResourceFile);
       Check(ChangeFileExt(ResourceFile, '.h'));
-      Check(FTarget + '.Manifest'); // removed when XP themes are off
+      Check(FTarget + '.Manifest');
     end;
   finally Inputs.Free end;
 end;
@@ -1023,12 +1065,12 @@ var
   Manifest, CFlags, LibFlags, ObjDir, Link, S, Driver, Flags, DB, Err, Rc, Res, Tool, Objects, LibBase: String;
   Recipe, CFlagsAll, CppFlagsAll, LibsAll, MakeObjects, CleanObjects: String;
   Rules, Make: TStringList;
-  UseMake, RelativeObjects: Boolean;
-  function ObjectArg(const Path: String): String;
+  UseMake, RelativePaths: Boolean;
+  function ToolPath(const Path: String): String;
   var Base: String;
   begin
     Result := Path;
-    if not RelativeObjects then Exit;
+    if not RelativePaths then Exit;
     Base := IncludeTrailingPathDelimiter(FRoot);
     if StartsStr(Base, Path) then Result := '.\' + Copy(Path, Length(Base) + 1, MaxInt);
   end;
@@ -1054,14 +1096,18 @@ var
   Settings: TCompilerFlags;
 begin
   Settings := Profile.Flags(FOptions.CompilerOptions, Debug);
+  // GNU make, ar, windres and ld can lose non-ASCII characters in their
+  // arguments. The coordinator starts them in FRoot using CreateProcessW.
+  RelativePaths := Assigned(LinkOutput) and (Length(FRoot) <> Length(UTF8Decode(FRoot)));
   if FOptions.UseCustomMakefile then begin
     if not FileExists(Resolve(FOptions.CustomMakefile)) then raise Exception.Create('Missing custom makefile.');
-    Commands.Add(Quote(Profile.Make) + Settings.Make + ' -f ' + Quote(Resolve(FOptions.CustomMakefile)));
+    Commands.Add(Quote(BuildProgram(Profile.Make)) + Settings.Make + ' -f ' + Quote(ToolPath(Resolve(FOptions.CustomMakefile))));
     Exit;
   end;
 
   CFlags := IncludeFlags(Profile, LibFlags);
-  if FOptions.useGPP then Link := Quote(Profile.CXX) else Link := Quote(Profile.CC);
+  if FOptions.useGPP then Link := BuildDriver(Profile.CXX, Profile.IsClang)
+  else Link := BuildDriver(Profile.CC, Profile.IsClang);
   if FOptions.typ = dptGUI then Link := Link + ' -mwindows';
   if FOptions.typ = dptDyn then Link := Link + ' -shared';
   Objects := '';
@@ -1073,13 +1119,15 @@ begin
     if U.Compile and U.OverrideBuild and (Trim(U.BuildCmd) <> '') and IsSource(U.Path) then UseMake := True;
   if UseMake and (Settings.SyntaxOnly or Settings.Assembly) then
     raise Exception.Create('Custom build commands and make includes need a full build. Turn off syntax-only and assembly output.');
-  // MinGW's linker can lose Unicode directory names. Only use relative object
-  // arguments when the coordinator runs direct commands from the project root.
-  RelativeObjects := Assigned(LinkOutput) and not Profile.IsClang and not UseMake and
-    (Length(FRoot) <> Length(UTF8Decode(FRoot)));
-  // Validate every generated path before creating directories, writing resources
-  // or makefiles, or deleting an existing static archive.
+  // Validate generated paths before creating directories or writing resources.
   OutputPaths(Profile, Settings, False, UseMake, Rc);
+  if UseMake and FileExists(Resolve('Makefile.win')) then begin
+    S := TFile.ReadAllText(Resolve('Makefile.win'));
+    if (Pos('# Makefile created by Lapis++', S) = 0) and
+      (Pos('# Makefile created by Dev-C++', S) = 0) and
+      (Pos('# Makefile created by Embarcadero Dev-C++', S) = 0) then
+      raise Exception.Create('Makefile.win already exists. Select it as a custom Makefile or move it before building.');
+  end;
   Rules := TStringList.Create;
   Make := TStringList.Create;
   try
@@ -1108,12 +1156,12 @@ begin
     Cmd.Arguments := [Driver, '-c', Cmd.FileName, '-o', Cmd.Output];
     Cmd.Arguments := Cmd.Arguments + SplitCommandLine(Flags);
     Entries := Entries + [Cmd];
-    S := Quote(Driver) + ' -c ' + Quote(Cmd.FileName) + ' -o ' + Quote(ObjectArg(Cmd.Output)) + ' ' + Flags;
+    S := BuildDriver(Driver, Profile.IsClang) + ' -c ' + Quote(ToolPath(Cmd.FileName)) + ' -o ' + Quote(ToolPath(Cmd.Output)) + ' ' + Flags;
     if Recipe = '' then Recipe := S;
     Commands.Add(S);
     Rule(Cmd.Output, MakePath(Cmd.FileName), Recipe);
     if U.Link then begin
-      Objects := Objects + ' ' + Quote(ObjectArg(Cmd.Output));
+      Objects := Objects + ' ' + Quote(ToolPath(Cmd.Output));
       MakeObjects := MakeObjects + ' ' + MakePath(Cmd.Output);
     end;
   end;
@@ -1121,42 +1169,46 @@ begin
   // Private resource (Compiler.WriteMakeObjFilesRules): windres -i <project>_private.rc -O coff.
   Res := WriteResource(Rc);
   if (Res <> '') and not Settings.Assembly then begin
-    Tool := Profile.Windres;
+    Tool := BuildProgram(Profile.Windres);
     if Settings.SyntaxOnly then Res := 'nul'
     else Res := IncludeTrailingPathDelimiter(ObjDir) + ChangeFileExt(ExtractFileName(Rc), '.res');
-    S := Quote(Tool) + ' -i ' + Quote(Rc);
+    S := Quote(Tool) + ' -i ' + Quote(ToolPath(Rc));
     if StartsText('i686', Profile.DumpMachine) or StartsText('i386', Profile.DumpMachine) then S := S + ' -F pe-i386';
-    S := S + ' --input-format=rc -o ' + Quote(Res) + ' -O coff';
+    S := S + ' --input-format=rc -o ' + Quote(ToolPath(Res)) + ' -O coff';
     for Flags in FOptions.ResourceIncludes do
-      if Trim(Flags) <> '' then S := S + ' --include-dir ' + Quote(Resolve(Trim(Flags)));
+      if Trim(Flags) <> '' then S := S + ' --include-dir ' + Quote(ToolPath(Resolve(Trim(Flags))));
     Commands.Add(S);
     Rule(Res, MakePath(Rc), S);
     if not Settings.SyntaxOnly and (FOptions.typ <> dptStat) then begin
-      Objects := Objects + ' ' + Quote(Res);
+      Objects := Objects + ' ' + Quote(ToolPath(Res));
       MakeObjects := MakeObjects + ' ' + MakePath(Res);
     end;
   end;
   CleanObjects := Objects; // user-supplied objects are link inputs, never generated files
   for S in FOptions.Objfiles do begin
-    Objects := Objects + ' ' + Quote(Resolve(S));
+    Objects := Objects + ' ' + Quote(ToolPath(Resolve(S)));
     MakeObjects := MakeObjects + ' ' + MakePath(Resolve(S));
   end;
   if not Settings.SyntaxOnly and not Settings.Assembly then
     if FOptions.typ = dptStat then begin
       // CreateStaticMakeFile: ar r $(BIN) $(LINKOBJ). Start from an empty archive so removed units do not linger.
-      Tool := Profile.Tool('ar.exe');
-      if FileExists(FTarget) and not SysUtils.DeleteFile(FTarget) then RaiseLastOSError;
-      Commands.Add(Quote(Tool) + ' r ' + Quote(FTarget) + Objects);
+      Tool := BuildProgram(Profile.Tool('ar.exe'));
+      if Assigned(LinkOutput) then S := LinkOutput()
+      else begin
+        if FileExists(FTarget) then raise Exception.Create('Rebuilding an existing archive requires a staged output.');
+        S := FTarget;
+      end;
+      Commands.Add(Quote(Tool) + ' r ' + Quote(S) + Objects);
       Rule(FTarget, '$(OBJ)', Commands[Commands.Count - 1]);
     end else begin
-      for S in FOptions.Libs do Link := Link + ' -L' + Quote(Resolve(S));
-      S := FTarget;
+      for S in FOptions.Libs do Link := Link + ' -L' + Quote(ToolPath(Resolve(S)));
+      S := ToolPath(FTarget);
       if Assigned(LinkOutput) and not UseMake and (FOptions.typ in [dptGUI, dptCon]) then
         S := LinkOutput();
       Link := Link + Objects + ' -o ' + Quote(S) + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags;
       if FOptions.typ = dptDyn then begin
         // CreateDynamicMakeFile: lib<name>.def and lib<name>.a next to the DLL.
-        LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
+        LibBase := ToolPath(ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget));
         Link := Link + ' -Wl,--output-def,' + Quote(ChangeFileExt(LibBase, '.def')) + ',--out-implib,' +
           Quote(ChangeFileExt(LibBase, '.a'));
         // lld (llvm-mingw) has no --add-stdcall-alias; it only matters for 32-bit stdcall exports.
@@ -1174,20 +1226,20 @@ begin
       CppFlagsAll := CppFlagsAll + ' -g3 -O0 -D__DEBUG__';
     end;
     LibsAll := '';
-    for S in FOptions.Libs do LibsAll := LibsAll + ' -L' + Quote(Resolve(S));
+    for S in FOptions.Libs do LibsAll := LibsAll + ' -L' + Quote(ToolPath(Resolve(S)));
     LibsAll := Trim(LibsAll + ' ' + FOptions.LinkerCmd + Settings.Link + ' ' + LibFlags);
     Make.Add('# Project: ' + FName);
     Make.Add('# Makefile created by Lapis++ for custom build commands and make includes');
     Make.Add('');
-    Make.Add('CPP      = ' + Quote(Profile.CXX));
-    Make.Add('CC       = ' + Quote(Profile.CC));
-    Make.Add('WINDRES  = ' + Quote(Profile.Windres));
+    Make.Add('CPP      = ' + BuildDriver(Profile.CXX, Profile.IsClang));
+    Make.Add('CC       = ' + BuildDriver(Profile.CC, Profile.IsClang));
+    Make.Add('WINDRES  = ' + Quote(BuildProgram(Profile.Windres)));
     Make.Add('OBJ      =' + MakeObjects);
     Make.Add('LINKOBJ  =' + Objects);
     Make.Add('LIBS     = ' + LibsAll);
     Make.Add('INCS     = ' + Trim(CFlags));
     Make.Add('CXXINCS  = ' + Trim(CFlags));
-    Make.Add('BIN      = ' + Quote(FTarget));
+    Make.Add('BIN      = ' + Quote(ToolPath(FTarget)));
     Make.Add('CXXFLAGS = $(CXXINCS) ' + CppFlagsAll);
     Make.Add('CFLAGS   = $(INCS) ' + CFlagsAll);
     Make.Add('DEL      = del /q');
@@ -1203,9 +1255,9 @@ begin
     Make.AddStrings(Rules);
     // Make expects the default goal first; the included files may add all-before/all-after rules.
     Make.SaveToFile(Resolve('Makefile.win'));
-    Tool := Profile.Make;
+    Tool := BuildProgram(Profile.Make);
     Commands.Clear;
-    Commands.Add(Quote(Tool) + Settings.Make + ' -B -f ' + Quote(Resolve('Makefile.win')) + ' all');
+    Commands.Add(Quote(Tool) + Settings.Make + ' -B -f ' + Quote(ToolPath(Resolve('Makefile.win'))) + ' all');
     Log.Add('Makefile: ' + Resolve('Makefile.win'));
   end;
   finally

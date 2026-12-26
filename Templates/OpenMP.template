@@ -3,7 +3,7 @@ ver=1
 Name=OpenMP
 Icon=File Management.ico
 svg=File Management.svg
-Description=A OpenMP multithreading example
+Description=Run parallel loops with a compiler and runtime that support OpenMP.
 Category=Console
 
 [Unit0]
@@ -17,4 +17,4 @@ UnitCount=1
 Type=1
 Compiler=-fopenmp
 CppCompiler=-fopenmp
-Linker=-lgomp
+Linker=-fopenmp

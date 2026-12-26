@@ -169,6 +169,11 @@ var
   begin
     Result := IntToStr(Ord(B));
   end;
+  procedure CheckTarget(const Path: String);
+  begin
+    if FileExists(Path) or DirectoryExists(Path) then
+      raise Exception.Create('Choose a different name. The build target already exists: ' + Path);
+  end;
 begin
   RequireName(ProjectName);
   RequireName(ExtractFileName(DevFile));
@@ -198,14 +203,20 @@ begin
     if not UseCpp and Ini.ReadBool('Template', 'CppOnly', False) then
       raise Exception.Create('This template requires C++.');
     // The first build would overwrite a same-named program or library.
-    if not ReplaceConfirmed and (SourceOnly or (Ini.ReadString('Project', 'ExeOutput', '') = '')) then begin
+    if not ReplaceConfirmed then begin
+      Name := DevFile;
+      if not SourceOnly then
+        Name := TPath.Combine(TPath.Combine(Dir, Ini.ReadString('Project', 'ExeOutput', '')), ExtractFileName(DevFile));
       case Ini.ReadInteger('Project', 'Type', 0) of
-        2: Name := ChangeFileExt(DevFile, '.a');
-        3: Name := ChangeFileExt(DevFile, '.dll');
-      else Name := ChangeFileExt(DevFile, '.exe');
+        2: CheckTarget(ChangeFileExt(Name, '.a'));
+        3: begin
+          CheckTarget(ChangeFileExt(Name, '.dll'));
+          Name := ExtractFilePath(Name) + 'lib' + ExtractFileName(Name);
+          CheckTarget(ChangeFileExt(Name, '.a'));
+          CheckTarget(ChangeFileExt(Name, '.def'));
+        end;
+      else CheckTarget(ChangeFileExt(Name, '.exe'));
       end;
-      if FileExists(Name) or DirectoryExists(Name) then
-        raise Exception.Create('Choose a different name. The build target already exists: ' + Name);
     end;
     for I := 0 to Count - 1 do begin
       Section := 'Unit' + IntToStr(I);

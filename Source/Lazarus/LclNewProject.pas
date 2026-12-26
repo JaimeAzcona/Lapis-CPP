@@ -24,7 +24,7 @@ type
     procedure Changed(Sender: TObject);
     procedure Accept(Sender: TObject);
   public
-    constructor CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer);
+    constructor CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer; const CompilerName: String = '');
     function Template: TProjectTemplate;
     function ProjectName: String;
     function UseCpp: Boolean;
@@ -37,8 +37,8 @@ implementation
 
 uses LclPrompt;
 
-constructor TNewProjectDialog.CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer);
-var T: TProjectTemplate; Preferred: Integer;
+constructor TNewProjectDialog.CreateFor(const Dir: String; DefCpp: Boolean; Number: Integer; const CompilerName: String);
+var T: TProjectTemplate; Preferred: Integer; Compiler: TLabel;
   function Prompt(const S: String; Y: Integer): TLabel;
   begin
     Result := TLabel.Create(Self);
@@ -52,7 +52,7 @@ begin
   BorderStyle := bsDialog;
   Position := poOwnerFormCenter;
   ClientWidth := 560;
-  ClientHeight := 484;
+  ClientHeight := 520;
   DesignTimePPI := 96;
   FTemplates := ListTemplates(Dir);
   FList := TListBox.Create(Self);
@@ -73,6 +73,7 @@ begin
   FDescription.SetBounds(132, 230, 416, 44);
   FDescription.WordWrap := True;
   FDescription.AutoSize := False;
+  FDescription.ShowAccelChar := False;
   FName := TEdit.Create(Self);
   FName.Parent := Self;
   FName.SetBounds(132, 278, 416, 27);
@@ -97,21 +98,29 @@ begin
   FSource.Parent := Self;
   FSource.SetBounds(132, 368, 416, 24);
   FSource.Caption := 'Create a single &source file without a .dev project';
+  Compiler := Prompt('', 400);
+  Compiler.AutoSize := False;
+  Compiler.SetBounds(12, 400, 536, 26);
+  Compiler.ShowAccelChar := False;
+  if CompilerName = '' then Compiler.Caption := 'Before building, choose a compiler in Tools > Toolchain Setup.'
+  else Compiler.Caption := 'Active compiler: ' + CompilerName;
+  Compiler.Hint := Compiler.Caption;
+  Compiler.ShowHint := True;
   FPreview := TLabel.Create(Self);
   FPreview.Parent := Self;
   FPreview.AutoSize := False;
   FPreview.ShowAccelChar := False;
   FPreview.WordWrap := True;
-  FPreview.SetBounds(12, 402, 536, 40);
+  FPreview.SetBounds(12, 430, 536, 44);
   FOK := TButton.Create(Self);
   FOK.Parent := Self;
-  FOK.SetBounds(350, 444, 94, 32);
+  FOK.SetBounds(350, 480, 94, 32);
   FOK.Default := True;
   FOK.Caption := 'OK';
   FOK.OnClick := Accept;
   with TButton.Create(Self) do begin
     Parent := Self;
-    SetBounds(454, 444, 94, 32);
+    SetBounds(454, 480, 94, 32);
     Cancel := True;
     ModalResult := mrCancel;
     Caption := 'Cancel';
@@ -119,6 +128,8 @@ begin
   FList.OnSelectionChange := SelectTemplate;
   FName.OnChange := Changed;
   FSource.OnChange := Changed;
+  FCpp.OnChange := Changed;
+  FC.OnChange := Changed;
   if FList.Items.Count > 0 then FList.ItemIndex := Preferred;
   SelectTemplate(nil);
   ActiveControl := FList;
@@ -197,8 +208,10 @@ begin
   Problem := ProjectNameProblem(ProjectName);
   FOK.Enabled := (FList.ItemIndex >= 0) and (Problem = '');
   if not FOK.Enabled then FPreview.Caption := Problem
-  else if SourceOnly then FPreview.Caption := 'Choose a new source file in the next dialog.'
-  else FPreview.Caption := Format('Choose an empty folder next. The .dev project and %d source or resource file(s) will be saved together.', [Template.UnitCount]);
+  else if SourceOnly then begin
+    if UseCpp then FPreview.Caption := 'Single source file: ' + ProjectName + '.cpp'
+    else FPreview.Caption := 'Single source file: ' + ProjectName + '.c';
+  end else FPreview.Caption := Format('Choose an empty folder for %s.dev and %d additional file(s).', [ProjectName, Template.UnitCount]);
 end;
 
 procedure TNewProjectDialog.Accept(Sender: TObject);

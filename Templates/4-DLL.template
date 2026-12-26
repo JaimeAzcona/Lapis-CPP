@@ -3,7 +3,7 @@ ver=1
 Name=DLL
 Icon=DLL.ico
 svg=DLL.svg
-Description=A Dynamic Link Library (DLL)
+Description=Build a DLL and its import library. Set a host in Execute > Parameters to run it.
 Category=Basic
 
 [Unit0]

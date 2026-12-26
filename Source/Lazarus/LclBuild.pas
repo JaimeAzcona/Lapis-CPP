@@ -61,7 +61,7 @@ type
 
 implementation
 
-uses CMakeSupport, VcpkgSupport, StrUtils, PythonEnvironment;
+uses CMakeSupport, VcpkgSupport, StrUtils, PythonEnvironment, ProjectTypes;
 
 function TBuild.CMakeRootFor(const FileName: String): String;
 begin
@@ -110,19 +110,28 @@ end;
 // output name. Use a relative argument in Unicode folders. For a Unicode
 // executable name, link privately then publish it with a wide Windows call.
 function TBuild.LinkOutput: String;
-var Id: TGUID; Dir, Name: String;
+var Id: TGUID; Dir, Name, Leaf: String;
 begin
   Result := FExe;
-  if FProfile.IsClang or (Length(FExe) = Length(UTF8Decode(FExe))) or
-    not SameFileName(ExtractFileDir(FExe), FWork) or not SameText(ExtractFileExt(FExe), '.exe') then Exit;
-  Name := ExtractFileName(FExe);
-  if Length(Name) = Length(UTF8Decode(Name)) then Exit('.\' + Name);
+  // Always create a fresh static archive. A failed compile or ar must
+  // neither remove the previous archive nor retain obsolete members.
+  if Assigned(FProject) and (FProject.Options.typ = dptStat) then Leaf := 'library.a'
+  else begin
+    if FProfile.IsClang or (Length(FExe) = Length(UTF8Decode(FExe))) or
+      not SameText(ExtractFileExt(FExe), '.exe') then Exit;
+    Name := ExtractRelativePath(IncludeTrailingPathDelimiter(FWork), FExe);
+    if Length(Name) = Length(UTF8Decode(Name)) then begin
+      if ExtractFileDrive(Name) = '' then Exit('.\' + Name);
+      Exit;
+    end;
+    Leaf := 'program.exe';
+  end;
   CreateGUID(Id);
   Name := 'lapis-' + GUIDToString(Id);
   Dir := IncludeTrailingPathDelimiter(FWork) + Name;
   if not CreateDirectoryW(PWideChar(UTF8Decode(Dir)), nil) then RaiseLastOSError;
-  FStagedExe := Dir + '\program.exe';
-  Result := '.\' + Name + '\program.exe';
+  FStagedExe := Dir + '\' + Leaf;
+  Result := '.\' + Name + '\' + Leaf;
 end;
 
 procedure TBuild.DiscardStagedExe(Published: Boolean);
@@ -141,6 +150,13 @@ begin
     FCommands.Clear;
     try
       FProject.Plan(FProfile, FCommands, Logs, FAction = baDebug, LinkOutput);
+      // A hand-written Makefile owns both the outputs and its clean rule.
+      // Run the two goals in sequence even when -j is configured.
+      if FProject.Options.UseCustomMakefile then
+        case FAction of
+          baClean: FCommands[0] := FCommands[0] + ' clean';
+          baRebuild: FCommands.Insert(0, FCommands[0] + ' clean');
+        end;
       for S in Logs do FLog(S);
       StartTool(bsProject, FCommands[0]);
     except
@@ -151,15 +167,32 @@ begin
 end;
 
 procedure TBuild.StartTool(Stage: TBuildStage; const Command: String);
+var Prefix, Dir: String; Vars: TArray<String>;
 begin
-  StartProcess(Stage, Command, FProfile.SearchPath + ';' + FTools + 'ninja;' + FTools + 'cmake\bin',
-    ['VCPKG_DISABLE_METRICS=1']);
+  Prefix := '';
+  for Dir in FProfile.BinDir do
+    if Trim(Dir) <> '' then Prefix := Prefix + BuildDirectory(Trim(Dir)) + ';';
+  Vars := ['VCPKG_DISABLE_METRICS=1'];
+  // Makefile assignments still take precedence over these defaults.
+  if (Stage = bsProject) and FProject.Options.UseCustomMakefile then begin
+    if GetEnvironmentVariable('CC') = '' then Vars := Vars + ['CC=' + BuildDriver(FProfile.CC, FProfile.IsClang)];
+    if GetEnvironmentVariable('CXX') = '' then Vars := Vars + ['CXX=' + BuildDriver(FProfile.CXX, FProfile.IsClang)];
+  end;
+  StartProcess(Stage, Command, Prefix + FTools + 'ninja;' + FTools + 'cmake\bin', Vars);
 end;
 
 procedure TBuild.StartProcess(Stage: TBuildStage; const Command, PathPrefix: String; const Env: array of String);
+var Dir: String;
 begin
   FLog(Command);
-  FWorker := TProcessRun.Create(Command, FWork, PathPrefix, Env, FLog, Finished);
+  Dir := FWork;
+  // LLVM-MinGW's GNU make can fail even on 'readdir .' in a Unicode
+  // directory. Use the existing DOS alias for this child only, when present.
+  if (Stage = bsProject) and (FProject.Options.UseCustomMakefile or (FCommands.Count = 1)) and
+    (Length(Dir) <> Length(UTF8Decode(Dir))) and
+    StartsText(Q(BuildProgram(FProfile.FindTool(FProfile.MakeName))) + ' ', Command) then
+    Dir := BuildDirectory(Dir);
+  FWorker := TProcessRun.Create(Command, Dir, PathPrefix, Env, FLog, Finished);
   FWorker.NewConsole := (Stage = bsRun) and not CaptureOutput;
   FWorker.OnLines := OnLines;
   FStage := Stage;
@@ -217,13 +250,18 @@ end;
 
 procedure TBuild.Start(Profile: TdevCompilerSet; const FileName: String; Action: TBuildAction; Project: TDevProject);
 var
-  Ninja, Configure, Vcpkg: String;
+  Ninja, Configure, Vcpkg, Driver: String;
 begin
   if FStage <> bsIdle then Exit;
   FProfile := Profile;
   FFile := FileName;
   FAction := Action;
   FProject := Project;
+  if Assigned(Profile) and not Profile.IsClang and (Length(Profile.CC) <> Length(UTF8Decode(Profile.CC))) then begin
+    Driver := BuildProgram(Profile.CC);
+    if Length(Driver) <> Length(UTF8Decode(Driver)) then
+      FLog('This drive has no usable short path. If GNU tools fail to link, select a compiler installed in an ASCII path.');
+  end;
   if Action in [baSyntax, baClean] then begin
     if SyntaxOrClean then Exit;
   end;
@@ -303,7 +341,8 @@ begin
     if UseCMake and (FindCMakeRoot(FFile) <> '') then
       raise Exception.Create('Syntax Check works on single files and .dev projects. Compile the CMake project instead.');
     FWork := ExtractFileDir(FFile);
-    if Ext = '.c' then Path := Q(FProfile.CC) else Path := Q(FProfile.CXX);
+    if Ext = '.c' then Path := BuildDriver(FProfile.CC, FProfile.IsClang)
+    else Path := BuildDriver(FProfile.CXX, FProfile.IsClang);
     StartTool(bsCompile, Path + FProfile.CompileExtras(Ext = '.c') + ' -fsyntax-only ' + Q(FFile));
     Exit;
   end;
@@ -311,6 +350,13 @@ begin
   if not Assigned(FProject) and UseCMake and (FindCMakeRoot(FFile) <> '') then Exit(False);
   Removed := 0;
   if Assigned(FProject) then begin
+    if FProject.Options.UseCustomMakefile then begin
+      FRoot := '';
+      FWork := FProject.Root;
+      FExe := FProject.Target;
+      ProjectBuild;
+      Exit;
+    end;
     for Path in FProject.BuildOutputs(FProfile) do
       if FileExists(Path) then begin
         if not SysUtils.DeleteFile(Path) then raise Exception.Create('Could not delete ' + Path);
@@ -340,8 +386,8 @@ begin
     if FAction = baRebuild then Command := Command + ' --clean-first';
     if FAction = baClean then Command := Command + ' --target clean';
   end else begin
-    if ExtractFileExt(FFile) = '.c' then Command := Q(FProfile.CC)
-    else Command := Q(FProfile.CXX);
+    if ExtractFileExt(FFile) = '.c' then Command := BuildDriver(FProfile.CC, FProfile.IsClang)
+    else Command := BuildDriver(FProfile.CXX, FProfile.IsClang);
     if FAction = baDebug then Command := Command + ' -g3 -O0 -D__DEBUG__';
     Command := Command + FProfile.CompileExtras(ExtractFileExt(FFile) = '.c');
     Command := Command + ' ' + Q(FFile) + ' -o ' + Q(LinkOutput);

@@ -3,12 +3,13 @@ ver=1
 Name=Static Library
 Icon=StaticLib.ico
 svg=StaticLib.svg
-Description=A static library (.a)
+Description=Build an example add function into a static library (.a) for another program to link.
 Category=Basic
 
 [Unit0]
-CName=
-CppName=
+CName=add.c
+CppName=add.cpp
+C=int add(int a, int b) { return a + b; }#13#10
 
 [Project]
 UnitCount=1
