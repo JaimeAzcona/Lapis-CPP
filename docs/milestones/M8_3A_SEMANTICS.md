@@ -74,7 +74,7 @@ Outgoing calls and definition name the same wrong target in these cases. Agreeme
 | **A default value** such as `f(int v = g())` | Both servers name `f` as the caller | Undecided if the place is not clearly in the body |
 | An unsaved header | Known from the earlier work | Undecided |
 
-These tests do not tell the servers about changed files. The product does so since 2026-12-24, see [I13](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13). There the second case lasts only until the change is told, except for closed source files in clangd.
+The table records the earlier unnotified-change experiment. The product watches external changes, see [I13](M8_3A_REMEDIATION.md#files-that-other-programs-change-i13). The current functional harness pumps the same one-second file-change drain as the IDE. Its disk regression captures genuine claims before changing a closed file, waits for the watched change to drain, and checks that old or relabelled claims cannot pass. It also checks fresh replies for false claims. The test does not require a server to keep returning stale results.
 
 ### Found by the audit
 

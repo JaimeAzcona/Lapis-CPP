@@ -18,6 +18,7 @@ var
 procedure TestC;
 procedure TestCpp;
 procedure TestPython;
+procedure TestDisk;
 procedure TestAttackC;
 procedure TestAttackCpp;
 procedure TestAttackPython;
@@ -30,7 +31,7 @@ procedure TestSpoiled;
 
 implementation
 
-uses Windows, SysUtils, Classes, StrUtils, Math, Generics.Collections, Forms, FpcFiles, fpjson, LspClient, LspSession, LspLifecycle,
+uses Windows, SysUtils, Classes, StrUtils, Math, Generics.Collections, Forms, FpcFiles, fpjson, LspClient, LspSession, LspDocuments, LspLifecycle,
   SpiderBroker, CandidateScan, IsolationMethods, ClangdSupport, PyrightSupport, SemanticTruth, SemanticProof;
 
 type
@@ -703,40 +704,81 @@ begin
   end;
 end;
 
-// A closed file changes on disk, and nobody tells the server, which also holds for
-// the product today. The old places of a file must not be shown for the new text.
+// A closed file changes on disk without a notification. Capture actual server
+// claims before the change. A server may correctly stop reporting them afterward,
+// so the safety check must not depend on it returning stale answers.
 procedure TCase.ChangedOnDisk(const Path: String);
-var C: TComparison; Wanted, Scope: TStringList; F: TFalse; P: TProver; N: TEdgeClaim; E: TTruthEdge; Old: String; Right: Integer;
+var C: TComparison; Wanted, Scope: TStringList; F: TFalse; P: TProver;
+    N, Posed: TEdgeClaim; E: TTruthEdge; Old: String; Baseline: TList<TEdgeClaim>;
+    BeforeCase: TCase; Why: String; Got: TProofResult; FreshFalse: Integer;
+    Stamp: Int64; Deadline: QWord; Session: TLspSession;
 begin
+  Check(not FRunner.IsOpen(Path), 'the changed file must be closed');
   Old := TFile.ReadAllText(Path);
   Wanted := TStringList.Create;
   Scope := TStringList.Create;
   C := TComparison.Create(FTruth, 'outgoing', FCondition);
+  Baseline := TList<TEdgeClaim>.Create;
   P := nil;
   F := TFalse.Create;
   try
+    // clangd needs the file open to report its calls. Close it before changing
+    // the disk, as in the original closed-file scenario.
+    FRunner.Open(Path);
+    try
+      BeforeCase := TCase.Create(FTruth, FRunner, FCondition, [Path]);
+      try
+        BeforeCase.Outgoings(C, Wanted, Scope);
+        for N in BeforeCase.FClaims do
+          if SameFileName(N.From.Path, Path) and FTruth.Find(ClaimKey(FTruth, N), E) then Baseline.Add(N);
+      finally BeforeCase.Free end;
+    finally FRunner.Close(Path) end;
+    Check(Baseline.Count > 0, 'the server reported a true call in the file before its disk change');
+    Stamp := LspMutations;
     TFile.WriteAllBytes(Path, BytesOf(#10 + Old));
     FTruth.Move(Path, 1);
-    FClaims.Clear;
-    Outgoings(C, Wanted, Scope);
-    P := TProver.Create(FRunner, Via(''));
-    P.Sources := FTruth.Files.ToStringArray;
-    F.Truth := FTruth;
-    F.Prover := P;
-    Right := 0;
-    for N in FClaims do
-      if FTruth.Find(ClaimKey(FTruth, N), E) then Inc(Right) else F.Try1('old place', N);
-    WriteLn(Format('disk       %-8s %d edges are right, of the false ones %d rejected, %d undecided, %d passed',
-      [FCondition, Right, F.Rejected, F.Undecided, F.Passed]));
-    WriteLn('  stopped by: ', Listed(F.Reasons));
-    if (F.Passed > 0) or (F.Rejected + F.Undecided = 0) then Failures := Failures + ' ' + FCondition + ': changed on disk';
-    Flush(Output);
+    try
+      Session := FRunner.Manager.Find(Via(''));
+      Check(Session <> nil, 'the original server is still bound');
+      Deadline := GetTickCount64 + 15000;
+      repeat
+        FRunner.Pump;
+      until ((LspMutations <> Stamp) and Session.Synchronized) or (GetTickCount64 >= Deadline);
+      Check((LspMutations <> Stamp) and Session.Synchronized, 'the watched change is drained and the server is synchronized');
+      P := TProver.Create(FRunner, Via(''));
+      P.Sources := FTruth.Files.ToStringArray;
+      F.Truth := FTruth;
+      F.Prover := P;
+      for N in Baseline do begin
+        Got := P.Prove(N, Why);
+        Check(not (Got in Shown), 'a claim from before the disk change is never shown');
+        // Even a claim relabelled with the current revision must be checked
+        // against the original disk snapshot.
+        Posed := Moved(N, FRunner, P);
+        Got := P.Prove(Posed, Why);
+        Check(not (Got in Shown), 'a stale disk place posed as current is never shown');
+      end;
+      FClaims.Clear;
+      Outgoings(C, Wanted, Scope);
+      Check(FClaims.Count > 0, 'the server still reports calls from the unchanged open file');
+      FreshFalse := 0;
+      for N in FClaims do
+        if not FTruth.Find(ClaimKey(FTruth, N), E) then begin
+          Inc(FreshFalse);
+          F.Try1('fresh false', N);
+        end;
+      WriteLn(Format('disk       %-8s %d baseline claims rejected, %d fresh false claims, %d passed',
+        [FCondition, Baseline.Count, FreshFalse, F.Passed]));
+      Check(F.Passed = 0, 'no false claim after the disk change is shown');
+    finally
+      TFile.WriteAllBytes(Path, BytesOf(Old));
+      FTruth.MoveBack;
+    end;
   finally
-    TFile.WriteAllBytes(Path, BytesOf(Old));
-    FTruth.MoveBack;
     C.Free;
     P.Free;
     F.Free;
+    Baseline.Free;
     Wanted.Free;
     Scope.Free;
   end;
@@ -914,6 +956,25 @@ begin
     Wanted.Free;
     Truth.Free;
   end;
+end;
+
+procedure TestDisk;
+  procedure One(const Name, Driver, Ext, Main, Changed: String);
+  var Truth: TTruth; R: TMethodRunner; C: TCase;
+  begin
+    Truth := TTruth.Create(FixtureFolder + Name, WorkFolder + 'disk-' + Name);
+    WriteCommands(Truth, Driver, Ext);
+    try
+      R := Opened(Truth, True, [Truth.Root + Main]);
+      C := TCase.Create(Truth, R, 'disk', [Truth.Root + Main]);
+      try C.ChangedOnDisk(Truth.Root + Changed)
+      finally C.Free; Finish(R) end;
+    finally Truth.Free end;
+  end;
+begin
+  One('c', 'clang', '.c', 'main.c', 'api.c');
+  One('cpp', 'clang++', '.cpp', 'main.cpp', 'shapes.cpp');
+  One('py', '', '.py', 'main.py', 'provider.py');
 end;
 
 procedure TestC;

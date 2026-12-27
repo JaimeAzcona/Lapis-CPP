@@ -8,7 +8,7 @@ unit IsolationMethods;
 
 interface
 
-uses Windows, Classes, SysUtils, Generics.Collections, fpjson, LspSession, LspManager, SpiderBroker, CandidateScan;
+uses Windows, Classes, SysUtils, Generics.Collections, fpjson, LspClient, LspSession, LspManager, LspDocuments, SpiderBroker, CandidateScan;
 
 const
   DefinitionMethod = 'textDocument/definition';
@@ -85,6 +85,7 @@ type
     FStamps: TDictionary<String, String>;
     FAnswer: TAnswer;
     FArrived, FSized: Boolean;
+    FLastDiskTick: QWord;
     procedure Setup(Session: TLspSession);
     function Read(const FileName: String; out Text: String): Boolean;
     procedure Receive(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
@@ -230,7 +231,7 @@ function ScanAll(const Files: TArray<String>; const Name: String; const Open: TA
 
 implementation
 
-uses Forms, StrUtils, FpcJsonAccess, FpcFiles, LspClient, EditorPositions, ClangdSupport, PyrightSupport
+uses Forms, StrUtils, FpcJsonAccess, FpcFiles, EditorPositions, ClangdSupport, PyrightSupport
   {$IFNDEF NO_LIVE_SCENARIOS}, IsolationShort{$ENDIF};
 
 const FunctionKinds = [6, 7, 9, 12]; // method, property of Python, constructor, function
@@ -550,12 +551,92 @@ begin
   end;
 end;
 
+{ Optional test-only stage trace. Unlike the message log, lsWritten is
+  recorded after the pipe write and lsFrame after the reader receives a frame.
+  IDs belong to a connection; use a single-server fixture to correlate them. }
+const TraceCapacity = 65536;
+type TStageRow = record
+  Tick: QWord;
+  Id, Thread, Ready: Integer;
+  Stage: TLspStage;
+  Bytes: Int64;
+end;
+var StageRows: array[0..TraceCapacity - 1] of TStageRow;
+  StageCount, StageEnabled, StageActive: LongInt;
+  StageFile: String;
+  StageOwner: TObject;
+  StageUsed: Boolean; // trace the first runner only
+
+procedure TraceStage(Stage: TLspStage; Id: Integer; Bytes: Int64);
+var I: LongInt;
+begin
+  if Id <= 0 then Exit;
+  InterlockedIncrement(StageActive);
+  try
+    if InterlockedCompareExchange(StageEnabled, 0, 0) = 0 then Exit;
+    I := InterlockedIncrement(StageCount) - 1;
+    if I >= TraceCapacity then Exit;
+    StageRows[I].Tick := GetTickCount64;
+    StageRows[I].Id := Id;
+    StageRows[I].Thread := GetCurrentThreadId;
+    StageRows[I].Stage := Stage;
+    StageRows[I].Bytes := Bytes;
+    InterlockedExchange(StageRows[I].Ready, 1); // publish the completed row
+  finally
+    InterlockedDecrement(StageActive);
+  end;
+end;
+
+procedure SaveStageTrace;
+const Names: array[TLspStage] of String = ('queued','written','frame','parsed','dispatch','handled','freed');
+var H: THandle; Stream: THandleStream; I, N: Integer; Row: String;
+  procedure WriteRow(const Text: String);
+  begin
+    if Length(Text) > 0 then Stream.WriteBuffer(Text[1], Length(Text));
+  end;
+begin
+  N := InterlockedCompareExchange(StageCount, 0, 0);
+  if N > TraceCapacity then N := TraceCapacity;
+  H := CreateFileW(PWideChar(UTF8Decode(StageFile)), GENERIC_WRITE, FILE_SHARE_READ, nil,
+    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+  if H = INVALID_HANDLE_VALUE then RaiseLastOSError; // preserve existing evidence
+  Stream := THandleStream.Create(H);
+  try
+    for I := 0 to N - 1 do
+      if InterlockedCompareExchange(StageRows[I].Ready, 0, 0) = 1 then
+        with StageRows[I] do begin
+          Row := IntToStr(Tick) + ' ' + IntToStr(Id) + ' ' + Names[Stage] + ' ' +
+            IntToStr(Bytes) + ' thread=' + IntToStr(Thread) + LineEnding;
+          WriteRow(Row);
+        end
+      else WriteRow('unpublished row ' + IntToStr(I) + LineEnding);
+    if InterlockedCompareExchange(StageCount, 0, 0) > TraceCapacity then WriteRow('truncated' + LineEnding);
+    if InterlockedCompareExchange(StageActive, 0, 0) <> 0 then WriteRow('incomplete active callbacks' + LineEnding);
+  finally
+    Stream.Free;
+    CloseHandle(H);
+  end;
+end;
+
 { Running requests }
 
 constructor TMethodRunner.Create(const ARoot: String);
 begin
   inherited Create;
   Root := ARoot;
+  if not StageUsed then begin
+    StageFile := GetEnvironmentVariable('LAPIS_STAGE_TRACE');
+    if StageFile <> '' then begin
+      StageOwner := Self;
+      StageUsed := True;
+      StageCount := 0;
+      FillChar(StageRows, SizeOf(StageRows), 0);
+      // The callback remains installed until process exit. A late transport
+      // thread can safely call it after this runner has disabled recording.
+      LspProbe := TraceStage;
+      InterlockedExchange(StageEnabled, 1);
+    end;
+  end;
   FBuffers := TDictionary<String, String>.Create;
   FNames := TStringList.Create;
   FStamps := TDictionary<String, String>.Create;
@@ -567,12 +648,30 @@ begin
 end;
 
 destructor TMethodRunner.Destroy;
+var I: Integer;
 begin
   FBroker.Free;
   FManager.Free;
-  FBuffers.Free;
-  FNames.Free;
-  FStamps.Free;
+  try
+    if StageOwner = Self then begin
+      InterlockedExchange(StageEnabled, 0);
+      // No later callback can write. Wait briefly for an active callback.
+      for I := 1 to 100 do begin
+        if InterlockedCompareExchange(StageActive, 0, 0) = 0 then Break;
+        Sleep(1);
+      end;
+      try
+        SaveStageTrace;
+      finally
+        StageFile := '';
+        StageOwner := nil;
+      end;
+    end;
+  finally
+    FBuffers.Free;
+    FNames.Free;
+    FStamps.Free;
+  end;
 end;
 
 procedure TMethodRunner.Renew;
@@ -604,9 +703,17 @@ begin
 end;
 
 procedure TMethodRunner.Pump;
+var Now: QWord;
 begin
   Application.ProcessMessages;
   CheckSynchronize(1);
+  // Match the IDE's one-second disk timer. A watcher remains unsettled until
+  // TakeFileChanges drains it, even when no document request is pending.
+  Now := GetTickCount64;
+  if Now - FLastDiskTick >= 1000 then begin
+    FLastDiskTick := Now;
+    if FManager.TakeFileChanges then LspFilesChanged;
+  end;
   FBroker.Tick;
 end;
 
@@ -709,7 +816,7 @@ begin
 end;
 
 function TMethodRunner.Ask(const Method, Params, Via: String; const Origin: TGraphOrigin; Quiet: Integer): TAnswer;
-var I: TGraphIntent; Before: Integer;
+var I: TGraphIntent; Before: Integer; S: TLspSession; Trace: String; Began, LastProbe: QWord; Hold: TGraphHold;
 begin
   FAnswer := Default(TAnswer);
   FAnswer.Outcome := goCancelled;
@@ -734,8 +841,29 @@ begin
   I.Receiver := Receive;
   FArrived := False;
   if FBroker.Submit(I) = 0 then raise Exception.Create('FAIL the broker takes no request');
-  while not FArrived do Pump;
+  Trace := GetEnvironmentVariable('LAPIS_BROKER_TRACE');
+  Began := GetTickCount64;
+  LastProbe := Began;
+  Hold := ghIdle;
+  while not FArrived do begin
+    if (Trace <> '') and (GetTickCount64 - LastProbe >= 100) then begin
+      Hold := FBroker.Hold;
+      LastProbe := GetTickCount64;
+    end;
+    Pump;
+  end;
   Inc(Asked, FBroker.Stats.Started - Before);
+  // Optional test instrumentation. Record whether a timed-out request was ever
+  // started, and why the broker could not start another one.
+  if (Trace <> '') and (FAnswer.Outcome = goTimedOut) then begin
+    S := FManager.Find(Via);
+    if S <> nil then
+      WriteLn(Format('%d %s via=%s started=%d hold=%d state=%d sync=%s quiet=%s pending=%d owed=%d',
+        [GetTickCount64, Method, Via, FBroker.Stats.Started - Before, Ord(Hold), Ord(S.State),
+         BoolToStr(S.Synchronized, True), BoolToStr(S.Quiet, True), S.Pending, S.SideOwed]))
+    else WriteLn(Format('%d %s via=%s no session', [GetTickCount64, Method, Via]));
+  end;
+
   if Measure then FAnswer.Bytes := FBroker.Stored.Peak;
   if Assigned(OnReply) then OnReply(Method, Params, FAnswer);
   Result := FAnswer;

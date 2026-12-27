@@ -826,7 +826,7 @@ const
   Header = '#pragma once'#10'int pick(long);'#10;
   Edited = '#pragma once'#10'int pick(long);'#10'int pick(int);'#10;
   Source = '#include "pick.h"'#10'int run() { return pick(1); }'#10;
-var R: TMethodRunner; Root, Main: String; D: TDiscovery; C: TFoundCall; Old, New: TPlace; T: QWord; I: Integer; Wrong: Boolean;
+var R: TMethodRunner; Root, Main, Other: String; D: TDiscovery; C: TFoundCall; Old, New: TPlace; T: QWord; I: Integer; Wrong: Boolean;
 
   procedure Discover;
   begin
@@ -837,24 +837,27 @@ var R: TMethodRunner; Root, Main: String; D: TDiscovery; C: TFoundCall; Old, New
     C := D.Calls[0];
   end;
 
-  function Raw: TPlace;
+  function Raw(const Path: String): TPlace;
   var A: TAnswer;
   begin
-    A := R.Ask(DefinitionMethod, PositionParams(PlaceIn(Main, R.TextOf(Main), 'pick(')), Main);
+    A := R.Ask(DefinitionMethod, PositionParams(PlaceIn(Path, R.TextOf(Path), 'pick(')), Path);
     Result := ReadItems(A)[0].At;
   end;
 
 begin
   Root := Work + 'header\';
   Main := Root + 'main.cpp';
+  Other := Root + 'other.cpp';
   Put(Root + 'pick.h', Header);
   Put(Main, Source);
-  Compile(Root, '.cpp', ['main']);
+  Put(Other, '#include "pick.h"'#10'int other() { return pick(1); }'#10);
+  Compile(Root, '.cpp', ['main', 'other']);
   Old := PlaceOf(Root + 'pick.h', 1, 4);
   New := PlaceOf(Root + 'pick.h', 2, 4);
   R := NewRunner(Root);
   try
     R.Open(Main);
+    R.Open(Other);
     R.Open(Root + 'pick.h');
     Discover;
     Check(C.Agreed and C.Target.Same(Old), 'saved header');
@@ -866,7 +869,7 @@ begin
       T := GetTickCount64 + 700;
       while GetTickCount64 < T do R.Pump;
       Discover;
-      Wrong := C.Target.Same(Old) and Raw.Same(Old);
+      Wrong := C.Target.Same(Old) and Raw(Main).Same(Old);
       Check(Wrong, 'both answers name the old function');
       Check(not C.Agreed and D.HasGap(gpUnsavedHeader), 'so an unsaved header blocks agreement');
       D.Free;
@@ -885,6 +888,7 @@ begin
     until False;
     Check(C.Agreed and C.Target.Same(New) and not D.HasGap(gpUnsavedHeader), 'after saving, both name the new function');
     D.Free;
+    Check(Raw(Other).Same(New), 'the other open translation unit sees the saved header');
   finally Finish(R) end;
 end;
 
@@ -985,11 +989,11 @@ end;
 {$ENDIF}
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}19{$ELSE}20{$ENDIF}] of TPart = (
+const Parts: array[0..{$IFDEF NO_LIVE_SCENARIOS}20{$ELSE}21{$ENDIF}] of TPart = (
   (Name: 'scan'; Run: TestScan), (Name: 'checkers'; Run: TestCheckers), (Name: 'size'; Run: TestSize),
   (Name: 'python'; Run: TestPythonUnits), (Name: 'native'; Run: TestNativeUnits), (Name: 'discovery'; Run: TestDiscovery),
   (Name: 'callers'; Run: TestNativeDiscovery), (Name: 'header'; Run: TestHeader), (Name: 'pace'; Run: TestPace),
-  (Name: 'semantics-c'; Run: TestC), (Name: 'semantics-cpp'; Run: TestCpp), (Name: 'semantics-py'; Run: TestPython),
+  (Name: 'disk'; Run: TestDisk), (Name: 'semantics-c'; Run: TestC), (Name: 'semantics-cpp'; Run: TestCpp), (Name: 'semantics-py'; Run: TestPython),
   (Name: 'attack-c'; Run: TestAttackC), (Name: 'attack-cpp'; Run: TestAttackCpp), (Name: 'attack-py'; Run: TestAttackPython),
   (Name: 'blind-c'; Run: TestBlindC), (Name: 'blind-cpp'; Run: TestBlindCpp), (Name: 'blind-py'; Run: TestBlindPython), (Name: 'blind-variant'; Run: TestBlindVariant),
   (Name: 'spoiled'; Run: TestSpoiled)

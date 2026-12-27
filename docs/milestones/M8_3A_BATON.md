@@ -1,3 +1,30 @@
+## Engineering checkpoint · 2026-12-27
+
+**NO-GO. Operator architecture decision required.** The gate stays closed. See [isolation decision](M8_3A_ISOLATION_DECISION.md) for the delay40 evidence, genuine-overlap shortfall and policy options.
+
+- Corrected the functional runner's missing one-second file-change drain. The production broker correctly withheld requests while the watcher was unsettled. No production broker or server change was justified by the reproduced timeout.
+- Added bounded opt-in request-stage and broker-hold instrumentation to the test harness. The real clangd header run passed 19 checks in 4,343 ms with the original product sources. Its wire and stage logs are in third_party/out/m83-reliability-verified. Stage trace output uses exclusive creation.
+- Focused disk run passed 47 checks in 16,078 ms in third_party/out/m83-header-baseline3/disk-run.log. It rejects 1 C, 6 C++ and 6 Python genuine baseline claims after the disk change, and accepts no false fresh claim. The larger bounded Python semantics run stopped at 300 seconds and remains incomplete in semantics-py-run.log. No full regression or preparation pass is claimed.
+- Independent review covered the test changes and trace lifecycle. Historical failed runs, worktrees and notes remain intact. No additional worker measurement was needed.
+- Preparation and the short trial were deferred because the architectural contract still requires an operator ruling. No full campaign, production graph traffic, release merge or M8.3b work was started.
+
+## Focused engineering findings · 2026-12-27
+
+**NO-GO. Gate closed.** The semantic reproduction failures were traced to the functional harness omitting the IDE's one-second file-change drain. A watcher remains unsettled until drained, so the broker held work as unsynchronized and no request was written. The real header trace and opt-in broker state trace distinguish this from a server timeout. The corrected pump follows the IDE cadence and preserves all production limits.
+
+- Focused header A/B with the original product sources and corrected pump passed 19 checks, including two translation units. An earlier proposed product refresh was removed after the A/B showed it unnecessary.
+- The disk test previously required stale answers after a change, making a correct empty response fail. It now requires genuine pre-change claims, drains the watched change, rejects stale and relabelled claims, and checks fresh false claims. Focused C/C++/Python run passed 47 checks with 1/6/6 baseline claims and 0 false claims accepted. Evidence is in third_party/out/m83-header-baseline3 and m83-reliability-fixed.
+- The synthetic worker results do not justify another priority change or measurement. The recorded scoped protection and limitations remain applicable.
+- The non-interruptible delay40 and insufficient genuine stream overlap require an architectural decision. See [the decision proposal](M8_3A_ISOLATION_DECISION.md). No exception, additional server, cancellation change or production graph activity is approved.
+
+## Engineering continuation · 2026-12-27
+
+**NO-GO. Gate closed.** Live origin and local matched a0c2808 at takeover. The two untracked sol-m82 notes and all historical evidence remain in place.
+
+- Semantic discovery, server and broker reliability, and isolation architecture are under focused investigation with separate owners.
+- The recorded synthetic worker run shows 0 scenes and 10,359 ms shutdown at low priority versus 131 scenes and 47 ms at normal priority. No sampled UI lock wait was observed. This establishes synthetic starvation and supports the existing scoped lock protection. It does not establish an ordinary-use regression or justify a blanket priority change. No repeat measurement is scheduled without new evidence.
+- Full campaigns, production graph traffic and M8.3b remain prohibited. No limits or semantic requirements have changed.
+
 ## Qualification readiness attempt · 2026-12-27
 
 **NO-GO. Isolation gate closed.** No full campaigns, production graph traffic or M8.3b work started.
