@@ -218,3 +218,43 @@ A large valid reply holds up everything behind it on the same connection. Priori
 | Organic layout, semantic zoom, visual polish | M8.6 |
 | AltGr in the terminal, 200% scaling, physical-input checks skipped by the suites | When the hardware or desktop allows, M8.7 at the latest |
 | Cause of the ordinary-condition cadence gaps and of the one slow opening | Open. Investigate only if they recur or block a gate |
+
+## Repository consolidation · 2026-12-26
+
+Consolidation audit verified local ancestry and live GitHub comparisons against
+m8-wip ac1027bb3733595bacaa997f4ea00b721559da4f. The four proposed
+retirements have zero unique commits. The operator approved retirement on 2026-12-26. All four local and origin branch refs were deleted after verifying the published archival tags.
+All worktree directories were retained. The parallel, polish and integration worktrees were detached at their original tips.
+
+| Branch | Tip | Commits behind m8-wip |
+| --- | --- | ---: |
+| m7-wip | c6f17685cbf4811e7e022c66e1bb1cc8f3b22772 | 356 |
+| m8-parallel-dev | f6079303e621a938fa1e89b2ac70b53822b7a859 | 282 |
+| lapis-ide-polish | 14674636d0a40f1d7e4b97ff32d623699d690770 | 110 |
+| lapis-ide-integration | a90eebec26ac397c84f233e194adc7d0c35c10ed | 41 |
+
+Published annotated tags archive/pre-m83a/{m7-wip,m8-parallel-dev,lapis-ide-polish,lapis-ide-integration,m8-candidate}
+preserve these tips and the M8 candidate. The M7 approved baseline 789d3fd
+remains on lazarus-migration and is an ancestor of m8-wip.
+
+Preserve all worktrees, ignored outputs, logs and junction targets. The parallel
+worktree has modified isolation tests and untracked test implementation. The
+M8 worktree has two untracked sol-m82 notes. The original checkout and upstream
+worktree also contain local changes. A supplementary snapshot of tracked
+patches and untracked files is in the original checkout under
+.worktrees/consolidation-preservation, with SHA256.txt. It does not replace the
+original worktrees or ignored evidence. Other local M8.3a branches remain
+preserved, including branches with commits outside m8-wip.
+
+Retain master, modernization, lazarus-migration, m8-wip and
+lapis-release-engineering. Release engineering is 16 commits ahead of the
+audited M8 tip. Keep it separate through qualification. Afterwards review its
+16 commits and artifact provenance, integrate on a separate branch, resolve
+conflicts with explicit review, then rebuild and rerun affected release,
+packaging, regression and M8.3a qualification on the resulting commit. Existing
+evidence remains tied to its original commit. Any documentation commit also
+requires fresh preparation under the qualification rules.
+
+The M8.3a gate remains closed. No production graph traffic or M8.3b is
+authorized. Follow M8_3A_QUALIFICATION.md for fresh preparation and trial.
+Full campaigns require separate operator approval.
