@@ -16,6 +16,7 @@ procedure TestI14;
 procedure TestI15;
 procedure TestI19;
 procedure TestI20;
+procedure TestGraphAdmission;
 
 implementation
 
@@ -648,6 +649,54 @@ begin
     Keep(Left = 0, Format('no reply is owed afterwards, %d times', [Left]));
     Keep((W.Exits = 0) and W.Works, 'the connection works');
   finally W.Free end;
+end;
+
+procedure TestGraphAdmission;
+var H: THost; S: TPeerSession; Ticket: Int64; T: QWord; Id: Integer;
+  function OnWire: Boolean; begin Result := Length(GraphIds) > 0 end;
+begin
+  KeepLogs;
+  H := THost.Create;
+  try
+    ClearLogs;
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    H.Broker.BeginBatch(2);
+    Ticket := H.Submit('{"mute":true}');
+    T := GetTickCount64 + 5000;
+    while (H.Broker.InFlight = 0) and (GetTickCount64 < T) do H.Tick;
+    Must((Ticket <> 0) and (H.Broker.InFlight = 1) and (S.SideOwed = 1), 'one graph request is owed');
+    Inc(H.Broker.Skew, H.Broker.Limits.RequestMs + 100);
+    H.Tick;
+    Must((H.Reports = 1) and (H.Last = goTimedOut), 'the stalled request times out');
+    H.Broker.BeginBatch(1);
+    H.Submit('{"total":300}');
+    H.Tick;
+    Must((H.Reports = 2) and (H.Last = goUnavailable) and (H.Broker.Stats.Started = 1),
+      'the timed-out lease cannot start another request');
+    Id := 0;
+    Must(S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and (Id <> 0),
+      'foreground requests remain available');
+  finally H.Free end;
+  H := THost.Create;
+  try
+    ClearLogs;
+    S := H.Open('a.cpp', 'int a;');
+    H.Settle;
+    H.Broker.BeginBatch(1);
+    Ticket := H.Submit('{"mute":true}');
+    T := GetTickCount64 + 5000;
+    while (H.Broker.InFlight = 0) and (GetTickCount64 < T) do H.Tick;
+    Must((Ticket <> 0) and (S.SideOwed = 1), 'the abandoned request is outstanding');
+    Must(Await(OnWire, 3000), 'the abandoned request reached the server');
+    H.Broker.Cancel(Ticket);
+    Inc(H.Broker.Skew, H.Broker.Limits.RequestMs + 100);
+    H.Broker.BeginBatch(1);
+    H.Submit('{"total":300}');
+    H.Tick;
+    Must((H.Last = goUnavailable) and (H.Broker.Stats.Started = 1),
+      'an abandoned request that never settles blocks further discovery');
+  finally H.Free end;
 end;
 
 end.

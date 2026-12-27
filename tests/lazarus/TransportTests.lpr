@@ -22,7 +22,7 @@ uses Interfaces, Windows, SysUtils, Classes, Forms, LspLifecycle, TransportPeer,
 
 type TTest = record Name: String; Run: procedure; Seconds: Integer; About: String end;
 
-const Tests: array[0..{$IFDEF BASE}21{$ELSE}56{$ENDIF}] of TTest = (
+const Tests: array[0..{$IFDEF BASE}22{$ELSE}57{$ENDIF}] of TTest = (
   (Name: 'i1'; Run: TestI1Graph; Seconds: 60; About: 'the graph sends a method that the session does not allow'),
   (Name: 'i2'; Run: TestI2; Seconds: 180; About: 'replies that cannot be matched with a request'),
   (Name: 'i3'; Run: TestI3; Seconds: 60; About: 'header lines ending in a lone LF'),
@@ -42,6 +42,7 @@ const Tests: array[0..{$IFDEF BASE}21{$ELSE}56{$ENDIF}] of TTest = (
   (Name: 'i18'; Run: TestI18; Seconds: 60; About: 'a crash while another process holds the pipes'),
   (Name: 'i19'; Run: TestI19; Seconds: 60; About: 'a request is cancelled twice'),
   (Name: 'i20'; Run: TestI20; Seconds: 60; About: 'connections closed while replies arrive, guard only'),
+  (Name: 'admission'; Run: TestGraphAdmission; Seconds: 60; About: 'a timed-out graph lease stays suspended'),
   (Name: 'launcher'; Run: TestLauncher; Seconds: 60; About: 'a launcher that ends before the server it started'),
   (Name: 'pyright'; Run: TestPyright; Seconds: 400; About: 'i1 with the real server: a cancelled search breaks Find References'),
   (Name: 'clangd'; Run: TestClangd; Seconds: 400; About: 'i8 with the real server: Find References omits files')

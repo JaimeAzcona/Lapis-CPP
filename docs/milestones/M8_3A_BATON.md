@@ -1,3 +1,14 @@
+## Shared-server engineering checkpoint · 2026-12-27
+
+**NO-GO for qualification.** The operator selected the shared-server architecture. Numerical limits and revised overlap methodology remain pending approval. See [proposal](M8_3A_SHARED_SERVER_PROPOSAL.md).
+
+- Started from `1348839098dcb4f22803333e25c635de4b9d4bbb`. The broker now defaults to one outstanding graph request, fences admission on unsettled wire debt, adapts rest to observed work duration and suspends a timed-out lease with outstanding debt. Abandoned debt is checked after its ticket ends. The foreground path remains available.
+- Focused native regression set `admission i11 i13 held rests` passed 17 must and 27 keep checks in `third_party/out/m83-operator-transport5/focused.log`. Earlier failed runs remain in transport, transport2 and transport3. The first policy incorrectly suspended after invalid replies and the first orphan test cancelled before wire write. Both were corrected.
+- Three attribution unit tests passed. The observational script reports provisional stage durations and stream overlap without changing legacy verdicts. Existing stage IDs lack connection identity, so unambiguous attribution requires additional instrumentation or single-request validation.
+- Independent reviews found the orphan-debt and delayed-deadline cases, and corrected the interpretation of diagnostic stream fields. The resulting changes are covered by focused tests. Historical delay40 failures and overlap counts remain unchanged.
+- A bounded Python semantic retry is running with a 1200 s cap and durable receipt under `third_party/out/m83a-python-operator-verify/retry-01`. A short serialized real-server trial remains pending. The first 600 s attempt produced partial results and no pass summary.
+- No production graph activation, full qualification, release integration or M8.3b work was started.
+
 ## Engineering checkpoint · 2026-12-27
 
 **NO-GO. Operator architecture decision required.** The gate stays closed. See [isolation decision](M8_3A_ISOLATION_DECISION.md) for the delay40 evidence, genuine-overlap shortfall and policy options.

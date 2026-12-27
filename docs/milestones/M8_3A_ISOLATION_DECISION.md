@@ -1,5 +1,10 @@
 # M8.3a isolation decision
 
+The operator subsequently selected the shared-server direction. See
+[the revised proposal](M8_3A_SHARED_SERVER_PROPOSAL.md) for the current engineering
+scope and pending numerical approval. The historical decision and failures below
+remain part of the evidence.
+
 The gate remains closed. No architectural policy change is approved by this proposal.
 
 ## Evidence

@@ -1,5 +1,10 @@
 # M8.3a qualification
 
+The operator approved development of the shared-server architecture and a revised
+qualification proposal. See [the proposal](M8_3A_SHARED_SERVER_PROPOSAL.md).
+Its numerical limits and revised overlap method await explicit approval. The
+rules and results below remain the existing qualification contract.
+
 The isolation gate remains closed. See M8_3A_BATON.md for the current verdict and evidence. No production graph requests or M8.3b work are authorized by a trial or by a successful report alone.
 
 ## Preconditions

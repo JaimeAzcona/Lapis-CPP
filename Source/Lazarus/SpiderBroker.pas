@@ -72,7 +72,7 @@ type
 
   // Why nothing starts now.
   TGraphHold = (ghNone, ghIdle, ghHidden, ghBatch, ghInFlight, ghRate, ghTyping, ghEditor, ghUnsynchronized, ghOwed,
-    ghResting, ghDiagnostics);
+    ghResting, ghDiagnostics, ghSuspended);
 
   TGraphStats = record
     Started, Finished: Integer;
@@ -166,6 +166,8 @@ type
     TTurn = record
       Served: Int64; // number of its last start
       Started, Busy: QWord; // its last start, and when it last had a request to answer
+      ResumeAt: QWord;
+      Suspended: Boolean; // a timed-out request may still be executing
     end;
   private
     FServers: TLspManager;
@@ -200,6 +202,7 @@ type
     procedure NoteBusy(Lease: Int64);
     function Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
     procedure StopRequest(Work: TWork);
+    function StalledDebt: Boolean;
     function Collect: Boolean;
     function Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
     procedure Start(Work: TWork; Session: TLspSession);
@@ -769,7 +772,7 @@ begin
   FServers := Servers;
   FPermit := Permit;
   FVisible := True;
-  Limits.InFlight := 2;
+  Limits.InFlight := 1;
   Limits.Queued := 32;
   Limits.StartsPerSecond := 4;
   Limits.Owed := 4;
@@ -986,9 +989,14 @@ end;
 
 // The server may go on working, but its reply has nowhere to go any more.
 procedure TGraphBroker.StopRequest(Work: TWork);
-var Session: TLspSession;
+var Session: TLspSession; Latest: TTurn; Elapsed: QWord;
 begin
   if not Work.Sent then Exit;
+  Latest := Turn(Work.Origin.Lease);
+  Elapsed := Clock - Latest.Started;
+  if Elapsed > 1000 then Elapsed := 1000;
+  Latest.ResumeAt := Clock + 2 * Elapsed;
+  FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
   Work.Lane.Abandon(Work.Id);
   // The document may have closed while its server goes on.
   Session := Leased(Work.Origin.Lease);
@@ -1051,12 +1059,30 @@ begin
   Tick;
 end;
 
+// An abandoned frame may never receive a terminal reply. Keep its debt and
+// suspend the lease even after the ticket has been delivered to its owner.
+function TGraphBroker.StalledDebt: Boolean;
+var S: TLspSession; Latest: TTurn; I: Integer;
+begin
+  Result := False;
+  for I := 0 to FServers.Count - 1 do begin
+    S := FServers.Items[I];
+    if S.SideOwed = 0 then Continue;
+    Latest := Turn(S.Lease);
+    if Clock < Latest.Started + QWord(Limits.RequestMs) then Continue;
+    Latest.Suspended := True;
+    FTurns.AddOrSetValue(S.Lease, Latest);
+    Result := True;
+  end;
+end;
+
 // Ends whatever can end now. False if the broker is gone.
 function TGraphBroker.Collect: Boolean;
-var I: Integer; Work: TWork; State: TLaneState; Reply: TGraphReply; Outcome: TGraphOutcome; Now: QWord;
+var I: Integer; Work: TWork; State: TLaneState; Reply: TGraphReply; Outcome: TGraphOutcome; Now, Elapsed: QWord; Latest: TTurn; Stalled: Boolean;
 begin
   Result := True;
   Now := Clock;
+  Stalled := StalledDebt;
   I := 0;
   while I < FWork.Count do begin
     Work := FWork[I];
@@ -1083,13 +1109,32 @@ begin
       if Reply <> nil then Reply.Origin := Work.Origin;
     end else if Leased(Work.Origin.Lease) = nil then Outcome := goDisconnected
     else if not Current(Work) then Outcome := goStale
+    else if Turn(Work.Origin.Lease).Suspended then Outcome := goUnavailable
+    else if not Work.Sent and Stalled then Outcome := goUnavailable
     else if Now >= FBatchEnd then Outcome := goTimedOut
     else if Work.Sent and (Now >= Work.Deadline) then Outcome := goTimedOut
     else begin
       Inc(I);
       Continue;
     end;
-    if Work.Sent and (Reply = nil) then StopRequest(Work);
+    // A delayed UI tick must not turn a reply beyond the budget into a pass.
+    if Work.Sent and ((Now >= Work.Deadline) or (Now >= FBatchEnd)) and (Outcome <> goDisconnected) then begin
+      Discard(Reply);
+      Outcome := goTimedOut;
+    end;
+    if Work.Sent then begin
+      Latest := Turn(Work.Origin.Lease);
+      if (Outcome = goTimedOut) and (Leased(Work.Origin.Lease) <> nil) and
+         (Leased(Work.Origin.Lease).SideOwed > 0) then Latest.Suspended := True
+      else if Reply <> nil then begin
+        Elapsed := Now - Latest.Started;
+        if Elapsed > 1000 then Elapsed := 1000;
+        // Slow answers earn a bounded rest. Timeouts suspend the lease.
+        Latest.ResumeAt := Now + 2 * Elapsed;
+      end;
+      FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
+      if (Reply = nil) and (Outcome in [goTimedOut, goStale, goDisconnected, goPreempted]) then StopRequest(Work);
+    end;
     State := lnWaiting;
     if Reply <> nil then State := lnDone;
     if not Finish(Work, Outcome, Reply) then Exit(False);
@@ -1136,7 +1181,7 @@ begin
 end;
 
 function TGraphBroker.Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
-var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer;
+var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer; Latest: TTurn;
 begin
   Result := nil;
   Session := nil;
@@ -1157,6 +1202,9 @@ begin
       Hold := ghEditor;
       Exit;
     end;
+  // A cancelled or abandoned request still occupies the server until settled.
+  for I := 0 to FServers.Count - 1 do
+    if FServers.Items[I].SideOwed > 0 then begin Hold := ghOwed; Exit end;
   Hold := ghIdle;
   Best := 0;
   for I := 0 to FWork.Count - 1 do begin
@@ -1164,6 +1212,9 @@ begin
     if Work.Sent or Work.Doomed then Continue;
     S := Holder(Work);
     if S = nil then Continue;
+    Latest := Turn(S.Lease);
+    if Latest.Suspended then begin Hold := ghSuspended; Continue end;
+    if Now < Latest.ResumeAt then begin Hold := ghResting; Continue end;
     Busy := False;
     for K := 0 to FWork.Count - 1 do Busy := Busy or (FWork[K].Sent and (FWork[K].Origin.Lease = S.Lease));
     if Busy then begin Hold := ghInFlight; Continue end;
