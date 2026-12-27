@@ -35,7 +35,10 @@ begin
     WireTag(I, Target + '/' + Scenario + '/' + Op, PairNo, KeyNo);
   end;
   // The command goes to the other server. Its slot only takes the time.
-  if (Roots = 1) and (Op = 'other-root') then WireArm(2, TSessionAccess(Session(SecondFile)).Client, WireOp(Op));
+  if (Roots = 1) and (Op = 'other-root') then begin
+    WireArm(2, TSessionAccess(Session(SecondFile)).Client, WireOp(Op));
+    WireTag(2, Target + '/' + Scenario + '/' + Op + '/other-root', PairNo, KeyNo);
+  end;
   Current := Op;
 end;
 

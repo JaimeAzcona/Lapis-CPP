@@ -404,7 +404,9 @@ begin
     Body := '#include "shapes.h"'#10'int main() {'#10'    Shape s{2, 3};'#10'    int total = s.mix(1) + s.mix(2);'#10'    return total;'#10'}'#10;
     Unit_ := 'int use_%d(Shape s) { return s.area() + s.area(); }'#10;
     Col := 9;
-    Cxx := MainForm.Language.Profile.CXX;
+    if MainForm.Language.Profile <> nil then Cxx := MainForm.Language.Profile.CXX
+    else Cxx := GetEnvironmentVariable('LAPIS_ISO_CXX');
+    Need(FileExists(Cxx), 'a C++ compiler for the fixture');
     First := 'mix';
   end else if Kind = 'c' then begin
     Ext := '.c';
@@ -413,7 +415,9 @@ begin
     Body := '#include "shapes.h"'#10'int main(void) {'#10'    struct Shape s = {2, 3};'#10'    int total = mix(1) + mix(2) + s.width;'#10'    return total;'#10'}'#10;
     Unit_ := 'int use_%d(struct Shape s) { return area(s) + area(s); }'#10;
     Col := 5;
-    Cxx := MainForm.Language.Profile.CC;
+    if MainForm.Language.Profile <> nil then Cxx := MainForm.Language.Profile.CC
+    else Cxx := GetEnvironmentVariable('LAPIS_ISO_CC');
+    Need(FileExists(Cxx), 'a C compiler for the fixture');
     First := 'width';
   end else begin
     Ext := '.py';
@@ -459,7 +463,7 @@ begin
       repeat if SameText(ExtractFileExt(Found.Name), Ext) then Add(Root + Found.Name) until FindNext(Found) <> 0;
     SysUtils.FindClose(Found);
     TFile.WriteAllText(Root + 'compile_commands.json', '[' + Commands + ']');
-    MainForm.Language.Configure(True, False, Index, '');
+    MainForm.Language.Configure(True, False, Index, GetEnvironmentVariable('LAPIS_ISO_CLANGD'));
   end;
   More := Pos(',commands,', ',' + Names + ',') > 0;
   if More then begin

@@ -1,5 +1,14 @@
 ## Shared-server engineering checkpoint · 2026-12-27
 
+### Bounded verification and experimental checkpoint
+
+**NO-GO for qualification.** The architecture is implemented behind the existing closed production gate. The numerical proposal and revised overlap method require explicit operator approval.
+
+- Python semantic retry passed 22 checks in 721,891 ms, with zero false claims accepted and all 68 outdated or relabelled claims rejected. The interrupted first attempt is preserved in the same evidence directory.
+- Serialized short clangd and Pyright trials completed in `third_party/out/m83-operator-experiments2`, `experiments4` and `experiments5` under `.worktrees/m83a-operator`. The stress incoming trial observed Pyright completion/definition/rename p95 increases of 24.02/33.63/95.50 ms with only one measured pair each. The product stream observed zero legacy overlaps in three tries per server. All six trace captures per server were ambiguous. These trials do not qualify the proposal.
+- Preserved failed trials under `experiments` and `experiments3`. Corrected standalone compiler discovery, connection identity shadowing and trace-only ambiguity affecting functional outcomes. Final pressure checks passed 44/44 and attribution checks 4/4 in `third_party/out/m83-operator-pressure3`.
+- Independent reviews covered broker debt and deadline handling, proposal methodology and trace isolation. Their findings were incorporated. Remaining work is reliable diagnostic identity and delivery correlation, representative matched measurements and operator approval of the limits and overlap method. No full campaign was run.
+
 ### Lifecycle capture checkpoint
 
 - Added opt-in connection-scoped wire lifecycle JSONL, including completed edit writes and diagnostic matches where observed. Multiple requests or edits mark the capture ambiguous. Requests already outstanding at capture start remain unobserved.
@@ -11,7 +20,7 @@
 - Focused native regression set `admission i11 i13 held rests` passed 17 must and 27 keep checks in `third_party/out/m83-operator-transport5/focused.log`. Earlier failed runs remain in transport, transport2 and transport3. The first policy incorrectly suspended after invalid replies and the first orphan test cancelled before wire write. Both were corrected.
 - Three attribution unit tests passed. The observational script reports provisional stage durations and stream overlap without changing legacy verdicts. Existing stage IDs lack connection identity, so unambiguous attribution requires additional instrumentation or single-request validation.
 - Independent reviews found the orphan-debt and delayed-deadline cases, and corrected the interpretation of diagnostic stream fields. The resulting changes are covered by focused tests. Historical delay40 failures and overlap counts remain unchanged.
-- A bounded Python semantic retry is running with a 1200 s cap and durable receipt under `third_party/out/m83a-python-operator-verify/retry-01`. A short serialized real-server trial remains pending. The first 600 s attempt produced partial results and no pass summary.
+- At this earlier checkpoint the bounded Python retry and short real-server trials were pending. Their results are recorded above. The first 600 s attempt produced partial results and no pass summary.
 - No production graph activation, full qualification, release integration or M8.3b work was started.
 
 ## Engineering checkpoint · 2026-12-27

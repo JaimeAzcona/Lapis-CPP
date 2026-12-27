@@ -63,6 +63,9 @@ def analyze_wire(rows):
     for row in rows:
         counts["attempts"] += 1
         labels[row.get("label", "unlabelled")] += 1
+        if not row.get("connection"):
+            counts["missing connection identity"] += 1
+            continue
         if row["ambiguous"]:
             counts["ambiguous"] += 1
             continue

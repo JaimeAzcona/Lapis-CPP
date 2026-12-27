@@ -28,7 +28,7 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(percentile95(list(range(1, 21))), 19)
 
     def test_wire_identity_and_missing_events(self):
-        row = dict(ambiguous=0, graph_queued=10, graph_written=20, graph_first=50,
+        row = dict(connection=1, ambiguous=0, graph_queued=10, graph_written=20, graph_first=50,
                    graph_last=60, graph_delivered=80, editor_queued=30,
                    editor_written=40, editor_first=70, editor_last=75)
         result = analyze_wire([row, dict(row, ambiguous=1)])

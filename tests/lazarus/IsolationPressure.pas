@@ -70,7 +70,7 @@ type
     Data: RawByteString;
     Chunks: array of TChunk;
     Used, Parts: Integer;
-    Failed: Boolean;
+    Failed, TraceFailed: Boolean;
     function AtByte(Position: Integer): Int64;
     procedure Inspect(var Sample: TPressureSample);
   end;
@@ -91,6 +91,7 @@ var
   Servers: String;
   AttributionFile: THandle;
   CaptureSequence: Integer;
+  TraceEnabled: Boolean;
   Known: record Body, Scenario, Kind: String; Lead, Items, Files: Integer end;
 
 function WireClock: Int64;
@@ -133,6 +134,7 @@ begin
       Used := 0;
       Parts := 0;
       Failed := False;
+      TraceFailed := False;
       GraphId := 0;
       EditorId := 0;
       GraphAt := 0;
@@ -143,7 +145,6 @@ begin
       EditorLast := 0;
       EditAt := 0;
       DiagnosticAt := 0;
-      Identity := PtrUInt(Client);
       Armed := True;
       Label_ := '';
       Pair := 0;
@@ -152,6 +153,7 @@ begin
       Sequence := CaptureSequence;
       Method := 'textDocument/' + Op;
     end;
+    Capture[Slot].Identity := PtrUInt(Client);
     Capture[Slot].Client := Client;
   finally LeaveCriticalSection(Guard) end;
 end;
@@ -242,7 +244,7 @@ end;
 procedure WireNotificationWritten(Client: Pointer; Id: Integer; const Data: TBytes);
 var I, N: Integer; Head: String; Stamp: Int64;
 begin
-  if Id <> 0 then Exit;
+  if not TraceEnabled or (Id <> 0) then Exit;
   EnterCriticalSection(Guard);
   try
     if (Capture[1].Client <> Client) and (Capture[2].Client <> Client) then Exit;
@@ -253,7 +255,7 @@ begin
     if Pos('"textDocument/didChange"', Head) = 0 then Exit;
     Stamp := WireClock;
     for I := 1 to 2 do if Capture[I].Client = Client then begin
-      if Capture[I].EditAt <> 0 then Capture[I].Failed := True;
+      if Capture[I].EditAt <> 0 then Capture[I].TraceFailed := True;
       Capture[I].EditAt := Stamp;
     end;
   finally LeaveCriticalSection(Guard) end;
@@ -416,7 +418,7 @@ begin
         end;
       end else if (Msg is TJSONObject) and (EditorId > 0) and
         (TJSONObject(Msg).Find('method') = nil) and (TJSONObject(Msg).Get('id', -1) = EditorId) then begin
-        if EditorFirst <> 0 then Failed := True;
+        if EditorFirst <> 0 then TraceFailed := True;
         EditorFirst := AtByte(P);
         EditorLast := AtByte(P + N - 1);
       end;
@@ -452,7 +454,7 @@ begin
       '"graph_queued":%d,"graph_written":%d,"graph_first":%d,"graph_last":%d,"graph_delivered":%d,' +
       '"editor_queued":%d,"editor_written":%d,"editor_first":%d,"editor_last":%d,' +
       '"edit_written":%d,"diagnostic_marker":%d}' + LineEnding,
-      [Sequence, Label_, Pair, Key, Method, Identity, GraphId, EditorId, Ord(Failed), GraphQueued, GraphAt, Sample.First, Sample.Last, Sample.Taken,
+      [Sequence, Label_, Pair, Key, Method, Identity, GraphId, EditorId, Ord(Failed or TraceFailed), GraphQueued, GraphAt, Sample.First, Sample.Last, Sample.Taken,
        EditorQueued, EditorAt, EditorFirst, EditorLast, EditAt, DiagnosticAt]);
     Stream := THandleStream.Create(AttributionFile);
     try if Length(Line) > 0 then Stream.WriteBuffer(Line[1], Length(Line)) finally Stream.Free end;
@@ -525,6 +527,7 @@ begin
 end;
 
 initialization
+  TraceEnabled := GetEnvironmentVariable('LAPIS_ATTRIBUTION_TRACE') <> '';
   InitCriticalSection(Guard);
   DecoderMayGo := CreateEvent(nil, True, True, nil);
 finalization

@@ -43,4 +43,25 @@ The original predicate requires a graph write after the edit and before the diag
 
 ## Remaining path
 
-Complete the bounded Python semantic verification and independent review. Run short serialized trials with pinned real servers and representative indexed and unindexed projects, including edits, completion, definition, rename preview and diagnostics. Record natural overlap and phase attribution. Obtain explicit approval of numerical limits and overlap methodology before updating qualification gates. Fresh preparation must bind the committed candidate and server hashes. Full campaigns, production activation and M8.3b require separate approval.
+The bounded Python verification and independent reviews are complete. Extend the short experiments to representative indexed and unindexed projects with matched M7 controls. Establish reliable connection-scoped diagnostic notification and version correlation and editor delivery and visible completion timestamps. Record natural overlap and phase attribution. Obtain explicit approval of numerical limits and overlap methodology before updating qualification gates. Fresh preparation must bind the committed candidate and server hashes. Full campaigns, production activation and M8.3b require separate approval.
+
+## Experimental evidence · 2026-12-27
+
+The serialized hidden-desktop trials used clangd 23.1.7, LLVM revision `6532c21545b74e8dbc62183785d397da73e2442e`, and Node 24.24.0 with Pyright 1.1.414. SHA-256 hashes were `F9DE7C149BCF70CDC995B1993C4808C264DAEBE31B54200AFF4BE6549B652354` for clangd, `48D1892809AC34D21AED7B21B3FBF6D6A4273B34A6637215E02F2D8FCEFCB38E` for Node and `F200762078EB9880FAF421A5B30F9EF3055B1D85C6F10780D75DB4DA8D8499F1` for the Pyright entry point.
+
+The short `incoming` trial used the harness stress schedule, one requested measured pair per operation, and no M7 control. The graph-off and graph-on values below are descriptive p95 milliseconds after warmup. Counts vary with the harness schedule. With these small samples p95 is the maximum. They cannot establish a limit or isolate server contention.
+
+| Server | Operation | Graph on | Graph off | Counts on/off |
+| --- | --- | ---: | ---: | ---: |
+| clangd | Completion | 20.04 | 15.44 | 2/2 |
+| clangd | Definition | 16.50 | 71.88 | 1/1 |
+| clangd | Rename | 39.28 | 45.51 | 2/2 |
+| Pyright | Completion | 52.73 | 28.71 | 1/1 |
+| Pyright | Definition | 65.69 | 32.06 | 1/1 |
+| Pyright | Rename | 136.29 | 40.79 | 1/1 |
+
+The Pyright differences of 24.02, 33.63 and 95.50 ms are adverse observations. The last exceeds the proposed 60 ms total ceiling. They are not server-only measurements. A separate `commands` trial completed on both servers, including edits, code actions, navigation and a second root. The product-schedule `stream` trial completed with zero observed legacy overlaps in three tries per server. Its diagnostic p95 was 520.54 ms on versus 521.44 ms off for clangd and 739.94 ms on versus 751.29 ms off for Pyright, with three measured attempts per arm. All six lifecycle captures per server were ambiguous because multiple graph requests occurred. No revised overlap is proven.
+
+The first standalone clangd trial lacked a compiler profile. The first command and incoming trials also exposed trace-only ambiguity leaking into the legacy outcome. The corrected trials are reported above and all failed logs remain preserved. Raw local evidence is under `.worktrees/m83a-operator/third_party/out/m83-operator-experiments{,2,3,4,5}`. These ignored outputs are local evidence and are not included in the Git push.
+
+The bounded Python semantic verification passed 22 checks in 721,891 ms. The edited and open proofs each rejected 69,539 false claims and left 197 undecided, with zero false claims accepted. The edited check rejected all 68 old or relabelled claims. Evidence is under `.worktrees/m83a-operator/third_party/out/m83a-python-operator-verify/retry-01`. The earlier interrupted run remains preserved.
