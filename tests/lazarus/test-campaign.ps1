@@ -268,7 +268,7 @@ try {
     $r = Invoke-Campaign 'one' @('-With',"$place\files")
     Check ($r.code -eq 1 -and (Get-Content "$place\one\overall.md" -Raw) -match '# Overall verdict\s+(?s:.*)Result 1: the main campaign ended with 1, the one for changed files with 1') 'the overall verdict judges both folders'
     Check ((Invoke-Campaign 'files' @('-Repeat','peer')).text -match 'Only lanes of the main campaign') 'no more rounds for changed files'
-    $file = "$third\out\IsolationGate-candidate\IsolationBench.exe"; $old = [IO.File]::ReadAllBytes($file)
+    $file = "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe"; $old = [IO.File]::ReadAllBytes($file)
     [IO.File]::WriteAllBytes($file, $old + [byte]32)
     Check ((Invoke-Campaign 'other' @('-After',"$place\prepared")).text -match 'Another program') 'no preparation of other programs'
     [IO.File]::WriteAllBytes($file, $old)

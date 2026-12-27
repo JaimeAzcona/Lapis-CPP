@@ -1,3 +1,15 @@
+## Qualification readiness attempt · 2026-12-27
+
+**NO-GO. Isolation gate closed.** No full campaigns, production graph traffic or M8.3b work started.
+
+- Live origin and local initially matched 8138fd62d00f79dcb147787920c06bce7e8ede67. Only the two documented untracked notes were present. Release engineering remained separate.
+- Rebuilt worker variants from current source in third_party/out/m83-worker-resume-8138fd6. Serialized run run-20261226-205539 sampled zero UI FLock or heap waits. Under synthetic saturation low priority produced 0 scenes and a 10359 ms shutdown, normal priority produced 131 scenes and a 47 ms shutdown. This diagnostic has limited sensitivity and does not prove absence of stalls. The focused native priority probe previously passed 5/5.
+- Decoder source and benchmark did not change since the successful 15-round run in m83-decoder/run-20261226-073154; m83-decoder-judge1.log reports no harm.
+- Preparation m83/prep-resume-8138fd6 failed. Its logs/0-regressions.log ends SOMETHING FAILED. Functional checks through transport passed (core 2222, Spiderweb 1793, editor 638, file watch 387, transport 707). Semantic cases failed header discovery after save and disk-change checks with zero claims. The full logs are in campaign-regressions/methods.log and methods/run.log. Focused reruns in m83-header-repro and m83-semantics-repro reproduced failures. m83-disk-probe recorded repeated prepare timeouts; its process was bounded and ended. Preserve all evidence.
+- The synthetic campaign test modified the obsolete non-slot benchmark path. Corrected it to modify the preparation-owned slot. m83-campaign-slot-fix.log passed 60/60. This is a test fixture correction.
+- Preparation did not reach its builds, traces or manifest. The short trial could not run with a valid preparation. No ALL PASSED marker was produced.
+- Next investigate the server/broker prepare timeouts and post-save header discovery with wire traces, retaining strict semantic checks. Resolve confirmed defects with independent review. Then commit, prepare afresh, inspect nested results and run the short trial with pinned Node 24.24.0 and Pyright. The non-interruptible delay40 and genuine diagnostic overlap remain architectural qualification risks. External file monitoring cost remains unmeasured until the separate approved full campaign. No exception is approved.
+
 ## Controlled wind-down · 2026-12-26
 
 **NO-GO for qualification readiness. Isolation gate closed.** No production graph requests, M8.3b work, full campaign or short trial were started. The operator requested a stop. All owned agents and test processes have stopped.
