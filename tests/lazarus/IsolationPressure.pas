@@ -31,12 +31,14 @@ function WireClock: Int64;
 procedure WireStarted(const Exe: String);
 function WireStarts(out Exe: String): Integer;
 procedure WireArm(Slot: Integer; Client: Pointer; const Op: String);
+procedure WireTag(Slot: Integer; const Label_: String; Pair, Key: Integer);
 // For a stream of graph requests: from now on, when was the first one written, and when
 // did the first bytes with this text arrive? 0: not yet. The second call ends the watch.
 procedure WireMark(Client: Pointer; const Text: String);
 procedure WireMarked(out Sent, Arrived: Int64);
 procedure WireQueued(Client: Pointer; Id: Integer; const Method: String; Side: Boolean);
 procedure WireWritten(Client: Pointer; Id: Integer; Stamp: Int64);
+procedure WireNotificationWritten(Client: Pointer; Id: Integer; const Data: TBytes);
 procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
 function WireSent(Slot: Integer): Boolean;
 procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
@@ -60,7 +62,11 @@ type
     Client: Pointer;
     Method: String;
     GraphId, EditorId: Integer;
-    GraphAt, EditorAt: Int64;
+    GraphQueued, EditorQueued, GraphAt, EditorAt, EditorFirst, EditorLast, EditAt, DiagnosticAt: Int64;
+    Identity: PtrUInt;
+    Armed: Boolean;
+    Label_: String;
+    Sequence, Pair, Key: Integer;
     Data: RawByteString;
     Chunks: array of TChunk;
     Used, Parts: Integer;
@@ -83,6 +89,8 @@ var
   end;
   Starts: Integer;
   Servers: String;
+  AttributionFile: THandle;
+  CaptureSequence: Integer;
   Known: record Body, Scenario, Kind: String; Lead, Items, Files: Integer end;
 
 function WireClock: Int64;
@@ -129,10 +137,30 @@ begin
       EditorId := 0;
       GraphAt := 0;
       EditorAt := 0;
+      GraphQueued := 0;
+      EditorQueued := 0;
+      EditorFirst := 0;
+      EditorLast := 0;
+      EditAt := 0;
+      DiagnosticAt := 0;
+      Identity := PtrUInt(Client);
+      Armed := True;
+      Label_ := '';
+      Pair := 0;
+      Key := 0;
+      Inc(CaptureSequence);
+      Sequence := CaptureSequence;
       Method := 'textDocument/' + Op;
     end;
     Capture[Slot].Client := Client;
   finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure WireTag(Slot: Integer; const Label_: String; Pair, Key: Integer);
+begin
+  Capture[Slot].Label_ := Label_;
+  Capture[Slot].Pair := Pair;
+  Capture[Slot].Key := Key;
 end;
 
 procedure WireMark(Client: Pointer; const Text: String);
@@ -186,9 +214,11 @@ begin
       if Side then begin
         if Capture[I].GraphId <> 0 then Capture[I].Failed := True;
         Capture[I].GraphId := Id;
+        Capture[I].GraphQueued := WireClock;
       end else if Capture[I].Method = Method then begin
         if Capture[I].EditorId <> 0 then Capture[I].Failed := True;
         Capture[I].EditorId := Id;
+        Capture[I].EditorQueued := WireClock;
       end;
     end;
   finally LeaveCriticalSection(Guard) end;
@@ -208,12 +238,37 @@ begin
   finally LeaveCriticalSection(Guard) end;
 end;
 
+// Called by the instrumented writer after the entire notification is written.
+procedure WireNotificationWritten(Client: Pointer; Id: Integer; const Data: TBytes);
+var I, N: Integer; Head: String; Stamp: Int64;
+begin
+  if Id <> 0 then Exit;
+  EnterCriticalSection(Guard);
+  try
+    if (Capture[1].Client <> Client) and (Capture[2].Client <> Client) then Exit;
+    N := Length(Data);
+    if N > 256 then N := 256;
+    if N = 0 then Exit;
+    SetString(Head, PAnsiChar(@Data[0]), N);
+    if Pos('"textDocument/didChange"', Head) = 0 then Exit;
+    Stamp := WireClock;
+    for I := 1 to 2 do if Capture[I].Client = Client then begin
+      if Capture[I].EditAt <> 0 then Capture[I].Failed := True;
+      Capture[I].EditAt := Stamp;
+    end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
 procedure WireRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
 var I: Integer;
 begin
   EnterCriticalSection(Guard);
   try
-    if (Mark.Client = Client) and (Mark.Arrived = 0) then LookForMark(Data, Count, Stamp);
+    if (Mark.Client = Client) and (Mark.Arrived = 0) then begin
+      LookForMark(Data, Count, Stamp);
+      if Mark.Arrived <> 0 then
+        for I := 1 to 2 do if Capture[I].Client = Client then Capture[I].DiagnosticAt := Stamp;
+    end;
     for I := 1 to 2 do if Capture[I].Client = Client then begin
       if (Count > Length(Capture[I].Data) - Capture[I].Used) or
          (Capture[I].Parts >= Length(Capture[I].Chunks)) then begin
@@ -359,6 +414,11 @@ begin
           Known.Items := Sample.Items;
           Known.Files := Sample.Files;
         end;
+      end else if (Msg is TJSONObject) and (EditorId > 0) and
+        (TJSONObject(Msg).Find('method') = nil) and (TJSONObject(Msg).Get('id', -1) = EditorId) then begin
+        if EditorFirst <> 0 then Failed := True;
+        EditorFirst := AtByte(P);
+        EditorLast := AtByte(P + N - 1);
       end;
     finally Msg.Free end;
     Inc(P, N);
@@ -366,6 +426,7 @@ begin
 end;
 
 procedure WireFinish(Slot: Integer; var Sample: TPressureSample);
+var Path, Line: String; Stream: THandleStream;
 begin
   EnterCriticalSection(Guard);
   try Capture[Slot].Client := nil finally LeaveCriticalSection(Guard) end;
@@ -374,6 +435,28 @@ begin
     Sample.Wire := 'invalid';
     WriteLn('invalid graph frame: ', E.Message);
   end end;
+  // Optional evidence outside the timed interval. IDs are scoped to the
+  // connection captured by WireArm. Missing events remain zero.
+  with Capture[Slot] do begin
+    if not Armed then Exit;
+    Armed := False;
+    Path := GetEnvironmentVariable('LAPIS_ATTRIBUTION_TRACE');
+    if Path = '' then Exit;
+    if AttributionFile = 0 then begin
+      AttributionFile := CreateFileW(PWideChar(UTF8Decode(Path)), GENERIC_WRITE, FILE_SHARE_READ,
+        nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+      if AttributionFile = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    end;
+    Line := Format('{"sequence":%d,"label":"%s","pair":%d,"key":%d,"method":"%s",' +
+      '"connection":%d,"graph_id":%d,"editor_id":%d,"ambiguous":%d,' +
+      '"graph_queued":%d,"graph_written":%d,"graph_first":%d,"graph_last":%d,"graph_delivered":%d,' +
+      '"editor_queued":%d,"editor_written":%d,"editor_first":%d,"editor_last":%d,' +
+      '"edit_written":%d,"diagnostic_marker":%d}' + LineEnding,
+      [Sequence, Label_, Pair, Key, Method, Identity, GraphId, EditorId, Ord(Failed), GraphQueued, GraphAt, Sample.First, Sample.Last, Sample.Taken,
+       EditorQueued, EditorAt, EditorFirst, EditorLast, EditAt, DiagnosticAt]);
+    Stream := THandleStream.Create(AttributionFile);
+    try if Length(Line) > 0 then Stream.WriteBuffer(Line[1], Length(Line)) finally Stream.Free end;
+  end;
 end;
 
 function PeerSize(const Scenario: String): Integer;
@@ -445,5 +528,6 @@ initialization
   InitCriticalSection(Guard);
   DecoderMayGo := CreateEvent(nil, True, True, nil);
 finalization
+  if AttributionFile <> 0 then CloseHandle(AttributionFile);
   DoneCriticalSection(Guard);
 end.

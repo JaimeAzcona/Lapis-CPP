@@ -1,5 +1,10 @@
 ## Shared-server engineering checkpoint · 2026-12-27
 
+### Lifecycle capture checkpoint
+
+- Added opt-in connection-scoped wire lifecycle JSONL, including completed edit writes and diagnostic matches where observed. Multiple requests or edits mark the capture ambiguous. Requests already outstanding at capture start remain unobserved.
+- The updated experimental bench compiled in `third_party/out/m83-operator-trial5`. The pressure fixture passed 44 checks in `third_party/out/m83-operator-pressure2` and generated the opt-in trace. Four Python attribution tests passed. No qualification verdict changed.
+
 **NO-GO for qualification.** The operator selected the shared-server architecture. Numerical limits and revised overlap methodology remain pending approval. See [proposal](M8_3A_SHARED_SERVER_PROPOSAL.md).
 
 - Started from `1348839098dcb4f22803333e25c635de4b9d4bbb`. The broker now defaults to one outstanding graph request, fences admission on unsettled wire debt, adapts rest to observed work duration and suspends a timed-out lease with outstanding debt. Abandoned debt is checked after its ticket ends. The foreground path remains available.

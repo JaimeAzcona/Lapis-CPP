@@ -32,6 +32,7 @@ begin
     Samples[I].Delivery := 'missing';
     if I = 1 then Path := MainFile else Path := SecondFile;
     WireArm(I, TSessionAccess(Session(Path)).Client, WireOp(Op));
+    WireTag(I, Target + '/' + Scenario + '/' + Op, PairNo, KeyNo);
   end;
   // The command goes to the other server. Its slot only takes the time.
   if (Roots = 1) and (Op = 'other-root') then WireArm(2, TSessionAccess(Session(SecondFile)).Client, WireOp(Op));
@@ -43,6 +44,12 @@ var I: Integer; Other: TPressureSample;
 begin
   {$IFNDEF CONTROL}
   if StreamAll > 0 then begin
+    if GetEnvironmentVariable('LAPIS_ATTRIBUTION_TRACE') <> '' then begin
+      Other := Default(TPressureSample);
+      Other.Scenario := 'stream';
+      Other.Kind := Samples[1].Kind;
+      WireFinish(1, Other);
+    end;
     Samples[1].Wire := 'stream';
     Samples[1].Delivery := 'stream';
     Samples[1].Bytes := StreamSent; // after the change and before the diagnostic

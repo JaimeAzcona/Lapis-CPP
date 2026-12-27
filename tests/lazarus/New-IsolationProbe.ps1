@@ -39,7 +39,7 @@ if ($Control) {
 } else {
     Replace-Anchor 'Framer.Feed(@Chunk[0], Got);' 'WireRead(fClient, @Chunk[0], Got, WireClock); Framer.Feed(@Chunk[0], Got);'
     # The writer sends a message in portions. This line follows the last one.
-    Replace-Anchor 'if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));' 'WireWritten(fClient, Id, WireClock); if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));'
+    Replace-Anchor 'if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));' 'WireWritten(fClient, Id, WireClock); WireNotificationWritten(fClient, Id, Data); if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));'
     # Before the graph's requests are preempted.
     Replace-Anchor "NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;" "WireBefore(Method); NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;"
     Replace-Anchor 'Result := fNextSideId;' 'Result := fNextSideId; WireQueued(Self, Result, Method, True);'

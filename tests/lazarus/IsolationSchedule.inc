@@ -638,8 +638,13 @@ begin
         Under := PressureSide(Side, FirstSide);
         StartPressure('off', 'diagnostics', Kind, Index, False);
         {$IFNDEF CONTROL}
-        if Under then
+        if Under then begin
+          if GetEnvironmentVariable('LAPIS_ATTRIBUTION_TRACE') <> '' then begin
+            WireArm(1, TSessionAccess(Session(MainFile)).Client, 'diagnostics');
+            WireTag(1, Target + '/stream/diagnostics', PairNo, KeyNo);
+          end;
           if Target = 'stream' then StartStream(Default_) else StartStream(Harsh);
+        end;
         {$ENDIF}
         T := Diagnostics(Bad);
         FinishPressure;
