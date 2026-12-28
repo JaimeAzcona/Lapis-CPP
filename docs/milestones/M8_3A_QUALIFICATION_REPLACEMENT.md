@@ -46,3 +46,14 @@ The offline balanced plan remains unpowered and cannot yet be executed by the ru
 ## Follow-up evidence
 
 One corrected 60-edit Python probe reached 16/20 frozen sites. Repeatability and other lanes remain unverified. The offline adapter implies 1,440 subruns at the unapproved 30-block ceiling. See the convergence report for revised planning estimates and unresolved gate evidence.
+
+
+## Native gate decision
+
+The native typing probe passed on its recorded candidate. A freshly built UI
+candidate passed view behavior and failed the unchanged 20 ms cadence gate
+with 11 excessive intervals, maximum 33.0023 ms. Complete native overhead,
+memory and legacy evidence, repeatable semantic coverage, temporal interval
+coverage and supported execution remain unresolved. Certification stays
+closed. The 30-block ceiling and 36–48+ hour estimate remain unapproved and
+unvalidated planning figures. No fresh preparation or short trial was run.

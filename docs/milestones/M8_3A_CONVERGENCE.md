@@ -284,3 +284,30 @@ overhead, memory and legacy evidence, supported runner combinations,
 repeatable semantic progress and temporal coverage remain open. Final
 numerical contract, semantic floor, sample design and campaign execution
 require operator approval.
+
+
+## Native gate follow-up · 2026-12-28
+
+The focused typing run passed the native verifier with 600 keys per mode.
+Its p95 differences from no-tab were +0.0435 ms mid-build and +0.0782 ms
+settled. These observations belong to their recorded candidate and do not
+certify a later candidate. The fresh UI build binds the normal executable,
+build log, process image and view actions to candidate
+`a727f8b0708d1e43eaf5d37c46738e867926fb8e`. All view checks passed.
+The cadence verifier failed on 11 intervals above 20 ms among 9,044 samples.
+Maximum interval was 33.0023 ms and maximum reply 31.2517 ms. Earlier UI runs
+also exceeded cadence and used an unpinned executable. No threshold changed.
+
+Raw gate evidence and SHA-256 inventory are in
+`evidence/M8_3A_native_gate_followup_raw.zip`, SHA-256
+`6DD24DA1ED9CB873C372010E09E086DCAF9DD6238E384EE59DB7FA3F5E77A396`.
+The archive includes binaries, logs, native key and trace records, UI
+samples and marks. Focused verifier regressions passed 51 tests. A broader
+discovery run was stopped after several minutes and is incomplete.
+
+Independent review identified the encoded Pyright URI retirement defect and
+native gate provenance gaps. The URI fix reached the proposed 16/20 floor once
+in a 60-edit Python probe. Gate provenance is stronger, but cadence still fails
+and full client overhead, memory and legacy evidence remain incomplete.
+The certification guard stays closed. No integrated preparation, short trial
+or full campaign was run after these blockers were identified.

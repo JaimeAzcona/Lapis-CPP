@@ -1,22 +1,23 @@
 ## Current handoff · 2026-12-28
 
-**NO-GO for qualification.** The latest checkpoint contains this baton and the
-native scope, gate-verification and semantic probe follow-up. The preceding
-pushed checkpoint was `e4fa1fc42ea120e5c45f98c390040cfb241c5d2b`.
-See [convergence](M8_3A_CONVERGENCE.md) for measured results and the raw evidence
-hashes. No production activation, full campaign or release integration occurred.
+**NO-GO for qualification.** The latest focused native UI run on freshly built
+candidate `a727f8b0708d1e43eaf5d37c46738e867926fb8e` passed view checks but
+failed the 20 ms cadence gate. Eleven intervals exceeded 20 ms, with a maximum
+of 33.0023 ms. The native typing probe passed on its recorded candidate.
+Certification remains closed. See [convergence](M8_3A_CONVERGENCE.md) for
+evidence and limitations.
 
-The predeclared semantic floor was reached once in a corrected 60-edit probe.
-Repeatability and other languages remain unverified. Complete client overhead, trustworthy gate artifacts and
-an executable reviewed plan remain missing. Explicit Python retains its adverse
-historical results and noninterruptible written-request limitation. The new
-bounded traced runs cannot establish compliance.
+The corrected test-only Python semantic probe reached 16/20 once in 60 edits.
+Repeatability and C/C++ coverage remain unverified. Historical explicit Python
+adverse results remain binding. Complete native overhead, memory and legacy
+evidence, temporal coverage and executable supported campaign planning remain
+open. No fresh integrated preparation or short trial was run.
 
-Next work is to resolve semantic progress and native evidence gaps, validate the
-fixed-corpus design and run focused regressions before fresh integrated
-preparation. The short trial requires valid preparation. Neither preparation nor
-trial was run in this follow-up. Operator approval remains required for the
-final numerical contract, semantic floor, sample design and full campaign.
+Next resolve native evidence and cadence failures without relaxing gates,
+validate semantic repeatability and the fixed-corpus design, then run fresh
+integrated preparation and inspect its nested results before a bounded trial.
+Final numerical contract, sample design and campaign execution require operator
+approval. No production activation, full campaign or release integration occurred.
 
 ## Convergence checkpoint · 2026-12-28
 
