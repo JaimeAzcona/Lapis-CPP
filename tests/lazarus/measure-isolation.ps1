@@ -111,6 +111,7 @@ try {
         $env:Path = $path
     }
     if ($Build) {
+        if ($QualProbe -and $TickSteps) { throw 'QualProbe and TickSteps require separate builds' }
         if (!$trees.m7) { throw "No M7 sources at $M7Source" }
         $env:Path = "$bin;$sdk;$path"
         foreach ($name in 'm7','candidate') {
@@ -123,7 +124,7 @@ try {
             Save-Text "$out/probe/LclPalette.pas" $palette.Replace('../../third_party/out/LapisPalette.res', "'$res'")
             $packages = 'components/lazutils/lib','lcl/units','components/synedit/units','components/lazcontrols/lib','components/freetype/lib','components/datetimectrls/lib' |
                 ForEach-Object { "-Fu$sdk/$_/x86_64-win64"; "-Fu$sdk/$_/x86_64-win64/win32" }
-            $define = @(if ($name -eq 'm7') { '-dCONTROL' } else { '-dCANDIDATE'; if ($TickSteps) { '-dTICKSTEPS' } })
+            $define = @(if ($name -eq 'm7') { '-dCONTROL' } else { '-dCANDIDATE'; if ($TickSteps) { '-dTICKSTEPS' }; if ($QualProbe) { '-dLAPIS_QUAL_TICKS' } })
             $list = @('-Mdelphi','-FcUTF8','-B','-gl','-vw-n-h-') + $define + @("-Fu$out/probe","-Fu$tree","-Fu$tree/Lazarus","-Fi$tree","-Fu$tests") +
                 $packages + @("-FU$out/units","-FE$out","$tests/IsolationBench.lpr")
             $code = Invoke-Native "$bin/fpc.exe" $list "$out/build.log"
