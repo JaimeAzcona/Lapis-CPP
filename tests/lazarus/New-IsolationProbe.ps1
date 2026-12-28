@@ -3,6 +3,7 @@
 # An anchor that is missing or found twice stops the build: read the changed code first.
 param([Parameter(Mandatory)][string]$Tree, [Parameter(Mandatory)][string]$OutDir, [switch]$Control, [switch]$TickSteps)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/ClientWorkHooks.ps1"
 $source = (Resolve-Path $Tree).Path
 $out = (New-Item -ItemType Directory -Force $OutDir).FullName
 $marker = "$out/.isolation-probe"
@@ -22,7 +23,7 @@ function Save-Unit([string]$name) { [IO.File]::WriteAllText("$out/$name", $scrip
 function Read-Unit([string]$name) { [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n") }
 
 $unit = Read-Unit 'LspClient.pas'
-Replace-Anchor 'implementation' 'implementation uses IsolationPressure, IsolationLifecycle;'
+Replace-Anchor 'implementation' 'implementation uses IsolationPressure, IsolationLifecycle, IsolationClientWork;'
 # Both builds count the servers they start.
 Replace-Anchor "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF});" "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF}); WireStarted(Exe);"
 if ($Control) {
@@ -62,6 +63,14 @@ if ($Control) {
     Replace-Anchor 'Handler(nil, ErrText);' 'Handler(nil, ErrText); LifeStage(Self, Id, ''delivered'');'
 }
 Replace-Anchor "if Assigned(Params) then`n    Msg.AddPair('params', Params);`n  Inc(fNextId);" "if Assigned(Params) then`n    Msg.AddPair('params', Params);`n  LifeContext(Self, Result, Params);`n  Inc(fNextId);"
+Wrap-ClientWork 'TLspClient.Send' 2
+Wrap-ClientWork 'TLspClient.Request' 2
+Wrap-ClientWork 'TLspClient.Notify' 2
+Wrap-ClientWork 'TLspClient.DispatchMessage' 3 $true
+if (!$Control) {
+    Wrap-ClientWork 'TLspClient.SideRequest' 2
+    Wrap-ClientWork 'TLspClient.SendWaiting' 2
+}
 Save-Unit 'LspClient.pas'
 
 # The run chooses the reference limit: 0 for complete lists, or the number of the product.
@@ -77,8 +86,9 @@ Save-Unit 'ClangdSupport.pas'
 
     # Observe accepted publications and the editor's actual painted underline.
     $unit = Read-Unit 'LspSession.pas'
-    Replace-Anchor 'uses Windows, StrUtils' 'uses IsolationLifecycle, Windows, StrUtils'
+    Replace-Anchor 'uses Windows, StrUtils' 'uses IsolationLifecycle, IsolationClientWork, Windows, StrUtils'
     Replace-Anchor 'fDiags.AddOrSetValue(K, List.ToArray);' 'fDiags.AddOrSetValue(K, List.ToArray); LifeAccepted(fClient, Uri, Params);'
+    Wrap-ClientWork 'TLspSession.HandleNotification' 4 $true
     Save-Unit 'LspSession.pas'
     $unit = Read-Unit 'Lazarus/LclLanguage.pas'
     if ($Control) {
@@ -92,7 +102,7 @@ Save-Unit 'ClangdSupport.pas'
 if (!$Control) {
     # Memory runs keep the reply text of the graph until they let the decoder go on.
     $unit = Read-Unit 'Lazarus/SpiderBroker.pas'
-    Replace-Anchor 'uses fpjson, FpcJsonAccess, LspDocuments;' 'uses IsolationPressure, IsolationLifecycle, fpjson, FpcJsonAccess, LspDocuments; type TLifeSession = class(TLspSession);'
+    Replace-Anchor 'uses fpjson, FpcJsonAccess, LspDocuments;' 'uses IsolationPressure, IsolationLifecycle, IsolationClientWork, fpjson, FpcJsonAccess, LspDocuments; type TLifeSession = class(TLspSession);'
     Replace-Anchor 'Reply := TGraphReply.Create;' 'WireDecode; Reply := TGraphReply.Create;'
     Replace-Anchor 'Inc(FStats.Started);' 'Inc(FStats.Started); WireGraphStarted(Work.Ticket);'
     Replace-Anchor 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params);' 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params); LifeBindLane(TLifeSession(Session).Client, Work.Lane, Work.Id);'
@@ -107,5 +117,16 @@ if (!$Control) {
         Replace-Anchor 'Work := Choose(Session, Why);' 'Work := Choose(Session, Why); StepMark(2);'
         Replace-Anchor 'if Work <> nil then Start(Work, Session);' 'if Work <> nil then Start(Work, Session); StepMark(3);'
     }
+    Wrap-ClientWork 'TGraphBroker.Tick' 0
+    Wrap-ClientWork 'TGraphBroker.Submit' 1
+    Wrap-ClientWork 'TGraphBroker.SubmitDeep' 1
+    Wrap-ClientWork 'TGraphBroker.SubmitFor' 1 $true
+    Wrap-ClientWork 'TGraphBroker.Finish' 5 $true
+    Wrap-ClientWork 'TGraphBroker.Start' 5 $true
+    Wrap-ClientWork 'TGraphBroker.BeginBatch' 1
+    Wrap-ClientWork 'TGraphBroker.Cancel' 1
+    Wrap-ClientWork 'TGraphBroker.CancelAll' 1
+    Wrap-ClientWork 'TGraphBroker.NoteInput' 1
+    Wrap-ClientWork 'TGraphBroker.InterruptDeep' 1
     Save-Unit 'SpiderBroker.pas'
 }

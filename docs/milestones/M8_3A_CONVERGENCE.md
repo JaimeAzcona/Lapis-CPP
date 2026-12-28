@@ -149,3 +149,84 @@ execution require operator approval.
 Operator approval remains necessary for the final numeric contract, semantic
 floor, fixed sample size and full campaign execution. No production activation,
 release integration or M8.3b work is authorized.
+
+
+## Native scopes and semantic follow-up · 2026-12-28
+
+**NO-GO remains.** The focused follow-up adds opt-in measurement and verification
+infrastructure. It does not change production scheduling or activate the graph.
+Both isolated M7 and candidate probes compiled. Eight focused Python suites
+passed 43 tests before the final scope guard change, which was separately retested.
+
+The separated-arm Pyright runs used fresh sessions in series. Natural stream,
+edited diagnostics and edited explicit runs each retained all five attempts per
+operation, including three warmups. With two measured observations, p95 is the
+maximum. Under deliberately fixed pressure, the new traced explicit on-minus-off
+differences were +60.26 ms completion, +83.29 ms definition and +97.87 ms rename.
+These are exploratory, instrumented results. They do not supersede the adverse
+clean pilot or establish that the provisional margins hold. The earlier defaults
+experiment and noninterruptible written-request limitation still apply.
+
+The client scope tracer directly measures disjoint UI-thread wall intervals for
+selected methods. Nested foreign callbacks are identified and all other time
+remains unobserved. It cannot establish total client-controlled work or the
+20 ms limit. The connection-scoped classifier identifies preexisting wire overlap
+and post-input writes. It cannot determine server execution or prove absence of
+contention. The evaluator still rejects asserted client totals and contention
+labels. Instrumentation itself perturbs timing. The raw traces, receipts and
+per-file hash inventory are in `evidence/M8_3A_native_scopes_raw.zip` with SHA-256
+`B654020E7611E6763C317AE5D9D2DAA26ED03B5AC4DBF45A596672C91D502DF5`.
+The accompanying stream and explicit JSON summaries identify each receipt.
+The initial two launches failed because the hidden desktop helper path was absent
+or empty. The successful runs used the existing `m83-hidden.exe` by absolute path.
+
+The semantic probe froze the first 20 Python caller-to-area sites and a proposed
+16/20 floor before collection. The unrestricted natural run confirmed 18 outcomes
+overall but only 4 distinct frozen sites. Restricting the exploratory rotation
+to 20 sites still confirmed 4/20. A confirmation-aware fair probe reached 7/20,
+with 18 confirmed outcomes, 48 stale and 43 deferred among 109 accepted tickets.
+The floor failed in all three runs. Outcomes were verified against source and
+target hashes, request origin, revisions and the returned target location.
+Repeated confirmations of a site do not count as additional relationships.
+The natural probe's rotating source sites and mutation invalidation explain much
+of the lost coverage. Fair scheduling helped in this single trial and remains
+insufficient. No lower floor is approved. The fair probe is test-only and counts
+distinct caller sites to one callee. It does not establish general graph coverage.
+The independent review found missing initialization and source bounds guards,
+which were added and compiled after the fair run. The measured run predates those
+guards. Raw observations and fixtures are in `evidence/M8_3A_semantic_raw.zip`,
+SHA-256 `8977C985420AE8CB967730ED44A68D2081669E41917E62D2437BF5BC1E63AE66`.
+The frozen specification and three result summaries are adjacent.
+
+The independent reviewers also found incomplete client coverage, ambiguity in
+wire attribution, missing binding of typing and UI cadence to native intervals,
+and unsupported planned runner combinations. The scope verifier rejects empty
+work evidence and reports execution contention as unknown. Gate verification
+remains fail-closed for memory and legacy artifacts. Typing/UI collectors and
+their run-bound coverage remain incomplete. Gate paths in the proposed verifier
+describe required future artifacts and do not establish that preparation emits
+them. Gate manifest binding must avoid a circular dependency on its own hash.
+
+The offline plan generator predeclares balanced arm order and attempt inventories
+for a fixed corpus. It is explicitly unpowered and not executable. The runner
+currently generates random run IDs and lacks a planned-order orchestrator.
+Edited diagnostics require a separate opt-in run and the C/C++ edited references
+combination is not yet supported. A verified receipt adapter is also missing.
+The planned 16/20 floor lacks per-language evidence. Temporal dependence and
+sparse-tail coverage remain unvalidated. The 30-block ceiling and 18–22+ hour
+estimate remain planning figures, not a frozen sample size or approved duration.
+
+A separately compiled resume experiment passed 38 policy and 13 broker checks.
+Its first focused test had an incorrect empty-outcome expectation, retained in
+`third_party/out/m83a-convergence-20261228/resume-api-experiment`. It requires
+unchanged revisions and no outstanding debt. It cannot undo a written request
+or improve first-request latency, and there is no production caller. The unused
+API was excluded from the candidate.
+
+No fresh integrated preparation, short trial or full campaign was run. The
+preparation and trial depend on a corrected candidate, complete trusted native
+and gate evidence, demonstrated semantic progress and an executable reviewed
+plan. Preserve the provisional latency and existing correctness, cadence, tick,
+creation, wait, memory, freshness, recovery and changed-file requirements.
+Final numerical contract, semantic floor, sample design and campaign execution
+remain subject to operator approval.

@@ -18,14 +18,19 @@ const
 const
   CommandsByOp: array[0..8] of String = ('completion', 'definition', 'rename', 'hover', 'diagnostics',
     'edit-now', 'code-action', 'back', 'other-root');
-  Sides = {$IFDEF CONTROL}1{$ELSE}2{$ENDIF};
+var
+  Sides: Integer = {$IFDEF CONTROL}1{$ELSE}2{$ENDIF};
+  SeparateArm: String;
 
 function Selected(const Names, Name: String): Boolean;
 begin Result := (Names = '') or (Pos(',' + Name + ',', ',' + Names + ',') > 0) end;
 
 // Randomize within each pair. M7 supplies only the matched graph-free control.
 function PressureSide(Side, First: Integer): Boolean;
-begin Result := (Sides = 2) and (Side = First) end;
+begin
+  if SeparateArm <> '' then Result := SeparateArm = 'graph-on'
+  else Result := (Sides = 2) and (Side = First);
+end;
 
 procedure TBench.Pause(Wait: Double; Messages: Boolean);
 var Began: Int64;
@@ -542,7 +547,16 @@ begin
     for Op := 0 to High(Counts) do Counts[Op].Halves := Answer < 1;
     // A change just before would delay the diagnostics by itself.
     if Edited then Ops := 4 else Ops := 5;
+    // Opt-in edited incoming diagnostics uses the normal diagnostic edit and
+    // schedules incoming-call discovery from the edited fixture as pressure.
+    if (Target = 'edit-incoming') and
+       (GetEnvironmentVariable('LAPIS_ISO_EDIT_DIAGNOSTICS') = '1') then Ops := 5;
     FirstOp := 0;
+    if (Target = 'edit-incoming') and
+       (GetEnvironmentVariable('LAPIS_ISO_EDIT_DIAGNOSTICS') = '1') then begin
+      FirstOp := 4;
+      Ops := 1;
+    end;
     if Target = 'commands' then begin FirstOp := 5; Ops := 4 end;
     Quota := Attempts;
     Rebuild := False;

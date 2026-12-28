@@ -1,0 +1,1155 @@
+[
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-stream-0abffbdbdd0147c7bb6fb37842e6aabe\\graph-off\\live-py-0-candidate-r1-75cc1f44afc14992844cb190efead1e4.json",
+    "hashes": {
+      "csv": "560FB6AB90988402C38BDC64F73164B14BBAEDDC2EFCD66BE07BAB62C34C3308",
+      "trace": "2CF802D6B6B5D5ABEA62308DA5397CC9013251D7D3B390DAE594B7328B6FB43E",
+      "work": "EC92C98DA7881E4AFF096221003E1336F71B0A82A2DF4F255C1AD6E6D4263E92"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 814.5584,
+        "client_scope_ms": 0.377,
+        "foreign_scope_ms": 0.8448,
+        "unobserved_ms": 813.3366,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 742.3759,
+        "client_scope_ms": 0.3377,
+        "foreign_scope_ms": 1.0057,
+        "unobserved_ms": 741.0325,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 738.9147,
+        "client_scope_ms": 0.319,
+        "foreign_scope_ms": 0.9366,
+        "unobserved_ms": 737.6591,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 725.4465,
+        "client_scope_ms": 0.3391,
+        "foreign_scope_ms": 0.8645,
+        "unobserved_ms": 724.2429,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 740.0273,
+        "client_scope_ms": 0.3216,
+        "foreign_scope_ms": 0.8722,
+        "unobserved_ms": 738.8335,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 814.5584,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731837210864,
+        "endpoint_stamp": 2731845356448,
+        "capture_end": 2731896692507,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 742.3759,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731849482541,
+        "endpoint_stamp": 2731856906300,
+        "capture_end": 2731896692507,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 738.9147,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731860962091,
+        "endpoint_stamp": 2731868351238,
+        "capture_end": 2731896692507,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 725.4465,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731872569297,
+        "endpoint_stamp": 2731879823762,
+        "capture_end": 2731896692507,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 740.0273,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731883937796,
+        "endpoint_stamp": 2731891338069,
+        "capture_end": 2731896692507,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-stream-0abffbdbdd0147c7bb6fb37842e6aabe\\graph-on\\live-py-0-candidate-r1-554bca15882c4f2db7ecebc5d97b1bbc.json",
+    "hashes": {
+      "csv": "07466C6794A5B5095AFD46B1A9408EF28087EED728379E7654DE2D55E0AA3CA7",
+      "trace": "8C37051CC7AB64B3E588D1A2EFF36B39CE709DBF8321328122D9B3922532B9B7",
+      "work": "A395A9DD91B32F1964737AA504227F402736E36BE7F7DD85080200318593FFFF"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 807.0386,
+        "client_scope_ms": 0.368,
+        "foreign_scope_ms": 0.9709,
+        "unobserved_ms": 805.6997,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 744.1827,
+        "client_scope_ms": 0.3205,
+        "foreign_scope_ms": 0.9234,
+        "unobserved_ms": 742.9388,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 742.6356,
+        "client_scope_ms": 0.3048,
+        "foreign_scope_ms": 1.13,
+        "unobserved_ms": 741.2008,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 736.8616,
+        "client_scope_ms": 0.3505,
+        "foreign_scope_ms": 0.8765,
+        "unobserved_ms": 735.6346,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 731.1815,
+        "client_scope_ms": 0.3428,
+        "foreign_scope_ms": 0.8022,
+        "unobserved_ms": 730.0365,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 807.0386,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731934656996,
+        "endpoint_stamp": 2731942727382,
+        "capture_end": 2732012958547,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 744.1827,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731950991236,
+        "endpoint_stamp": 2731958433063,
+        "capture_end": 2732012958547,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 742.6356,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731968081720,
+        "endpoint_stamp": 2731975508076,
+        "capture_end": 2732012958547,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 736.8616,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731983243312,
+        "endpoint_stamp": 2731990611928,
+        "capture_end": 2732012958547,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 731.1815,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732000249901,
+        "endpoint_stamp": 2732007561716,
+        "capture_end": 2732012958547,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-stream-0abffbdbdd0147c7bb6fb37842e6aabe\\m7\\live-py-0-m7-r1-9ca93099e54c44b4bd3c1d4392f87f17.json",
+    "hashes": {
+      "csv": "6C30C60355D83FA6D99EC4E5907EE9566179C7F0D59A98AFA1C54BA19A49F35F",
+      "trace": "D3613DD0F2A1302355302257CCCD43F203E3A7A9B9461991E916CFCDC83AC57E",
+      "work": "50313B6853E96FE9EA0E6C150526800000387BEA225385074DF1D6526B67834D"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 828.5909,
+        "client_scope_ms": 0.0542,
+        "foreign_scope_ms": 0.7759,
+        "unobserved_ms": 827.7608,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 744.6189,
+        "client_scope_ms": 0.0503,
+        "foreign_scope_ms": 0.9609,
+        "unobserved_ms": 743.6077,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 740.5133,
+        "client_scope_ms": 0.048,
+        "foreign_scope_ms": 1.1617,
+        "unobserved_ms": 739.3036,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 723.0573,
+        "client_scope_ms": 0.0732,
+        "foreign_scope_ms": 0.8761,
+        "unobserved_ms": 722.108,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 718.4179,
+        "client_scope_ms": 0.0498,
+        "foreign_scope_ms": 0.8734,
+        "unobserved_ms": 717.4947,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "stream",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 828.5909,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731741108718,
+        "endpoint_stamp": 2731749394627,
+        "capture_end": 2731800560382,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "stream",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 744.6189,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731753580651,
+        "endpoint_stamp": 2731761026840,
+        "capture_end": 2731800560382,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "stream",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 740.5133,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731765152147,
+        "endpoint_stamp": 2731772557280,
+        "capture_end": 2731800560382,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "stream",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 723.0573,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731776831399,
+        "endpoint_stamp": 2731784061972,
+        "capture_end": 2731800560382,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "stream",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 718.4179,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2731788166739,
+        "endpoint_stamp": 2731795350918,
+        "capture_end": 2731800560382,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-edited-diagnostics-5072533e73a64a91ab1f80be2df8607d\\graph-off\\live-py-0-candidate-r1-974b70f8379a4104a0bdfe9ce1569033.json",
+    "hashes": {
+      "csv": "7E9BEED70999B630425770C976822F547F4A23AF1915DBF4C748AAFFF77479B0",
+      "trace": "8C8DAE984F155D15FB7A78D3C2C83B4938CC03E772A9F37FE73C747F5FBC7286",
+      "work": "FD9CF6BC845209ED4EB9219A3B3E849BE01A476433882C58A737C126D6A899E9"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 722.1829,
+        "client_scope_ms": 0.3867,
+        "foreign_scope_ms": 1.6662,
+        "unobserved_ms": 720.13,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 739.2283,
+        "client_scope_ms": 0.3226,
+        "foreign_scope_ms": 1.635,
+        "unobserved_ms": 737.2707,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 725.0421,
+        "client_scope_ms": 0.3179,
+        "foreign_scope_ms": 1.6847,
+        "unobserved_ms": 723.0395,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 714.3616,
+        "client_scope_ms": 0.3402,
+        "foreign_scope_ms": 2.1211,
+        "unobserved_ms": 711.9003,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 743.0966,
+        "client_scope_ms": 0.3615,
+        "foreign_scope_ms": 1.8651,
+        "unobserved_ms": 740.87,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 722.1829,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732406904480,
+        "endpoint_stamp": 2732414126309,
+        "capture_end": 2732497201885,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 739.2283,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732422578997,
+        "endpoint_stamp": 2732429971280,
+        "capture_end": 2732497201885,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 725.0421,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732438567440,
+        "endpoint_stamp": 2732445817861,
+        "capture_end": 2732497201885,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 714.3616,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732454210227,
+        "endpoint_stamp": 2732461353843,
+        "capture_end": 2732497201885,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 743.0966,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732469812725,
+        "endpoint_stamp": 2732477243691,
+        "capture_end": 2732497201885,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-edited-diagnostics-5072533e73a64a91ab1f80be2df8607d\\graph-on\\live-py-0-candidate-r1-8955a05df0dc4ed6be46ce5f06598953.json",
+    "hashes": {
+      "csv": "C51134C7A396BA865480DBDC1E63F1188CAF38F8D3345A7719F05925035633B1",
+      "trace": "7579DA382C6D74FF6965454240B1349082D083E25FEDD2B5E606C3AF0CA69EF9",
+      "work": "3201209DAB9EBDE9365402FE88D9F76F0923C3917162CCBF4867196A9BF4D41A"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 910.3038,
+        "client_scope_ms": 0.6401,
+        "foreign_scope_ms": 1.7591,
+        "unobserved_ms": 907.9046,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 915.7514,
+        "client_scope_ms": 0.6064,
+        "foreign_scope_ms": 1.7109,
+        "unobserved_ms": 913.4341,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 869.386,
+        "client_scope_ms": 0.5155,
+        "foreign_scope_ms": 2.3047,
+        "unobserved_ms": 866.5658,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 820.0944,
+        "client_scope_ms": 0.4805,
+        "foreign_scope_ms": 2.0752,
+        "unobserved_ms": 817.5387,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 867.5653,
+        "client_scope_ms": 0.5166,
+        "foreign_scope_ms": 2.6492,
+        "unobserved_ms": 864.3995,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 910.3038,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            11,
+            1073741831
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732591367918,
+        "endpoint_stamp": 2732600470956,
+        "capture_end": 2732688469084,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 915.7514,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            12,
+            1073741832
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732609001087,
+        "endpoint_stamp": 2732618158601,
+        "capture_end": 2732688469084,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 869.386,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            13,
+            1073741833
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732626699146,
+        "endpoint_stamp": 2732635393006,
+        "capture_end": 2732688469084,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 820.0944,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            14,
+            1073741834
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732643990446,
+        "endpoint_stamp": 2732652191390,
+        "capture_end": 2732688469084,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 867.5653,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            15,
+            1073741835
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732660744506,
+        "endpoint_stamp": 2732669420159,
+        "capture_end": 2732688469084,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-edited-diagnostics-5072533e73a64a91ab1f80be2df8607d\\m7\\live-py-0-m7-r1-cbe21d7207114b4da431d4b13a519dac.json",
+    "hashes": {
+      "csv": "E76B46D4D3B87687138F2D70E7DDA3EE72F3379BC8689EE169FDC9567031D52B",
+      "trace": "65FFE2CCDF15474E2B3026172FB7447F0F1D5427630558A9ADCC5315D7B23B02",
+      "work": "3775DE3EF8A11E3FA4E7122A8F9F0D0B95D79F548503252A81DA3A771E4756C9"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 716.8103,
+        "client_scope_ms": 0.0477,
+        "foreign_scope_ms": 1.7129,
+        "unobserved_ms": 715.0497,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 713.9156,
+        "client_scope_ms": 0.0792,
+        "foreign_scope_ms": 1.5434,
+        "unobserved_ms": 712.293,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 723.3265,
+        "client_scope_ms": 0.0758,
+        "foreign_scope_ms": 1.5375,
+        "unobserved_ms": 721.7132,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 720.7066,
+        "client_scope_ms": 0.0736,
+        "foreign_scope_ms": 1.7697,
+        "unobserved_ms": 718.8633,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 739.0701,
+        "client_scope_ms": 0.0569,
+        "foreign_scope_ms": 1.5294,
+        "unobserved_ms": 737.4838,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 716.8103,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732237166807,
+        "endpoint_stamp": 2732244334910,
+        "capture_end": 2732312450217,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 713.9156,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732252788854,
+        "endpoint_stamp": 2732259928010,
+        "capture_end": 2732312450217,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 723.3265,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732268394040,
+        "endpoint_stamp": 2732275627305,
+        "capture_end": 2732312450217,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 720.7066,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732284135757,
+        "endpoint_stamp": 2732291342823,
+        "capture_end": 2732312450217,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/diagnostics",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 739.0701,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2732299790113,
+        "endpoint_stamp": 2732307180814,
+        "capture_end": 2732312450217,
+        "execution_contention": "unknown"
+      }
+    ]
+  }
+]

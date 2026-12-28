@@ -1,0 +1,69 @@
+{
+  "run": "f1153c992ef74628a28caadb53469291",
+  "scope": "exploratory first 20 caller-to-area relationships in generated Python fixture",
+  "log_sha256": "9f0ca79100d3611d0b18e72888f21e308fce949d775b247c4afa4395949cfdbd",
+  "source_sha256": "17c49875a6363b634a7c106ae6e03161c15eb4fab22b7dd99d72d8be18923ade",
+  "target_sha256": "d271705f8519ce37a1ffbb1f54d313573898f69dec86542d489296df160eab91",
+  "submissions": 109,
+  "accepted": 109,
+  "outcomes": 109,
+  "confirmed": 18,
+  "rejected": {
+    "stale outcome": 48,
+    "deferred outcome": 43
+  },
+  "eligible": 20,
+  "matched": [
+    {
+      "ticket": 68,
+      "owner": "use_7",
+      "callee": "area",
+      "line": 10,
+      "revision": 29
+    },
+    {
+      "ticket": 53,
+      "owner": "use_12",
+      "callee": "area",
+      "line": 15,
+      "revision": 23
+    },
+    {
+      "ticket": 58,
+      "owner": "use_17",
+      "callee": "area",
+      "line": 20,
+      "revision": 25
+    },
+    {
+      "ticket": 63,
+      "owner": "use_2",
+      "callee": "area",
+      "line": 5,
+      "revision": 27
+    },
+    {
+      "ticket": 96,
+      "owner": "use_15",
+      "callee": "area",
+      "line": 18,
+      "revision": 41
+    },
+    {
+      "ticket": 101,
+      "owner": "use_0",
+      "callee": "area",
+      "line": 3,
+      "revision": 43
+    },
+    {
+      "ticket": 106,
+      "owner": "use_5",
+      "callee": "area",
+      "line": 8,
+      "revision": 45
+    }
+  ],
+  "minimum": 16,
+  "floor_met": false
+}

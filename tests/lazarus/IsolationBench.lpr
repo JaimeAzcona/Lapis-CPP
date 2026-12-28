@@ -15,7 +15,7 @@ program IsolationBench;
 
 uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
   JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, Generics.Collections, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
-  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, LspDocuments, SpiderBroker, IsolationMethods{$ENDIF};
+  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationClientWork, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, LspDocuments, SpiderBroker, IsolationMethods{$ENDIF};
 
 type
   TSessionAccess = class(TLspSession);
@@ -778,9 +778,22 @@ begin
       Bench.Memory(ParamStr(4));
       WriteLn('DONE');
       Flush(Output);
-      WireFlush; TerminateProcess(GetCurrentProcess, 0);
+      ClientWorkFlush; WireFlush; TerminateProcess(GetCurrentProcess, 0);
     end;
     {$ENDIF}
+    SeparateArm := GetEnvironmentVariable('LAPIS_ISO_ARM');
+    if SeparateArm <> '' then begin
+      Need((ParamStr(1) = '--live') and
+        ((GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') = '1') or
+         ((GetEnvironmentVariable('LAPIS_POLICY_NATURAL') = '1') and (ParamStr(9) = 'stream'))),
+        'separate arms require explicit fixed pressure or natural stream');
+      {$IFDEF CONTROL}
+      Need(SeparateArm = 'm7', 'invalid control arm');
+      {$ELSE}
+      Need((SeparateArm = 'graph-on') or (SeparateArm = 'graph-off'), 'invalid candidate arm');
+      {$ENDIF}
+      Sides := 1;
+    end;
     Bench.RunId := GetEnvironmentVariable('LAPIS_ISO_RUN');
     Need(Bench.RunId <> '', 'missing run id');
     RandSeed := StrToInt(GetEnvironmentVariable('LAPIS_ISO_SEED'));
@@ -825,13 +838,13 @@ begin
     Flush(Output);
     T := GetTickCount64 + 100;
     while GetTickCount64 < T do Spin;
-    WireFlush; TerminateProcess(GetCurrentProcess, Ord(Bench.Failures > 0));
+    ClientWorkFlush; WireFlush; TerminateProcess(GetCurrentProcess, Ord(Bench.Failures > 0));
   except
     on E: Exception do begin
       WriteLn(E.Message);
       DumpExceptionBackTrace(Output);
       Flush(Output);
-      WireFlush; TerminateProcess(GetCurrentProcess, 1);
+      ClientWorkFlush; WireFlush; TerminateProcess(GetCurrentProcess, 1);
     end;
   end;
 end.

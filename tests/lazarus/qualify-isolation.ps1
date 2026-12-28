@@ -501,7 +501,7 @@ try {
                 'logs/0-regressions.log','logs/0-Build-QualProbe.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
             $regressionNames = 'Isolation','Core','IDE','editor','documents','spider-host','spider-python','language-guards',
                 'test-python','test-recovery','test-diagnostics','test-spider-debug','test-ide-views','locations',
-                'file-watch','transport','methods','pyright-pauses','campaign','verify-preparation','verify-relationships','verify-native-delivery','native-evidence','qualify-passive'
+                'file-watch','transport','methods','pyright-pauses','campaign','verify-preparation','verify-relationships','verify-native-delivery','native-evidence','qualify-passive','qualification-plan','verify-gates','native-scopes'
             $preparationFiles += @($regressionNames | ForEach-Object { "regressions/$_.log" })
             foreach ($name in ($preparationFiles + 'logs/HiddenDesktop.exe')) {
                 $path = "$After/$name"

@@ -1,3 +1,23 @@
+## Current handoff · 2026-12-28
+
+**NO-GO for qualification.** The latest checkpoint contains this baton and the
+native scope, gate-verification and semantic probe follow-up. The preceding
+pushed checkpoint was `486b6507d60d6f5dc776885206df777e7155e5f4`.
+See [convergence](M8_3A_CONVERGENCE.md) for measured results and the raw evidence
+hashes. No production activation, full campaign or release integration occurred.
+
+The predeclared semantic floor failed. The best fair probe confirmed 7/20 distinct
+sites against 16/20. Complete client overhead, trustworthy gate artifacts and
+an executable reviewed plan remain missing. Explicit Python retains its adverse
+historical results and noninterruptible written-request limitation. The new
+bounded traced runs cannot establish compliance.
+
+Next work is to resolve semantic progress and native evidence gaps, validate the
+fixed-corpus design and run focused regressions before fresh integrated
+preparation. The short trial requires valid preparation. Neither preparation nor
+trial was run in this follow-up. Operator approval remains required for the
+final numerical contract, semantic floor, sample design and full campaign.
+
 ## Convergence checkpoint · 2026-12-28
 
 **NO-GO for qualification.** The production gate and certification remain closed.

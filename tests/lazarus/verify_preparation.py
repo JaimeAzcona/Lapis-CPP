@@ -21,6 +21,7 @@ REGRESSION_LOGS = (
     'test-diagnostics', 'test-spider-debug', 'test-ide-views', 'locations',
     'file-watch', 'transport', 'methods', 'pyright-pauses', 'campaign',
     'verify-preparation', 'verify-relationships', 'verify-native-delivery', 'native-evidence', 'qualify-passive',
+    'qualification-plan', 'verify-gates', 'native-scopes',
 )
 
 

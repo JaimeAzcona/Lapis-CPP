@@ -11,6 +11,7 @@ from pathlib import Path
 from verify_native_delivery import METHODS, verify_delivery
 from verify_relationships import bind_submissions, native_records, verify
 from verify_preparation import verify as verify_preparation
+from verify_gate_artifacts import verify_gate_artifacts
 
 
 def validate_native_components(manifest, rows, root):
@@ -37,6 +38,9 @@ def validate_native_components(manifest, rows, root):
                                          prep["steps_sha256"], manifest["candidate"])
         if prep_errors:
             raise ValueError("invalid preparation: " + "; ".join(prep_errors))
+        gate_errors = verify_gate_artifacts(root, manifest)
+        if gate_errors:
+            raise ValueError("invalid gate artifacts: " + "; ".join(gate_errors))
         for gate in ("functional", "typing", "ui", "memory", "freshness", "recovery", "stress", "legacy"):
             receipt = json.loads(artifact(manifest["gates"][gate]))
             if (receipt.get("gate") != gate or receipt.get("status") != "pass"

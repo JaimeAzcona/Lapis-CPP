@@ -20,6 +20,8 @@ param(
     [switch]$Dialog, [switch]$Memory, [switch]$Form,
     # Capture a separate native lifecycle trace for each measured process.
     [switch]$NativeEvidence,
+    [ValidateSet('','m7','graph-off','graph-on')][string]$Arm = '',
+    [switch]$EditedDiagnostics,
     [ValidateSet('','cpp','c','py')][string]$Live = '', [switch]$Index,
     # clangd with the reference limit of the product instead of complete lists.
     [switch]$ProductLimit,
@@ -64,6 +66,21 @@ if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools
 $result = 0
 $previousLifecycleTrace = $env:LAPIS_LIFECYCLE_TRACE
 $previousNativeInputs = $env:LAPIS_NATIVE_INPUTS
+$previousArm = $env:LAPIS_ISO_ARM
+$previousEditedDiagnostics = $env:LAPIS_ISO_EDIT_DIAGNOSTICS
+if ($Arm) {
+    $variant = if ($Arm -eq 'm7') { 'm7' } else { 'candidate' }
+    if (!$Live -or $Peer -or $Dialog -or $Memory -or $Form -or $Report -or $Only -ne $variant -or
+        ($env:LAPIS_POLICY_FIXED_PRESSURE -ne '1' -and
+         !($env:LAPIS_POLICY_NATURAL -eq '1' -and $Scenarios -eq 'stream'))) {
+        throw 'Separate arms require fixed-pressure live or natural stream'
+    }
+    $env:LAPIS_ISO_ARM = $Arm
+} else { $env:LAPIS_ISO_ARM = '' }
+if ($EditedDiagnostics -and (!$Arm -or $Scenarios -ne 'edit-incoming' -or $env:LAPIS_POLICY_FIXED_PRESSURE -ne '1')) {
+    throw 'Edited diagnostics requires a separate fixed-pressure edit-incoming arm'
+}
+$env:LAPIS_ISO_EDIT_DIAGNOSTICS = if ($EditedDiagnostics) { '1' } else { '' }
 if ($NativeEvidence) { $env:LAPIS_NATIVE_INPUTS = '1' }
 
 Push-Location $root
@@ -235,7 +252,7 @@ try {
                 $base = "$runs/$set-$name-r$turn-$run"
                 if ($NativeEvidence) { $env:LAPIS_LIFECYCLE_TRACE = "$base.lifecycle.jsonl" }
                 $record = [ordered]@{
-                    run=$run; set=$set; variant=$name; round=$turn; attempts=$Attempts
+                    run=$run; set=$set; variant=$name; arm=$Arm; edited_diagnostics=[bool]$EditedDiagnostics; round=$turn; attempts=$Attempts
                     seed=$seed; scenarios=$Scenarios; position=++$position; begun=(Get-Date -Format s); status='started'
                 } + (Get-Origin $name $(if ($set -like '*peer') { '' } elseif ($Live -eq 'py') { 'pyright' } else { 'clangd' }))
                 Save-Text "$base.json" ($record | ConvertTo-Json)
@@ -251,6 +268,10 @@ try {
                             throw 'Missing native lifecycle trace'
                         }
                         $record.lifecycle = (Get-FileHash -LiteralPath "$base.lifecycle.jsonl").Hash
+                        if (!(Test-Path -LiteralPath "$base.lifecycle.jsonl.work.jsonl" -PathType Leaf)) {
+                            throw 'Missing native client work trace'
+                        }
+                        $record.client_work = (Get-FileHash -LiteralPath "$base.lifecycle.jsonl.work.jsonl").Hash
                     }
                     $record.status = 'complete'
                 } catch {
@@ -280,6 +301,8 @@ try {
         $env:LAPIS_LIFECYCLE_TRACE = $previousLifecycleTrace
         $env:LAPIS_NATIVE_INPUTS = $previousNativeInputs
     }
+    $env:LAPIS_ISO_ARM = $previousArm
+    $env:LAPIS_ISO_EDIT_DIAGNOSTICS = $previousEditedDiagnostics
     foreach ($name in 'RUN','SEED','REFLIMIT','NODE','PYRIGHT') { Remove-Item "Env:LAPIS_ISO_$name" -ErrorAction SilentlyContinue }
     Pop-Location
 }

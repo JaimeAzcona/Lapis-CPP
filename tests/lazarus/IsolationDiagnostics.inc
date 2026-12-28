@@ -7,7 +7,7 @@ const DiagnosticLimit = 10000; // ms. Later counts as a failure, with this time
 {$IFNDEF CONTROL}
 // Verify the fixture declaration identity. This proves a definition target,
 // not a call edge or general semantic coverage.
-function FixtureDefinition(const Raw, Uri, Name: String; Line: Integer): Boolean;
+function FixtureDefinition(const Raw, Uri, Name: String; Line: Integer; Column: Integer = 4): Boolean;
 var V, U, R, A, B: TJSONData; O: TJSONObject;
 begin
   Result := False;
@@ -27,11 +27,11 @@ begin
       A := TJSONObject(R).FindPath('start.line');
       B := TJSONObject(R).FindPath('start.character');
       if (A = nil) or (B = nil) or (A.JSONType <> jtNumber) or (B.JSONType <> jtNumber) or
-         (A.AsInteger <> Line) or (B.AsInteger <> 4) then Exit;
+         (A.AsInteger <> Line) or (B.AsInteger <> Column) then Exit;
       A := TJSONObject(R).FindPath('end.line');
       B := TJSONObject(R).FindPath('end.character');
       Result := (A <> nil) and (B <> nil) and (A.JSONType = jtNumber) and (B.JSONType = jtNumber) and
-        (A.AsInteger = Line) and (B.AsInteger = 4 + Length(Name));
+        (A.AsInteger = Line) and (B.AsInteger = Column + Length(Name));
     except
       Result := False;
     end;
@@ -65,7 +65,7 @@ end;
 // Each asks for another place, because the broker joins equal ones.
 procedure TBench.Feed;
 var I: TGraphIntent; Ticket: Int64; Line: Integer;
-  Attempt: TQualAttempt; Event: TJSONObject; Disposition: String;
+  Attempt: TQualAttempt; Event: TJSONObject; Disposition: String; Pending: TQualAttempt; J: Integer; Busy, Found: Boolean;
 begin
   if StreamDeferred then Exit;
   while Broker.Waiting < 2 do begin
@@ -75,12 +75,34 @@ begin
     I.Path := MainFile;
     I.DocumentBytes := FixtureByteBound(MainFile);
     Line := StreamLine + Asked mod 300;
+    // A separate semantic-only probe uses the frozen first 20 call sites.
+    if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
+       (GetEnvironmentVariable('LAPIS_QUAL_FIXED_20') = '1') then
+      Line := StreamLine + Asked mod 20;
+    if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
+       (GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1') then begin
+      // Avoid repeating confirmed or still-pending sites in this exploratory probe.
+      Found := False;
+      for J := 0 to 19 do begin
+        Line := StreamLine + (Asked + J) mod 20;
+        Busy := QualUnique.ContainsKey(Line);
+        if not Busy then for Pending in QualLines.Values do
+          if Pending.Line = Line then begin Busy := True; Break end;
+        if not Busy then begin Inc(Asked, J); Found := True; Break end;
+      end;
+      if not Found then Exit;
+    end;
     Attempt.Line := Line;
     Attempt.Column := StreamChar;
     Attempt.Version := Session(MainFile).DocumentVersion(MainFile);
     // Experimental relationship probe. The normal stream retains its original
     // declaration query until the changed workload has been reviewed.
     if GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1' then begin
+      if GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1' then begin
+        Need((Line >= 0) and (Line < Main.Text.Lines.Count), 'fair source line outside fixture');
+        Need(Main.Text.Lines[Line] = Format('def use_%d(s: Shape): return s.area() + s.area()',
+          [Line - StreamLine]), 'fair source identity differs');
+      end;
       Attempt.Column := Pos('area(', Main.Text.Lines[Line]) - 1;
       Need(Attempt.Column >= 0, 'relationship call site exists');
       Attempt.Lease := Session(MainFile).Lease;
@@ -160,6 +182,15 @@ begin
         WriteLn('qual_relationship ', Event.AsJSON);
       finally Event.Free end;
     end;
+    if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
+       (GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1') and
+       (Outcome = goAnswered) and (Reply <> nil) and (Length(Reply.Items) = 1) and
+       (Reply.Skipped = 0) and (Attempt.Version = Session(MainFile).DocumentVersion(MainFile)) and
+       (Attempt.TargetVersion = Session(OtherFile).DocumentVersion(OtherFile)) and
+       (Attempt.Stamp = LspMutations) and (Reply.Origin.Lease = Attempt.Lease) and
+       (Reply.Origin.Stamp = Attempt.Stamp) and
+       FixtureDefinition(Reply.Items[0], PathToUri(OtherFile), 'area', 4, 8) then
+      QualUnique.AddOrSetValue(Line, True);
     if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') <> '1') and
        (Outcome = goAnswered) and (Reply <> nil) and (Length(Reply.Items) = 1) and (Reply.Skipped = 0) and
        (Line >= 0) and (Line < Main.Text.Lines.Count) then begin
@@ -208,6 +239,12 @@ begin
     QualLines := TDictionary<Int64, TQualAttempt>.Create;
     QualUnique := TDictionary<Integer, Boolean>.Create;
     QualRejected := 0;
+  end;
+  if GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1' then begin
+    Need((GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
+      (GetEnvironmentVariable('LAPIS_QUAL_TICKS') = '1') and Assigned(QualLines) and
+      Assigned(QualUnique), 'fair probe requires relationship and tick tracking');
+    Need(LowerCase(ExtractFileExt(MainFile)) = '.py', 'fair probe requires Python fixture');
   end;
   StreamFrom := Broker.Stats.Started;
   StreamDeferred := False;

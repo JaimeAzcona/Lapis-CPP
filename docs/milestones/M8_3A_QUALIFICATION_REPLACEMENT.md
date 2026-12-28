@@ -38,3 +38,7 @@ For planning only, the four natural lanes took about 233 seconds per pilot block
 Operator approval is still needed for the final fixed sample size, scope and numeric contract, and separately for campaign execution. The replacement must explicitly resolve the legacy percentage/diagnostic rows against the new latency endpoints. The pilot cannot justify a population-wide claim or the proposed 16/20 semantic relationship floor. Required deliveries, unknown attribution, missing rows and unresolved evidence prevent certification.
 
 Available preparation command from the pinned worktree is `powershell -NoProfile -ExecutionPolicy Bypass -File tests/lazarus/qualify-isolation.ps1 -Prepare -OutputDir <new-directory> -Node <pinned-node.exe> -Pyright <pinned-package/langserver.index.js>`. The short legacy workflow uses `-Trial -After <complete-preparation> -OutputDir <new-directory>`. Neither command authorizes a full replacement campaign. The native replacement collector and artifact verifiers are incomplete, and the certification CLI deliberately refuses a pass.
+
+## Follow-up status
+
+The offline balanced plan remains unpowered and cannot yet be executed by the runner. The 16/20 semantic floor failed the frozen Python probe, including the fair test-only variant. Complete native overhead, gate collection, temporal coverage and the receipt adapter remain unresolved. See [convergence](M8_3A_CONVERGENCE.md). No numerical contract or campaign is approved.

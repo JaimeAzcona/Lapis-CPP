@@ -83,6 +83,7 @@ class NativeEvidenceTests(unittest.TestCase):
 
     def check(self, m, rows):
         with patch("native_evidence.verify_preparation", return_value=[]), \
+             patch("native_evidence.verify_gate_artifacts", return_value=[]), \
              patch("native_evidence.native_records", return_value=([], [])), \
              patch("native_evidence.bind_submissions", return_value={"attempts": {}}), \
              patch("native_evidence.verify", return_value=([], [])):
@@ -122,11 +123,18 @@ class NativeEvidenceTests(unittest.TestCase):
     def test_malformed_semantic_outcome_is_not_a_deferred_opportunity(self):
         m, rows = self.fixture()
         with patch("native_evidence.verify_preparation", return_value=[]), \
+             patch("native_evidence.verify_gate_artifacts", return_value=[]), \
              patch("native_evidence.native_records", return_value=([], [])), \
              patch("native_evidence.bind_submissions", return_value={"attempts": {}}), \
              patch("native_evidence.verify", return_value=([], [(1, "wrong document")])):
             self.assertIn("invalid or missing semantic outcome",
                           validate_native_components(m, rows, self.root)[0])
+
+    def test_gate_failure_propagates(self):
+        m, rows = self.fixture()
+        with patch("native_evidence.verify_preparation", return_value=[]), \
+             patch("native_evidence.verify_gate_artifacts", return_value=["missing raw gate"]):
+            self.assertIn("missing raw gate", validate_native_components(m, rows, self.root)[0])
 
     def test_missing_or_changed_evidence(self):
         m, rows = self.fixture()

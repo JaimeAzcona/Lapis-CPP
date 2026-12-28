@@ -1,0 +1,1691 @@
+[
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-explicit-585f70bef7924b729ef9d25bf0c45072\\graph-off\\live-py-0-candidate-r1-348d57fbbb66453f81d356a79bc89f47.json",
+    "hashes": {
+      "csv": "96CB07F4AD323A194B95C7A798E97BFA1268491D13D528279CB5E71003E706C0",
+      "trace": "09B6BC9F03552B002FFACCB56D7255E626337FDDAC6F1756ADDD1B42E97E75D2",
+      "work": "B5007E8FBEAE820122F53731DB5D6D7CCA48A9C7560A8592F0E97B9394310939"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 51.6657,
+        "client_scope_ms": 0.078,
+        "foreign_scope_ms": 5.0635,
+        "unobserved_ms": 46.5242,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 29.336,
+        "client_scope_ms": 0.0763,
+        "foreign_scope_ms": 16.1435,
+        "unobserved_ms": 13.1162,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 47.0059,
+        "client_scope_ms": 0.092,
+        "foreign_scope_ms": 0.3137,
+        "unobserved_ms": 46.6002,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 53.1207,
+        "client_scope_ms": 0.09,
+        "foreign_scope_ms": 0.22,
+        "unobserved_ms": 52.8107,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 16.1208,
+        "client_scope_ms": 0.068,
+        "foreign_scope_ms": 4.7997,
+        "unobserved_ms": 11.2531,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 23.4506,
+        "client_scope_ms": 0.0898,
+        "foreign_scope_ms": 11.9789,
+        "unobserved_ms": 11.3819,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 45.4258,
+        "client_scope_ms": 0.1089,
+        "foreign_scope_ms": 0.2475,
+        "unobserved_ms": 45.0694,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 14.9487,
+        "client_scope_ms": 0.0807,
+        "foreign_scope_ms": 3.8785,
+        "unobserved_ms": 10.9895,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 21.0963,
+        "client_scope_ms": 0.0677,
+        "foreign_scope_ms": 11.2525,
+        "unobserved_ms": 9.7761,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 12.0664,
+        "client_scope_ms": 0.0656,
+        "foreign_scope_ms": 3.0762,
+        "unobserved_ms": 8.9246,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 23.9756,
+        "client_scope_ms": 0.1027,
+        "foreign_scope_ms": 13.0603,
+        "unobserved_ms": 10.8126,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 42.3693,
+        "client_scope_ms": 0.1238,
+        "foreign_scope_ms": 0.285,
+        "unobserved_ms": 41.9605,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 12.622,
+        "client_scope_ms": 0.0622,
+        "foreign_scope_ms": 4.0399,
+        "unobserved_ms": 8.5199,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 30.102,
+        "client_scope_ms": 0.0709,
+        "foreign_scope_ms": 14.9423,
+        "unobserved_ms": 15.0888,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 41.7713998626709,
+        "client_scope_ms": 0.1269,
+        "foreign_scope_ms": 0.2872,
+        "unobserved_ms": 51.7633,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 51.6657,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733963994769,
+        "endpoint_stamp": 2733964511426,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 29.336,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733969139327,
+        "endpoint_stamp": 2733969432687,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          1,
+          true
+        ],
+        "milliseconds": 47.0059,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733974140266,
+        "endpoint_stamp": 2733974610325,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 53.1207,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733984292283,
+        "endpoint_stamp": 2733984823490,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 16.1208,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733995349892,
+        "endpoint_stamp": 2733995511100,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          2,
+          true
+        ],
+        "milliseconds": 23.4506,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734000394489,
+        "endpoint_stamp": 2734000628995,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 45.4258,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734006315514,
+        "endpoint_stamp": 2734006769772,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 14.9487,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734017725387,
+        "endpoint_stamp": 2734017874874,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          3,
+          true
+        ],
+        "milliseconds": 21.0963,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734023021561,
+        "endpoint_stamp": 2734023232524,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 12.0664,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734034412915,
+        "endpoint_stamp": 2734034533579,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 23.9756,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734040216609,
+        "endpoint_stamp": 2734040456365,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          4,
+          false
+        ],
+        "milliseconds": 42.3693,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734046193985,
+        "endpoint_stamp": 2734046617678,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 12.622,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734056359476,
+        "endpoint_stamp": 2734056485696,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 30.102,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734060970037,
+        "endpoint_stamp": 2734061271057,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-off",
+          5,
+          false
+        ],
+        "milliseconds": 41.7713998626709,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734066056319,
+        "endpoint_stamp": 2734066578093,
+        "capture_end": 2734084489662,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-explicit-585f70bef7924b729ef9d25bf0c45072\\graph-on\\live-py-0-candidate-r1-794b94e2b33349c0a81877094e68b4eb.json",
+    "hashes": {
+      "csv": "A26A73F40BDB2D1B19FDDA9CC407C110683FE4BBEF568BFB969C034DE8E42BB0",
+      "trace": "36E29B14E82FA46BB5D92F6F0084575D281F23E9D36292119BD66F4363334D0B",
+      "work": "BB1CE530A9BE71846D3636D7F971F857D7A64FD43C7D4C0A9DDDF43EE77B7BFE"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 133.917,
+        "client_scope_ms": 0.1601,
+        "foreign_scope_ms": 0.2725,
+        "unobserved_ms": 133.4844,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 127.5716,
+        "client_scope_ms": 0.1302,
+        "foreign_scope_ms": 4.4961,
+        "unobserved_ms": 122.9453,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 144.8648,
+        "client_scope_ms": 0.1503,
+        "foreign_scope_ms": 11.965,
+        "unobserved_ms": 132.7495,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 82.6649,
+        "client_scope_ms": 0.136,
+        "foreign_scope_ms": 11.3389,
+        "unobserved_ms": 71.19,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 151.1126,
+        "client_scope_ms": 0.1869,
+        "foreign_scope_ms": 0.3351,
+        "unobserved_ms": 150.5906,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 76.1533,
+        "client_scope_ms": 0.1445,
+        "foreign_scope_ms": 5.3387,
+        "unobserved_ms": 70.6701,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 44.4714,
+        "client_scope_ms": 0.1285,
+        "foreign_scope_ms": 2.9874,
+        "unobserved_ms": 41.3555,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 62.4437,
+        "client_scope_ms": 0.1243,
+        "foreign_scope_ms": 12.5112,
+        "unobserved_ms": 49.8082,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 96.8264,
+        "client_scope_ms": 0.1614,
+        "foreign_scope_ms": 0.2551,
+        "unobserved_ms": 96.4099,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 38.4516,
+        "client_scope_ms": 0.1203,
+        "foreign_scope_ms": 11.4773,
+        "unobserved_ms": 26.854,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 73.8461,
+        "client_scope_ms": 0.1541,
+        "foreign_scope_ms": 0.2436,
+        "unobserved_ms": 73.4484,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 32.2661,
+        "client_scope_ms": 0.1169,
+        "foreign_scope_ms": 3.0405,
+        "unobserved_ms": 29.1087,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 140.24139969482422,
+        "client_scope_ms": 3.7343,
+        "foreign_scope_ms": 0.4109,
+        "unobserved_ms": 158.6512,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 72.8859,
+        "client_scope_ms": 0.2187,
+        "foreign_scope_ms": 3.0309,
+        "unobserved_ms": 69.6363,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 113.3883,
+        "client_scope_ms": 0.2832,
+        "foreign_scope_ms": 11.3337,
+        "unobserved_ms": 101.7714,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 133.917,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            11,
+            1073741831
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734178529667,
+        "endpoint_stamp": 2734179868837,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 127.5716,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            15,
+            1073741833
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734190370839,
+        "endpoint_stamp": 2734191646555,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          1,
+          true
+        ],
+        "milliseconds": 144.8648,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            17,
+            1073741834
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734196260240,
+        "endpoint_stamp": 2734197708888,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 82.6649,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            19,
+            1073741835
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734203317889,
+        "endpoint_stamp": 2734204144538,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 151.1126,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            21,
+            1073741836
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734208922886,
+        "endpoint_stamp": 2734210434012,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          2,
+          true
+        ],
+        "milliseconds": 76.1533,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            25,
+            1073741838
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734221712116,
+        "endpoint_stamp": 2734222473649,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 44.4714,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            27,
+            1073741839
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734227962542,
+        "endpoint_stamp": 2734228407256,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 62.4437,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            29,
+            1073741840
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734234164851,
+        "endpoint_stamp": 2734234789288,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          3,
+          true
+        ],
+        "milliseconds": 96.8264,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            31,
+            1073741841
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734239720244,
+        "endpoint_stamp": 2734240688508,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 38.4516,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            35,
+            1073741843
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734252047206,
+        "endpoint_stamp": 2734252431722,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 73.8461,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            37,
+            1073741844
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734257852457,
+        "endpoint_stamp": 2734258590918,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          4,
+          false
+        ],
+        "milliseconds": 32.2661,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            41,
+            1073741846
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734270313042,
+        "endpoint_stamp": 2734270635703,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/rename",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 140.24139969482422,
+        "category": "post-input write",
+        "preexisting": [],
+        "post_input": [
+          [
+            43,
+            1073741847
+          ]
+        ],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734275199777,
+        "endpoint_stamp": 2734276827741,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/completion",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 72.8859,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            47,
+            1073741849
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734287119964,
+        "endpoint_stamp": 2734287848823,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/definition",
+          "graph-on",
+          5,
+          false
+        ],
+        "milliseconds": 113.3883,
+        "category": "preexisting wire",
+        "preexisting": [
+          [
+            49,
+            1073741850
+          ]
+        ],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2734292598819,
+        "endpoint_stamp": 2734293732702,
+        "capture_end": 2734313958766,
+        "execution_contention": "unknown"
+      }
+    ]
+  },
+  {
+    "receipt": "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83a-scopes-explicit-585f70bef7924b729ef9d25bf0c45072\\m7\\live-py-0-m7-r1-0006f749ed374e2c8ba281d2d59029b2.json",
+    "hashes": {
+      "csv": "173560A9FD76D753DC2A818C365E5763A0742A0664B989A04FC200343032E917",
+      "trace": "C0BD4AF6A9455C21DDDCAFDF58D217097F7DF28DA774E01050A0640DB26931C5",
+      "work": "EF09EADBA9C5158628A5E5F92E33578B8C4F639713E16D5DB4039AAE04706AF1"
+    },
+    "scope": "exploratory partial UI wall accounting",
+    "measurements": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 35.8308,
+        "client_scope_ms": 0.0577,
+        "foreign_scope_ms": 4.3431,
+        "unobserved_ms": 31.43,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 44.0189,
+        "client_scope_ms": 0.6698,
+        "foreign_scope_ms": 19.3762,
+        "unobserved_ms": 23.9729,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 66.4872,
+        "client_scope_ms": 0.0808,
+        "foreign_scope_ms": 0.6767,
+        "unobserved_ms": 65.7297,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 18.3545,
+        "client_scope_ms": 0.0996,
+        "foreign_scope_ms": 5.7895,
+        "unobserved_ms": 12.4654,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 20.1034,
+        "client_scope_ms": 0.0635,
+        "foreign_scope_ms": 11.2627,
+        "unobserved_ms": 8.7772,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 62.4742,
+        "client_scope_ms": 0.1262,
+        "foreign_scope_ms": 0.2002,
+        "unobserved_ms": 62.1478,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 68.4915,
+        "client_scope_ms": 0.0932,
+        "foreign_scope_ms": 0.1977,
+        "unobserved_ms": 68.2006,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 12.8959,
+        "client_scope_ms": 0.0697,
+        "foreign_scope_ms": 3.1026,
+        "unobserved_ms": 9.7236,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 30.7564,
+        "client_scope_ms": 0.0941,
+        "foreign_scope_ms": 18.6771,
+        "unobserved_ms": 11.9852,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 25.0075,
+        "client_scope_ms": 0.0556,
+        "foreign_scope_ms": 14.7382,
+        "unobserved_ms": 10.2137,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 109.5376,
+        "client_scope_ms": 0.1208,
+        "foreign_scope_ms": 2.3692,
+        "unobserved_ms": 107.0476,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 13.6517,
+        "client_scope_ms": 0.0826,
+        "foreign_scope_ms": 2.9474,
+        "unobserved_ms": 10.6217,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 38.427,
+        "client_scope_ms": 0.1731,
+        "foreign_scope_ms": 16.8949,
+        "unobserved_ms": 21.359,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 65.44249996566772,
+        "client_scope_ms": 0.0743,
+        "foreign_scope_ms": 0.2835,
+        "unobserved_ms": 67.0612,
+        "complete_client_coverage": false
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 16.4523,
+        "client_scope_ms": 0.1765,
+        "foreign_scope_ms": 5.2226,
+        "unobserved_ms": 11.0532,
+        "complete_client_coverage": false
+      }
+    ],
+    "contention": [
+      {
+        "connection": 1,
+        "attempt": 1,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 35.8308,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733758998558,
+        "endpoint_stamp": 2733759356866,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 2,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 44.0189,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733763922175,
+        "endpoint_stamp": 2733764362364,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 3,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          1,
+          true
+        ],
+        "milliseconds": 66.4872,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733769144415,
+        "endpoint_stamp": 2733769809287,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 4,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 18.3545,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733784912948,
+        "endpoint_stamp": 2733785096493,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 5,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 20.1034,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733790009753,
+        "endpoint_stamp": 2733790210787,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 6,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          2,
+          true
+        ],
+        "milliseconds": 62.4742,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733795153614,
+        "endpoint_stamp": 2733795778356,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 7,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 68.4915,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733801222442,
+        "endpoint_stamp": 2733801907357,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 8,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 12.8959,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733813259164,
+        "endpoint_stamp": 2733813388123,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 9,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          3,
+          true
+        ],
+        "milliseconds": 30.7564,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733818869041,
+        "endpoint_stamp": 2733819176605,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 10,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 25.0075,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733825613646,
+        "endpoint_stamp": 2733825863721,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 11,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 109.5376,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733831859142,
+        "endpoint_stamp": 2733832954518,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 12,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          4,
+          false
+        ],
+        "milliseconds": 13.6517,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733845498681,
+        "endpoint_stamp": 2733845635198,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 13,
+        "identity": [
+          "edit-incoming/definition",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 38.427,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733850471720,
+        "endpoint_stamp": 2733850855990,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 14,
+        "identity": [
+          "edit-incoming/rename",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 65.44249996566772,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733855595955,
+        "endpoint_stamp": 2733856270145,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      },
+      {
+        "connection": 1,
+        "attempt": 15,
+        "identity": [
+          "edit-incoming/completion",
+          "m7",
+          5,
+          false
+        ],
+        "milliseconds": 16.4523,
+        "category": "no observed overlap",
+        "preexisting": [],
+        "post_input": [],
+        "unknown": [],
+        "complete": true,
+        "input_stamp": 2733865791667,
+        "endpoint_stamp": 2733865956190,
+        "capture_end": 2733867165422,
+        "execution_contention": "unknown"
+      }
+    ]
+  }
+]
