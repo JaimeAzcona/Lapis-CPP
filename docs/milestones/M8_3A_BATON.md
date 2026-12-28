@@ -1,3 +1,8 @@
+## Snapshot correction after integrated preparation · 2026-12-28
+
+**NO-GO.** Commit 17171a1 preparation reached file-watch with four failures. The new cache omitted local snapshot size when a server did not advertise didOpen. The owned preparation was stopped after this invalidating defect was identified. Partial logs remain in `third_party/out/m83/prep-resume-17171a1` and `m83-regressions-6a11cf262e974ca6bc41eceb639c7c7a`. No ALL PASSED marker was produced.
+
+The cache now records the local source snapshot before checking didOpen support. The focused real Pyright graph test passed 11/11 in `third_party/out/m83a-resume-graph-fix3`. The cache still invalidates on edits and never trusts caller hints. A fresh integrated preparation is required for the corrected candidate. Earlier denied tool-path attempts were caused by a mistyped pinned package path and are preserved in the session record.
 ## Convergence checkpoint · 2026-12-28
 
 **NO-GO for full qualification. Production gate closed.** The operator approved the existing architecture and end-to-end direction. Final design, thresholds and campaign execution remain subject to explicit approval. See [proposed contract](M8_3A_QUALIFICATION_REPLACEMENT.md) and [precision pilot](M8_3A_PRECISION_PILOT.md).

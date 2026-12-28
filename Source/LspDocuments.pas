@@ -46,7 +46,7 @@ type
     procedure Disconnect;
     function HasDocuments: Boolean;
     function RevisionOf(const Path: String): Int64;
-    // UTF-8 bytes of the last synchronized current snapshot, or zero if unknown.
+    // UTF-8 bytes of the current local snapshot, or zero if unknown.
     function SnapshotBytesOf(const Path: String): Integer;
     // The version last sent for an open document; -1 if this set does not track it.
     function VersionOf(const Path: String): Integer;
@@ -205,8 +205,8 @@ begin
   D.Dirty := False;
   {$IFDEF FPC}
   if FSync.Change = lcIncremental then D.SentText := Text;
+  D.SnapshotBytes := Length(Text); // local source snapshot, even without didOpen support
   if not FSync.OpenClose then Exit;
-  D.SnapshotBytes := Length(Text);
   {$ENDIF}
   Doc := TJSONObject.Create;
   Doc.AddPair('uri', PathToUri(D.Path));
