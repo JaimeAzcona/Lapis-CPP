@@ -234,3 +234,53 @@ remain subject to operator approval.
 ## Extended semantic window · 2026-12-28
 
 A single bounded fair-probe run used 60 natural edits at unchanged cadence. It confirmed 15 of the 20 frozen sites, below the proposed 16/20 floor. The run recorded 284 accepted tickets, 51 confirmed outcomes, 110 stale and 123 deferred outcomes. The longer window improved distinct coverage from 7/20, but does not establish the floor or a repeatable rate. No further window tuning was performed. Raw evidence is in `evidence/M8_3A_semantic_fair60_raw.zip` with SHA-256 `1CFD2F8EDB399C9F6EDB3768B1EF81FC17B8F4F74005CD408FC5F1B9317F46BB`. The adjacent result records all distinct matches. **NO-GO remains.**
+
+
+## URI correction and native gate follow-up · 2026-12-28
+
+**NO-GO remains.** Independent review found the fair probe compared URI strings
+literally. Pyright returned an encoded drive colon, so the probe repeatedly
+visited already confirmed sites. The fix uses the existing strict canonical
+URI key and rejects invalid keys, wrong paths and malformed escapes. A first
+compile failed because the lifecycle unit was not imported. The fresh build
+passed after adding that dependency. Its failed build log is preserved.
+
+The same bounded 60-edit fair probe then confirmed 16/20 frozen sites once.
+It recorded 291 accepted tickets, 50 confirmed outcomes, 121 stale and 120
+deferred. The earlier 20-edit probes and the 15/20 pre-fix run remain adverse.
+This establishes one achievable observation for the longer Python window.
+It does not establish repeatability, a 20-edit floor, or C/C++ coverage.
+The fair probe is test-only. Raw results are in
+`evidence/M8_3A_uri_scope_followup_raw.zip`, SHA-256
+`D45D4FD0F3EE10EE9346F280C4284451B546FA519399A173A742C7575A7C48CD`.
+
+Nested scope accounting now separates foreign callback intervals from their
+parent broker scopes. The instrumented explicit probe passed native delivery
+verification for all three serialized arms. Two measured observations per
+operation gave on-minus-off +70.72 ms completion, +68.38 ms definition and
++64.22 ms rename. These small, instrumented observations do not establish
+compliance. Complete client-controlled coverage and server execution
+attribution remain unavailable.
+
+The preparation path now stages native typing and UI cadence collection with
+the existing tests and binds their outputs to the preparation inventory.
+The collector has passed parser and synthetic verifier tests. Its native
+execution still requires a focused run. Memory high-water and legacy gate
+evidence remain explicitly fail-closed. The focused Python suite passed
+51 tests. The public certification guard remains closed.
+
+The offline planned-arm adapter verifies original subrun receipts and never
+merges native traces. It supports Python planning and rejects unsupported
+edited C/C++ diagnostics. At 30 blocks per lane, its four subruns per arm imply
+1,440 process runs, including 270 unsupported subruns. The previous 18–22+
+hour estimate omitted this multiplication. A rough 36–48+ hour planning range
+includes 24–32 hours of measurement, approximately 8 hours of changed-file
+work and 4–8 hours of preparation and setup. This extrapolation is unvalidated.
+No powered sample or executable campaign is approved. Fixed-corpus scope,
+temporal coverage and all provisional margins remain unchanged.
+
+No fresh integrated preparation or short trial was run. Complete native
+overhead, memory and legacy evidence, supported runner combinations,
+repeatable semantic progress and temporal coverage remain open. Final
+numerical contract, semantic floor, sample design and campaign execution
+require operator approval.

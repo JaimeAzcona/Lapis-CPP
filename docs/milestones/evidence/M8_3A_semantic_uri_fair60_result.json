@@ -1,0 +1,132 @@
+{
+  "run": "7f308e9c355546e49c142fd375a0e234",
+  "scope": "exploratory first 20 caller-to-area relationships in generated Python fixture",
+  "log_sha256": "db085cc4685681dbb6a98af120c4b1a3f901e3feadc2266930024e8a26269f8f",
+  "source_sha256": "17c49875a6363b634a7c106ae6e03161c15eb4fab22b7dd99d72d8be18923ade",
+  "target_sha256": "d271705f8519ce37a1ffbb1f54d313573898f69dec86542d489296df160eab91",
+  "submissions": 291,
+  "accepted": 291,
+  "outcomes": 291,
+  "confirmed": 50,
+  "rejected": {
+    "stale outcome": 121,
+    "deferred outcome": 120
+  },
+  "eligible": 20,
+  "matched": [
+    {
+      "ticket": 202,
+      "owner": "use_1",
+      "callee": "area",
+      "line": 4,
+      "revision": 85
+    },
+    {
+      "ticket": 207,
+      "owner": "use_6",
+      "callee": "area",
+      "line": 9,
+      "revision": 87
+    },
+    {
+      "ticket": 192,
+      "owner": "use_11",
+      "callee": "area",
+      "line": 14,
+      "revision": 81
+    },
+    {
+      "ticket": 197,
+      "owner": "use_16",
+      "callee": "area",
+      "line": 19,
+      "revision": 83
+    },
+    {
+      "ticket": 55,
+      "owner": "use_14",
+      "callee": "area",
+      "line": 17,
+      "revision": 23
+    },
+    {
+      "ticket": 60,
+      "owner": "use_19",
+      "callee": "area",
+      "line": 22,
+      "revision": 25
+    },
+    {
+      "ticket": 225,
+      "owner": "use_4",
+      "callee": "area",
+      "line": 7,
+      "revision": 99
+    },
+    {
+      "ticket": 230,
+      "owner": "use_9",
+      "callee": "area",
+      "line": 12,
+      "revision": 101
+    },
+    {
+      "ticket": 149,
+      "owner": "use_8",
+      "callee": "area",
+      "line": 11,
+      "revision": 63
+    },
+    {
+      "ticket": 134,
+      "owner": "use_13",
+      "callee": "area",
+      "line": 16,
+      "revision": 57
+    },
+    {
+      "ticket": 139,
+      "owner": "use_18",
+      "callee": "area",
+      "line": 21,
+      "revision": 59
+    },
+    {
+      "ticket": 144,
+      "owner": "use_3",
+      "callee": "area",
+      "line": 6,
+      "revision": 61
+    },
+    {
+      "ticket": 278,
+      "owner": "use_17",
+      "callee": "area",
+      "line": 20,
+      "revision": 121
+    },
+    {
+      "ticket": 283,
+      "owner": "use_2",
+      "callee": "area",
+      "line": 5,
+      "revision": 123
+    },
+    {
+      "ticket": 288,
+      "owner": "use_7",
+      "callee": "area",
+      "line": 10,
+      "revision": 125
+    },
+    {
+      "ticket": 273,
+      "owner": "use_12",
+      "callee": "area",
+      "line": 15,
+      "revision": 119
+    }
+  ],
+  "minimum": 16,
+  "floor_met": true
+}

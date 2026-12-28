@@ -8,7 +8,7 @@ const DiagnosticLimit = 10000; // ms. Later counts as a failure, with this time
 // Verify the fixture declaration identity. This proves a definition target,
 // not a call edge or general semantic coverage.
 function FixtureDefinition(const Raw, Uri, Name: String; Line: Integer; Column: Integer = 4): Boolean;
-var V, U, R, A, B: TJSONData; O: TJSONObject;
+var V, U, R, A, B: TJSONData; O: TJSONObject; Key: String;
 begin
   Result := False;
   V := nil;
@@ -19,7 +19,9 @@ begin
       O := TJSONObject(V);
       U := O.Find('uri');
       if U = nil then U := O.Find('targetUri');
-      if (U = nil) or (U.JSONType <> jtString) or (U.AsString <> Uri) then Exit;
+      if (U = nil) or (U.JSONType <> jtString) then Exit;
+      Key := LifeUriKey(Uri);
+      if (Key = '') or (LifeUriKey(U.AsString) <> Key) then Exit;
       R := O.Find('selectionRange');
       if R = nil then R := O.Find('targetSelectionRange');
       if R = nil then R := O.Find('range');
@@ -47,18 +49,21 @@ begin
 end;
 
 procedure CheckFixtureParser;
-const Good = '{"uri":"file:///fixture","range":{"start":{"line":7,"character":4},"end":{"line":7,"character":9}}}';
+const Good = '{"uri":"file:///C:/fixture","range":{"start":{"line":7,"character":4},"end":{"line":7,"character":9}}}';
 begin
   Need(FixtureDeclaration('def use_0(): return place()', 'use_0'), 'Python declaration');
   Need(FixtureDeclaration('def use_0(', 'use_0'), 'multiline Python declaration');
   Need(FixtureDeclaration('int use_0(Shape s) {', 'use_0'), 'C++ declaration');
   Need(not FixtureDeclaration('int use_01(', 'use_0'), 'wrong identifier rejected');
   Need(not FixtureDeclaration('# def use_0(', 'use_0'), 'comment rejected');
-  Need(FixtureDefinition(Good, 'file:///fixture', 'use_0', 7), 'correct definition');
-  Need(not FixtureDefinition(Good, 'file:///other', 'use_0', 7), 'wrong URI rejected');
-  Need(not FixtureDefinition(Good, 'file:///fixture', 'use_0', 8), 'wrong line rejected');
-  Need(not FixtureDefinition(Good, 'file:///fixture', 'use_00', 7), 'wrong range rejected');
-  Need(not FixtureDefinition('{', 'file:///fixture', 'use_0', 7), 'invalid JSON rejected');
+  Need(FixtureDefinition(Good, 'file:///C:/fixture', 'use_0', 7), 'correct definition');
+  Need(FixtureDefinition(Good, 'file:///C%3A/fixture', 'use_0', 7), 'encoded drive URI');
+  Need(not FixtureDefinition(Good, 'file:///C:/fix%2Fture', 'use_0', 7), 'encoded separator rejected');
+  Need(not FixtureDefinition(Good, 'file:///C:/fix%XXture', 'use_0', 7), 'invalid URI escape rejected');
+  Need(not FixtureDefinition(Good, 'file:///C:/other', 'use_0', 7), 'wrong URI rejected');
+  Need(not FixtureDefinition(Good, 'file:///C:/fixture', 'use_0', 8), 'wrong line rejected');
+  Need(not FixtureDefinition(Good, 'file:///C:/fixture', 'use_00', 7), 'wrong range rejected');
+  Need(not FixtureDefinition('{', 'file:///C:/fixture', 'use_0', 7), 'invalid JSON rejected');
 end;
 
 // Short requests one after the other, as fast as the broker's limits let them go.

@@ -16,34 +16,17 @@ type
 var
   Enabled, Dropped, Flushed: Boolean;
   MainThread: DWORD;
-  Depth, Count: Integer;
+  Depth, Count, Overflow: Integer;
+  ForeignStack: array[0..127] of Boolean;
+  KindStack: array[0..127] of Integer;
   Began, Frequency: Int64;
   Kinds: QWord;
   Foreign: Boolean;
   Intervals: array of TInterval;
   Path, Run: String;
 
-procedure ClientWorkEnter(Kind: Integer; MayCallForeign: Boolean);
+procedure EndSegment(var Ended: Int64);
 begin
-  if not Enabled or (GetCurrentThreadId <> MainThread) then Exit;
-  if (Kind < 0) or (Kind > 62) then begin Dropped := True; Exit end;
-  if Depth = 0 then begin
-    QueryPerformanceCounter(Began);
-    Kinds := 0;
-    Foreign := False;
-  end;
-  Inc(Depth);
-  Kinds := Kinds or (QWord(1) shl Kind);
-  Foreign := Foreign or MayCallForeign;
-end;
-
-procedure ClientWorkLeave;
-var Ended: Int64;
-begin
-  if not Enabled or (GetCurrentThreadId <> MainThread) then Exit;
-  if Depth <= 0 then begin Dropped := True; Exit end;
-  Dec(Depth);
-  if Depth <> 0 then Exit;
   QueryPerformanceCounter(Ended);
   if Count >= 500000 then begin Dropped := True; Exit end;
   if Count = Length(Intervals) then SetLength(Intervals, Count + 4096);
@@ -52,6 +35,43 @@ begin
   Intervals[Count].Kinds := Kinds;
   Intervals[Count].Foreign := Foreign;
   Inc(Count);
+end;
+
+procedure ClientWorkEnter(Kind: Integer; MayCallForeign: Boolean);
+var Ended: Int64;
+begin
+  if not Enabled or (GetCurrentThreadId <> MainThread) then Exit;
+  if (Overflow > 0) or (Depth >= Length(KindStack)) or (Kind < 0) or (Kind > 62) then begin
+    Dropped := True; Inc(Overflow); Exit;
+  end;
+  if Depth = 0 then begin
+    QueryPerformanceCounter(Began); Kinds := 0; Foreign := False;
+  end else if MayCallForeign and not Foreign then begin
+    EndSegment(Ended); Began := Ended; Kinds := 0;
+  end;
+  ForeignStack[Depth] := MayCallForeign; KindStack[Depth] := Kind;
+  Inc(Depth);
+  Kinds := Kinds or (QWord(1) shl Kind);
+  Foreign := Foreign or MayCallForeign;
+end;
+
+procedure ClientWorkLeave;
+var Ended: Int64; I: Integer; ParentForeign: Boolean;
+begin
+  if not Enabled or (GetCurrentThreadId <> MainThread) then Exit;
+  if Overflow > 0 then begin Dec(Overflow); Exit end;
+  if Depth <= 0 then begin Dropped := True; Exit end;
+  Dec(Depth);
+  ParentForeign := False;
+  for I := 0 to Depth - 1 do ParentForeign := ParentForeign or ForeignStack[I];
+  if (Depth = 0) or (ParentForeign <> Foreign) then begin
+    EndSegment(Ended);
+    if Depth > 0 then begin
+      Began := Ended; Kinds := 0;
+      for I := 0 to Depth - 1 do Kinds := Kinds or (QWord(1) shl KindStack[I]);
+    end;
+  end;
+  Foreign := ParentForeign;
 end;
 
 procedure ClientWorkFlush;
@@ -81,7 +101,7 @@ begin
         J.Add('kinds', Int64(Intervals[I].Kinds)); J.Add('foreign', Intervals[I].Foreign); Put;
       end;
       J.Add('event', 'work_end'); J.Add('run', Run);
-      J.Add('dropped', Dropped or (Depth <> 0)); J.Add('count', Count); Put;
+      J.Add('dropped', Dropped or (Depth <> 0) or (Overflow <> 0)); J.Add('count', Count); Put;
     finally J.Free; Stream.Free end;
   finally CloseHandle(H) end;
 end;

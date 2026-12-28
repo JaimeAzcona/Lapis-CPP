@@ -2,12 +2,12 @@
 
 **NO-GO for qualification.** The latest checkpoint contains this baton and the
 native scope, gate-verification and semantic probe follow-up. The preceding
-pushed checkpoint was `486b6507d60d6f5dc776885206df777e7155e5f4`.
+pushed checkpoint was `e4fa1fc42ea120e5c45f98c390040cfb241c5d2b`.
 See [convergence](M8_3A_CONVERGENCE.md) for measured results and the raw evidence
 hashes. No production activation, full campaign or release integration occurred.
 
-The predeclared semantic floor failed. The best fair probe confirmed 7/20 distinct
-sites against 16/20. Complete client overhead, trustworthy gate artifacts and
+The predeclared semantic floor was reached once in a corrected 60-edit probe.
+Repeatability and other languages remain unverified. Complete client overhead, trustworthy gate artifacts and
 an executable reviewed plan remain missing. Explicit Python retains its adverse
 historical results and noninterruptible written-request limitation. The new
 bounded traced runs cannot establish compliance.
@@ -448,3 +448,52 @@ Full campaigns require separate operator approval.
 ### Extended semantic window
 
 The 60-edit fair probe confirmed 15/20 frozen sites, still below 16/20. This is one exploratory run and does not establish a qualification floor. Raw evidence and hash are recorded in the convergence report. All other blockers remain.
+
+## URI correction and native gate follow-up · 2026-12-28
+
+**NO-GO remains.** Independent review found the fair probe compared URI strings
+literally. Pyright returned an encoded drive colon, so the probe repeatedly
+visited already confirmed sites. The fix uses the existing strict canonical
+URI key and rejects invalid keys, wrong paths and malformed escapes. A first
+compile failed because the lifecycle unit was not imported. The fresh build
+passed after adding that dependency. Its failed build log is preserved.
+
+The same bounded 60-edit fair probe then confirmed 16/20 frozen sites once.
+It recorded 291 accepted tickets, 50 confirmed outcomes, 121 stale and 120
+deferred. The earlier 20-edit probes and the 15/20 pre-fix run remain adverse.
+This establishes one achievable observation for the longer Python window.
+It does not establish repeatability, a 20-edit floor, or C/C++ coverage.
+The fair probe is test-only. Raw results are in
+`evidence/M8_3A_uri_scope_followup_raw.zip`, SHA-256
+`D45D4FD0F3EE10EE9346F280C4284451B546FA519399A173A742C7575A7C48CD`.
+
+Nested scope accounting now separates foreign callback intervals from their
+parent broker scopes. The instrumented explicit probe passed native delivery
+verification for all three serialized arms. Two measured observations per
+operation gave on-minus-off +70.72 ms completion, +68.38 ms definition and
++64.22 ms rename. These small, instrumented observations do not establish
+compliance. Complete client-controlled coverage and server execution
+attribution remain unavailable.
+
+The preparation path now stages native typing and UI cadence collection with
+the existing tests and binds their outputs to the preparation inventory.
+The collector has passed parser and synthetic verifier tests. Its native
+execution still requires a focused run. Memory high-water and legacy gate
+evidence remain explicitly fail-closed. The focused Python suite passed
+51 tests. The public certification guard remains closed.
+
+The offline planned-arm adapter verifies original subrun receipts and never
+merges native traces. It supports Python planning and rejects unsupported
+edited C/C++ diagnostics. At 30 blocks per lane, its four subruns per arm imply
+1,440 process runs, including 270 unsupported subruns. The previous 18–22+
+hour estimate omitted this multiplication. A rough 36–48+ hour planning range
+includes 24–32 hours of measurement, approximately 8 hours of changed-file
+work and 4–8 hours of preparation and setup. This extrapolation is unvalidated.
+No powered sample or executable campaign is approved. Fixed-corpus scope,
+temporal coverage and all provisional margins remain unchanged.
+
+No fresh integrated preparation or short trial was run. Complete native
+overhead, memory and legacy evidence, supported runner combinations,
+repeatable semantic progress and temporal coverage remain open. Final
+numerical contract, semantic floor, sample design and campaign execution
+require operator approval.

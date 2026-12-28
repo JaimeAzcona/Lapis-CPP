@@ -107,7 +107,7 @@ if (!$Control) {
     Replace-Anchor 'Inc(FStats.Started);' 'Inc(FStats.Started); WireGraphStarted(Work.Ticket);'
     Replace-Anchor 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params);' 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params); LifeBindLane(TLifeSession(Session).Client, Work.Lane, Work.Id);'
     Replace-Anchor 'Job.Lane.Decoded(Job.Id, Reply);' 'LifeLaneStage(Job.Lane, Job.Id, ''decoded''); Job.Lane.Decoded(Job.Id, Reply);'
-    Replace-Anchor 'if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);' 'LifeLaneStage(Work.Lane, Work.Id, ''delivered''); if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);'
+    Replace-Anchor 'if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);' 'LifeLaneStage(Work.Lane, Work.Id, ''delivered''); ClientWorkEnter(5, True); try if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply); finally ClientWorkLeave end;'
     if ($TickSteps) {
         Replace-Anchor 'uses IsolationPressure,' 'uses IsolationSteps, IsolationPressure,'
         Replace-Anchor '    Collect;' '    Collect; StepMark(1);'
@@ -121,8 +121,8 @@ if (!$Control) {
     Wrap-ClientWork 'TGraphBroker.Submit' 1
     Wrap-ClientWork 'TGraphBroker.SubmitDeep' 1
     Wrap-ClientWork 'TGraphBroker.SubmitFor' 1 $true
-    Wrap-ClientWork 'TGraphBroker.Finish' 5 $true
-    Wrap-ClientWork 'TGraphBroker.Start' 5 $true
+    Wrap-ClientWork 'TGraphBroker.Finish' 5
+    Wrap-ClientWork 'TGraphBroker.Start' 5
     Wrap-ClientWork 'TGraphBroker.BeginBatch' 1
     Wrap-ClientWork 'TGraphBroker.Cancel' 1
     Wrap-ClientWork 'TGraphBroker.CancelAll' 1

@@ -38,6 +38,8 @@ python -B tests/lazarus/test_native_evidence.py > $O/native-evidence.log 2>&1; t
 python -B tests/lazarus/test_qualify_passive.py > $O/qualify-passive.log 2>&1; told qualify-passive $?
 python -B tests/lazarus/test_make_qualification_plan.py > $O/qualification-plan.log 2>&1; told qualification-plan $?
 python -B tests/lazarus/test_native_scopes.py > $O/native-scopes.log 2>&1; told native-scopes $?
+python -B tests/lazarus/test_native_gate_artifacts.py > $O/native-gates.log 2>&1; told native-gates $?
+python -B tests/lazarus/test_planned_arm_adapter.py > $O/planned-arms.log 2>&1; told planned-arms $?
 python -B tests/lazarus/test_verify_gate_artifacts.py > $O/verify-gates.log 2>&1; told verify-gates $?
 # The gate is closed: the program must not contain the graph's requests. The other
 # name is a control, which shows that the search itself works.

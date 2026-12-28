@@ -42,3 +42,7 @@ Available preparation command from the pinned worktree is `powershell -NoProfile
 ## Follow-up status
 
 The offline balanced plan remains unpowered and cannot yet be executed by the runner. The 16/20 semantic floor failed the frozen Python probe, including the fair test-only variant. Complete native overhead, gate collection, temporal coverage and the receipt adapter remain unresolved. See [convergence](M8_3A_CONVERGENCE.md). No numerical contract or campaign is approved.
+
+## Follow-up evidence
+
+One corrected 60-edit Python probe reached 16/20 frozen sites. Repeatability and other lanes remain unverified. The offline adapter implies 1,440 subruns at the unapproved 30-block ceiling. See the convergence report for revised planning estimates and unresolved gate evidence.

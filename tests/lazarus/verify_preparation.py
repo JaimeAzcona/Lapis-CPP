@@ -15,13 +15,17 @@ PREP_LOGS = (
     'trace-m7.txt', 'trace-m7.log', 'trace-off.txt', 'trace-off.log',
     'trace-graph.txt', 'trace-graph.log',
 )
+PREP_LOGS += tuple(f'gates/typing/{name}' for name in ('build.json', 'run.json', 'build.log', 'run.log', 'devcpp.exe'))
+PREP_LOGS += tuple(f'gates/typing/native/{n}-{mode}/{name}' for n in range(1, 6)
+                   for mode in ('no-tab', 'mid-build', 'settled') for name in ('keys.csv', 'run.csv', 'trace.csv'))
+PREP_LOGS += tuple(f'gates/ui/{name}' for name in ('run.json', 'views.log', 'samples.csv', 'devcpp.exe'))
 REGRESSION_LOGS = (
     'Isolation', 'Core', 'IDE', 'editor', 'documents', 'spider-host',
     'spider-python', 'language-guards', 'test-python', 'test-recovery',
     'test-diagnostics', 'test-spider-debug', 'test-ide-views', 'locations',
     'file-watch', 'transport', 'methods', 'pyright-pauses', 'campaign',
     'verify-preparation', 'verify-relationships', 'verify-native-delivery', 'native-evidence', 'qualify-passive',
-    'qualification-plan', 'verify-gates', 'native-scopes',
+    'qualification-plan', 'verify-gates', 'native-scopes', 'native-gates', 'planned-arms',
 )
 
 

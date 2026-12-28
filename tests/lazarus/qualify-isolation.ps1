@@ -352,6 +352,8 @@ function Invoke-Preparation {
         [void][IO.Directory]::CreateDirectory((Split-Path $destination))
         Copy-Item -LiteralPath $file.FullName -Destination $destination
     }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/collect-gate-artifacts.ps1" -Preparation "$OutputDir" -Hidden "$tools"
+    if ($LASTEXITCODE) { throw 'Native gate collection failed' }
     foreach ($part in @('-Build','-QualProbe'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
@@ -501,8 +503,9 @@ try {
                 'logs/0-regressions.log','logs/0-Build-QualProbe.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
             $regressionNames = 'Isolation','Core','IDE','editor','documents','spider-host','spider-python','language-guards',
                 'test-python','test-recovery','test-diagnostics','test-spider-debug','test-ide-views','locations',
-                'file-watch','transport','methods','pyright-pauses','campaign','verify-preparation','verify-relationships','verify-native-delivery','native-evidence','qualify-passive','qualification-plan','verify-gates','native-scopes'
+                'file-watch','transport','methods','pyright-pauses','campaign','verify-preparation','verify-relationships','verify-native-delivery','native-evidence','qualify-passive','qualification-plan','verify-gates','native-scopes','native-gates','planned-arms'
             $preparationFiles += @($regressionNames | ForEach-Object { "regressions/$_.log" })
+            $preparationFiles += @($preparationReceipt.PSObject.Properties.Name | Where-Object { $_ -like 'gates/*' })
             foreach ($name in ($preparationFiles + 'logs/HiddenDesktop.exe')) {
                 $path = "$After/$name"
                 if (!$preparationReceipt.$name -or !(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Hash $path) -ne $preparationReceipt.$name) {
