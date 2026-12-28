@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from qualify_passive import evaluate, validate_evidence, LIMITS, ARMS
+from qualify_passive import evaluate, validate_evidence, certify, LIMITS, ARMS
 
 
 def fixture(block_count=3, attempts=4):
@@ -60,6 +60,9 @@ class EvaluationTests(unittest.TestCase):
                           contract_sha256=m['contract_sha256'])))
                           for g in ('functional', 'typing', 'ui', 'memory', 'freshness', 'recovery', 'stress', 'legacy')}
             self.assertFalse(validate_evidence(m, rows, root))
+            result = certify(m, rows, root)
+            self.assertFalse(result['pass'])
+            self.assertIn('native receipt', result['errors'][-1])
             rows[0]['run_id'] = 'wrong'
             self.assertTrue(validate_evidence(m, rows, root))
             (root / 'b0m7').write_bytes(b'changed')

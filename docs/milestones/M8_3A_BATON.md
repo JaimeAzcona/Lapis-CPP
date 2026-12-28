@@ -1,3 +1,13 @@
+## Clean pilot and independent review · 2026-12-28
+
+**NO-GO for full qualification.** The architecture and measurement direction remain approved. No full campaign or production activation was run.
+
+- Pushed 44c279d after fixing the missing qualification compile define. Isolated probe builds succeeded. The 18-lane serialized pilot completed in 1,161.1 seconds. See [clean pilot](M8_3A_CLEAN_PILOT.md) and `third_party/out/m83a-clean-pilot-c83`.
+- Edited Python explicit latency exceeded several provisional margins. Fixed-corpus samples cannot establish between-project variability. Tick-only timing and declaration checks cannot establish complete client overhead or useful semantic relationship coverage.
+- Independent review found native receipt provenance, gate artifact and semantic proof binding gaps. Certification must remain disabled until those verifiers and diagnostic correlation are implemented and reviewed. A fail-closed CLI guard is being added.
+- Fresh integrated preparation is required for the pinned corrected candidate. Full sample design and numeric contract remain subject to operator approval.
+
+
 ## Transport and qualification preparation checkpoint · 2026-12-28
 
 **NO-GO for full qualification.** Architecture and measurement direction are approved. Final sample design, numeric contract and campaign execution remain unapproved.

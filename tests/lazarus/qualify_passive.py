@@ -13,6 +13,10 @@ import re
 from pathlib import Path
 
 ARMS = ('m7', 'off', 'on')
+# The receipt inventory is useful for development, but the native collector and
+# gate/proof verifiers are not yet implemented. Keep the public CLI fail-closed
+# until a reviewed implementation binds every claim to native artifacts.
+NATIVE_EVIDENCE_VERIFIER_AVAILABLE = False
 LIMITS = {
     ('passive-diagnostics', 'all'): 60,
     ('passive-diagnostics', 'uncontended'): 20,
@@ -359,6 +363,13 @@ def validate_evidence(manifest, rows, root):
     return errors
 
 
+def certify(manifest, rows, root):
+    errors = validate_evidence(manifest, rows, root)
+    if not NATIVE_EVIDENCE_VERIFIER_AVAILABLE:
+        errors.append('native receipt, semantic relationship and gate artifact verification is incomplete')
+    return {'pass': False, 'errors': errors} if errors else evaluate(manifest, rows)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('manifest', type=Path)
@@ -381,8 +392,7 @@ def main():
             if manifest.get(key) != contract.get(key):
                 raise ValueError(f'evidence differs from frozen contract: {key}')
         rows = [json.loads(line) for line in args.attempts.read_text(encoding='utf-8-sig').splitlines()]
-        errors = validate_evidence(manifest, rows, args.evidence_root)
-        report = {'pass': False, 'errors': errors} if errors else evaluate(manifest, rows)
+        report = certify(manifest, rows, args.evidence_root)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         report = {'pass': False, 'errors': [str(exc)]}
     print(json.dumps(report, indent=2, allow_nan=False))
