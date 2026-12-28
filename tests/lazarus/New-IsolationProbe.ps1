@@ -22,7 +22,7 @@ function Save-Unit([string]$name) { [IO.File]::WriteAllText("$out/$name", $scrip
 function Read-Unit([string]$name) { [IO.File]::ReadAllText("$source/$name").Replace("`r`n", "`n") }
 
 $unit = Read-Unit 'LspClient.pas'
-Replace-Anchor 'implementation' 'implementation uses IsolationPressure;'
+Replace-Anchor 'implementation' 'implementation uses IsolationPressure, IsolationLifecycle;'
 # Both builds count the servers they start.
 Replace-Anchor "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF});" "LogMessage('start', {`$IFDEF FPC}UTF8Encode(Cmd){`$ELSE}Cmd{`$ENDIF}); WireStarted(Exe);"
 if ($Control) {
@@ -37,13 +37,22 @@ if ($Control) {
     Replace-Anchor 'fOutQueue.PushItem(Data);' 'InterlockedIncrement(ProbePendingWrites); fOutQueue.PushItem(Data);'
     Replace-Anchor 'Inc(Offset, Written);' 'Inc(Offset, Written); if Offset = DWORD(Length(Data)) then InterlockedDecrement(ProbeClient.ProbePendingWrites);'
 } else {
-    Replace-Anchor 'Framer.Feed(@Chunk[0], Got);' 'WireRead(fClient, @Chunk[0], Got, WireClock); Framer.Feed(@Chunk[0], Got);'
+    Replace-Anchor 'fNextId := 1;' 'fNextId := 1; LifeOpen(Self);'
+    Replace-Anchor 'FreeAndNil(fOutQueue);' 'LifeClose(Self); FreeAndNil(fOutQueue);'
+    Replace-Anchor 'Framer.Feed(@Chunk[0], Got);' 'LifeRead(fClient, @Chunk[0], Got, WireClock); WireRead(fClient, @Chunk[0], Got, WireClock); Framer.Feed(@Chunk[0], Got);'
     # The writer sends a message in portions. This line follows the last one.
-    Replace-Anchor 'if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));' 'WireWritten(fClient, Id, WireClock); WireNotificationWritten(fClient, Id, Data); if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));'
+    Replace-Anchor 'if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));' 'LifeWrite(fClient, Id, Data); WireWritten(fClient, Id, WireClock); WireNotificationWritten(fClient, Id, Data); if Assigned(LspProbe) then LspProbe(lsWritten, Id, Length(Data));'
     # Before the graph's requests are preempted.
     Replace-Anchor "NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;" "WireBefore(Method); NoteLspActivity;`n  PreemptSide;`n  {`$ENDIF}`n  Result := fNextId;"
-    Replace-Anchor 'Result := fNextSideId;' 'Result := fNextSideId; WireQueued(Self, Result, Method, True);'
-    Replace-Anchor 'Result := fNextId;' 'Result := fNextId; WireQueued(Self, Result, Method, False);'
+    Replace-Anchor 'Result := fNextSideId;' 'Result := fNextSideId; LifeQueue(Self, Result, Method, True); WireQueued(Self, Result, Method, True);'
+    Replace-Anchor "if not Queued then begin`n      Settle(Result);" "if not Queued then begin`n      LifeUnsent(Self, Result, 'queue_rejected'); Settle(Result);"
+    Replace-Anchor "Result := fOutQueue.Withdraw(RequestId);`n  if Result then begin" "Result := fOutQueue.Withdraw(RequestId);`n  if Result then begin LifeUnsent(Self, RequestId, 'withdrawn');"
+    Replace-Anchor 'Result := fNextId;' 'Result := fNextId; LifeQueue(Self, Result, Method, False); WireQueued(Self, Result, Method, False);'
+    Replace-Anchor 'Kind := Addressee(Item.Value, Id);' 'Kind := Addressee(Item.Value, Id); if Kind = paReply then LifeStage(TReaderThread(fReader).fClient, Id, ''decoded'');'
+    Replace-Anchor 'fOnNotification(Method, Params);' 'LifeNotification(Self, Method, Params, ''diagnostic_dispatched''); fOnNotification(Method, Params);'
+    Replace-Anchor 'if fPending.TryGetValue(Id, Handler) then begin' 'if fPending.TryGetValue(Id, Handler) then begin LifeStage(Self, Id, ''dispatched'');'
+    Replace-Anchor 'Handler(Res, '''');' 'Handler(Res, ''''); LifeStage(Self, Id, ''delivered'');'
+    Replace-Anchor 'Handler(nil, ErrText);' 'Handler(nil, ErrText); LifeStage(Self, Id, ''delivered'');'
 }
 Save-Unit 'LspClient.pas'
 
@@ -59,11 +68,20 @@ if ($Control) {
 Save-Unit 'ClangdSupport.pas'
 
 if (!$Control) {
+    # Observe the editor's actual diagnostic underline after it has been drawn.
+    $unit = Read-Unit 'Lazarus/LclLanguage.pas'
+    Replace-Anchor 'uses StrUtils, Math, FpcFiles,' 'uses IsolationLifecycle, StrUtils, Math, FpcFiles,'
+    Replace-Anchor 'uses IsolationLifecycle, StrUtils, Math, FpcFiles, LclAsk, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;' 'uses IsolationLifecycle, StrUtils, Math, FpcFiles, LclAsk, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport; type TLifeSession = class(TLspSession);'
+    Replace-Anchor 'until (X >= B.X) or (X > E.Text.Width);' 'until (X >= B.X) or (X > E.Text.Width); LifeDiagnosticPaint(TLifeSession(Server).Client, PathToUri(E.FileName), D.Message, Server.DocumentVersion(E.FileName));'
+    Save-Unit 'LclLanguage.pas'
     # Memory runs keep the reply text of the graph until they let the decoder go on.
     $unit = Read-Unit 'Lazarus/SpiderBroker.pas'
-    Replace-Anchor 'uses fpjson, FpcJsonAccess,' 'uses IsolationPressure, fpjson, FpcJsonAccess,'
+    Replace-Anchor 'uses fpjson, FpcJsonAccess, LspDocuments;' 'uses IsolationPressure, IsolationLifecycle, fpjson, FpcJsonAccess, LspDocuments; type TLifeSession = class(TLspSession);'
     Replace-Anchor 'Reply := TGraphReply.Create;' 'WireDecode; Reply := TGraphReply.Create;'
     Replace-Anchor 'Inc(FStats.Started);' 'Inc(FStats.Started); WireGraphStarted(Work.Ticket);'
+    Replace-Anchor 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params);' 'Work.Id := Session.SideRequest(Work.Intent.Method, Work.Intent.Params); LifeBindLane(TLifeSession(Session).Client, Work.Lane, Work.Id);'
+    Replace-Anchor 'Job.Lane.Decoded(Job.Id, Reply);' 'LifeLaneStage(Job.Lane, Job.Id, ''decoded''); Job.Lane.Decoded(Job.Id, Reply);'
+    Replace-Anchor 'if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);' 'LifeLaneStage(Work.Lane, Work.Id, ''delivered''); if Assigned(Work.Intent.Receiver) then Work.Intent.Receiver(Work.Ticket, Outcome, Reply);'
     if ($TickSteps) {
         Replace-Anchor 'uses IsolationPressure,' 'uses IsolationSteps, IsolationPressure,'
         Replace-Anchor '    Collect;' '    Collect; StepMark(1);'

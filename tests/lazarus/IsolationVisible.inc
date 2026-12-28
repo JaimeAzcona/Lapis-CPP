@@ -14,6 +14,7 @@ begin
   Stall.Arm;
   try
     T0 := Counter;
+    WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/completion');
     MenuPath('Search|Code Completion').Click;
     T := GetTickCount64 + 10000;
     while not L.Visible and (GetTickCount64 < T) do begin
@@ -23,6 +24,7 @@ begin
     L.Update;
     Result := Ms(Counter - T0);
   finally Stall.Finish end;
+  if L.Visible then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/completion');
   Need(L.Visible, 'completion popup, status ' + MainForm.Statusbar.SimpleText);
   if Expect > 0 then Need((L.Count = Expect) and (Pos(First, L.Items[0]) = 1), 'exact completion')
   else Need(Pos(First, L.Items.Text) > 0, 'completion has ' + First + ': ' + L.Items.Text);
@@ -37,6 +39,7 @@ begin
   Stall.Arm;
   try
     T0 := Counter;
+    WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
     MenuPath('Search|Goto Implementation').Click;
     T := GetTickCount64 + 10000;
     while (MainForm.Editor <> Other) and (GetTickCount64 < T) do begin
@@ -46,6 +49,7 @@ begin
     Other.Text.Update;
     Result := Ms(Counter - T0);
   finally Stall.Finish end;
+  if MainForm.Editor = Other then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
   Need((MainForm.Editor = Other) and (Other.Text.LogicalCaretXY.Y = Line) and (Other.Text.LogicalCaretXY.X = Col),
     'definition destination ' + MainForm.Statusbar.SimpleText);
 end;
@@ -67,6 +71,7 @@ begin
     Main.Text.Update;
     {$IFNDEF CONTROL}Broker.NoteInput;{$ENDIF}
     Main.Text.LogicalCaretXY := Point(Pos('mix(', Main.Text.LineText) + 1, Main.Text.CaretY);
+    WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
     MenuPath('Search|Goto Implementation').Click;
     T := GetTickCount64 + 10000;
     while (MainForm.Editor <> Other) and (GetTickCount64 < T) do begin
@@ -76,6 +81,7 @@ begin
     Other.Text.Update;
     Result := Ms(Counter - T0) - ThinkMs;
   finally Stall.Finish end;
+  if MainForm.Editor = Other then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
   Need((MainForm.Editor = Other) and (Other.Text.LogicalCaretXY.Y = Line) and (Other.Text.LogicalCaretXY.X = Col),
     'definition after an edit ' + MainForm.Statusbar.SimpleText);
   Version := Session(MainFile).DocumentVersion(MainFile);
@@ -96,6 +102,7 @@ begin
   Stall.Arm;
   try
     T0 := Counter;
+    WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/codeAction');
     MenuPath('Search|Code Actions').Click;
     T := GetTickCount64 + 10000;
     while (Pos(Answer, MainForm.Statusbar.SimpleText) <> 1) and (GetTickCount64 < T) do begin
@@ -105,6 +112,7 @@ begin
     MainForm.Statusbar.Update;
     Result := Ms(Counter - T0);
   finally Stall.Finish end;
+  if Pos(Answer, MainForm.Statusbar.SimpleText) = 1 then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/codeAction');
   Need(Pos(Answer, MainForm.Statusbar.SimpleText) = 1, 'code actions: ' + MainForm.Statusbar.SimpleText);
 end;
 
@@ -133,6 +141,7 @@ begin
   Stall.Arm;
   try
     T0 := Counter;
+    WireArmVisible(TSessionAccess(Session(SecondFile)).Client, 'textDocument/definition');
     MenuPath('Search|Goto Implementation').Click;
     T := GetTickCount64 + 10000;
     while (E.Text.CaretY <> 1) and (GetTickCount64 < T) do begin
@@ -142,6 +151,7 @@ begin
     E.Text.Update;
     Result := Ms(Counter - T0);
   finally Stall.Finish end;
+  if MainForm.Editor = E then WireVisible(TSessionAccess(Session(SecondFile)).Client, 'textDocument/definition');
   Need((MainForm.Editor = E) and (E.Text.CaretY = 1), 'definition in the second project ' + MainForm.Statusbar.SimpleText);
 end;
 
@@ -153,6 +163,7 @@ begin
   Stall.Arm;
   try
     T0 := Counter;
+    WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/hover');
     MenuPath('Search|Hover Information').Click;
     T := GetTickCount64 + 10000;
     while not Tip.Visible and (GetTickCount64 < T) do begin
@@ -162,6 +173,7 @@ begin
     Tip.Update;
     Result := Ms(Counter - T0);
   finally Stall.Finish end;
+  if Tip.Visible then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/hover');
   Need(Tip.Visible and (Pos(Expect, Tip.Caption) > 0), 'hover shows ' + Expect + ': ' + Tip.Caption + ' ' + MainForm.Statusbar.SimpleText);
   MainForm.Language.Dismiss(nil);
 end;
@@ -240,6 +252,7 @@ begin
   Application.QueueAsyncCall(EnterName, 0);
   Stall.Arm;
   T0 := Counter;
+  WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/rename');
   MenuPath('Search|Rename Symbol').Click;
   T := GetTickCount64 + 10000;
   while (Preview = '') and (GetTickCount64 < T) do begin
@@ -249,6 +262,7 @@ begin
   Result := Ms(Shown - T0) - ThinkMs;
   Application.ProcessMessages;
   Need((Stall.DialogMs > 0) and (Stall.DialogMs <= Result), 'rename dialog before preview');
+  if Shown > 0 then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/rename');
   Need((Shown > 0) and (Preview = Expect), 'exact preview, got ' + Preview + ' ' + MainForm.Statusbar.SimpleText);
   Need((Main.BufferText = Before) and not Main.Text.Modified, 'a cancelled preview changes nothing');
 end;

@@ -163,10 +163,12 @@ type
       Lane: TGraphLane;
       Hold: ILspSideLane;
     end;
+    TCostKind = (ckOutline, ckPrepare, ckIncoming, ckOutgoing, ckDefinition, ckTypeDefinition, ckOther);
     TTurn = record
       Served: Int64; // number of its last start
       Started, Busy: QWord; // its last start, and when it last had a request to answer
       ResumeAt: QWord;
+      CostMs: array[TCostKind] of QWord; // observed wall time, capped
       Suspended: Boolean; // a timed-out request may still be executing
     end;
   private
@@ -200,6 +202,8 @@ type
     procedure Discard(var Reply: TGraphReply);
     function Turn(Lease: Int64): TTurn;
     procedure NoteBusy(Lease: Int64);
+    procedure ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord);
+    function CostQuiet(Work: TWork; const Latest: TTurn): QWord;
     function Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
     procedure StopRequest(Work: TWork);
     function StalledDebt: Boolean;
@@ -987,6 +991,40 @@ begin
   end;
 end;
 
+// Hierarchy searches can touch many files. Keep their history separate from
+// outlines and preparation, so a cheap request cannot erase an expensive one.
+function CostKind(const Method: String): TGraphBroker.TCostKind;
+begin
+  if Method = 'textDocument/documentSymbol' then Result := ckOutline
+  else if Method = 'textDocument/prepareCallHierarchy' then Result := ckPrepare
+  else if Method = 'callHierarchy/incomingCalls' then Result := ckIncoming
+  else if Method = 'callHierarchy/outgoingCalls' then Result := ckOutgoing
+  else if Method = 'textDocument/definition' then Result := ckDefinition
+  else if Method = 'textDocument/typeDefinition' then Result := ckTypeDefinition
+  else Result := ckOther;
+end;
+
+procedure TGraphBroker.ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord);
+var Kind: TCostKind; Previous: QWord;
+begin
+  Kind := CostKind(Work.Intent.Method);
+  if Elapsed > 1000 then Elapsed := 1000;
+  Previous := Latest.CostMs[Kind] * 3 div 4;
+  if Elapsed < Previous then Elapsed := Previous;
+  Latest.CostMs[Kind] := Elapsed;
+end;
+
+// A pause after recent input reduces the chance that expensive server work
+// collides with a new editor command. It cannot preempt a request already sent.
+function TGraphBroker.CostQuiet(Work: TWork; const Latest: TTurn): QWord;
+var Kind: TCostKind; Cost: QWord;
+begin
+  Kind := CostKind(Work.Intent.Method);
+  Cost := Latest.CostMs[Kind];
+  Result := 2 * Cost;
+  if Result < QWord(Limits.QuietMs) then Result := Limits.QuietMs;
+end;
+
 // The server may go on working, but its reply has nowhere to go any more.
 procedure TGraphBroker.StopRequest(Work: TWork);
 var Session: TLspSession; Latest: TTurn; Elapsed: QWord;
@@ -995,6 +1033,7 @@ begin
   Latest := Turn(Work.Origin.Lease);
   Elapsed := Clock - Latest.Started;
   if Elapsed > 1000 then Elapsed := 1000;
+  ObserveCost(Work, Latest, Elapsed);
   Latest.ResumeAt := Clock + 2 * Elapsed;
   FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
   Work.Lane.Abandon(Work.Id);
@@ -1130,6 +1169,7 @@ begin
         Elapsed := Now - Latest.Started;
         if Elapsed > 1000 then Elapsed := 1000;
         // Slow answers earn a bounded rest. Timeouts suspend the lease.
+        ObserveCost(Work, Latest, Elapsed);
         Latest.ResumeAt := Now + 2 * Elapsed;
       end;
       FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
@@ -1218,7 +1258,11 @@ begin
     Busy := False;
     for K := 0 to FWork.Count - 1 do Busy := Busy or (FWork[K].Sent and (FWork[K].Origin.Lease = S.Lease));
     if Busy then begin Hold := ghInFlight; Continue end;
-    if S.NeedsPauses and Resting(S, Hold) then Continue;
+    if S.NeedsPauses then begin
+      if (Now < LspActivity + CostQuiet(Work, Latest)) or
+         (Now < FInput + CostQuiet(Work, Latest)) then begin Hold := ghResting; Continue end;
+      if Resting(S, Hold) then Continue;
+    end;
     if S.SideOwed >= Limits.Owed then begin Hold := ghOwed; Continue end;
     // A header can be open in another root, so every server of the language
     // must have seen every buffer. The broker waits; it never sends them.

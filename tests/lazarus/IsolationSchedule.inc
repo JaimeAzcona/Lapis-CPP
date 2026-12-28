@@ -150,7 +150,7 @@ begin
   WriteLn('FAIL ', E.Message);
   DumpExceptionBackTrace(Output);
   Flush(Output);
-  TerminateProcess(GetCurrentProcess, 1);
+  WireFlush; TerminateProcess(GetCurrentProcess, 1);
 end;
 
 procedure TBench.Peer(const Names: String; Attempts: Integer);
@@ -312,7 +312,8 @@ procedure TBench.Live(const Kind: String; Index: Boolean; const Names: String; A
 var F: TLiveFixture; S: PLiveScenario;
   I, N, Op, Line, Col, Side, FirstSide, J, Offset: Integer;
   Counts: array[0..8] of TSpread; Ops, FirstOp: Integer; More: Boolean; Second, Bad, Spot, Place, Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Text, Params, At, Want, First, AreaItem: String;
-  Under, Edited, Loaded, Rebuild: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
+  Under, Edited, Loaded, Rebuild, AttemptCompleted: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
+  AttemptToken: Int64; AttemptClient: Pointer; AttemptArm: String;
   Alone: array[0..4] of Double;
   Tried: array[0..8] of Integer;
   Quota, Most: Integer;
@@ -640,6 +641,13 @@ begin
         Caret(Spot, Place, Length(Place));
         Application.ProcessMessages;
         Under := PressureSide(Side, FirstSide);
+        {$IFNDEF CONTROL}
+        if Under then AttemptArm := 'graph-on' else AttemptArm := 'graph-off';
+        AttemptClient := TSessionAccess(Session(MainFile)).Client;
+        AttemptToken := WireAttemptBegin(AttemptClient, Target, AttemptArm, PathToUri(MainFile),
+          PairNo, Session(MainFile).DocumentVersion(MainFile), N <= 3);
+        AttemptCompleted := False;
+        {$ENDIF}
         StartPressure('off', 'diagnostics', Kind, Index, False);
         {$IFNDEF CONTROL}
         if Under then begin
@@ -650,7 +658,14 @@ begin
           if Target = 'stream' then StartStream(Default_) else StartStream(Harsh);
         end;
         {$ENDIF}
+        {$IFNDEF CONTROL}
+        try
+          T := Diagnostics(Bad);
+          AttemptCompleted := True;
+        finally WireAttemptEnd(AttemptClient, AttemptToken, AttemptCompleted) end;
+        {$ELSE}
         T := Diagnostics(Bad);
+        {$ENDIF}
         FinishPressure;
         if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);

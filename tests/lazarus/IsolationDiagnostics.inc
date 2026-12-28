@@ -93,6 +93,7 @@ var T: QWord; Version: Integer; Changed, Now: Int64; Before: String; Asking: Boo
 
 begin
   Need(not Seen, 'no error before');
+  WireArmDiagnostic(TSessionAccess(Session(MainFile)).Client, PathToUri(MainFile), Bad);
   Before := Main.BufferText;
   Version := Session(MainFile).DocumentVersion(MainFile);
   Changed := 0;
@@ -109,6 +110,7 @@ begin
     if (Changed = 0) and (Session(MainFile).DocumentVersion(MainFile) > Version) then begin
       Changed := Now;
       {$IFNDEF CONTROL}
+      WireAttemptVersion(TSessionAccess(Session(MainFile)).Client, Session(MainFile).DocumentVersion(MainFile));
       StreamAt := Broker.Stats.Started;
       StreamChanged := Now;
       TurnMs := 0;

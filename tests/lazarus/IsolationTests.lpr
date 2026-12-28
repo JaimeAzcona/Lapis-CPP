@@ -1732,10 +1732,67 @@ begin
   Bench.Free;
 end;
 
+// A slow hierarchy must not hold back cheap work after new input. The clock
+// advances only for broker decisions; the peer supplies a real measured duration.
+procedure TestCostAdmission;
+var B: TBench; Hierarchy: Int64;
+begin
+  TIsoSession.Pauses := True;
+  B := TBench.Create;
+  try
+    B.Broker.Limits.QuietMs := 0;
+    B.Broker.Limits.DiagnosticsMs := 0;
+    B.Open(Files + 'one\main.cpp');
+    B.Broker.BeginBatch(MaxInt);
+    B.Ask('{"bytes":900,"delay":1100}', '', False, 'callHierarchy/incomingCalls');
+    B.WaitFor(1, 'slow hierarchy');
+    Check(B.Last = goAnswered, 'slow hierarchy answered');
+    B.Tick(2000); // allow the ordinary post-answer rest to expire
+    B.Broker.NoteInput;
+    Hierarchy := B.Ask('{"bytes":901}', '', False, 'callHierarchy/incomingCalls');
+    B.Ask('{"bytes":902}', '', False, 'textDocument/documentSymbol');
+    B.Tick(100);
+    Check((B.Broker.InFlight = 1) and (B.Broker.Waiting = 1), 'only the cheap outline starts after input');
+    B.Broker.Cancel(Hierarchy);
+    Check(B.Broker.InFlight = 1, 'hierarchy remained queued during its cost-based quiet period');
+    B.WaitFor(3, 'outline and cancelled hierarchy');
+    Check(B.Last = goAnswered, 'outline answered');
+    B.Broker.BeginBatch(MaxInt);
+    B.Tick(2100);
+    B.Broker.NoteInput;
+    B.Ask('{"bytes":903}', '', False, 'callHierarchy/incomingCalls');
+    B.Tick(1800);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'cost quiet is capped at two seconds');
+    B.Tick(300);
+    B.WaitFor(4, 'hierarchy after the capped quiet');
+    B.Broker.BeginBatch(MaxInt);
+    B.Tick(2100);
+    B.Broker.NoteInput;
+    B.Ask('{"bytes":904}', '', False, 'callHierarchy/incomingCalls');
+    B.Tick(1600);
+    Check(B.Broker.InFlight = 1, 'fast reply reduces the next quiet period');
+    B.WaitFor(5, 'hierarchy after decay');
+    B.Broker.BeginBatch(MaxInt);
+    B.Tick(2100);
+    B.Broker.NoteInput;
+    TIsoSession.Pauses := False;
+    B.Ask('{"bytes":905}', '', False, 'callHierarchy/incomingCalls');
+    B.Tick(100);
+    Check(B.Broker.InFlight = 1, 'servers without pauses keep their original admission');
+    B.WaitFor(6, 'unpaused hierarchy');
+  finally
+    B.Free;
+    TIsoSession.Pauses := False;
+  end;
+end;
+
 // A server that computes diagnostics only in a pause between requests, and a graph
 // that always has more to ask. Both must get on.
 procedure TestPauses;
-const Rest = 300;
+// A 235 ms request is followed by the broker's independent 470 ms
+// adaptive rest. The peer must require a longer gap to distinguish the
+// diagnostic pause policy from that existing protection.
+const Rest = 1200;
 var B: TBench; S: TLspSession; Main, Other: String; I, Was, Began: Integer; T, Edited, Worst: QWord; Id: Int64;
 
   procedure Feed;
@@ -1811,7 +1868,11 @@ begin
     // The same load without them.
     TIsoSession.Pauses := False;
     B.Broker.Limits.StartsPerSecond := 1000000;
-    for I := 1 to 2 do Check(not EditAndWait(2500), 'without them this load keeps the diagnostics away');
+    for I := 1 to 2 do begin
+      Was := B.Broker.Stats.Started;
+      Check(not EditAndWait(2500), 'without them this load keeps the diagnostics away');
+      Check(B.Broker.Stats.Started >= Was + 2, 'the unpaused control actually sends repeated requests');
+    end;
     WriteLn(Format('diagnostics at most %d ms after an edit, %d graph answers', [Worst, B.Broker.Stats.Outcomes[goAnswered]]));
     B.Broker.CancelAll;
     B.Settle('pauses');
@@ -1842,15 +1903,21 @@ begin
     B.Ask('{"mute":true}');
     B.Tick(B.Broker.Limits.DiagnosticsMs);
     B.Written(S);
+    Was := B.Broker.Stats.Started;
     B.Broker.CancelAll;
     B.Ask('{"bytes":903}');
     B.Tick(1000);
     B.Tick(1000);
-    Check((B.Broker.InFlight = 0) and (S.SideOwed = 1) and (B.Broker.Hold = ghResting), 'a cancelled request still counts');
+    Check((B.Broker.InFlight = 0) and (S.SideOwed = 1) and (B.Broker.Hold = ghOwed),
+      'a cancelled request still counts');
     B.Tick(B.Broker.Limits.RequestMs);
     B.Tick(B.Broker.Limits.RestMs);
-    // The first tick may have started it already, and then its answer can be here.
-    Check((B.Broker.InFlight = 1) or ((B.Seen = 4) and (B.Last = goAnswered)), 'but not without end, trace ' + B.Trace);
+    Check((B.Broker.Stats.Started = Was) and (B.Broker.InFlight = 0) and
+      (S.SideOwed = 1) and (B.Last = goUnavailable), 'the stalled lease is suspended without new wire work');
+    B.Ask('{"bytes":906}');
+    B.Tick;
+    Check((B.Broker.Stats.Started = Was) and (B.Last = goUnavailable),
+      'later requests remain unavailable on the suspended lease');
   finally
     B.Free;
     TIsoSession.Pauses := False;
@@ -1866,11 +1933,12 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..15] of TPart = (
+const Parts: array[0..16] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
   (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
+  (Name: 'cost'; Run: TestCostAdmission),
   (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;

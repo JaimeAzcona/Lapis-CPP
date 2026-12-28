@@ -1,3 +1,14 @@
+## Shared-server measurement checkpoint · 2026-12-28
+
+**NO-GO for qualification.** The selected shared-server architecture remains in place. The operator provisionally accepted 20 ms client, 40 ms server and 60 ms combined engineering targets. Final acceptance and any replacement overlap rule require explicit approval. See [evidence](M8_3A_SHARED_SERVER_RESULTS.md) and [qualification matrix](M8_3A_QUALIFICATION_MATRIX.md).
+
+- Completed connection-scoped lifecycle tracing, exact diagnostic and visible-result correlation, proven unsent outcomes and conservative unknown handling. Final native lifecycle fixture and 18 analyzer tests passed.
+- Added Pyright-only cost-aware quiet periods with bounded decay. Cost and fence checks passed 19 and 82. Corrected the synthetic pause fixture to distinguish existing adaptive rest and stalled debt; candidate and baseline passed 93 and 135 checks. Historical failures remain preserved.
+- Three serialized exploratory rounds completed 42 receipts with M7 and graph-off controls. Pyright incoming stress on-minus-off p95 was 131.0 ms completion, 65.5 ms definition and 75.2 ms rename. Edited incoming was 109.3, 106.3 and 149.7 ms. These are mixed end-to-end observations.
+- Clean labelled natural streams observed 3 post-edit writes in 81 graph-on edits, with one unknown. No pre-existing wire overlap was demonstrated. Repeated generated fixtures cannot establish independent-project confidence. The first Pyright trace overlapped a test build and is retained separately.
+- No fresh preparation or short trial was started because responsiveness and attribution remain unresolved. No production graph activation or full campaign was started. Next obtain the operator ruling on attribution and the overlap alternative, then resolve the adverse cases before fresh preparation.
+
+
 ## Shared-server engineering checkpoint · 2026-12-27
 
 ### Bounded verification and experimental checkpoint

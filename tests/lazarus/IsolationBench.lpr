@@ -739,7 +739,7 @@ begin
       Bench.Memory(ParamStr(4));
       WriteLn('DONE');
       Flush(Output);
-      TerminateProcess(GetCurrentProcess, 0);
+      WireFlush; TerminateProcess(GetCurrentProcess, 0);
     end;
     {$ENDIF}
     Bench.RunId := GetEnvironmentVariable('LAPIS_ISO_RUN');
@@ -784,13 +784,13 @@ begin
     Flush(Output);
     T := GetTickCount64 + 100;
     while GetTickCount64 < T do Spin;
-    TerminateProcess(GetCurrentProcess, Ord(Bench.Failures > 0));
+    WireFlush; TerminateProcess(GetCurrentProcess, Ord(Bench.Failures > 0));
   except
     on E: Exception do begin
       WriteLn(E.Message);
       DumpExceptionBackTrace(Output);
       Flush(Output);
-      TerminateProcess(GetCurrentProcess, 1);
+      WireFlush; TerminateProcess(GetCurrentProcess, 1);
     end;
   end;
 end.

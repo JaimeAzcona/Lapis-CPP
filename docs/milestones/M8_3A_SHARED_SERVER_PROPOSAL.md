@@ -1,12 +1,16 @@
 # M8.3a shared server qualification proposal
 
-The operator selected one shared server per existing language/project owner. The gate remains closed. The numerical limits below require explicit approval before qualification. No production graph activation is included.
+See [the proposed qualification matrix](M8_3A_QUALIFICATION_MATRIX.md) for the updated sampling design and operator decisions.
+
+The operator selected one shared server per existing language/project owner and provisionally accepted 20/40/60 ms as engineering targets. Final acceptance requires representative evidence and explicit approval. The gate remains closed. No production graph activation is included.
 
 ## Admission and recovery
 
 The broker defaults to one outstanding graph request across sessions. Admission requires a quiet editor, synchronized documents, an idle outgoing path, the existing typing and diagnostic fences, and no outstanding side replies. A cancelled request retains its debt until the transport settles it. Completed requests add a rest of twice their observed duration, capped at two seconds. The existing batch, rate, memory and timeout limits remain in force.
 
 A request that exceeds its budget with outstanding debt suspends discovery on its lease. An abandoned request that remains owed past the request budget also suspends its lease. While any debt remains, no new graph request is admitted. Queued work receives an unavailable outcome when the debt is stalled. A suspended lease requires a new connection lease to resume. Foreground requests continue through their existing path. A disconnected or unsupported provider produces the corresponding outcome. Coverage must retain the unvisited or unavailable region and its reason. Empty server answers alone do not prove complete coverage. Explicit user continuation may start a new batch after a recoverable hold. Do not restart a healthy server solely to resume graph discovery.
+
+The Pyright-only policy also tracks a decaying wall-time estimate by operation class. After activity, the quiet period is at least the existing limit and at most two seconds. A slow request cannot be preempted by this policy. The [engineering results](M8_3A_SHARED_SERVER_RESULTS.md) retain the observed stress limitations.
 
 ## Server behavior
 
@@ -15,6 +19,8 @@ A request that exceeds its budget with outstanding debt suspends discovery on it
 [Pyright 1.1.414](https://github.com/microsoft/pyright/blob/1.1.414/packages/pyright-internal/src/languageServerBase.ts) maintains a previous references cancellation source. Starting a new references search can cancel the previous one. Its [analysis service](https://github.com/microsoft/pyright/blob/1.1.414/packages/pyright-internal/src/analyzer/service.ts) delays background analysis after user interaction. Neither establishes a bounded foreground priority guarantee. Keep references and workspace commands excluded from graph cancellation-safe admission for Pyright. Preserve the existing prohibition on Pyright file cancellation. The 400 ms rest and 3 s diagnostic window remain provisional.
 
 ## Attribution
+
+The older LAPIS_ATTRIBUTION_TRACE capture described below is historical. The current isolated LAPIS_LIFECYCLE_TRACE events and nalyze_lifecycle.py support multiple requests, explicit unsent outcomes, labelled stream attempts and URI/version matching. Unknown attribution remains explicit. See the [matrix](M8_3A_QUALIFICATION_MATRIX.md) and [results](M8_3A_SHARED_SERVER_RESULTS.md).
 
 Use monotonic clocks and correlate connection identity plus request ID. Record graph enqueue, completed pipe write, first and last reply bytes, decode and owner delivery. Record foreground enqueue, completed write, complete frame, parse, dispatch, handler and visible completion. Record edit write and matching diagnostic bytes and display. Retain missing and ambiguous events. The existing wire capture in IsolationPressure and stage probes in IsolationBench supply these observations for supported single-request cases. Stage probes alone cannot identify server execution. Multiple connections and overlapping requests need explicit identity validation before attribution.
 

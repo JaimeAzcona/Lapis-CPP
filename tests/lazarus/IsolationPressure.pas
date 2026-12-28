@@ -48,13 +48,21 @@ procedure WireDecode;
 procedure WireHoldDecoder(Hold: Boolean);
 // The client calls this on the UI thread when it is about to send an editor request.
 procedure WireBefore(const Method: String);
+procedure WireVisible(Client: Pointer; const Method: String);
+procedure WireArmVisible(Client: Pointer; const Method: String);
+procedure WireDiagnosticVisible(Client: Pointer; const Uri: String; Version: Integer);
+procedure WireArmDiagnostic(Client: Pointer; const Uri, Marker: String);
+procedure WireFlush;
+function WireAttemptBegin(Client: Pointer; const Scenario, Arm, Uri: String; Pair, BaseVersion: Integer; Warmup: Boolean): Int64;
+procedure WireAttemptVersion(Client: Pointer; Version: Integer);
+procedure WireAttemptEnd(Client: Pointer; Token: Int64; Completed: Boolean);
 var OnBefore: procedure(const Method: String) of object = nil;
 // The broker calls this only after accepting a request for transport.
 procedure WireGraphStarted(Ticket: Int64);
 var OnGraphStarted: procedure(Ticket: Int64) of object = nil;
 
 implementation
-uses fpjson, jsonparser, StrUtils, IsolationScenarios;
+uses fpjson, jsonparser, StrUtils, IsolationScenarios, IsolationLifecycle;
 
 type
   TChunk = record Last: Integer; Stamp: Int64 end;
@@ -301,6 +309,28 @@ end;
 
 procedure WireBefore(const Method: String);
 begin if Assigned(OnBefore) then OnBefore(Method) end;
+
+procedure WireVisible(Client: Pointer; const Method: String);
+begin LifeVisible(Client, Method) end;
+
+procedure WireArmVisible(Client: Pointer; const Method: String);
+begin LifeArmVisible(Client, Method) end;
+
+procedure WireDiagnosticVisible(Client: Pointer; const Uri: String; Version: Integer);
+begin LifeDiagnosticVisible(Client, Uri, Version) end;
+
+procedure WireArmDiagnostic(Client: Pointer; const Uri, Marker: String);
+begin LifeArmDiagnostic(Client, Uri, Marker) end;
+
+procedure WireFlush;
+begin LifeFlush end;
+
+function WireAttemptBegin(Client: Pointer; const Scenario, Arm, Uri: String; Pair, BaseVersion: Integer; Warmup: Boolean): Int64;
+begin Result := LifeAttemptBegin(Client, Scenario, Arm, Uri, Pair, BaseVersion, Warmup) end;
+procedure WireAttemptVersion(Client: Pointer; Version: Integer);
+begin LifeAttemptVersion(Client, Version) end;
+procedure WireAttemptEnd(Client: Pointer; Token: Int64; Completed: Boolean);
+begin LifeAttemptEnd(Client, Token, Completed) end;
 
 procedure WireDecode;
 begin WaitForSingleObject(DecoderMayGo, INFINITE) end;
