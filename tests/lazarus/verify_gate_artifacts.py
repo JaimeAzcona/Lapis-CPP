@@ -4,6 +4,7 @@ The caller must authenticate the preparation hashes and candidate independently.
 This verifier cannot authenticate a self-created preparation directory.
 """
 import csv
+import base64
 import hashlib
 import io
 import json
@@ -204,6 +205,14 @@ def _native_typing(read, manifest):
                     or any(b <= a for a, b in zip(stamps, stamps[1:]))
                     or stamps[0] <= int(condition["SaveQpc"])):
                 raise ValueError("wrong typing key identity or ordering")
+            for row, start in zip(rows, stamps):
+                end = int(row["EndQpc"])
+                if (end < start or abs(_number(row["Ms"]) -
+                        (end - start) * 1000 / run["frequency"]) > .01):
+                    raise ValueError("typing duration differs from native clock")
+            ime = [r for r in trace if r[1] == "input_method"]
+            if len(ime) != 1 or int(ime[0][2]) != 0 or int(ime[0][3]) < 0:
+                raise ValueError("missing or active input-method trace")
             if mode != "no-tab":
                 epoch = condition["Epoch"]
                 def events(name):
@@ -226,6 +235,8 @@ def _native_ui(read, manifest):
     if (run.get("sampler") != "WM_NULL" or type(run.get("frequency")) is not int
             or run["frequency"] <= 0 or run.get("executable_sha256") != _hash(read("gates/ui/devcpp.exe"))):
         raise ValueError("native UI identity differs")
+    if read("gates/ui/image.sha256").decode().strip() != run["executable_sha256"]:
+        raise ValueError("sampled UI process image differs")
     views = read("gates/ui/views.log").decode("utf-8-sig")
     _clean(views)
     _require(views, r"^0 failed\.")
@@ -237,6 +248,14 @@ def _native_ui(read, manifest):
         _require(views, r"^PASS " + re.escape(marker))
     rows = _csv(read("gates/ui/samples.csv"))
     _cadence(rows, run["frequency"])
+    marks = _csv(read("gates/ui/marks.csv"))
+    checks = [base64.b64decode(m["what64"], validate=True).decode("utf-8") for m in marks]
+    passed = [line[5:] for line in views.splitlines() if line.startswith("PASS ")]
+    stamps = [int(m["qpc"]) for m in marks]
+    if (not marks or checks != passed or any(m["ok"] != "1" for m in marks)
+            or any(b < a for a, b in zip(stamps, stamps[1:]))
+            or int(rows[0]["qpc"]) > stamps[0] or int(rows[-1]["qpc"]) < stamps[-1]):
+        raise ValueError("UI cadence does not cover the verified view actions")
     pid, hwnd = int(rows[0]["pid"]), int(rows[0]["hwnd"])
     if pid <= 0 or hwnd == 0:
         raise ValueError("invalid UI window identity")

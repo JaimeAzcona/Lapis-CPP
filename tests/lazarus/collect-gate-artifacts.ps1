@@ -22,6 +22,14 @@ function Logged([string]$log, [scriptblock]$run) {
     } finally { $ErrorActionPreference = $old }
     if ($code -ne 0) { throw "Native collector exited $code, see $log" }
 }
+function Hidden-Run([int]$seconds, [string]$command) {
+    # Windows PowerShell must resolve its own modules when invoked from pwsh.
+    $modules = $env:PSModulePath
+    try {
+        Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+        & $Hidden $seconds $command
+    } finally { $env:PSModulePath = $modules }
+}
 Push-Location $root
 try {
     if (git status --porcelain -- Source tests scripts) { throw 'Candidate source is dirty' }
@@ -51,13 +59,15 @@ try {
     Json "$typing/build.json" ($identity + @{ executable_sha256=$audit; build='SPIDER_MEMORY_AUDIT'; exit=0 })
     $typingArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot/measure-spider-typing.ps1`" -OutputDir `"$typing/native`" -Exe `"$slot/devcpp.exe`" -Rounds 5 -Keys 120 -Units 10000 -Ime off"
     Logged "$typing/run.log" {
-        & $Hidden 900 "powershell.exe $typingArgs"
+        Hidden-Run 900 "powershell.exe $typingArgs"
     }
     Json "$typing/run.json" ($identity + @{ executable_sha256=$audit; ime='off'; rounds=5; keys_per_round=120; units=10000; frequency=[Diagnostics.Stopwatch]::Frequency; exit=0 })
 
     $exe = "$root/third_party/out/IDE/devcpp.exe"
     if (!(Test-Path -LiteralPath $exe)) { throw 'Missing candidate IDE' }
     Copy-Item -LiteralPath $exe -Destination "$ui/devcpp.exe"
+    $uiHash = Hash "$ui/devcpp.exe"
+    if ((Hash $exe) -ne $uiHash) { throw 'UI executable copy differs' }
     $script = [IO.File]::ReadAllText("$PSScriptRoot/test-ide-views.ps1")
     function Replace-Once([string]$from, [string]$to) {
         if ([regex]::Matches($script, [regex]::Escape($from)).Count -ne 1) { throw "UI probe anchor changed: $from" }
@@ -66,19 +76,32 @@ try {
     # Preserve the original source directory when executing the instrumented copy.
     $script = $script.Replace('$PSScriptRoot', ("'" + $PSScriptRoot.Replace("'", "''") + "'"))
     $script = Replace-Once '$p = Start-Process $Exe' '$script:gateSampler = $null; $p = Start-Process $Exe'
+    $check = 'function Check([bool]$ok, [string]$what) {'
+    $mark = @'
+$script:gateMarks = New-Object 'Collections.Generic.List[string]'
+$script:gateMarks.Add('qpc,ok,what64')
+function Check([bool]$ok, [string]$what) {
+    $stamp = [Diagnostics.Stopwatch]::GetTimestamp()
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($what))
+    $script:gateMarks.Add("$stamp,$([int]$ok),$encoded")
+'@
+    $script = Replace-Once $check $mark
     $anchor = "if (`$main -eq [IntPtr]::Zero) { throw 'The IDE did not open' }"
     $replacement = $anchor + '; $script:gateSampler = [GateUiSampler]::new($main, "$OutputDir/samples.csv")'
     $script = Replace-Once $anchor $replacement
-    $script = Replace-Once '} finally { if (!$p.HasExited) { $p.Kill() } }' '} finally { if ($script:gateSampler) { $script:gateSampler.Dispose() }; if (!$p.HasExited) { $p.Kill() } }'
+    $script = Replace-Once '} finally { if (!$p.HasExited) { $p.Kill() } }' '} finally { [IO.File]::WriteAllLines("$OutputDir/marks.csv", $script:gateMarks); if ($script:gateSampler) { $script:gateSampler.Dispose() }; if (!$p.HasExited) { $p.Kill() } }'
     Text "$ui/views-probe.ps1" $script
     # The sampler class must be loaded in the hidden PowerShell process.
     $script = [IO.File]::ReadAllText("$ui/views-probe.ps1")
     $script = $script.Replace('Import-Module (Join-Path', ('Add-Type -Path ' + "'" + "$PSScriptRoot/GateUiSampler.cs".Replace("'", "''") + "'" + "`nImport-Module (Join-Path"))
     Text "$ui/views-probe.ps1" $script
     $args = "-NoProfile -ExecutionPolicy Bypass -File `"$ui/views-probe.ps1`" -Inside -Exe `"$exe`" -OutputDir `"$ui/native`""
-    Logged "$ui/views.log" { & $Hidden 150 "powershell.exe $args" }
+    Logged "$ui/views.log" { Hidden-Run 150 "powershell.exe $args" }
     Move-Item -LiteralPath "$ui/native/samples.csv" -Destination "$ui/samples.csv"
-    Json "$ui/run.json" ($identity + @{ executable_sha256=(Hash "$ui/devcpp.exe"); frequency=[Diagnostics.Stopwatch]::Frequency; exit=0; sampler='WM_NULL' })
+    Move-Item -LiteralPath "$ui/native/marks.csv" -Destination "$ui/marks.csv"
+    Move-Item -LiteralPath "$ui/native/samples.csv.image.sha256" -Destination "$ui/image.sha256"
+    if ((Hash $exe) -ne $uiHash -or (Get-Content "$ui/image.sha256" -Raw).Trim() -ne $uiHash) { throw 'UI executable identity changed' }
+    Json "$ui/run.json" ($identity + @{ executable_sha256=$uiHash; frequency=[Diagnostics.Stopwatch]::Frequency; exit=0; sampler='WM_NULL' })
     if (git status --porcelain -- Source tests scripts) { throw 'Candidate source changed during collection' }
     if ("$(git rev-parse HEAD)" -ne $candidate) { throw 'Candidate changed during collection' }
 } finally { Pop-Location }

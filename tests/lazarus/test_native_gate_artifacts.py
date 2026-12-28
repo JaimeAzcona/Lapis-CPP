@@ -1,4 +1,5 @@
 import hashlib
+import base64
 import json
 import unittest
 
@@ -29,23 +30,28 @@ class NativeGateTests(unittest.TestCase):
         for rnd in range(1, 6):
             for mode in ("no-tab", "mid-build", "settled"):
                 base = f"gates/typing/native/{rnd}-{mode}/"
-                self.put(base + "keys.csv", "Round,Mode,Ms,Qpc\n" +
-                         "".join(f"{rnd},{mode},1,{1000+i}\n" for i in range(120)))
+                self.put(base + "keys.csv", "Round,Mode,Ms,Qpc,EndQpc\n" +
+                         "".join(f"{rnd},{mode},1,{1000+i},{1001+i}\n" for i in range(120)))
                 self.put(base + "run.csv", "Round,Mode,Epoch,SwitchQpc,SaveQpc\n" +
                          f"{rnd},{mode},7,50,100\n")
-                self.put(base + "trace.csv", "10,build,7,0,0,0\n40,settled_paint,7,0,0,0\n60,stores,7,0,0,0\n")
+                self.put(base + "trace.csv", "10,build,7,0,0,0\n40,settled_paint,7,0,0,0\n60,stores,7,0,0,0\n70,input_method,0,0,0,0\n")
 
     def ui(self):
         exe = b"candidate binary"
         self.put("gates/ui/devcpp.exe", exe)
         self.put("gates/ui/run.json", json.dumps(dict(self.identity, sampler="WM_NULL", frequency=1000,
                                                      executable_sha256=hashlib.sha256(exe).hexdigest())))
+        self.put("gates/ui/image.sha256", hashlib.sha256(exe).hexdigest())
         self.put("gates/ui/views.log", "\n".join(
             [f"PASS {marker}, round {rnd}" for rnd in range(1, 4) for marker in
              ("the graph covers the editor", "Source shows the editor", "Spiderweb stays available")] +
             ["PASS typing in the restored editor reaches it", "PASS a double-click in the graph opens the file",
              "PASS opening from the graph reuses the document", "0 failed."]))
         self.put("gates/ui/samples.csv", "qpc,end_qpc,frequency,hwnd,pid,ok\n0,1,1000,3,4,1\n2,3,1000,3,4,1\n")
+        views = self.files["gates/ui/views.log"].decode().splitlines()
+        self.put("gates/ui/marks.csv", "qpc,ok,what64\n" + "".join(
+            "1,1," + base64.b64encode(line[5:].encode()).decode() + "\n"
+            for line in views if line.startswith("PASS ")))
 
     def test_typing_binding_and_phase(self):
         self.typing()

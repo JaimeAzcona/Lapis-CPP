@@ -53,7 +53,7 @@ public static class SpiderTyping {
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint msg,
         IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     // QPC at the start of each keystroke, to align stalls with the IDE trace.
-    public static long[] Starts;
+    public static long[] Starts, Ends;
     // A WM_NULL round trip just before the first key: a slow probe means the UI
     // thread was already busy, a fast probe and slow key mean the edit was slow.
     public static double Probe;
@@ -97,6 +97,7 @@ public static class SpiderTyping {
             throw new InvalidOperationException("No focused editor");
         double[] times = new double[count];
         Starts = new long[count];
+        Ends = new long[count];
         IntPtr ignored;
         long probe = Stopwatch.GetTimestamp();
         if (SendMessageTimeoutW(info.Focus, 0, IntPtr.Zero, IntPtr.Zero, 2, 3000, out ignored) == IntPtr.Zero)
@@ -110,7 +111,8 @@ public static class SpiderTyping {
                 SendMessageTimeoutW(info.Focus, 0x102, (IntPtr)120, (IntPtr)0x2d0001, 2, 3000, out result) == IntPtr.Zero ||
                 SendMessageTimeoutW(info.Focus, 0x101, (IntPtr)88, (IntPtr)0xc02d0001L, 2, 3000, out result) == IntPtr.Zero)
                 throw new TimeoutException("Editor did not accept a keystroke");
-            times[i] = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+            Ends[i] = Stopwatch.GetTimestamp();
+            times[i] = (Ends[i] - start) * 1000.0 / Stopwatch.Frequency;
         }
         return times;
     }
@@ -258,7 +260,8 @@ function Measure-Condition([int]$Round, [string]$Mode) {
         }
         [pscustomobject]$run | Export-Csv -LiteralPath "$dir\run.csv" -NoTypeInformation
         $starts = [SpiderTyping]::Starts
-        0..($times.Count - 1) | ForEach-Object { [pscustomobject]@{ Round = $Round; Mode = $Mode; Ms = $times[$_]; Qpc = $starts[$_] } } |
+        $ends = [SpiderTyping]::Ends
+        0..($times.Count - 1) | ForEach-Object { [pscustomobject]@{ Round = $Round; Mode = $Mode; Ms = $times[$_]; Qpc = $starts[$_]; EndQpc = $ends[$_] } } |
             Export-Csv -LiteralPath "$dir\keys.csv" -NoTypeInformation
         [void][LapisIde]::PostMessage($main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
         if (!$p.WaitForExit(15000)) { throw "IDE did not exit for $Mode" }

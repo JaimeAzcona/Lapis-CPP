@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 
 public sealed class GateUiSampler : IDisposable {
@@ -16,6 +17,7 @@ public sealed class GateUiSampler : IDisposable {
     readonly uint pid;
     readonly string path;
     readonly Thread thread;
+    readonly ManualResetEvent ready = new ManualResetEvent(false);
     readonly List<string> rows = new List<string>();
     volatile bool stop;
     Exception error;
@@ -23,8 +25,13 @@ public sealed class GateUiSampler : IDisposable {
         window = hwnd; path = output;
         uint tid = GetWindowThreadProcessId(hwnd, out pid);
         if (tid == 0 || pid == 0) throw new InvalidOperationException("No IDE window");
+        using (var process = Process.GetProcessById((int)pid))
+        using (var image = File.OpenRead(process.MainModule.FileName))
+        using (var sha = SHA256.Create())
+            File.WriteAllText(path + ".image.sha256", BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "").ToLowerInvariant());
         thread = new Thread(Sample) { IsBackground = true, Priority = ThreadPriority.Highest };
         thread.Start();
+        if (!ready.WaitOne(5000) || error != null) throw new InvalidOperationException("UI sampler did not start", error);
     }
     void Sample() {
         try {
@@ -37,15 +44,22 @@ public sealed class GateUiSampler : IDisposable {
                     SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero, 2, 50, out result) != IntPtr.Zero;
                 long b = Stopwatch.GetTimestamp();
                 rows.Add(string.Join(",", a, b, Stopwatch.Frequency, window.ToInt64(), pid, ok ? 1 : 0));
+                ready.Set();
                 if (!ok) break;
                 Thread.Sleep(1);
             }
-        } catch (Exception e) { error = e; }
+        } catch (Exception e) { error = e; ready.Set(); }
     }
     public void Dispose() {
         stop = true;
         if (!thread.Join(10000)) throw new TimeoutException("UI sampler did not stop");
         if (error != null) throw new InvalidOperationException("UI sampler failed", error);
+        // Capture the final boundary before the test closes the window.
+        IntPtr result;
+        long a = Stopwatch.GetTimestamp();
+        bool ok = SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero, 2, 50, out result) != IntPtr.Zero;
+        long b = Stopwatch.GetTimestamp();
+        rows.Add(string.Join(",", a, b, Stopwatch.Frequency, window.ToInt64(), pid, ok ? 1 : 0));
         using (var f = new StreamWriter(path, false)) {
             f.WriteLine("qpc,end_qpc,frequency,hwnd,pid,ok");
             foreach (string row in rows) f.WriteLine(row);
