@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$Preparation,
       [Parameter(Mandatory)][string]$Hidden)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$prep = [IO.Path]::GetFullPath($Preparation)
+$prep = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Preparation)
 $Hidden = (Resolve-Path -LiteralPath $Hidden).Path
 function Hash([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Json([string]$p, $v) {
@@ -35,6 +35,7 @@ try {
     [void][IO.Directory]::CreateDirectory($ui)
     $slot = "$root/third_party/out/gate-audit-$([guid]::NewGuid().ToString('N'))"
     [void][IO.Directory]::CreateDirectory($slot)
+    [void][IO.Directory]::CreateDirectory("$slot/units")
     $sdk = "$root/third_party/lazarus/sdk/{app}"
     $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
     $oldPath = $env:Path
