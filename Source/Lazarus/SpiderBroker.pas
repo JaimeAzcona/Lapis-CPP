@@ -13,6 +13,7 @@ interface
 uses Windows, Classes, SysUtils, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames, SpiderAnalysisPolicy;
 
 const
+  GraphTickTracking = {$IFDEF LAPIS_QUAL_TICKS}True{$ELSE}False{$ENDIF};
   GraphReplyLimit = 8 * 1024 * 1024; // a larger reply is read and dropped
   GraphReservation = 2 * GraphReplyLimit; // all reply text not yet decoded
   GraphRetainLimit = 2 * 1024 * 1024; // items kept from one reply
@@ -88,6 +89,7 @@ type
     StoredPeak: Int64; // reply text
     LongestTickUs: Int64; // by the clock
     BusiestTick: QWord;   // most processor cycles the UI thread used in a tick
+    TickWallTicks, TickThreadCycles: QWord; // cumulative UI tick measurements
   end;
 
   // Counts reply text from the first stored byte until the decoder frees it.
@@ -1497,9 +1499,11 @@ begin
   if (FTimer <> nil) and (FWork.Count = 0) then FTimer.Enabled := False;
   QueryPerformanceCounter(Ended);
   QueryPerformanceFrequency(Rate);
+  {$IFDEF LAPIS_QUAL_TICKS}Inc(FStats.TickWallTicks, QWord(Ended - Began));{$ENDIF}
   Ended := (Ended - Began) * 1000000 div Rate;
   if Ended > FStats.LongestTickUs then FStats.LongestTickUs := Ended;
   QueryThreadCycleTime(GetCurrentThread, Now);
+  {$IFDEF LAPIS_QUAL_TICKS}Inc(FStats.TickThreadCycles, Now - Used);{$ENDIF}
   if Now - Used > FStats.BusiestTick then FStats.BusiestTick := Now - Used;
 end;
 

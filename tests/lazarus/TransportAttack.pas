@@ -154,6 +154,7 @@ var W: TWire; Act: TAct; Actor: TActor; Catch: TCatcher; Lane: TLossLane; Hold: 
     end;
   end;
   function Ended: Boolean; begin Tally; Result := Freed = W.Calls.Count end;
+  function Written: Boolean; begin Result := W.Client.OutboxIdle end;
 
 begin
   Catch := TCatcher.Create;
@@ -172,6 +173,7 @@ begin
         W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
         W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
         for I := 1 to Count do W.Ask('t/mute').OnDone := Actor.Run;
+        Must(Await(Written, 5000), 'the requests precede the malformed reply on the wire');
         W.Write(Framed(Nobody));
         Catch.Await(Ended, 5000);
         for I := 1 to 20 do Catch.Pump(5);
@@ -206,6 +208,7 @@ begin
         W.Client.SideLane := Hold;
         for I := 1 to 3 do W.Client.SideRequest('g', '{"pressure":{"mute":true}}');
         for I := 1 to 2 do W.Ask('t/mute');
+        Must(Await(Written, 5000), 'the requests precede the malformed reply on the wire');
         W.Write(Framed(Nobody));
         Catch.Await(Ended, 5000);
         for I := 1 to 20 do Catch.Pump(5);
@@ -849,6 +852,11 @@ var W: TWild; I, N, Baseline: Integer; Ok: Boolean; Used, Left: Int64; Lost: Boo
   procedure Mute;
   var I: TGraphIntent; T: QWord; Ticket: Int64;
   begin
+    // The random run may have suspended a previous broker lease. Start a
+    // separate broker for this deliberate abandoned-request recovery probe.
+    FreeAndNil(W.H.Broker);
+    W.H.Broker := TClockBroker.Create(W.H.Manager, Permit, False);
+    W.H.Tickets.Clear;
     I := Default(TGraphIntent);
     I.Method := 'callHierarchy/outgoingCalls';
     I.Path := Files + W.Names[0];

@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,40 +8,62 @@ import unittest
 from qualify_passive import evaluate, validate_evidence, LIMITS, ARMS
 
 
-def fixture():
-    blocks = [dict(id=f'b{i}', project=f'p{i}', stratum='cpp-indexed') for i in range(3)]
-    cells = [dict(stratum='cpp-indexed', operation=op, mode=mode, limit_ms=n, attempts=4)
+def fixture(block_count=3, attempts=4):
+    blocks = [dict(id=f'b{i}', project=f'p{i}', stratum='cpp-indexed') for i in range(block_count)]
+    cells = [dict(stratum='cpp-indexed', operation=op, mode=mode, limit_ms=n, attempts=attempts)
              for (op, mode), n in LIMITS.items()]
     manifest = dict(version=1, replicates=3000, alpha=.05, seed=34, minimum_projects=3,
                     blocks=blocks, cells=cells, progress=[dict(block=b['id'], minimum=2) for b in blocks])
     rows = [dict(block=b['id'], operation=op, attempt=i, arm=a,
                  status='delivered', latency_ms=10, client_ms=1, contention='none', wire_ms=5)
             for b in blocks for op in sorted({op for op, _ in LIMITS})
-            for i in range(1, 5) for a in ('m7', 'off', 'on')]
+            for i in range(1, attempts + 1) for a in ('m7', 'off', 'on')]
     rows += [dict(kind='progress', block=b['id'], confirmed=2, eligible=4) for b in blocks]
     return manifest, rows
 
 
 class EvaluationTests(unittest.TestCase):
     def test_evidence_inventory(self):
-        m, rows = fixture()
+        m, rows = fixture(30, 20)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'receipt').write_bytes(b'example')
-            digest = hashlib.sha256(b'example').hexdigest()
-            m['runs'] = {b['id']: {a: dict(id=b['id'] + a, status='complete', file='receipt', sha256=digest)
-                                   for a in ARMS} for b in m['blocks']}
-            m['gates'] = {g: dict(status='pass', file='receipt', sha256=digest)
-                          for g in ('functional', 'typing', 'ui', 'memory', 'freshness', 'recovery', 'stress', 'legacy')}
+            def save(name, data):
+                raw = json.dumps(data).encode()
+                (root / name).write_bytes(raw)
+                return dict(file=name, sha256=hashlib.sha256(raw).hexdigest())
+            m.update(candidate='a' * 40, contract_sha256='b' * 64, minimum_projects=30,
+                     blocks_per_stratum={'cpp-indexed': 30},
+                     tools={t: 'c' * 64 for t in ('m7', 'clangd', 'node', 'pyright')},
+                     workload_sha256='d' * 64, schedule=[], opportunities={}, runs={})
+            for p in m['progress']: p['minimum'] = 16
             for r in rows:
-                if r.get('kind') == 'progress': r['proof'] = 'test-proof'
-                else: r['run_id'] = r['block'] + r['arm']
+                if r.get('kind') != 'progress': r['run_id'] = r['block'] + r['arm']
+                else: r['eligible'] = r['confirmed'] = 20
+            for b in m['blocks']:
+                bid = b['id']
+                m['runs'][bid] = {}
+                for arm in ARMS:
+                    rid = bid + arm
+                    seq = len(m['schedule'])
+                    m['schedule'].append(dict(block=bid, arm=arm, id=rid))
+                    receipt = dict(id=rid, block=bid, arm=arm, candidate=m['candidate'],
+                                   contract_sha256=m['contract_sha256'], status='complete',
+                                   sequence=seq, started_ns=seq * 2, ended_ns=seq * 2 + 1,
+                                   attempts=[r for r in rows if r.get('block') == bid and r.get('arm') == arm])
+                    m['runs'][bid][arm] = dict(id=rid, status='complete', **save(rid, receipt))
+                m['opportunities'][bid] = {f'f{i}': [1, f'truth{i}'] for i in range(1, 21)}
+                proof = dict(block=bid, candidate=m['candidate'], facts=[
+                    dict(id=f'f{i}', revision=1, current_revision=1, fact_sha256=f'truth{i}', validated=True)
+                    for i in range(1, 21)])
+                next(r for r in rows if r.get('kind') == 'progress' and r['block'] == bid)['proof'] = save(bid, proof)
+            m['gates'] = {g: dict(status='pass', **save(g, dict(gate=g, status='pass', candidate=m['candidate'],
+                          contract_sha256=m['contract_sha256'])))
+                          for g in ('functional', 'typing', 'ui', 'memory', 'freshness', 'recovery', 'stress', 'legacy')}
             self.assertFalse(validate_evidence(m, rows, root))
             rows[0]['run_id'] = 'wrong'
             self.assertTrue(validate_evidence(m, rows, root))
-            rows[0]['run_id'] = rows[0]['block'] + rows[0]['arm']
-            (root / 'receipt').write_bytes(b'changed')
-            self.assertTrue(validate_evidence(m, rows, root))
+            (root / 'b0m7').write_bytes(b'changed')
+            with self.assertRaises(ValueError): validate_evidence(m, rows, root)
 
     def test_complete(self):
         m, r = fixture()

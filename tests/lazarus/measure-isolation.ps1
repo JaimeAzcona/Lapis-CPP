@@ -16,7 +16,7 @@ param(
     [string]$M7Source = 'third_party/out/m83/m7/Source',
     [string]$OutputDir = 'third_party/out/m83/gate',
     [string]$Hidden = 'third_party/out/HiddenDesktop.exe',
-    [switch]$SelfTest, [switch]$Build, [switch]$TickSteps, [switch]$Trace, [switch]$Peer, [switch]$Report,
+    [switch]$SelfTest, [switch]$Build, [switch]$QualProbe, [switch]$TickSteps, [switch]$Trace, [switch]$Peer, [switch]$Report,
     [switch]$Dialog, [switch]$Memory, [switch]$Form,
     [ValidateSet('','cpp','c','py')][string]$Live = '', [switch]$Index,
     # clangd with the reference limit of the product instead of complete lists.

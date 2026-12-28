@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import random
+import re
 from pathlib import Path
 
 ARMS = ('m7', 'off', 'on')
@@ -249,6 +250,27 @@ def validate_evidence(manifest, rows, root):
     errors = []
     runs = manifest.get('runs', {})
     blocks = {b['id'] for b in manifest['blocks']}
+    strata = Counter(b['stratum'] for b in manifest['blocks'])
+    if not strata or dict(strata) != manifest.get('blocks_per_stratum') or min(strata.values()) < 2:
+        errors.append('frozen block inventory differs from the approved design')
+    for stratum in strata:
+        projects = Counter(b['project'] for b in manifest['blocks'] if b['stratum'] == stratum)
+        if manifest.get('design') == 'fixed-corpus':
+            if min(projects.values()) < manifest.get('minimum_sessions', 0) or manifest.get('minimum_sessions', 0) < 2:
+                errors.append(f'insufficient fixed-corpus sessions {stratum}')
+        elif len(projects) < manifest.get('minimum_projects', 0) or manifest.get('minimum_projects', 0) < 2:
+            errors.append(f'insufficient independent projects {stratum}')
+    if any(c['attempts'] < 1 for c in manifest['cells']):
+        errors.append('insufficient frozen attempt count')
+    if any(p['minimum'] < 1 for p in manifest['progress']):
+        errors.append('insufficient semantic progress floor')
+    if not re.fullmatch(r'[0-9a-f]{40}', manifest.get('candidate', '')):
+        errors.append('invalid candidate commit')
+    if not re.fullmatch(r'[0-9a-f]{64}', manifest.get('workload_sha256', '')):
+        errors.append('invalid workload hash')
+    tools = manifest.get('tools', {})
+    if any(not re.fullmatch(r'[0-9a-f]{64}', tools.get(t, '')) for t in ('m7', 'clangd', 'node', 'pyright')):
+        errors.append('missing pinned control or server hashes')
     expected = {(b, a) for b in blocks for a in ARMS}
     if not isinstance(runs, dict) or set(runs) != blocks:
         return ['missing run inventory']
@@ -257,23 +279,69 @@ def validate_evidence(manifest, rows, root):
             errors.append(f'incomplete run arms {bid}')
     if errors:
         return errors
+    def read_evidence(item, label):
+        path = (root / item['file']).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise ValueError(f'missing or unsafe evidence {label}')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != item.get('sha256'):
+            raise ValueError(f'evidence hash mismatch {label}')
+        return json.loads(raw.decode('utf-8-sig'))
+
+    schedule = manifest.get('schedule', [])
+    planned = {(entry['block'], entry['arm']): entry['id'] for entry in schedule}
+    positions = {(entry['block'], entry['arm']): i for i, entry in enumerate(schedule)}
+    if len(schedule) != len(expected) or set(planned) != expected or len(set(planned.values())) != len(expected):
+        errors.append('invalid frozen run schedule')
+    if not manifest.get('candidate') or not manifest.get('tools') or not manifest.get('workload_sha256'):
+        errors.append('missing candidate, tools or workload identity')
+    if errors:
+        return errors
     run_ids = [runs[b][a].get('id') for b, a in expected]
     if len(set(run_ids)) != len(run_ids):
         errors.append('duplicate run identities')
+    recorded_rows = []
+    times = []
     for bid, arm in expected:
         run = runs[bid][arm]
-        if not run.get('id') or run.get('status') != 'complete':
+        if run.get('id') != planned[bid, arm] or run.get('status') != 'complete':
             errors.append(f'incomplete run {bid}/{arm}')
             continue
-        path = (root / run['file']).resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file():
-            errors.append(f'missing or unsafe receipt {bid}/{arm}')
-        elif hashlib.sha256(path.read_bytes()).hexdigest() != run.get('sha256'):
-            errors.append(f'receipt hash mismatch {bid}/{arm}')
+        receipt = read_evidence(run, f'{bid}/{arm}')
+        if (receipt.get('id'), receipt.get('block'), receipt.get('arm'), receipt.get('candidate'),
+            receipt.get('contract_sha256'), receipt.get('status')) != (
+                run['id'], bid, arm, manifest['candidate'], manifest['contract_sha256'], 'complete'):
+            errors.append(f'receipt identity mismatch {bid}/{arm}')
+        start, end = receipt.get('started_ns'), receipt.get('ended_ns')
+        if (type(start) is not int or type(end) is not int or end <= start
+                or receipt.get('sequence') != positions[bid, arm]):
+            errors.append(f'invalid run ordering {bid}/{arm}')
+        else:
+            times.append((positions[bid, arm], start, end))
+        recorded_rows.extend(receipt.get('attempts', []))
+    ordered = sorted(times)
+    if any(a[2] > b[1] for a, b in zip(ordered, ordered[1:])):
+        errors.append('overlapping or out-of-order runs')
+    actual_rows = [r for r in rows if r.get('kind') != 'progress']
+    canonical = lambda r: json.dumps(r, sort_keys=True, allow_nan=False)
+    if Counter(map(canonical, recorded_rows)) != Counter(map(canonical, actual_rows)):
+        errors.append('attempt stream differs from native receipts')
     for row in rows:
         if row.get('kind') == 'progress':
-            if not row.get('proof'):
-                errors.append(f'missing semantic proof {row.get("block")}')
+            bid = row.get('block')
+            proof = read_evidence(row['proof'], f'progress/{bid}')
+            expected_facts = manifest.get('opportunities', {}).get(bid, {})
+            facts = proof.get('facts', [])
+            ids = [f.get('id') for f in facts]
+            if (proof.get('block') != bid or proof.get('candidate') != manifest['candidate']
+                    or len(expected_facts) < next(p['minimum'] for p in manifest['progress'] if p['block'] == bid)
+                    or len(ids) != len(set(ids))
+                    or row.get('eligible') != len(expected_facts) or row.get('confirmed') != len(facts)):
+                errors.append(f'invalid semantic proof {bid}')
+            for fact in facts:
+                if (fact.get('validated') is not True or fact.get('current_revision') != fact.get('revision')
+                        or expected_facts.get(fact.get('id')) != [fact.get('revision'), fact.get('fact_sha256')]):
+                    errors.append(f'unverified semantic fact {bid}/{fact.get("id")}')
             continue
         try:
             run = runs[row['block']][row['arm']]
@@ -283,9 +351,10 @@ def validate_evidence(manifest, rows, root):
             errors.append('attempt outside run inventory')
     for gate in ('functional', 'typing', 'ui', 'memory', 'freshness', 'recovery', 'stress', 'legacy'):
         item = manifest.get('gates', {}).get(gate, {})
-        path = (root / item.get('file', '')).resolve()
-        if (item.get('status') != 'pass' or not path.is_relative_to(root.resolve()) or not path.is_file()
-                or hashlib.sha256(path.read_bytes()).hexdigest() != item.get('sha256')):
+        gate_result = read_evidence(item, f'gate/{gate}')
+        if (item.get('status') != 'pass' or gate_result.get('status') != 'pass'
+                or gate_result.get('gate') != gate or gate_result.get('candidate') != manifest['candidate']
+                or gate_result.get('contract_sha256') != manifest['contract_sha256']):
             errors.append(f'missing or failed required gate {gate}')
     return errors
 
@@ -307,7 +376,8 @@ def main():
         if manifest.get('contract_sha256') != args.contract_sha256.lower():
             raise ValueError('evidence contract identity mismatch')
         for key in ('version', 'design', 'blocks', 'cells', 'progress', 'replicates', 'alpha', 'seed',
-                    'minimum_projects', 'minimum_sessions', 'fixed_projects', 'session_protocol'):
+                    'minimum_projects', 'minimum_sessions', 'fixed_projects', 'session_protocol',
+                    'candidate', 'tools', 'workload_sha256', 'schedule', 'opportunities', 'blocks_per_stratum'):
             if manifest.get(key) != contract.get(key):
                 raise ValueError(f'evidence differs from frozen contract: {key}')
         rows = [json.loads(line) for line in args.attempts.read_text(encoding='utf-8-sig').splitlines()]

@@ -585,13 +585,14 @@ var H: THost; S: TPeerSession; Way: TWay; Id, N: Integer; Ids: TArray<Integer>; 
   function OnWire: Boolean; begin Ids := GraphIds; Result := Length(Ids) = 1 end;
 begin
   KeepLogs;
-  H := THost.Create;
-  try
-    S := H.Open('a.cpp', 'int a;');
-    H.Broker.Limits.Owed := 100; // none of these is ever answered
-    for Way := Low(Way) to High(Way) do begin
+  // A muted request keeps its wire debt after cancellation. Each case gets
+  // a fresh server lease so the next case can actually reach the wire.
+  for Way := Low(Way) to High(Way) do begin
+    ClearLogs;
+    H := THost.Create;
+    try
+      S := H.Open('a.cpp', 'int a;');
       H.Settle;
-      ClearLogs;
       H.Broker.BeginBatch(1);
       Ticket := H.Submit('{"mute":true}');
       T := GetTickCount64 + 5000;
@@ -610,8 +611,8 @@ begin
       N := InLogs('cancel #' + IntToStr(Ids[0]) + #10);
       Text := Format('a request %s is cancelled once, %d times, and ends as %s', [Title[Way], N, OutcomeName[H.Last]]);
       if Way in [wyRequest, wyEdit] then Must((N = 1) and (H.Tickets[Ticket] = 1), Text) else Keep((N = 1) and (H.Tickets[Ticket] = 1), Text);
-    end;
-  finally H.Free end;
+    finally H.Free end;
+  end;
 end;
 
 { I20: the list of owed replies read without its lock. One missed ID cannot be

@@ -339,7 +339,7 @@ function Invoke-Preparation {
     $lines = @(Get-Content -LiteralPath $log)
     $last = "$($lines[-1])"
     if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^\s*FAIL') { throw "The regressions failed, see $log" }
-    foreach ($part in @('-Build'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
+    foreach ($part in @('-Build','-QualProbe'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
     }

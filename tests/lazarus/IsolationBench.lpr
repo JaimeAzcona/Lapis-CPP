@@ -56,6 +56,9 @@ type
     {$IFNDEF CONTROL}
     Broker: TGraphBroker;
     FormTickets: TDictionary<Int64, Boolean>;
+    QualLines: TDictionary<Int64, Integer>;
+    QualUnique: TDictionary<Integer, Boolean>;
+    QualRejected: Integer;
     FormSubmitted, FormSent, FormCompleted, FormUnsent, FormHeld: Integer;
     Outcomes: array[0..Ord(High(TGraphOutcome))] of Integer; // of the stream
     Finished, Late: Integer; // single graph requests, and those the product would have given up

@@ -1,3 +1,13 @@
+## Transport and qualification preparation checkpoint · 2026-12-28
+
+**NO-GO for full qualification.** Architecture and measurement direction are approved. Final sample design, numeric contract and campaign execution remain unapproved.
+
+- Integrated preparation at 4481901 passed file-watch and isolation but stopped after four transport fixture failures. Partial evidence remains in `third_party/out/m83/prep-resume-4481901` and `third_party/out/m83-regressions-7a55401b0c2f482fa1d9ce20d9aabae6-transport`.
+- Corrected fixture sequencing for muted leases, malformed replies and the global debt fence. Focused transport cases passed. Product snapshot admission retains locally authoritative size without didOpen support.
+- Qualification evaluation checks pinned evidence, inventories, proofs and gate receipts. Opt-in native instrumentation records tick costs and fixture proof identities. Independent review found remaining provenance, gate and semantic-proof binding gaps. Complete client overhead and diagnostic correlation remain unverified and cannot certify a pass.
+- Candidate and M7 exploratory builds succeeded under `IsolationGate-b83a2026122800000000000000000001`. A serialized three-block clean pilot and fresh integrated preparation remain to be run. The fixed generated corpus cannot establish independent-project inference.
+
+
 ## Snapshot correction after integrated preparation · 2026-12-28
 
 **NO-GO.** Commit 17171a1 preparation reached file-watch with four failures. The new cache omitted local snapshot size when a server did not advertise didOpen. The owned preparation was stopped after this invalidating defect was identified. Partial logs remain in `third_party/out/m83/prep-resume-17171a1` and `m83-regressions-6a11cf262e974ca6bc41eceb639c7c7a`. No ALL PASSED marker was produced.

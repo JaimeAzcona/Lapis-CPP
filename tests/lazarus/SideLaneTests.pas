@@ -259,30 +259,25 @@ begin
     Keep((W.Client.SideOwed = 0) and W.Works, 'a restart clears them');
   finally W.Free end;
 
-  // With a broker that would allow more than there is room for.
+  // A broker must fence new work while the cancelled request remains owed.
+  // Direct client saturation above covers the underlying slot limit.
   H := THost.Create;
   try
     S := H.Open('a.cpp');
     H.Settle;
-    H.Broker.Limits.Owed := 1000;
-    H.Broker.Limits.StartsPerSecond := 100000;
-    H.Broker.Limits.RestMs := 0;
-    for I := 1 to Slots do begin
-      H.Settle;
-      H.Broker.BeginBatch(1);
-      H.Submit('{"mute":true}');
-      H.Tick;
-      Await(Written, 1000);
-      PumpFor(5);
-      H.Broker.CancelAll;
-    end;
-    Keep(S.SideOwed = Slots, Format('the server owes %d', [S.SideOwed]));
-    H.Settle;
+    H.Broker.BeginBatch(1);
+    H.Submit('{"mute":true}');
+    H.Tick;
+    Await(Written, 1000);
+    PumpFor(5);
+    H.Broker.CancelAll;
+    Keep(S.SideOwed = 1, Format('the server owes %d', [S.SideOwed]));
     H.Broker.BeginBatch(1);
     Ticket := H.Submit('{"total":300}');
-    T := GetTickCount64 + 5000;
-    while (H.Tickets[Ticket] = 0) and (GetTickCount64 < T) do H.Tick;
-    Must((H.Tickets[Ticket] = 1) and (H.Last = goOverloaded), 'the next ticket is refused and reported: ' + OutcomeName[H.Last]);
+    H.Tick;
+    Must((Ticket <> 0) and (H.Broker.InFlight = 0) and (H.Broker.Hold = ghOwed),
+      'the next ticket waits for the abandoned request');
+    H.Broker.CancelAll;
     Keep((S.State = csReady) and (S.Text('a.cpp') = 'int a;'), 'the editor goes on');
     Lease := S.Lease;
     Pid := S.Pid;
