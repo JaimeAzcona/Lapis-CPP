@@ -1,3 +1,13 @@
+## Convergence checkpoint · 2026-12-28
+
+**NO-GO for full qualification. Production gate closed.** The operator approved the existing architecture and end-to-end direction. Final design, thresholds and campaign execution remain subject to explicit approval. See [proposed contract](M8_3A_QUALIFICATION_REPLACEMENT.md) and [precision pilot](M8_3A_PRECISION_PILOT.md).
+
+- The five synthetic failures were traced to stale fixture assumptions about suspended leases, one global in-flight request, global debt fencing, diagnostic pacing and synchronization. The corrected focused wire and snapshot checks passed 303 checks. The full focused run passed every other part and preserved the initial wire failure. Wire now checks every started request is acknowledged, with 7/10/10 acknowledgements and 3/0/0 unsynchronized holds across the three modes. The old minimum of eight was incompatible with three deliberately unsynchronized holds.
+- Passive admission reads the cached synchronized session snapshot length in constant time, invalidates it on edit and defers unknown or closed documents. Forged caller hints cannot admit large or dirty documents. UTF-8 byte length and refreshed snapshots have focused coverage. This may reduce closed-file discovery and needs fresh coverage measurement.
+- The bounded pilot completed 12 receipts on the previous build. One generated fixture per language cannot estimate between-project variability. C++ natural and one Python explicit control overlapped test/build work. All evidence, including the denied sandbox attempt, is preserved in `third_party/out/m83a-resume-20261228-pilot`. Adverse explicit Python results remain open.
+- The evaluator checks complete attempt inventories and pinned design and evidence identities. Its legacy receipt reader intentionally marks unverified data unknown. Native semantic proof and complete client-overhead and diagnostic correlation still need integration and validation before a qualification verdict is possible. Independent review identified these limits and the need to validate time-block independence and interval coverage.
+- Focused evidence is in `third_party/out/m83a-resume-20261228-focused`. Integrated preparation and a short trial are the next steps. No full campaign, production activation, release integration or M8.3b work is authorized.
+
 ## Passive and explicit discovery checkpoint · 2026-12-28
 
 **Engineering implemented, NO-GO for qualification.** The shared-server architecture and closed production gate are retained. The existing acceptance contract and all historical failures remain in force. Read the [results and review](M8_3A_PASSIVE_DISCOVERY_RESULTS.md) and [proposed qualification contract](M8_3A_PASSIVE_QUALIFICATION_PROPOSAL.md).

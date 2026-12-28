@@ -5,7 +5,7 @@
 # Ends with exit code 1 if anything failed.
 export MSYS2_ARG_CONV_EXCL='*'
 cd "$(dirname "$0")/../.." || exit 9
-W=$(cygpath -w "$PWD"); O=third_party/out/${1:?name of an output folder}; mkdir -p "$O"; WO="$W\\third_party\\out\\$1"
+W=$(cygpath -w "$PWD"); O=third_party/out/${1:?name of an output folder}; [ ! -e "$O" ] || { echo "Output already exists"; exit 9; }; mkdir -p "$O"; WO="$W\\third_party\\out\\$1"
 PS="powershell -NoProfile -ExecutionPolicy Bypass -File"
 H=$O/HiddenDesktop.exe; E="$W\\third_party\\out\\EditorTests\\EditorTests.exe"
 [ -f "$H" ] || powershell -NoProfile -Command "Add-Type -Path '$W\\tests\\lazarus\\HiddenDesktop.cs' -OutputAssembly '$WO\\HiddenDesktop.exe' -OutputType ConsoleApplication" || exit 9
@@ -24,12 +24,12 @@ for t in Isolation "Core -Toolchains" IDE; do n=${t%% *}; $PS scripts/build-laza
 for m in documents spider-host spider-python language-guards; do mkdir -p $O/cfg-$m; "$H" 900 "\"$E\" --$m -c \"$WO\\cfg-$m\"" > $O/$m.log 2>&1; told $m $?; done
 for s in test-python test-recovery test-diagnostics test-spider-debug; do "$H" 1900 "$PS $W\\tests\\lazarus\\$s.ps1" > $O/$s.log 2>&1; told $s $?; done
 $PS tests/lazarus/test-ide-views.ps1 > $O/test-ide-views.log 2>&1; told test-ide-views $?
-$PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 > $O/locations.log 2>&1; told locations $?
-$PS tests/lazarus/test-file-watch.ps1 > $O/file-watch.log 2>&1; told file-watch $?
-$PS tests/lazarus/test-transport.ps1 -Out TransportTests > $O/transport.log 2>&1; told transport $?
+$PS tests/lazarus/test-locations.ps1 -Seeds 1,2,3 -Out "$1-locations" > $O/locations.log 2>&1; told locations $?
+$PS tests/lazarus/test-file-watch.ps1 -Out "$1-file-watch" > $O/file-watch.log 2>&1; told file-watch $?
+$PS tests/lazarus/test-transport.ps1 -Out "$1-transport" > $O/transport.log 2>&1; told transport $?
 grep -a "^  FAIL" $O/transport.log
-$PS tests/lazarus/test-methods.ps1 -Seconds 14400 > $O/methods.log 2>&1; told methods $?
-$PS tests/lazarus/test-pyright-pauses.ps1 > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
+$PS tests/lazarus/test-methods.ps1 -Seconds 14400 -Out "$1-methods" > $O/methods.log 2>&1; told methods $?
+$PS tests/lazarus/test-pyright-pauses.ps1 -Out "$1-pauses" > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
 $PS tests/lazarus/test-campaign.ps1 > $O/campaign.log 2>&1; told campaign $?
 # The gate is closed: the program must not contain the graph's requests. The other
 # name is a control, which shows that the search itself works.

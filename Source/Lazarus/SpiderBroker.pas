@@ -56,7 +56,7 @@ type
     Method, Path: String;
     Params: String; // JSON text
     Needs: TLspFeatures;
-    DocumentBytes: Integer; // size of the current source snapshot, supplied by its owner
+    DocumentBytes: Integer; // legacy hint, ignored for admission; session owns the snapshot size
     Focus: Boolean; // before any breadth work
     Origin: TGraphOrigin; // of an item in Params; zero for none
     Receiver: TGraphReceiver;
@@ -902,7 +902,7 @@ end;
 function TGraphBroker.DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision;
 begin
   if Slow then Exit(pdSlow);
-  Result := PassiveDecision(Session.ServerName, Intent.Method, Intent.Path, Intent.Params, Intent.DocumentBytes, Cost);
+  Result := PassiveDecision(Session.ServerName, Intent.Method, Intent.Path, Intent.Params, Session.DocumentSnapshotBytes(Intent.Path), Cost);
 end;
 
 function TGraphBroker.Clock: QWord;

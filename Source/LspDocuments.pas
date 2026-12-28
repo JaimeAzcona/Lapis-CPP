@@ -23,6 +23,7 @@ type
       Version: Integer; // zero while disconnected
       Revision: Int64; // local, never reused when a path is reopened
       Dirty: Boolean;
+      SnapshotBytes: Integer; // zero when the current text is unknown
     end;
   private
     FItems: TObjectDictionary<String, TDocument>;
@@ -45,6 +46,8 @@ type
     procedure Disconnect;
     function HasDocuments: Boolean;
     function RevisionOf(const Path: String): Int64;
+    // UTF-8 bytes of the last synchronized current snapshot, or zero if unknown.
+    function SnapshotBytesOf(const Path: String): Integer;
     // The version last sent for an open document; -1 if this set does not track it.
     function VersionOf(const Path: String): Integer;
     property Revision: Int64 read FRevision;
@@ -177,6 +180,14 @@ begin
   else Result := 0;
 end;
 
+function TLspDocuments.SnapshotBytesOf(const Path: String): Integer;
+var D: TDocument;
+begin
+  Result := 0;
+  if FItems.TryGetValue(Key(Path), D) and (D.Version > 0) and not D.Dirty then
+    Result := D.SnapshotBytes;
+end;
+
 function TLspDocuments.VersionOf(const Path: String): Integer;
 var D: TDocument;
 begin
@@ -195,6 +206,7 @@ begin
   {$IFDEF FPC}
   if FSync.Change = lcIncremental then D.SentText := Text;
   if not FSync.OpenClose then Exit;
+  D.SnapshotBytes := Length(Text);
   {$ENDIF}
   Doc := TJSONObject.Create;
   Doc.AddPair('uri', PathToUri(D.Path));
@@ -259,6 +271,7 @@ begin
   // During startup didOpen will read the latest contents itself.
   if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
   Touch(D);
+  D.SnapshotBytes := 0;
   D.Dirty := True;
   FTimer.Enabled := False;
   FTimer.Enabled := True;
@@ -294,6 +307,7 @@ begin
   end;
   {$ENDIF}
   if not FRead(D.Path, Text) then Exit(False);
+  {$IFDEF FPC}D.SnapshotBytes := Length(Text);{$ENDIF}
   Inc(D.Version);
   Doc := TJSONObject.Create.AddPair('uri', PathToUri(D.Path));
   Doc.AddPair('version', {$IFDEF FPC}TJSONIntegerNumber{$ELSE}TJSONNumber{$ENDIF}.Create(D.Version));

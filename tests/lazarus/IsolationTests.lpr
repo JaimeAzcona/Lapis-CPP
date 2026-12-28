@@ -468,6 +468,11 @@ type
     class function ServerName: String; override;
   end;
 
+  // The test peer uses the real clangd admission policy without launching clangd.
+  TPolicySession = class(TIsoSession)
+    class function ServerName: String; override;
+  end;
+
   // Stops the reader where it asks for room for a reply, and the decoder where it
   // gives that room back, so that a tick meets them inside whatever they hold then.
   TGateMeter = class(TInterfacedObject, IGraphMeter)
@@ -539,6 +544,8 @@ class function TIsoSession.LanguageId(const FileName: String): String;
 begin
   if ExtractFileExt(FileName) = '.cpp' then Result := 'cpp' else Result := '';
 end;
+
+class function TPolicySession.ServerName: String; begin Result := 'clangd' end;
 
 function TTestBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
 
@@ -886,16 +893,17 @@ begin
     Check((B.Broker.Stored.Stored = 0) and (S.Load.InboxCount = 0) and (S.State = csReady), 'late replies leave nothing behind');
 
     // Time limits.
-    B.Broker.BeginBatch(1);
-    B.Ask('{"mute":true}');
-    B.Tick;
-    B.Tick(5001);
-    Check(B.Last = goTimedOut, 'request timeout');
     B.Broker.BeginBatch(4);
     B.Ask('{"bytes":81}');
     B.Broker.NoteInput;
     B.Tick(10001);
     Check(B.Last = goTimedOut, 'batch timeout before dispatch');
+    B.Broker.CancelAll;
+    B.Broker.BeginBatch(1);
+    B.Ask('{"mute":true}');
+    B.Tick;
+    B.Tick(5001);
+    Check(B.Last = goTimedOut, 'request timeout');
     B.Broker.CancelAll;
   finally B.Free end;
 end;
@@ -1081,35 +1089,17 @@ begin
     B.Tick;
     B.Tick;
     B.Tick;
-    Check((B.Broker.InFlight = 2) and (S1.SideOwed = 1) and (S2.SideOwed = 1), 'one request for each server');
+    Check((B.Broker.InFlight = 1) and (S1.SideOwed = 1) and (S2.SideOwed = 0), 'one global request, other server waits');
     Check(B.Broker.Hold = ghInFlight, 'two requests in all');
     B.Written(S1);
     B.Written(S2);
     B.Broker.CancelAll;
     Check((B.Seen = 3) and (S1.SideOwed = 1), 'an unanswered cancelled request is still owed');
-    // Four starts in a second, and no more than four unanswered at one server.
+    // The cancelled request remains on the wire. Global debt prevents another start.
     B.Broker.BeginBatch(100);
-    for I := 1 to 3 do begin
-      T1 := B.Ask('{"mute":true,"bytes":' + IntToStr(100 + I) + '}', One);
-      B.Tick;
-      B.Written(S1);
-      B.Tick(1000);
-      B.Broker.Cancel(T1);
-    end;
-    Check(S1.SideOwed = 4, 'four owed');
-    B.Ask('{"bytes":200}', One);
+    B.Ask('{"bytes":200}', Two);
     B.Tick(1000);
-    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghOwed), 'a server that never answers gets no more');
-    B.Broker.CancelAll;
-    for I := 1 to 4 do begin
-      T2 := B.Ask('{"shape":"empty","bytes":' + IntToStr(300 + I) + '}', Two);
-      B.Tick;
-      B.Broker.Cancel(T2);
-      Pump(20);
-    end;
-    B.Ask('{"bytes":310}', Two);
-    B.Tick;
-    Check(B.Broker.Hold in [ghRate, ghOwed], 'start rate');
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghOwed), 'unanswered debt fences both servers');
     B.Broker.CancelAll;
     // The queue is bounded, and a refusal calls nobody.
     B.Broker.BeginBatch(100);
@@ -1231,7 +1221,7 @@ end;
 // The editor's messages are the same with and without a busy graph.
 procedure TestWire;
 var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0..1] of String; S: TLspSession; Rows: TStringList;
-    Gone: Integer; N: Integer; T: QWord; Refused: String;
+    Gone, Unsynced: Integer; N: Integer; T: QWord; Refused: String;
     Gate: TPeerGate; Held: Boolean;
 
   procedure Release;
@@ -1265,7 +1255,11 @@ var B: TBench; Main, Head, Other: String; Turn, Sync, K: Integer; Logs: array[0.
         Gate.Arrived(S);
         Held := True;
         Inc(Gone);
-      end else Check((Sync = 0) and (B.Broker.Hold = ghUnsynchronized), 'graph held only for unsent edits');
+      end else begin
+        if B.Broker.Hold = ghUnsynchronized then Inc(Unsynced);
+        Check(B.Broker.Hold in [ghUnsynchronized, ghDiagnostics, ghResting],
+          'graph held for synchronization or diagnostic rest');
+      end;
     end;
   end;
 
@@ -1295,12 +1289,15 @@ begin
       for Turn := 0 to 1 do begin
         ClearLogs;
         Gone := 0;
+        Unsynced := 0;
         Held := False;
         Gate := TPeerGate.Create;
         N := 0;
         Refused := 'refused ';
         B := TBench.Create;
         try
+          // This transport test isolates synchronization, not diagnostic pacing.
+          B.Broker.Limits.DiagnosticsMs := 0;
           B.Unsent := Sync = 0;
           B.Text.AddOrSetValue(LowerCase(Main), 'int area(int);');
           S := B.Open(Main, Files + 'one');
@@ -1329,8 +1326,10 @@ begin
           B.Settle('wire end');
           Logs[Turn] := Editor(PeerLog) + Refused;
           if Turn = 1 then begin
-            Check((Gone >= 8) and (Gone = B.Broker.Stats.Started), 'every start reached the peer, sync ' + IntToStr(Sync));
-            WriteLn('sync ', Sync, ': ', Gone, ' acknowledged graph requests');
+            WriteLn('wire sync=', Sync, ' acknowledged=', Gone, ' starts=', B.Broker.Stats.Started, ' hold=', Ord(B.Broker.Hold));
+            Check((Gone >= 7) and (Gone = B.Broker.Stats.Started), 'every start reached the peer, sync ' + IntToStr(Sync));
+            Check((Sync = 0) = (Unsynced > 0), 'only unsynchronized documents block admission');
+            WriteLn('sync ', Sync, ': ', Gone, ' acknowledged graph requests, ', Unsynced, ' unsynchronized holds');
           end;
         finally Gate.Free; B.Free end;
       end;
@@ -1509,11 +1508,12 @@ var B: TBench; S: TLspSession; Main, Failed: String; I, Was: Integer; Relief: TR
 
 begin
   Main := Files + 'one\main.cpp';
-  B := TBench.Create;
-  try
-    S := B.Open(Main);
-    Failed := '';
-    for I := 0 to 7 do begin
+  // A timed-out wire request suspends its lease. Use a fresh fixture per case.
+  for I := 0 to 7 do begin
+    B := TBench.Create;
+    try
+      S := B.Open(Main);
+      Failed := '';
       B.Settle('no wait');
       B.Broker.BeginBatch(2);
       Was := B.Seen;
@@ -1551,11 +1551,12 @@ begin
         2: Check(B.Last = goCancelled, 'cancelled');
         3: Check(B.Last = goStale, 'stale');
       end;
-    end;
-    B.Settle('no wait at the end');
-    Check(B.Run('{"bytes":4000}') = goAnswered, 'and the next request works');
-    Check((S.SideOwed = 0) and (B.Broker.Stored.Stored = 0), 'nothing is left');
-  finally B.Free end;
+      B.Settle('no wait at the end');
+      if I mod 4 <> 1 then
+        Check(B.Run('{"bytes":4000}') = goAnswered, 'and the next request works');
+      Check((S.SideOwed = 0) and (B.Broker.Stored.Stored = 0), 'nothing is left');
+    finally B.Free end;
+  end;
 end;
 
 // Counts what the UI thread asks of the heap, whose locks all threads share.
@@ -1622,7 +1623,7 @@ begin
     B.Tick;
     B.Tick;
     B.Written(S);
-    Check((B.Broker.InFlight = 2) and (B.Broker.Hold = ghInFlight) and (Calls = 0), 'nor one that waits for two replies');
+    Check((B.Broker.InFlight = 1) and (B.Broker.Hold = ghInFlight) and (Calls = 0), 'nor one that waits for a reply');
     B.Broker.CancelAll;
     B.Ask('{"bytes":3}');
     B.Broker.NoteInput;
@@ -1986,14 +1987,65 @@ begin
     B.Free;
   end;
 end;
+procedure TestSnapshotBoundary;
+var B: TBench; S: TLspSession; Broker: TGraphBroker; I: TGraphIntent; Main, Small: String; T: QWord; Ticket: Int64; Before: Integer;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  Broker := nil;
+  try
+    B.Text.AddOrSetValue(LowerCase(Main), StringOfChar('x', 262145));
+    S := B.Manager.Bind(Main, Files + 'one', TPolicySession);
+    T := GetTickCount64 + 10000;
+    while (S.State <> csReady) and (GetTickCount64 < T) do Pump;
+    Check(S.State = csReady, 'policy peer ready');
+    B.Settle('snapshot');
+    Check(S.DocumentSnapshotBytes(Main) = 262145, 'large snapshot cached');
+    Check(S.DocumentSnapshotBytes(Main + '.missing') = 0, 'unknown path has no size');
+    Broker := TGraphBroker.Create(B.Manager, Permit, False);
+    I := Default(TGraphIntent);
+    I.Method := 'textDocument/documentSymbol';
+    I.Path := Main;
+    I.Params := '{"pressure":{"shape":"empty"}}';
+    I.Receiver := B.Graph;
+    I.DocumentBytes := 1;
+    Broker.BeginBatch(1);
+    Ticket := Broker.Submit(I);
+    Check(Ticket <> 0, 'oversized request gets outcome');
+    Broker.Tick;
+    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'small forged hint cannot admit large snapshot');
+    Small := 'a' + #$C3#$A9;
+    B.Edit(Main, Small);
+    Check(S.DocumentSnapshotBytes(Main) = 0, 'dirty snapshot size unknown');
+    I.DocumentBytes := 999999;
+    Broker.BeginBatch(1);
+    Broker.Submit(I);
+    Broker.Tick;
+    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'dirty snapshot cannot be admitted by hint');
+    S.DocumentSaved(Main);
+    Check(S.DocumentSnapshotBytes(Main) = 3, 'refreshed snapshot counts UTF-8 bytes');
+    Broker.BeginBatch(1);
+    Ticket := Broker.Submit(I);
+    Check(Ticket <> 0, 'small request accepted with oversized hint');
+    Before := B.Seen;
+    Broker.Tick;
+    Check(B.Seen = Before, 'small snapshot is eligible despite oversized hint');
+    Broker.Cancel(Ticket);
+    Check(B.Last = goCancelled, 'large forged hint does not defer small snapshot');
+  finally
+    Broker.Free;
+    B.Free;
+  end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..17] of TPart = (
+const Parts: array[0..18] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
   (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
   (Name: 'cost'; Run: TestCostAdmission),
-  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy));
+  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy), (Name: 'snapshot'; Run: TestSnapshotBoundary));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

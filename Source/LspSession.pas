@@ -236,6 +236,7 @@ type
     function Quiet: Boolean;
     function Pending: Integer; // editor requests without an answer
     function DocumentRevision(const FileName: String): Int64;
+    function DocumentSnapshotBytes(const FileName: String): Integer;
     procedure AttachSide(const Lane: ILspSideLane);
     procedure DetachSide(const Lane: ILspSideLane);
     function SideRequest(const Method, Params: String): Integer;
@@ -489,6 +490,11 @@ end;
 function TLspSession.DocumentRevision(const FileName: String): Int64;
 begin
   Result := fDocuments.RevisionOf(FileName);
+end;
+
+function TLspSession.DocumentSnapshotBytes(const FileName: String): Integer;
+begin
+  Result := fDocuments.SnapshotBytesOf(FileName);
 end;
 
 procedure TLspSession.AttachSide(const Lane: ILspSideLane);

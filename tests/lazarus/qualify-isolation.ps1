@@ -334,7 +334,8 @@ function Invoke-Preparation {
     while ($git -and !(Test-Path -LiteralPath "$git\bin\bash.exe")) { $git = Split-Path $git }
     if (!$git) { throw 'Git Bash is missing' } # that of Windows is another
     $log = "$logs\0-regressions.log"
-    $code = [LapisCampaign]::Run("`"$git\bin\bash.exe`" tests/lazarus/test-all.sh campaign-regressions", $root, $log)
+    $regressionName = "m83-regressions-$([guid]::NewGuid().ToString('N'))"
+    $code = [LapisCampaign]::Run("`"$git\bin\bash.exe`" tests/lazarus/test-all.sh $regressionName", $root, $log)
     $lines = @(Get-Content -LiteralPath $log)
     $last = "$($lines[-1])"
     if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^\s*FAIL') { throw "The regressions failed, see $log" }
