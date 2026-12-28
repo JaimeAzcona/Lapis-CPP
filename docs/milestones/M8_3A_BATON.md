@@ -444,3 +444,7 @@ requires fresh preparation under the qualification rules.
 The M8.3a gate remains closed. No production graph traffic or M8.3b is
 authorized. Follow M8_3A_QUALIFICATION.md for fresh preparation and trial.
 Full campaigns require separate operator approval.
+
+### Extended semantic window
+
+The 60-edit fair probe confirmed 15/20 frozen sites, still below 16/20. This is one exploratory run and does not establish a qualification floor. Raw evidence and hash are recorded in the convergence report. All other blockers remain.

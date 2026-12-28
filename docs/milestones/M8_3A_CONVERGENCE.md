@@ -230,3 +230,7 @@ plan. Preserve the provisional latency and existing correctness, cadence, tick,
 creation, wait, memory, freshness, recovery and changed-file requirements.
 Final numerical contract, semantic floor, sample design and campaign execution
 remain subject to operator approval.
+
+## Extended semantic window · 2026-12-28
+
+A single bounded fair-probe run used 60 natural edits at unchanged cadence. It confirmed 15 of the 20 frozen sites, below the proposed 16/20 floor. The run recorded 284 accepted tickets, 51 confirmed outcomes, 110 stale and 123 deferred outcomes. The longer window improved distinct coverage from 7/20, but does not establish the floor or a repeatable rate. No further window tuning was performed. Raw evidence is in `evidence/M8_3A_semantic_fair60_raw.zip` with SHA-256 `1CFD2F8EDB399C9F6EDB3768B1EF81FC17B8F4F74005CD408FC5F1B9317F46BB`. The adjacent result records all distinct matches. **NO-GO remains.**
