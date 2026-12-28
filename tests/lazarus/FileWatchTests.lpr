@@ -1109,6 +1109,7 @@ begin
   I := Default(TGraphIntent);
   I.Method := 'textDocument/definition';
   I.Path := Path;
+  I.DocumentBytes := 4096; // bounded test fixture
   I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":%d}}', [PathToUri(Path), Line, Character]);
   I.Receiver := Got;
   Done := False;

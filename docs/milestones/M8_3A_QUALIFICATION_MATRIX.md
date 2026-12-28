@@ -41,3 +41,7 @@ The analyzer accepts a trace per block using repeated --block arguments. It repo
 ## Preparation and gate
 
 Analyze lifecycle traces with python tests/lazarus/analyze_lifecycle.py TRACE.jsonl. Use --block for additional independently sampled block traces. Run representative matched experiments serially and preserve all attempts and prior failures. Report sample counts, median, p95, maximum, timeouts, failures and ambiguous attribution for each arm and operation. Bind fresh preparation to committed source and pinned server hashes. The short trial validates preparation and workflow only. Independent review and explicit operator approval remain necessary before full campaigns or any activation.
+
+## Proposed alternative under review
+
+The [passive qualification proposal](M8_3A_PASSIVE_QUALIFICATION_PROPOSAL.md) describes a fixed independent-project block design, end-to-end attribution proxies and separate deep-analysis limits. It requires explicit operator approval. All rows and historical failures above remain in force until then.

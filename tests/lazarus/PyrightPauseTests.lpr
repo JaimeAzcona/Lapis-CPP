@@ -18,6 +18,12 @@ type
     function NeedsPauses: Boolean; override;
   end;
 
+  // The deliberately unpaced negative control bypasses passive admission only
+  // in this test. The measured candidate still uses the production policy.
+  TProbeBroker = class(TGraphBroker)
+  protected
+    function DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision; override;
+  end;
   TRun = class
     Manager: TLspManager;
     Broker: TGraphBroker;
@@ -57,11 +63,16 @@ begin
   Result := True;
 end;
 
+function TProbeBroker.DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision;
+begin
+  if TPaced.Off then Result := pdEligible
+  else Result := inherited DecidePassive(Session, Intent, Cost, Slow);
+end;
 constructor TRun.Create;
 begin
   Text := TDictionary<String, String>.Create;
   Manager := TLspManager.Create(Setup);
-  Broker := TGraphBroker.Create(Manager, Permit, False);
+  Broker := TProbeBroker.Create(Manager, Permit, False);
 end;
 
 destructor TRun.Destroy;
@@ -86,7 +97,7 @@ end;
 procedure TRun.Graph(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
 begin
   if Outcome in [goAnswered, goEmpty, goCapped] then Inc(Answered)
-  else if not (Outcome in [goPreempted, goStale, goCancelled, goTimedOut]) then Inc(Failed);
+  else if not (Outcome in [goPreempted, goStale, goCancelled, goTimedOut, goDeferred]) then Inc(Failed);
 end;
 
 procedure TRun.Located(const FileName: String; Line, Char: Integer);
@@ -97,13 +108,14 @@ end;
 // Symbol lists and definitions put Pyright's analysis off, the others do not.
 procedure TRun.Feed;
 const Methods: array[0..3] of String = ('documentSymbol', 'definition', 'prepareCallHierarchy', 'typeDefinition');
-var I: TGraphIntent;
+var I: TGraphIntent; Source: String;
 begin
   while Broker.Waiting < 2 do begin
     Inc(Asked);
     I := Default(TGraphIntent);
     I.Method := 'textDocument/' + Methods[Asked mod 4];
     if Odd(Asked div 4) then I.Path := Main else I.Path := Helper;
+    if Read(I.Path, Source) then I.DocumentBytes := Length(Source);
     I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":4}}', [PathToUri(I.Path), 1 + Asked mod 30]);
     I.Receiver := Graph;
     if Broker.Submit(I) = 0 then Broker.BeginBatch(MaxInt);
@@ -197,7 +209,7 @@ begin
       Check(Took >= 0, 'the error goes away, edit ' + IntToStr(I));
       if Took > Worst then Worst := Took;
     end;
-    Check(R.Failed = 0, 'no graph request failed');
+    Check(R.Failed = 0, 'no unexpected graph outcome');
     Check(R.Defined = Edits div 4, 'the editor''s own requests are answered');
     WriteLn(Format('%d edits and as many undone, diagnostics after %d ms at most, %d ms without a graph; %d graph answers',
       [Edits, Worst, Alone, R.Answered]));

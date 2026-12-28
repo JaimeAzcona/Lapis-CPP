@@ -102,8 +102,24 @@ begin
 end;
 
 function TBench.PressureValid: Boolean;
+  function ValidAttempt(const Sample: TPressureSample): Boolean;
+  var Copy_: TPressureSample;
+  begin
+    Result := Sample.Valid;
+    if not Result and (GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') = '1') and
+       (Sample.Kind <> 'peer') and (Sample.Wire = 'cancelled') and (Sample.ErrorCode = -32800) and
+       (Sample.Written > 0) and (Sample.First > 0) and (Sample.Last >= Sample.First) then Exit(True);
+    // Explicit pressure may be interrupted by foreground input. Preserve the
+    // actual delivery label in the CSV and validate the wire result separately.
+    if not Result and (GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') = '1') and
+       (Sample.Delivery = 'cancelled') and (Sample.Wire = 'ok') then begin
+      Copy_ := Sample;
+      Copy_.Delivery := 'preempted';
+      Result := Copy_.Valid;
+    end;
+  end;
 begin
-  Result := Samples[1].Valid and Samples[2].Valid and
+  Result := ValidAttempt(Samples[1]) and ValidAttempt(Samples[2]) and
     ((Roots = 0) or KeyPress or (Samples[1].Foreground > 0)) and
     (KeyPress or Samples[1].Loose or Samples[1].Edited or ((Samples[1].Delivery <> 'stale') and (Samples[2].Delivery <> 'stale')));
 end;

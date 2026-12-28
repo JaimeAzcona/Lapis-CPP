@@ -329,6 +329,7 @@ begin
     I := Default(TGraphIntent);
     I.Method := 'textDocument/definition';
     I.Path := MainFile;
+    I.DocumentBytes := Length(Text);
     I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":%d}}', [PathToUri(MainFile),
       Length(Before) - Length(StringReplace(Before, #10, '', [rfReplaceAll])), Length(Before) - LastDelimiter(#10, Before) + 1]);
     I.Receiver := Got;
@@ -356,7 +357,7 @@ end;
 
 procedure TBench.Got(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
 const Labels: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded', 'cancelled',
-  'preempted', 'stale', 'timeout', 'unsupported', 'unavailable', 'disconnected');
+  'preempted', 'stale', 'timeout', 'unsupported', 'unavailable', 'disconnected', 'deferred');
 var S: String; At, Stop, Line: Integer;
 begin
   if Ticket <> GraphTicket then raise Exception.Create('a graph ticket ended without a matching submission');

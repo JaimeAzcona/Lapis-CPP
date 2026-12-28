@@ -10,7 +10,7 @@ unit SpiderBroker;
 
 interface
 
-uses Windows, Classes, SysUtils, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames;
+uses Windows, Classes, SysUtils, ExtCtrls, Generics.Collections, LspClient, LspSession, LspManager, LspCapabilities, LspFrames, SpiderAnalysisPolicy;
 
 const
   GraphReplyLimit = 8 * 1024 * 1024; // a larger reply is read and dropped
@@ -23,10 +23,14 @@ const
 type
   // Exactly one for each ticket.
   TGraphOutcome = (goAnswered, goEmpty, goCapped, goError, goInvalid, goOversized, goOverloaded,
-    goCancelled, goPreempted, goStale, goTimedOut, goUnsupported, goUnavailable, goDisconnected);
+    goCancelled, goPreempted, goStale, goTimedOut, goUnsupported, goUnavailable, goDisconnected, goDeferred);
 
   // Where an item came from. It is only usable while both values still hold.
   TGraphOrigin = record Lease, Stamp: Int64 end;
+
+  // Deferred requests were never sent. Their coverage remains incomplete.
+  TPassiveDecision = (pdEligible, pdDeepOnly, pdWorkload, pdSlow, pdUnknownServer);
+
 
   // Work for the decoder thread. It is its own place in the list, so that leaving it
   // there takes no memory and cannot fail.
@@ -52,11 +56,15 @@ type
     Method, Path: String;
     Params: String; // JSON text
     Needs: TLspFeatures;
+    DocumentBytes: Integer; // size of the current source snapshot, supplied by its owner
     Focus: Boolean; // before any breadth work
     Origin: TGraphOrigin; // of an item in Params; zero for none
     Receiver: TGraphReceiver;
   end;
 
+function PassiveDecision(const Server, Method, Path, Params: String; DocumentBytes: Integer; Cost: QWord): TPassiveDecision;
+
+type
   // Which method may be sent to which server. There is no default.
   TGraphPermit = function(Session: TLspSession; const Method: String): Boolean;
 
@@ -156,6 +164,7 @@ type
       Ticket: Int64;
       Intent: TGraphIntent;
       Origin: TGraphOrigin;
+      DeepToken: Int64;
       Sent, Doomed: Boolean;
       Verdict: TGraphOutcome; // when Doomed
       Id: Integer;
@@ -169,9 +178,13 @@ type
       Started, Busy: QWord; // its last start, and when it last had a request to answer
       ResumeAt: QWord;
       CostMs: array[TCostKind] of QWord; // observed wall time, capped
+      Expensive: set of TCostKind; // high observed wall cost for this lease
       Suspended: Boolean; // a timed-out request may still be executing
     end;
   private
+    FAnalysis: TDeepAnalysisPolicy;
+    FDeepBatch, FConfirmToken, FConfirmTicket: Int64;
+    FDeepActivity: Int64;
     FServers: TLspManager;
     FPermit: TGraphPermit;
     FWork: TList<TWork>;
@@ -189,6 +202,7 @@ type
     FTicking, FVisible, FGone: Boolean;
     FAlive: PBoolean;
     FStats: TGraphStats;
+    function SubmitFor(const Intent: TGraphIntent; Token: Int64): Int64;
     procedure Timer(Sender: TObject);
     // Around everything that calls receivers: any of them may free the broker,
     // raise, or come back in. Unguard may run when the broker is gone.
@@ -213,6 +227,8 @@ type
     procedure SetVisible(Value: Boolean);
     function GetStats: TGraphStats;
   protected
+    // Virtual for isolated transport fixtures, which never qualify discovery.
+    function DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision; virtual;
     function Clock: QWord; virtual;
     function NewMeter: IGraphMeter; virtual;
   public
@@ -225,6 +241,13 @@ type
     // Permits this many starts within Limits.BatchMs and cancels older work.
     // If CancelAll raises, the batch is open all the same.
     procedure BeginBatch(Starts: Integer);
+    // Explicit user initiation only. Uses the same admission and debt fences.
+    function BeginDeepBatch(Total: Integer): Int64;
+    function SubmitDeep(Token: Int64; const Intent: TGraphIntent): Int64;
+    procedure InterruptDeep;
+    function DeepProgress: TAnalysisProgress;
+    // Call only after the consumer has independently validated the semantic result.
+    procedure ConfirmDeepVerified(Token, Ticket: Int64);
     // Zero: refused, and the receiver will not run. Only an open batch accepts work. An intent equal to waiting
     // work of the same receiver joins it and returns its ticket.
     function Submit(const Intent: TGraphIntent): Int64;
@@ -254,6 +277,28 @@ function SliceReply(Data: PAnsiChar; Size: Integer; Reply: TGraphReply; Stop: PB
 implementation
 
 uses fpjson, FpcJsonAccess, LspDocuments;
+
+// Client-observed elapsed time is an admission signal, not server execution time.
+function PassiveDecision(const Server, Method, Path, Params: String; DocumentBytes: Integer; Cost: QWord): TPassiveDecision;
+begin
+  // Hierarchy expansion and references can search the workspace. A small
+  // answer does not bound their server execution.
+  if (Method <> 'textDocument/documentSymbol') and
+     (Method <> 'textDocument/prepareCallHierarchy') and
+     (Method <> 'textDocument/definition') and
+     (Method <> 'textDocument/typeDefinition') then Exit(pdDeepOnly);
+  if not SameText(Server, 'clangd') and not SameText(Server, 'Pyright') then Exit(pdUnknownServer);
+  // Bound request construction. This does not bound internal server work.
+  if (Path = '') or (Length(Path) > 1024) or (Length(Params) > 4096) then Exit(pdWorkload);
+  // Only a bounded current document is eligible. Unknown sizes remain gaps.
+  if DocumentBytes <= 0 then Exit(pdWorkload);
+  if SameText(Server, 'Pyright') then begin
+    if (Method = 'textDocument/typeDefinition') or (DocumentBytes > 65536) then Exit(pdWorkload);
+  end else if DocumentBytes > 262144 then Exit(pdWorkload);
+  if Cost > 40 then Exit(pdSlow);
+  Result := pdEligible;
+end;
+
 
 function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): LongBool; stdcall; external 'kernel32.dll';
 
@@ -773,6 +818,7 @@ constructor TGraphBroker.Create(Servers: TLspManager; Permit: TGraphPermit; With
 begin
   inherited Create;
   ReapRetired;
+  FAnalysis := TDeepAnalysisPolicy.Create;
   FServers := Servers;
   FPermit := Permit;
   FVisible := True;
@@ -825,6 +871,7 @@ begin
   FTurns.Free;
   FStarts.Free;
   FWork.Free;
+  FAnalysis.Free;
   ReapRetired;
   inherited;
 end;
@@ -850,6 +897,12 @@ end;
 class function TGraphBroker.Decoders: Integer;
 begin
   Result := Retired.Count;
+end;
+
+function TGraphBroker.DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision;
+begin
+  if Slow then Exit(pdSlow);
+  Result := PassiveDecision(Session.ServerName, Intent.Method, Intent.Path, Intent.Params, Intent.DocumentBytes, Cost);
 end;
 
 function TGraphBroker.Clock: QWord;
@@ -887,6 +940,14 @@ function TGraphBroker.Finish(Work: TWork; Outcome: TGraphOutcome; Reply: TGraphR
 var Alive: Boolean; Outer: PBoolean; Tray: IGraphTray;
 begin
   FWork.Remove(Work);
+  if Work.DeepToken <> 0 then begin
+    FConfirmToken := 0; FConfirmTicket := 0;
+    if (Reply <> nil) and (Outcome in [goAnswered, goEmpty]) then begin
+      FConfirmToken := Work.DeepToken; FConfirmTicket := Work.Ticket;
+    end;
+    FAnalysis.Finished(Work.DeepToken, Work.Ticket, False, Work.Sent and
+      not (Outcome in [goAnswered, goEmpty, goCapped, goError, goInvalid, goOversized]));
+  end;
   Inc(FStats.Finished);
   Inc(FStats.Outcomes[Outcome]);
   if Work.Sent then NoteBusy(Work.Origin.Lease);
@@ -935,8 +996,27 @@ begin
   Result := (LspMutations = Work.Origin.Stamp) and (Leased(Work.Origin.Lease) <> nil);
 end;
 
+function CostKind(const Method: String): TGraphBroker.TCostKind; forward;
+
 function TGraphBroker.Submit(const Intent: TGraphIntent): Int64;
-var Work: TWork; Session: TLspSession; Permitted: Boolean;
+begin
+  if FDeepBatch <> 0 then Exit(0);
+  Result := SubmitFor(Intent, 0);
+end;
+
+function TGraphBroker.SubmitDeep(Token: Int64; const Intent: TGraphIntent): Int64;
+begin
+  if (Token = 0) or (Token <> FDeepBatch) or not FAnalysis.Allows(Token) then Exit(0);
+  // Foreground activity can arrive between timer ticks. Refuse the submission immediately.
+  if (LspActivityGeneration <> FDeepActivity) or (Clock >= FBatchEnd) then begin
+    InterruptDeep;
+    Exit(0);
+  end;
+  Result := SubmitFor(Intent, Token);
+end;
+
+function TGraphBroker.SubmitFor(const Intent: TGraphIntent; Token: Int64): Int64;
+var Work: TWork; Session: TLspSession; Permitted: Boolean; Latest: TTurn; Kind: TCostKind;
   procedure Doom(Why: TGraphOutcome);
   begin
     if Work.Doomed then Exit;
@@ -945,8 +1025,10 @@ var Work: TWork; Session: TLspSession; Permitted: Boolean;
   end;
 begin
   if FGone or (Clock >= FBatchEnd) then Exit(0);
+  // Shared hard limits apply to explicit analysis as well as passive work.
+  if (Length(Intent.Path) > 1024) or (Length(Intent.Params) > 65536) then Exit(0);
   for Work in FWork do
-    if (Work.Intent.Method = Intent.Method) and (Work.Intent.Params = Intent.Params) and
+    if (Work.DeepToken = Token) and (Work.Intent.Method = Intent.Method) and (Work.Intent.Params = Intent.Params) and
        SameFileName(Work.Intent.Path, Intent.Path) and (Work.Origin.Stamp = LspMutations) and not Work.Doomed and
        (TMethod(Work.Intent.Receiver).Code = TMethod(Intent.Receiver).Code) and
        (TMethod(Work.Intent.Receiver).Data = TMethod(Intent.Receiver).Data) then begin
@@ -961,6 +1043,7 @@ begin
   Work := TWork.Create;
   Inc(FNext);
   Work.Ticket := FNext;
+  Work.DeepToken := Token;
   Work.Intent := Intent;
   Work.Origin.Stamp := LspMutations;
   if (Session = nil) or (Session.Lease = 0) then Doom(goUnavailable)
@@ -970,8 +1053,14 @@ begin
        (Intent.Origin.Stamp <> Work.Origin.Stamp)) then Doom(goStale);
     if not Permitted or (Intent.Needs - Session.Features <> []) then
       Doom(goUnsupported);
+    if not Work.Doomed and (Token = 0) then begin
+      Latest := Turn(Session.Lease);
+      Kind := CostKind(Intent.Method);
+      if (DecidePassive(Session, Intent, Latest.CostMs[Kind], Kind in Latest.Expensive) <> pdEligible) then Doom(goDeferred);
+    end;
   end;
   FWork.Add(Work);
+  if Work.DeepToken <> 0 then FAnalysis.Submitted(Work.DeepToken, Work.Ticket);
   if FTimer <> nil then FTimer.Enabled := True;
   Result := Work.Ticket;
 end;
@@ -981,6 +1070,8 @@ var Alive: Boolean; Outer: PBoolean;
 begin
   Guard(Alive, Outer);
   try
+    FAnalysis.Interrupt;
+    FDeepBatch := 0;
     CancelAll;
   finally
     Unguard(Alive, Outer);
@@ -1008,6 +1099,7 @@ procedure TGraphBroker.ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWor
 var Kind: TCostKind; Previous: QWord;
 begin
   Kind := CostKind(Work.Intent.Method);
+  if Elapsed > 40 then Include(Latest.Expensive, Kind);
   if Elapsed > 1000 then Elapsed := 1000;
   Previous := Latest.CostMs[Kind] * 3 div 4;
   if Elapsed < Previous then Elapsed := Previous;
@@ -1026,6 +1118,50 @@ begin
 end;
 
 // The server may go on working, but its reply has nowhere to go any more.
+function TGraphBroker.BeginDeepBatch(Total: Integer): Int64;
+var Alive: Boolean; Outer: PBoolean;
+begin
+  Result := 0;
+  if FGone or (Total < 1) or (Total > DeepAnalysisLimit) then Exit;
+  Guard(Alive, Outer);
+  try BeginBatch(Total) finally Unguard(Alive, Outer) end;
+  if not Alive then Exit;
+  FDeepActivity := LspActivityGeneration;
+  Result := FAnalysis.BeginExplicit(Total);
+  FDeepBatch := Result;
+end;
+
+function TGraphBroker.DeepProgress: TAnalysisProgress;
+var I: Integer; Settled: Boolean;
+begin
+  Result := FAnalysis.Progress;
+  if Result.ContentionPossible and (Result.Submitted = Result.Finished) then begin
+    Settled := True;
+    for I := 0 to FServers.Count - 1 do
+      if FServers.Items[I].SideOwed <> 0 then begin Settled := False; Break end;
+    if Settled then begin
+      FAnalysis.DebtSettled;
+      Result := FAnalysis.Progress;
+    end;
+  end;
+end;
+
+procedure TGraphBroker.ConfirmDeepVerified(Token, Ticket: Int64);
+begin
+  if (Token = FConfirmToken) and (Ticket = FConfirmTicket) and (Ticket <> 0) then begin
+    FAnalysis.ConfirmVerified(Token, Ticket);
+    FConfirmToken := 0; FConfirmTicket := 0;
+  end;
+end;
+
+procedure TGraphBroker.InterruptDeep;
+begin
+  if (FDeepBatch = 0) or (FAnalysis.Progress.State <> asRunning) then Exit;
+  FAnalysis.Interrupt;
+  FBatchLeft := 0;
+  CancelAll;
+end;
+
 procedure TGraphBroker.StopRequest(Work: TWork);
 var Session: TLspSession; Latest: TTurn; Elapsed: QWord;
 begin
@@ -1079,6 +1215,7 @@ end;
 procedure TGraphBroker.NoteInput;
 begin
   FInput := Clock;
+  InterruptDeep;
 end;
 
 function TGraphBroker.Waiting: Integer;
@@ -1221,7 +1358,7 @@ begin
 end;
 
 function TGraphBroker.Choose(out Session: TLspSession; out Hold: TGraphHold): TWork;
-var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer; Latest: TTurn;
+var Work: TWork; S, Other: TLspSession; Now: QWord; Served, Best: Int64; Busy, Clean: Boolean; I, K: Integer; Latest: TTurn; Kind: TCostKind;
 begin
   Result := nil;
   Session := nil;
@@ -1253,6 +1390,15 @@ begin
     S := Holder(Work);
     if S = nil then Continue;
     Latest := Turn(S.Lease);
+    // A previously queued request may have become expensive while waiting.
+    // Finish it on the next collection pass, outside Choose and Hold.
+
+    if (Work.DeepToken <> 0) and not FAnalysis.CanStart(Work.DeepToken) then Continue;
+    if (Work.DeepToken = 0) and
+       (DecidePassive(S, Work.Intent, Latest.CostMs[CostKind(Work.Intent.Method)],
+         CostKind(Work.Intent.Method) in Latest.Expensive) <> pdEligible) then begin
+      Work.Doomed := True; Work.Verdict := goDeferred; Continue;
+    end;
     if Latest.Suspended then begin Hold := ghSuspended; Continue end;
     if Now < Latest.ResumeAt then begin Hold := ghResting; Continue end;
     Busy := False;
@@ -1336,7 +1482,11 @@ begin
   FTicking := True;
   Guard(Alive, Outer);
   try
-    Collect;
+    if (FDeepBatch <> 0) and (FAnalysis.Progress.State = asRunning) and
+       ((LspActivityGeneration <> FDeepActivity) or (Clock >= FBatchEnd)) then InterruptDeep;
+    if Alive then Collect;
+    if Alive and (FDeepBatch <> 0) and (FAnalysis.Progress.State = asRunning) and
+       (LspActivityGeneration <> FDeepActivity) then InterruptDeep;
   finally
     Unguard(Alive, Outer);
     if Alive then FTicking := False;

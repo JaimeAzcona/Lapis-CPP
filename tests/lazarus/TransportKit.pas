@@ -8,7 +8,7 @@ unit TransportKit;
 interface
 
 uses Windows, SysUtils, Classes, SyncObjs, Generics.Collections, Forms, fpjson, jsonparser, FpcJsonAccess,
-  LspFrames, LspClient, LspSession, LspManager, SpiderBroker, TransportPeer;
+  LspFrames, LspClient, LspSession, LspManager, SpiderBroker, TransportTestBroker, TransportPeer;
 
 type
   TCondition = function: Boolean is nested;
@@ -112,7 +112,7 @@ type
     procedure Tell(const Method: String; const Params: String = '');
   end;
 
-  TClockBroker = class(TGraphBroker)
+  TClockBroker = class(TSyntheticTransportBroker)
     Skew: QWord;
     function Clock: QWord; override;
   end;
@@ -161,7 +161,7 @@ var
 
 const
   OutcomeName: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded',
-    'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected');
+    'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected', 'deferred');
 
 // Allows the broker everything.
 function Permit(Session: TLspSession; const Method: String): Boolean;

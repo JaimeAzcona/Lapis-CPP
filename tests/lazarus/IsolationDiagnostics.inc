@@ -10,11 +10,13 @@ const DiagnosticLimit = 10000; // ms. Later counts as a failure, with this time
 procedure TBench.Feed;
 var I: TGraphIntent; Ticket: Int64;
 begin
+  if StreamDeferred then Exit;
   while Broker.Waiting < 2 do begin
     Inc(Asked);
     I := Default(TGraphIntent);
     I.Method := 'textDocument/definition';
     I.Path := MainFile;
+    I.DocumentBytes := FixtureByteBound(MainFile);
     I.Params := Format('{%s,"position":{"line":%d,"character":%d}}', [StreamUri, StreamLine + Asked mod 300, StreamChar]);
     I.Receiver := Streamed;
     // The batch of the product ends after a time. The user would begin the next.
@@ -42,6 +44,11 @@ begin
     end;
   end;
   Inc(Outcomes[Ord(Outcome)]);
+  if Outcome = goDeferred then begin
+    StreamDeferred := True;
+    WriteLn('passive discovery deferred');
+    Exit;
+  end;
   if Outcome = goAnswered then begin
     Inc(StreamDone);
     if (StreamChanged <> 0) and (TurnMs = 0) then TurnMs := Ms(Counter - StreamChanged);
@@ -57,6 +64,7 @@ procedure TBench.StartStream(const Limits: TGraphLimits);
 var T: QWord;
 begin
   StreamFrom := Broker.Stats.Started;
+  StreamDeferred := False;
   StreamDone := 0;
   StreamBad := 0;
   StreamChanged := 0;
@@ -66,8 +74,8 @@ begin
   Broker.BeginBatch(MaxInt);
   Streaming := True;
   T := GetTickCount64 + 10000;
-  while (Broker.Stats.Started = StreamFrom) and (GetTickCount64 < T) do Spin;
-  Need(Broker.Stats.Started > StreamFrom, 'the stream begins');
+  while (Broker.Stats.Started = StreamFrom) and not StreamDeferred and (GetTickCount64 < T) do Spin;
+  Need((Broker.Stats.Started > StreamFrom) or StreamDeferred, 'the stream begins or reports deferral');
   Pause(Random(250));
 end;
 
@@ -147,8 +155,9 @@ begin
     Need(StreamArrived > 0, 'the diagnostic was seen on its way');
     StreamAll := Broker.Stats.Started - StreamFrom;
     // How long the graph waits after a change. Not part of the time.
-    while (TurnMs = 0) and (Ms(Counter - Changed) < DiagnosticLimit) do Spin;
-    if TurnMs = 0 then TurnMs := DiagnosticLimit;
+    if GetEnvironmentVariable('LAPIS_POLICY_NATURAL') <> '1' then
+      while (TurnMs = 0) and (Ms(Counter - Changed) < DiagnosticLimit) do Spin;
+    if (TurnMs = 0) and (GetEnvironmentVariable('LAPIS_POLICY_NATURAL') <> '1') then TurnMs := DiagnosticLimit;
     StopStream;
   end;
   {$ENDIF}

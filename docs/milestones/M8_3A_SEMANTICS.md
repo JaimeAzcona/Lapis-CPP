@@ -217,3 +217,7 @@ The test asks this for lost uses and for calls without a place too. The answer i
 - The way an old index looks in clangd itself. The test makes the old answers.
 - The cost of the tree in a real project, and whether these requests fit in the limits of the isolation gate.
 - Speed and load. Nothing here is a performance result.
+
+## M8.3a passive and explicit analysis
+
+A deferred operation contributes no verified edge and cannot establish completeness. Keep the reason visible in coverage, and retain the existing origin and freshness checks for any accepted evidence. A successful LSP response is only transport evidence. Explicit analysis counts a result as verified only after the semantic consumer confirms it. Interrupted, capped, stale and unavailable results remain incomplete. The [policy results](M8_3A_PASSIVE_DISCOVERY_RESULTS.md) describe the bounded admission rules and their limitations.

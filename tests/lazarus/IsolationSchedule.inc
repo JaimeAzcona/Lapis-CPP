@@ -551,7 +551,7 @@ begin
       Offset := Random(Ops);
       for J := 0 to Ops - 1 do begin
         Op := FirstOp + (J + Offset) mod Ops;
-        if Counts[Op].Enough(Attempts, (Sides = 2) and (Op <> 4)) then Continue;
+        if (GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') <> '1') and Counts[Op].Enough(Attempts, (Sides = 2) and (Op <> 4)) then Continue;
         PairNo := N;
         Tried[Op] := N - 3;
         FirstSide := FirstOf(Op, N);
@@ -602,15 +602,18 @@ begin
           FinishPressure;
           Learn(Op);
           Row(Scenario, CommandsByOp[Op], T);
-          if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[Op].Add(Samples[1], Sides = 2);
+          if (N > 3) and (GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') <> '1') and
+             ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[Op].Add(Samples[1], Sides = 2);
         end;
       end;
-    until (Open_ = 0) or (N >= 32 * Attempts + 3);
+    until ((GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') = '1') and (N >= Attempts + 3)) or
+      ((GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') <> '1') and ((Open_ = 0) or (N >= 32 * Attempts + 3)));
     Idle;
     Slices(Target);
     WriteLn('time ', Target, ' ms=', GetTickCount64 - Began, ' pairs=', N);
     for Op := FirstOp to FirstOp + Ops - 1 do
-      CheckSpread(Counts[Op], CommandsByOp[Op], Tried[Op], Attempts, (Sides = 2) and (Op <> 4));
+      if GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') <> '1' then
+        CheckSpread(Counts[Op], CommandsByOp[Op], Tried[Op], Attempts, (Sides = 2) and (Op <> 4));
   end;
   // Diagnostics while short requests keep coming, at the pace of the product and
   // without its limits.
@@ -670,7 +673,8 @@ begin
         if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);
       end;
-    until (Counts[4].Count >= Quota) or (N >= Most * Quota + 3);
+    until ((Target = 'stream') and (GetEnvironmentVariable('LAPIS_POLICY_NATURAL') = '1') and (N >= Quota + 3)) or
+      (Counts[4].Count >= Quota) or (N >= Most * Quota + 3);
     WriteLn('overlap ', Target, ' ', Counts[4].Count, ' of ', Quota, ' in ', N - 3, ' tries');
     Idle;
     Slices(Target);

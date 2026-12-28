@@ -215,7 +215,7 @@ const
     'like constructors, destructors, operators and what a library calls back';
   VerdictName: array[TVerdict] of String = ('right', 'incomplete', 'wrong', 'no answer');
   OutcomeText: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized',
-    'overloaded', 'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected');
+    'overloaded', 'cancelled', 'preempted', 'stale', 'timed out', 'unsupported', 'unavailable', 'disconnected', 'deferred');
 
 function PlaceOf(const Path: String; Line, Col: Integer): TPlace;
 function ReadItems(const Answer: TAnswer): TReplyItems;
@@ -816,7 +816,7 @@ begin
 end;
 
 function TMethodRunner.Ask(const Method, Params, Via: String; const Origin: TGraphOrigin; Quiet: Integer): TAnswer;
-var I: TGraphIntent; Before: Integer; S: TLspSession; Trace: String; Began, LastProbe: QWord; Hold: TGraphHold;
+var I: TGraphIntent; Token: Int64; Before: Integer; S: TLspSession; Trace: String; Began, LastProbe: QWord; Hold: TGraphHold;
 begin
   FAnswer := Default(TAnswer);
   FAnswer.Outcome := goCancelled;
@@ -831,7 +831,7 @@ begin
   FBroker.Limits.BatchMs := BatchMs;
   FBroker.Limits.RequestMs := BatchMs; // a time limit would cancel
   Before := FBroker.Stats.Started;
-  FBroker.BeginBatch(1);
+  Token := FBroker.BeginDeepBatch(1);
   I := Default(TGraphIntent);
   I.Method := Method;
   I.Path := Via;
@@ -840,7 +840,7 @@ begin
   I.Origin := Origin;
   I.Receiver := Receive;
   FArrived := False;
-  if FBroker.Submit(I) = 0 then raise Exception.Create('FAIL the broker takes no request');
+  if FBroker.SubmitDeep(Token, I) = 0 then raise Exception.Create('FAIL the broker takes no request');
   Trace := GetEnvironmentVariable('LAPIS_BROKER_TRACE');
   Began := GetTickCount64;
   LastProbe := Began;

@@ -15,7 +15,7 @@ program IsolationBench;
 
 uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Classes, StrUtils, Math, Forms, Controls, ComCtrls, StdCtrls, ExtCtrls, Menus, LCLType, LMessages,
   JwaPsApi, fpjson, jsonparser, SynEditKeyCmds, Generics.Collections, FpcFiles, FpcJsonAccess, LclMain, LclEditor, LclEditPreview, LclLanguage, LspClient, LspSession, LspManager,
-  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, SpiderBroker, IsolationMethods{$ENDIF};
+  LspCapabilities, LspLifecycle, IsolationPeer, IsolationPressure, IsolationScenarios, IsolationShort, FileLoad, FileWriter{$IFNDEF CONTROL}, LspFrames, LspFileWatch, LspDocuments, SpiderBroker, IsolationMethods{$ENDIF};
 
 type
   TSessionAccess = class(TLspSession);
@@ -78,7 +78,9 @@ type
     {$IFNDEF CONTROL}
     // The product's limits and those of the bench. A stream of short requests.
     Default_, Harsh: TGraphLimits;
-    Streaming: Boolean;
+    SizePath: String;
+    SizeValue: Integer;
+    Streaming, StreamDeferred, DeepPressure: Boolean;
     StreamUri: String;
     StreamChanged, StreamWritten, StreamArrived: Int64;
     StreamLine, StreamChar, StreamDone, StreamBad, StreamFrom, StreamAt, StreamSent, StreamAll: Integer;
@@ -107,6 +109,7 @@ type
     function PressureFields(KeyStart: Int64): String;
     procedure RequireIndex(const Params: String);
     {$IFNDEF CONTROL}
+    function FixtureByteBound(const Path: String): Integer;
     procedure Tick;
     procedure Feed;
     procedure Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
@@ -212,7 +215,7 @@ begin
 end;
 
 const OutcomeNames: array[TGraphOutcome] of String = ('answered','empty','capped','error','invalid',
-  'oversized','overloaded','cancelled','preempted','stale','timeout','unsupported','unavailable','disconnected');
+  'oversized','overloaded','cancelled','preempted','stale','timeout','unsupported','unavailable','disconnected', 'deferred');
 
 function Allow(Session: TLspSession; const Method: String): Boolean;
 begin Result := True end;
@@ -286,6 +289,23 @@ begin
   Result := MainForm.Language.SessionFor(Path);
 end;
 
+{$IFNDEF CONTROL}
+function TBench.FixtureByteBound(const Path: String): Integer;
+var Info: TSearchRec;
+begin
+  // Generated fixtures are saved before the run. The only edits in this bench
+  // are bounded single-character changes. Reserve 4096 bytes for those edits.
+  if SizePath <> Path then begin
+    SizeValue := 0;
+    if FindFirst(Path, faAnyFile, Info) = 0 then begin
+      if (Info.Size > 0) and (Info.Size <= MaxInt - 4096) then SizeValue := Info.Size + 4096;
+      FindClose(Info);
+    end;
+    SizePath := Path;
+  end;
+  Result := SizeValue;
+end;
+{$ENDIF}
 procedure TBench.Submit(const Path, Method, Params: String);
 {$IFDEF CONTROL}
 begin
@@ -293,16 +313,27 @@ begin
   Need(TSessionAccess(Session(Path)).Client.Request(Method, GetJSON(Params, True), NaiveReply) <> 0, 'naive request');
 end;
 {$ELSE}
-var I: TGraphIntent; Ticket: Int64;
+var I: TGraphIntent; Ticket, Token: Int64;
 begin
   I := Default(TGraphIntent);
   I.Method := Method;
   I.Path := Path;
+  I.DocumentBytes := FixtureByteBound(Path);
   I.Params := Params;
   I.Receiver := Graph;
   // From here on a wait can be the graph's doing.
   if (Stall <> nil) and (Stall.Work = 0) then Stall.Work := Counter;
-  Ticket := Broker.Submit(I);
+  // Deliberate expensive pressure is explicitly initiated and remains serial.
+  if ((Roots = 0) and (Method = 'textDocument/prepareCallHierarchy')) or
+     (Method = 'textDocument/references') or (Method = 'callHierarchy/incomingCalls') or
+     (Method = 'callHierarchy/outgoingCalls') then begin
+    DeepPressure := True;
+    Token := Broker.BeginDeepBatch(1);
+    Ticket := Broker.SubmitDeep(Token, I);
+  end else begin
+    if DeepPressure then begin Broker.BeginBatch(MaxInt); DeepPressure := False end;
+    Ticket := Broker.Submit(I);
+  end;
   Need(Ticket <> 0, 'graph intent');
   if Roots > 0 then Samples[1 + Ord(Path = SecondFile)].Ticket := Ticket;
 end;
@@ -754,6 +785,8 @@ begin
     PerMs := CyclesPerMs;
     DuplicateHandle(GetCurrentProcess, GetCurrentThread, GetCurrentProcess, @Bench.Stall.UI, 0, False, DUPLICATE_SAME_ACCESS);
     Bench.Stall.Priority := tpHighest;
+    if GetEnvironmentVariable('LAPIS_POLICY_NATURAL') = '1' then WriteLn('EXPERIMENT fixed natural stream; not qualification');
+    if GetEnvironmentVariable('LAPIS_POLICY_FIXED_PRESSURE') = '1' then WriteLn('EXPERIMENT fixed explicit pressure; not qualification');
     Bench.Stall.Start;
     OnBefore := Bench.BeforeRequest;
     Screen.AddHandlerFormVisibleChanged(Bench.FormShown);

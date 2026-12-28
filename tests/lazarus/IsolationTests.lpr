@@ -7,7 +7,7 @@ program IsolationTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, SyncObjs, Generics.Collections, Forms, fpjson, jsonparser, FpcJsonAccess,
-  LspFrames, LspOutbox, LspClient, LspDocuments, LspSession, LspCapabilities, LspLifecycle, LspManager, SpiderBroker, IsolationPeer;
+  LspFrames, LspOutbox, LspClient, LspDocuments, LspSession, LspCapabilities, LspLifecycle, LspManager, SpiderAnalysisPolicy, SpiderBroker, IsolationPeer, TransportTestBroker;
 
 const MiB = 1024 * 1024;
 
@@ -483,7 +483,7 @@ type
     function Peak: Int64;
   end;
 
-  TTestBroker = class(TGraphBroker)
+  TTestBroker = class(TSyntheticTransportBroker)
     Skew: QWord;
     Gate: TGateMeter;
     function Clock: QWord; override;
@@ -527,7 +527,7 @@ type
 
 const
   OutcomeName: array[TGraphOutcome] of String = ('answered', 'empty', 'capped', 'error', 'invalid', 'oversized', 'overloaded',
-    'cancelled', 'preempted', 'stale', 'timedout', 'unsupported', 'unavailable', 'disconnected');
+    'cancelled', 'preempted', 'stale', 'timedout', 'unsupported', 'unavailable', 'disconnected', 'deferred');
 
 var Files: String;
 
@@ -1932,14 +1932,68 @@ begin
   while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
 end;
 
+procedure TestDiscoveryPolicy;
+var B: TBench; Broker: TGraphBroker; I: TGraphIntent; Token, Ticket: Int64; T: QWord; Main: String;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  Broker := nil;
+  try
+    B.Open(Main);
+    B.Settle('policy');
+    Broker := TGraphBroker.Create(B.Manager, Permit, False);
+    Broker.Limits.QuietMs := 0;
+    Broker.Limits.RestMs := 0;
+    I := Default(TGraphIntent);
+    I.Method := 'textDocument/references';
+    I.Path := Main;
+    I.Params := '{"pressure":{"shape":"empty"}}';
+    I.Receiver := B.Graph;
+    Broker.BeginBatch(1);
+    Ticket := Broker.Submit(I);
+    Check(Ticket <> 0, 'passive ticket');
+    Broker.Tick;
+    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'expensive passive work deferred');
+    Token := Broker.BeginDeepBatch(1);
+    Check(Token <> 0, 'explicit initiation');
+    Check(Broker.SubmitDeep(Token + 1, I) = 0, 'wrong token rejected');
+    I.Params := StringOfChar('x', 65537);
+    Check(Broker.SubmitDeep(Token, I) = 0, 'oversized deep input rejected');
+    I.Params := '{"pressure":{"shape":"empty"}}';
+    Ticket := Broker.SubmitDeep(Token, I);
+    Check(Ticket <> 0, 'deep ticket accepted');
+    T := GetTickCount64 + 10000;
+    while (Broker.DeepProgress.Finished = 0) and (GetTickCount64 < T) do begin
+      Pump;
+      Broker.Tick;
+    end;
+    Check(Broker.DeepProgress.Finished = 1, 'deep request completed');
+    Check(Broker.DeepProgress.Unresolved = 1, 'transport answer is not semantic proof');
+    Broker.ConfirmDeepVerified(Token, Ticket);
+    Check(Broker.DeepProgress.State = asComplete, 'consumer confirms test evidence');
+    Token := Broker.BeginDeepBatch(2);
+    Ticket := Broker.SubmitDeep(Token, I);
+    Broker.NoteInput;
+    Check(Broker.DeepProgress.State = asInterrupted, 'foreground interrupts analysis');
+    Check(Broker.SubmitDeep(Token, I) = 0, 'interrupted token rejected');
+    Check(Broker.Stats.Started = 1, 'queued work never started after input');
+    Token := Broker.BeginDeepBatch(1);
+    NoteLspActivity;
+    Check(Broker.SubmitDeep(Token, I) = 0, 'foreground activity rejects submission before next tick');
+    Check(Broker.DeepProgress.State = asInterrupted, 'activity interrupts batch');
+  finally
+    Broker.Free;
+    B.Free;
+  end;
+end;
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..16] of TPart = (
+const Parts: array[0..17] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
   (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
   (Name: 'cost'; Run: TestCostAdmission),
-  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles));
+  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

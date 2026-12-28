@@ -1,3 +1,14 @@
+## Passive and explicit discovery checkpoint · 2026-12-28
+
+**Engineering implemented, NO-GO for qualification.** The shared-server architecture and closed production gate are retained. The existing acceptance contract and all historical failures remain in force. Read the [results and review](M8_3A_PASSIVE_DISCOVERY_RESULTS.md) and [proposed qualification contract](M8_3A_PASSIVE_QUALIFICATION_PROPOSAL.md).
+
+- Passive discovery now bounds inputs, defers workspace searches and rechecks observed cost before dispatch. Explicit analysis uses user tokens, serial work, interruption and semantic confirmation.
+- Final focused broker tests passed 120 checks, and the deep and passive policy tests passed 28 and 27 checks. Five broad synthetic failures also occur at the original checkpoint. See the results for limitations.
+- Serialized natural streams completed 12 measured edits per arm per language. Graph-on diagnostic p95 was 772.25 ms for Pyright and 566.32 ms for indexed clangd. No wire overlap was observed in these graph-on edits. Explicit pressure remains adverse in several rows.
+- Independent review prompted a pre-send check, activity-generation tracking, hard payload limits and a cheaper benchmark snapshot bound. Caller-supplied document sizes remain a trust boundary.
+- Next obtain operator approval of the sampling frame, pilot, thresholds and missing-data rules. Freeze the approved contract before fresh preparation and a short trial. Full campaigns and production activation remain separately gated.
+
+
 ## Shared-server measurement checkpoint · 2026-12-28
 
 **NO-GO for qualification.** The selected shared-server architecture remains in place. The operator provisionally accepted 20 ms client, 40 ms server and 60 ms combined engineering targets. Final acceptance and any replacement overlap rule require explicit approval. See [evidence](M8_3A_SHARED_SERVER_RESULTS.md) and [qualification matrix](M8_3A_QUALIFICATION_MATRIX.md).

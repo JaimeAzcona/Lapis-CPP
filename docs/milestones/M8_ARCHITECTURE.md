@@ -389,3 +389,7 @@ Each phase builds on the previous one. Require focused build/test evidence, a cl
 Visualize, Explore, Trace and Analyze impact remain required. Static analysis cannot guarantee exhaustive coverage across configurations, server-index convergence or runtime behavior. The isolation decision and cost of independent validation are open engineering questions. M8.0.R authorizes no production work.
 
 M8.2 was accepted on 2026-12-23 at product commit `a9e3cab`. See its [handoff](M8_2_HANDOFF.md) and the [M8.3a baton](M8_3A_BATON.md). M8.3a was implemented and measured on 2026-12-24 at product commit `900b7bb`. **Its gate is closed** until an independent review of architecture and implementation. The alternatives and open decisions are in the [review material](M8_3A_REVIEW.md), the results in the [handoff](M8_3A_HANDOFF.md). Nothing in this document has been changed by them.
+
+## M8.3a shared-server discovery policy
+
+The broker retains the existing language-server ownership and closed production graph gate. Passive discovery admits bounded operations on known servers, rechecks observed cost before sending and reports deferred coverage. Workspace-wide searches require an explicitly initiated, bounded analysis batch. Foreground activity stops new submissions and invokes the existing cancellation and debt policy. An already-written request may continue remotely. See the [engineering results](M8_3A_PASSIVE_DISCOVERY_RESULTS.md) and [qualification proposal](M8_3A_PASSIVE_QUALIFICATION_PROPOSAL.md). Final acceptance remains subject to operator approval.
