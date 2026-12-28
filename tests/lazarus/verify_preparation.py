@@ -18,7 +18,7 @@ PREP_LOGS = (
 PREP_LOGS += tuple(f'gates/typing/{name}' for name in ('build.json', 'run.json', 'build.log', 'run.log', 'devcpp.exe'))
 PREP_LOGS += tuple(f'gates/typing/native/{n}-{mode}/{name}' for n in range(1, 6)
                    for mode in ('no-tab', 'mid-build', 'settled') for name in ('keys.csv', 'run.csv', 'trace.csv'))
-PREP_LOGS += tuple(f'gates/ui/{name}' for name in ('run.json', 'views.log', 'samples.csv', 'marks.csv', 'image.sha256', 'devcpp.exe'))
+PREP_LOGS += tuple(f'gates/ui/{name}' for name in ('build.json', 'build.log', 'run.json', 'views.log', 'samples.csv', 'marks.csv', 'image.sha256', 'devcpp.exe'))
 REGRESSION_LOGS = (
     'Isolation', 'Core', 'IDE', 'editor', 'documents', 'spider-host',
     'spider-python', 'language-guards', 'test-python', 'test-recovery',

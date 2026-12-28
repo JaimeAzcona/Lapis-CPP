@@ -235,7 +235,12 @@ def _native_typing(read, manifest):
 
 def _native_ui(read, manifest):
     run = json.loads(read("gates/ui/run.json").decode("utf-8-sig"))
+    build = json.loads(read("gates/ui/build.json").decode("utf-8-sig"))
     _identity(run, manifest)
+    _identity(build, manifest)
+    if (build.get("build") != "normal" or build.get("executable_sha256") != run.get("executable_sha256")):
+        raise ValueError("UI build identity differs")
+    _clean(read("gates/ui/build.log").decode("utf-8-sig"))
     if (run.get("sampler") != "WM_NULL" or type(run.get("frequency")) is not int
             or run["frequency"] <= 0 or run.get("executable_sha256") != _hash(read("gates/ui/devcpp.exe"))):
         raise ValueError("native UI identity differs")

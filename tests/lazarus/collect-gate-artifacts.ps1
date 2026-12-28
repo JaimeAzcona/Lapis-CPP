@@ -42,12 +42,12 @@ try {
     [void][IO.Directory]::CreateDirectory($typing)
     [void][IO.Directory]::CreateDirectory($ui)
     $identity = @{ candidate=$candidate; source_tree=$tree; tests_tree=$tests; scripts_tree=$scripts }
+    $sdk = "$root/third_party/lazarus/sdk/{app}"
+    $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
     if (!$OnlyUi) {
     $slot = "$root/third_party/out/gate-audit-$([guid]::NewGuid().ToString('N'))"
     [void][IO.Directory]::CreateDirectory($slot)
     [void][IO.Directory]::CreateDirectory("$slot/units")
-    $sdk = "$root/third_party/lazarus/sdk/{app}"
-    $bin = "$sdk/fpc/3.2.2/bin/x86_64-win64"
     $oldPath = $env:Path
     try {
         $env:Path = "$bin;$sdk;$oldPath"
@@ -65,11 +65,21 @@ try {
     Json "$typing/run.json" ($identity + @{ executable_sha256=$audit; ime='off'; rounds=5; keys_per_round=120; units=10000; frequency=[Diagnostics.Stopwatch]::Frequency; exit=0 })
     }
 
-    $exe = "$root/third_party/out/IDE/devcpp.exe"
-    if (!(Test-Path -LiteralPath $exe)) { throw 'Missing candidate IDE' }
+    # Build the UI image here so an old IDE binary cannot inherit this identity.
+    $uiSlot = "$root/third_party/out/gate-ui-$([guid]::NewGuid().ToString('N'))"
+    [void][IO.Directory]::CreateDirectory("$uiSlot/units")
+    $oldPath = $env:Path
+    try {
+        $env:Path = "$bin;$sdk;$oldPath"
+        Logged "$ui/build.log" {
+            & "$sdk/lazbuild.exe" "--pcp=$root/third_party/lazarus/config" "--lazarusdir=$sdk" "--compiler=$bin/fpc.exe" --os=win64 --cpu=x86_64 --widgetset=win32 --build-all --no-write-project "--opt=-o$uiSlot/devcpp.exe -FU$uiSlot/units" Source/Lazarus/Lapis.lpi
+        }
+    } finally { $env:Path = $oldPath }
+    $exe = "$uiSlot/devcpp.exe"
     Copy-Item -LiteralPath $exe -Destination "$ui/devcpp.exe"
     $uiHash = Hash "$ui/devcpp.exe"
     if ((Hash $exe) -ne $uiHash) { throw 'UI executable copy differs' }
+    Json "$ui/build.json" ($identity + @{ executable_sha256=$uiHash; build='normal'; exit=0 })
     $script = [IO.File]::ReadAllText("$PSScriptRoot/test-ide-views.ps1")
     function Replace-Once([string]$from, [string]$to) {
         if ([regex]::Matches($script, [regex]::Escape($from)).Count -ne 1) { throw "UI probe anchor changed: $from" }

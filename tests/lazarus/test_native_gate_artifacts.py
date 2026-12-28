@@ -44,6 +44,9 @@ class NativeGateTests(unittest.TestCase):
         self.put("gates/ui/devcpp.exe", exe)
         self.put("gates/ui/run.json", json.dumps(dict(self.identity, sampler="WM_NULL", frequency=1000,
                                                      executable_sha256=hashlib.sha256(exe).hexdigest())))
+        self.put("gates/ui/build.json", json.dumps(dict(self.identity, build="normal",
+                                                       executable_sha256=hashlib.sha256(exe).hexdigest())))
+        self.put("gates/ui/build.log", "compiled")
         self.put("gates/ui/image.sha256", hashlib.sha256(exe).hexdigest())
         self.put("gates/ui/views.log", "\n".join(
             [f"PASS {marker}, round {rnd}" for rnd in range(1, 4) for marker in
