@@ -13,11 +13,15 @@ public sealed class GateUiSampler : IDisposable {
         uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
     readonly IntPtr window;
     readonly uint pid;
     readonly string path;
     readonly Thread thread;
     readonly ManualResetEvent ready = new ManualResetEvent(false);
+    readonly Process owner;
+    readonly ProcessPriorityClass priority;
     readonly List<string> rows = new List<string>();
     volatile bool stop;
     Exception error;
@@ -29,6 +33,11 @@ public sealed class GateUiSampler : IDisposable {
         using (var image = File.OpenRead(process.MainModule.FileName))
         using (var sha = SHA256.Create())
             File.WriteAllText(path + ".image.sha256", BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "").ToLowerInvariant());
+        owner = Process.GetCurrentProcess();
+        priority = owner.PriorityClass;
+        if (timeBeginPeriod(1) != 0) throw new InvalidOperationException("Cannot set sampler timer resolution");
+        try { owner.PriorityClass = ProcessPriorityClass.High; }
+        catch { timeEndPeriod(1); throw; }
         thread = new Thread(Sample) { IsBackground = true, Priority = ThreadPriority.Highest };
         thread.Start();
         if (!ready.WaitOne(5000) || error != null) throw new InvalidOperationException("UI sampler did not start", error);
@@ -51,6 +60,13 @@ public sealed class GateUiSampler : IDisposable {
         } catch (Exception e) { error = e; ready.Set(); }
     }
     public void Dispose() {
+        try { Finish(); }
+        finally {
+            try { owner.PriorityClass = priority; }
+            finally { timeEndPeriod(1); owner.Dispose(); ready.Dispose(); }
+        }
+    }
+    void Finish() {
         stop = true;
         if (!thread.Join(10000)) throw new TimeoutException("UI sampler did not stop");
         if (error != null) throw new InvalidOperationException("UI sampler failed", error);
