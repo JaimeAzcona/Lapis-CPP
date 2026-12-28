@@ -477,7 +477,7 @@ try {
             Use-BuildSlot $source.build_slot
             $preparationReceipt = $ended[0].files
             $preparationFiles = 'trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log',
-                'logs/0-regressions.log','logs/0-Build.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
+                'logs/0-regressions.log','logs/0-Build-QualProbe.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
             foreach ($name in ($preparationFiles + 'logs/HiddenDesktop.exe')) {
                 $path = "$After/$name"
                 if (!$preparationReceipt.$name -or !(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Hash $path) -ne $preparationReceipt.$name) {

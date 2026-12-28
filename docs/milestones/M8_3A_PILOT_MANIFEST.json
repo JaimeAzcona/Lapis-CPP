@@ -1,0 +1,44 @@
+﻿{
+    "naturalAttempts":  12,
+    "build":  "IsolationGate-c83a2026122800000000000000000001",
+    "started":  "2026-12-28T04:19:10.5903129-06:00",
+    "purpose":  "exploratory only",
+    "root":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP",
+    "blocks":  3,
+    "files":  [
+                  {
+                      "sha256":  "B1CDCBBBE88AFFE9AF996CF4801802C0F3A289E11E508262D3CF9B4970CB607B",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\IsolationGate-c83a2026122800000000000000000001-candidate\\IsolationBench.exe"
+                  },
+                  {
+                      "sha256":  "B81B66A0C3BCBB0A153B13CF9758184C00F72BB38696974699BE1DADE9C35839",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\IsolationGate-c83a2026122800000000000000000001-m7\\IsolationBench.exe"
+                  },
+                  {
+                      "sha256":  "F3ABF59885B03AB207BB0D17C3F57F4E24100069E5A61DEA6E435AA72CFF3EFD",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\m83-hidden.exe"
+                  },
+                  {
+                      "sha256":  "48D1892809AC34D21AED7B21B3FBF6D6A4273B34A6637215E02F2D8FCEFCB38E",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\python-tools-1.1.414-24.24.0\\stage-bce64e5ddbfb478ca7428cd076c4f34a\\Tools\\Python\\node.exe"
+                  },
+                  {
+                      "sha256":  "F200762078EB9880FAF421A5B30F9EF3055B1D85C6F10780D75DB4DA8D8499F1",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\out\\python-tools-1.1.414-24.24.0\\stage-bce64e5ddbfb478ca7428cd076c4f34a\\Tools\\Python\\package\\langserver.index.js"
+                  },
+                  {
+                      "sha256":  "F9DE7C149BCF70CDC995B1993C4808C264DAEBE31B54200AFF4BE6549B652354",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\toolchains\\llvm-mingw\\bin\\clangd.exe"
+                  },
+                  {
+                      "sha256":  "52D71F40514A420C7F3ACA15CD8AB9E3F61A31E7B942E82FCF0378FA1D3DEA58",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\toolchains\\llvm-mingw\\bin\\clang.exe"
+                  },
+                  {
+                      "sha256":  "52D71F40514A420C7F3ACA15CD8AB9E3F61A31E7B942E82FCF0378FA1D3DEA58",
+                      "path":  "C:\\Users\\jazco\\.codex\\worktrees\\m8-wip\\Lapis-CPP\\third_party\\toolchains\\llvm-mingw\\bin\\clang++.exe"
+                  }
+              ],
+    "explicitAttempts":  2,
+    "head":  "44c279d445c2d316d8d125731738ace02a49d866"
+}

@@ -25,3 +25,14 @@ Preserve the existing +2 ms typing p95, 8 ms graph tick, 40 ms native creation, 
 ## Execution gate
 
 The evaluator and legacy receipt reader are preparation tools. The legacy reader deliberately emits unverified observations. The native runner still lacks complete correlated client overhead and semantic confirmation records, so a full qualification command cannot yet be certified. Freeze the final manifest, actual minimum progress and independent review before campaign approval. Run separate deliberate stress and fault tests and retain the existing changed-files campaign. A short trial cannot qualify the gate.
+
+
+## Post-pilot decision
+
+The clean pilot completed three time blocks on a generated fixture family. It did not establish independent-project variability, complete client overhead, contention classification or semantic relationship coverage. The observed edited Python explicit rows exceeded several provisional limits. The 30-block design remains a planning proposal and is not a powered fixed sample size. Do not launch a campaign from this document.
+
+For planning only, the four natural lanes took about 233 seconds per pilot block at 12 edits per arm. Scaling to 20 edits gives roughly 388 seconds. The two sampled explicit lanes averaged 77 seconds each. Extrapolating four such lanes gives about 307 seconds. Thirty blocks therefore suggest about 5.8 hours of serialized measurement, provisionally 6–8 hours with setup. This excludes full functional gates, missing edited diagnostic correlation, deliberate stress, fault injection and changed-file checks. The earlier 8–12 hour estimate remains a conservative allowance pending calibration. Additional samples or a different design would change it.
+
+Operator approval is still needed for the final fixed sample size, scope and numeric contract, and separately for campaign execution. The replacement must explicitly resolve the legacy percentage/diagnostic rows against the new latency endpoints. The pilot cannot justify a population-wide claim or the proposed 16/20 semantic relationship floor. Required deliveries, unknown attribution, missing rows and unresolved evidence prevent certification.
+
+Available preparation command from the pinned worktree is `powershell -NoProfile -ExecutionPolicy Bypass -File tests/lazarus/qualify-isolation.ps1 -Prepare -OutputDir <new-directory> -Node <pinned-node.exe> -Pyright <pinned-package/langserver.index.js>`. The short legacy workflow uses `-Trial -After <complete-preparation> -OutputDir <new-directory>`. Neither command authorizes a full replacement campaign. The native replacement collector and artifact verifiers are incomplete, and the certification CLI deliberately refuses a pass.

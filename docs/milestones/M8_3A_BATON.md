@@ -1,3 +1,17 @@
+## Integrated preparation and recovery checkpoint · 2026-12-28
+
+**NO-GO for qualification.** The two-tier architecture and end-to-end measurement direction remain approved. No full campaign or production activation occurred. Final sample design, numeric contract and execution require separate operator approval.
+
+- Preparation at db9ba46 failed after approximately four hours. All isolation (1,684 checks), file-watch (387) and transport (58 tests, 722 checks) stages passed. Original logs are preserved in `third_party/out/m83/prep-resume-db9ba46` and `m83-regressions-ae36096dbbfb4a6cb55a0bb753ae5b36`.
+- Methods reported a cancellation expectation and a transient attack-c mismatch. The expectation now checks the actual cancelled outcome; the focused discovery and attack-c retry passed 45 checks. The original mismatch remains unclassified beyond the successful retry. Campaign fixture failed on the renamed probe build receipt. Corrected the expected filename and the focused campaign test passed 60/60.
+- Pyright pause testing exposed permanent method deferral after a slow observation. Added a five-second bounded retry with existing per-lease pacing and in-flight fences retained. Focused retry regression passed 10 checks. A focused real Pyright run completed 24 edits and 104 graph answers, but its unpaced negative control failed. A second candidate run completed 24 edits and 102 answers and also failed the control. A cold-control ordering experiment failed and was discarded. All adverse logs remain under `third_party/out/m83a-pause-*` and `m83a-focused-pause-*`. The original control assertion is unchanged. Its assumed deterministic starvation remains unresolved.
+- The earlier clean pilot at 44c279d is exploratory and predates the cost-retry change. All 18 lanes completed in 1,161 seconds. The [pilot report](M8_3A_CLEAN_PILOT.md) records adverse edited Python latency and missing semantic proof. Recalibration of the changed candidate is needed.
+- Independent review found native provenance, gate and semantic relationship binding gaps. The certification CLI is deliberately fail-closed. A complete correlated native collector and a reviewed final fixed design remain outstanding. The 30-block proposal is unpowered, and generated variants cannot support independent-project inference.
+- Fresh integrated preparation and the legacy short trial remain incomplete. The bounded clean pilot exercised the exploratory workflow. Do not start a full campaign. Resolve the negative-control failure, verify the corrected candidate and complete evidence binding before seeking campaign approval.
+- Independent review identified cancellation clearing the retry fence too early. The fix keeps the fence until a completed fast reply and restarts the cooldown on abandonment. The focused retry test passed 20 checks and the full isolation suite passed 1,704 checks at `third_party/out/m83a-retry-test-2/all.log`. The review also found stale test assertions, now strengthened. Full integrated preparation has not passed on this candidate.
+- Automatic review rejected a proposed change to the negative-control assertion because it weakened evidence of starvation. That change was not applied. The original assertion remains in place. Preserve the failed control observations and resolve the test or product behavior with evidence.
+
+
 ## Clean pilot and independent review · 2026-12-28
 
 **NO-GO for full qualification.** The architecture and measurement direction remain approved. No full campaign or production activation was run.

@@ -180,7 +180,8 @@ type
       Started, Busy: QWord; // its last start, and when it last had a request to answer
       ResumeAt: QWord;
       CostMs: array[TCostKind] of QWord; // observed wall time, capped
-      Expensive: set of TCostKind; // high observed wall cost for this lease
+      Expensive: set of TCostKind; // high observed wall cost awaiting a bounded retry
+      RetryAt: array[TCostKind] of QWord;
       Suspended: Boolean; // a timed-out request may still be executing
     end;
   private
@@ -218,7 +219,8 @@ type
     procedure Discard(var Reply: TGraphReply);
     function Turn(Lease: Int64): TTurn;
     procedure NoteBusy(Lease: Int64);
-    procedure ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord);
+    procedure ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord; Completed: Boolean);
+    function PassiveTurn(Session: TLspSession; const Intent: TGraphIntent; const Latest: TTurn): TPassiveDecision;
     function CostQuiet(Work: TWork; const Latest: TTurn): QWord;
     function Resting(Session: TLspSession; out Hold: TGraphHold): Boolean;
     procedure StopRequest(Work: TWork);
@@ -907,6 +909,21 @@ begin
   Result := PassiveDecision(Session.ServerName, Intent.Method, Intent.Path, Intent.Params, Session.DocumentSnapshotBytes(Intent.Path), Cost);
 end;
 
+// A slow observation fences this method for five seconds. Once that period
+// expires, admit one normally paced probe. The per-lease in-flight fence still
+// applies, and another slow answer reinstates the fence.
+function CostKind(const Method: String): TGraphBroker.TCostKind; forward;
+
+function TGraphBroker.PassiveTurn(Session: TLspSession; const Intent: TGraphIntent; const Latest: TTurn): TPassiveDecision;
+var Kind: TCostKind; Cost: QWord; Slow: Boolean;
+begin
+  Kind := CostKind(Intent.Method);
+  Cost := Latest.CostMs[Kind];
+  Slow := Kind in Latest.Expensive;
+  if Slow and (Clock >= Latest.RetryAt[Kind]) then begin Cost := 0; Slow := False end;
+  Result := DecidePassive(Session, Intent, Cost, Slow);
+end;
+
 function TGraphBroker.Clock: QWord;
 begin
   Result := GetTickCount64;
@@ -998,7 +1015,7 @@ begin
   Result := (LspMutations = Work.Origin.Stamp) and (Leased(Work.Origin.Lease) <> nil);
 end;
 
-function CostKind(const Method: String): TGraphBroker.TCostKind; forward;
+
 
 function TGraphBroker.Submit(const Intent: TGraphIntent): Int64;
 begin
@@ -1058,7 +1075,7 @@ begin
     if not Work.Doomed and (Token = 0) then begin
       Latest := Turn(Session.Lease);
       Kind := CostKind(Intent.Method);
-      if (DecidePassive(Session, Intent, Latest.CostMs[Kind], Kind in Latest.Expensive) <> pdEligible) then Doom(goDeferred);
+      if PassiveTurn(Session, Intent, Latest) <> pdEligible then Doom(goDeferred);
     end;
   end;
   FWork.Add(Work);
@@ -1097,11 +1114,19 @@ begin
   else Result := ckOther;
 end;
 
-procedure TGraphBroker.ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord);
+procedure TGraphBroker.ObserveCost(Work: TWork; var Latest: TTurn; Elapsed: QWord; Completed: Boolean);
 var Kind: TCostKind; Previous: QWord;
 begin
   Kind := CostKind(Work.Intent.Method);
-  if Elapsed > 40 then Include(Latest.Expensive, Kind);
+  if Elapsed > 40 then begin
+    Include(Latest.Expensive, Kind);
+    Latest.RetryAt[Kind] := Clock + 5000;
+  end else if Kind in Latest.Expensive then begin
+    if Completed then begin
+      Exclude(Latest.Expensive, Kind);
+      Latest.CostMs[Kind] := 0;
+    end else Latest.RetryAt[Kind] := Clock + 5000;
+  end;
   if Elapsed > 1000 then Elapsed := 1000;
   Previous := Latest.CostMs[Kind] * 3 div 4;
   if Elapsed < Previous then Elapsed := Previous;
@@ -1171,7 +1196,7 @@ begin
   Latest := Turn(Work.Origin.Lease);
   Elapsed := Clock - Latest.Started;
   if Elapsed > 1000 then Elapsed := 1000;
-  ObserveCost(Work, Latest, Elapsed);
+  ObserveCost(Work, Latest, Elapsed, False);
   Latest.ResumeAt := Clock + 2 * Elapsed;
   FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
   Work.Lane.Abandon(Work.Id);
@@ -1308,7 +1333,7 @@ begin
         Elapsed := Now - Latest.Started;
         if Elapsed > 1000 then Elapsed := 1000;
         // Slow answers earn a bounded rest. Timeouts suspend the lease.
-        ObserveCost(Work, Latest, Elapsed);
+        ObserveCost(Work, Latest, Elapsed, True);
         Latest.ResumeAt := Now + 2 * Elapsed;
       end;
       FTurns.AddOrSetValue(Work.Origin.Lease, Latest);
@@ -1397,8 +1422,7 @@ begin
 
     if (Work.DeepToken <> 0) and not FAnalysis.CanStart(Work.DeepToken) then Continue;
     if (Work.DeepToken = 0) and
-       (DecidePassive(S, Work.Intent, Latest.CostMs[CostKind(Work.Intent.Method)],
-         CostKind(Work.Intent.Method) in Latest.Expensive) <> pdEligible) then begin
+       (PassiveTurn(S, Work.Intent, Latest) <> pdEligible) then begin
       Work.Doomed := True; Work.Verdict := goDeferred; Continue;
     end;
     if Latest.Suspended then begin Hold := ghSuspended; Continue end;

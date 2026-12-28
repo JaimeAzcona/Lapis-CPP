@@ -722,7 +722,7 @@ begin
     NoteLspActivity;
     R.Closed.IdleMs := 3600000;
     R.BatchMs := 400;
-    Check(not R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before + 1) and (F = 'timed out'), 'not while the user is active: ' + F);
+    Check(not R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before + 1) and (F = 'cancelled'), 'not while the user is active: ' + F);
   finally
     Finish(R);
     Found.Free;

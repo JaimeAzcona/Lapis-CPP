@@ -488,6 +488,11 @@ type
     function Peak: Int64;
   end;
 
+  TPolicyClockBroker = class(TGraphBroker)
+    Skew: QWord;
+    function Clock: QWord; override;
+  end;
+
   TTestBroker = class(TSyntheticTransportBroker)
     Skew: QWord;
     Gate: TGateMeter;
@@ -546,6 +551,8 @@ begin
 end;
 
 class function TPolicySession.ServerName: String; begin Result := 'clangd' end;
+
+function TPolicyClockBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
 
 function TTestBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
 
@@ -1933,6 +1940,73 @@ begin
   while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
 end;
 
+procedure TestPassiveRetry;
+var B: TBench; S: TLspSession; Broker: TPolicyClockBroker; I: TGraphIntent; T: QWord; Ticket: Int64;
+begin
+  B := TBench.Create;
+  Broker := nil;
+  try
+    B.Text.AddOrSetValue(LowerCase(Files + 'one\main.cpp'), 'int area;');
+    S := B.Manager.Bind(Files + 'one\main.cpp', Files + 'one', TPolicySession);
+    T := GetTickCount64 + 10000;
+    while (S.State <> csReady) and (GetTickCount64 < T) do Pump;
+    Check(S.State = csReady, 'retry policy peer ready');
+    B.Settle('retry snapshot');
+    Broker := TPolicyClockBroker.Create(B.Manager, Permit, False);
+    Broker.Limits.QuietMs := 0;
+    Broker.Limits.RestMs := 0;
+    Broker.Limits.BatchMs := 60000;
+    I := Default(TGraphIntent);
+    I.Method := 'textDocument/documentSymbol';
+    I.Path := Files + 'one\main.cpp';
+    I.Params := '{"pressure":{"bytes":900,"delay":100}}';
+    I.Receiver := B.Graph;
+    Broker.BeginBatch(10);
+    Broker.Submit(I);
+    T := GetTickCount64 + 10000;
+    while (Broker.Stats.Finished = 0) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 1) and (Broker.Stats.Started = 1) and (B.Last = goAnswered), 'slow answer observed');
+    I.Params := '{"pressure":{"bytes":901}}';
+    Broker.Submit(I); Broker.Tick;
+    Check((Broker.Stats.Finished = 2) and (Broker.Stats.Started = 1) and (B.Last = goDeferred), 'slow method is fenced');
+    Inc(Broker.Skew, 6000);
+    I.Params := '{"pressure":{"bytes":902,"delay":100}}';
+    Ticket := Broker.Submit(I);
+    T := GetTickCount64 + 10000;
+    while (Broker.InFlight = 0) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check(Broker.InFlight = 1, 'retry started');
+    Broker.Cancel(Ticket);
+    Check((Broker.Stats.Finished = 3) and (B.Last = goCancelled), 'retry cancelled');
+    T := GetTickCount64 + 10000;
+    while (S.SideOwed <> 0) and (GetTickCount64 < T) do Pump;
+    Check(S.SideOwed = 0, 'cancelled reply settled');
+    I.Params := '{"pressure":{"bytes":903}}';
+    Broker.Submit(I); Broker.Tick;
+    Check((Broker.Stats.Finished = 4) and (Broker.Stats.Started = 2) and (B.Last = goDeferred),
+      'abandonment cannot clear the slow fence');
+    Inc(Broker.Skew, 6000);
+    I.Params := '{"pressure":{"bytes":904,"delay":100}}';
+    Broker.Submit(I);
+    T := GetTickCount64 + 10000;
+    while (Broker.Stats.Finished < 5) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 5) and (Broker.Stats.Started = 3) and (B.Last = goAnswered), 'slow retry answered');
+    I.Params := '{"pressure":{"bytes":905}}';
+    Broker.Submit(I); Broker.Tick;
+    Check((Broker.Stats.Finished = 6) and (Broker.Stats.Started = 3) and (B.Last = goDeferred), 'slow retry refences');
+    Inc(Broker.Skew, 6000);
+    I.Params := '{"pressure":{"bytes":906}}';
+    Broker.Submit(I);
+    T := GetTickCount64 + 10000;
+    while (Broker.Stats.Finished < 7) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 7) and (Broker.Stats.Started = 4) and (B.Last = goAnswered), 'fast retry clears the fence');
+    I.Params := '{"pressure":{"bytes":907}}';
+    Broker.Submit(I);
+    T := GetTickCount64 + 10000;
+    while (Broker.Stats.Finished < 8) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 8) and (Broker.Stats.Started = 5) and (B.Last = goAnswered), 'fast method remains eligible');
+  finally Broker.Free; B.Free end;
+end;
+
 procedure TestDiscoveryPolicy;
 var B: TBench; Broker: TGraphBroker; I: TGraphIntent; Token, Ticket: Int64; T: QWord; Main: String;
 begin
@@ -2039,11 +2113,12 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..18] of TPart = (
+const Parts: array[0..19] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
   (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
+  (Name: 'retry'; Run: TestPassiveRetry),
   (Name: 'cost'; Run: TestCostAdmission),
   (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy), (Name: 'snapshot'; Run: TestSnapshotBoundary));
 
