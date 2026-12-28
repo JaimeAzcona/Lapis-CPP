@@ -216,12 +216,16 @@ def _native_typing(read, manifest):
             if mode != "no-tab":
                 epoch = condition["Epoch"]
                 def events(name):
-                    return [int(r[0]) for r in trace if r[1] == name and r[2] == epoch]
+                    return [int(r[0]) for r in trace if r[1] == name and r[2] == epoch
+                            and (name == "settled_paint" or r[3] == "0")]
                 builds, paints, stores = events("build"), events("settled_paint"), events("stores")
+                ends = events("build_end")
+                switch_start = int(condition["SwitchStartQpc"])
                 switch = int(condition["SwitchQpc"])
-                if (len(builds) != 1 or builds[0] > switch or not stores or stores[0] < builds[0]
-                        or (mode == "mid-build" and stores[0] < switch)
-                        or (mode == "settled" and (len(paints) != 1 or paints[0] > switch))):
+                if (len(builds) != 1 or len(ends) != 1 or not builds[0] <= switch_start <= switch
+                        or (mode == "mid-build" and (ends[0] < switch_start or any(s < switch_start for s in stores)))
+                        or (mode == "settled" and (not stores or len(paints) != 1
+                            or not builds[0] <= stores[0] <= paints[0] <= switch_start))):
                     raise ValueError("missing typing phase evidence")
             groups.setdefault(mode, []).extend(_number(r["Ms"]) for r in rows)
     if any(max(v) > 50 for v in groups.values()) or any(

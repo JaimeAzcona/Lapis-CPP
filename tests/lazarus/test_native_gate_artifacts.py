@@ -32,9 +32,12 @@ class NativeGateTests(unittest.TestCase):
                 base = f"gates/typing/native/{rnd}-{mode}/"
                 self.put(base + "keys.csv", "Round,Mode,Ms,Qpc,EndQpc\n" +
                          "".join(f"{rnd},{mode},1,{1000+i},{1001+i}\n" for i in range(120)))
-                self.put(base + "run.csv", "Round,Mode,Epoch,SwitchQpc,SaveQpc\n" +
-                         f"{rnd},{mode},7,50,100\n")
-                self.put(base + "trace.csv", "10,build,7,0,0,0\n40,settled_paint,7,0,0,0\n60,stores,7,0,0,0\n70,input_method,0,0,0,0\n")
+                self.put(base + "run.csv", "Round,Mode,Epoch,SwitchStartQpc,SwitchQpc,SaveQpc\n" +
+                         f"{rnd},{mode},7,45,50,100\n")
+                self.put(base + "trace.csv", "10,build,7,0,0,0\n30,stores,7,0,0,0\n" +
+                         "40,settled_paint,7,0,0,0\n60,build_end,7,0,0,0\n70,input_method,0,0,0,0\n")
+                if mode == "mid-build":
+                    self.put(base + "trace.csv", "10,build,7,0,0,0\n60,build_end,7,0,1,0\n70,input_method,0,0,0,0\n")
 
     def ui(self):
         exe = b"candidate binary"

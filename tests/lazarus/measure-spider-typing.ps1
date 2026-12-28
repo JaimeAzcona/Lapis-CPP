@@ -187,7 +187,7 @@ function Measure-Condition([int]$Round, [string]$Mode) {
         $env:LAPIS_SPIDER_MESSAGE_TRACE = $oldMessages
         $env:LAPIS_SPIDER_IME = ''
     }
-    $run = [ordered]@{ Round = $Round; Mode = $Mode; SwitchBusyMs = ''; Slow = ''; SaveBusyMs = ''; SaveQpc = ''; SlowAfterSave = ''; Before = ''; State = ''; CpuMs = ''; ProbeMs = ''; Epoch = ''; BuildQpc = ''; SwitchQpc = ''; StoresQpc = ''; PaintQpc = '' }
+    $run = [ordered]@{ Round = $Round; Mode = $Mode; SwitchBusyMs = ''; Slow = ''; SaveBusyMs = ''; SaveQpc = ''; SlowAfterSave = ''; Before = ''; State = ''; CpuMs = ''; ProbeMs = ''; Epoch = ''; BuildQpc = ''; SwitchStartQpc = ''; SwitchQpc = ''; StoresQpc = ''; PaintQpc = '' }
     try {
         $ready = Wait-Trace $dir { $_.event -eq 'form_ready' } 'form_ready' $p
         $main = [IntPtr][long]$ready.a
@@ -219,6 +219,7 @@ function Measure-Condition([int]$Round, [string]$Mode) {
                 $p.Modules | ForEach-Object { '{0:X} {1:X} {2}' -f $_.BaseAddress.ToInt64(), $_.ModuleMemorySize, $_.FileName } |
                     Set-Content -LiteralPath "$dir\modules.txt"
             }
+            $run.SwitchStartQpc = [Diagnostics.Stopwatch]::GetTimestamp()
             Click-Label $main '&Source'
             if ($Mode -eq 'closed') { Click-Label $main 'Close Spiderweb' }
             $run.SwitchQpc = [Diagnostics.Stopwatch]::GetTimestamp()

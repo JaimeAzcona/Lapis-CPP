@@ -1,7 +1,7 @@
 # Collect native gate artifacts before preparation step 0 is sealed.
 # Requires the usual clean candidate build from test-all and a hidden desktop runner.
 param([Parameter(Mandatory)][string]$Preparation,
-      [Parameter(Mandatory)][string]$Hidden)
+      [Parameter(Mandatory)][string]$Hidden, [switch]$OnlyUi)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $prep = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Preparation)
@@ -41,6 +41,8 @@ try {
     if ((Test-Path $typing) -or (Test-Path $ui)) { throw 'Gate output already exists' }
     [void][IO.Directory]::CreateDirectory($typing)
     [void][IO.Directory]::CreateDirectory($ui)
+    $identity = @{ candidate=$candidate; source_tree=$tree; tests_tree=$tests; scripts_tree=$scripts }
+    if (!$OnlyUi) {
     $slot = "$root/third_party/out/gate-audit-$([guid]::NewGuid().ToString('N'))"
     [void][IO.Directory]::CreateDirectory($slot)
     [void][IO.Directory]::CreateDirectory("$slot/units")
@@ -54,7 +56,6 @@ try {
         }
     } finally { $env:Path = $oldPath }
     Copy-Item -LiteralPath "$slot/devcpp.exe" -Destination "$typing/devcpp.exe"
-    $identity = @{ candidate=$candidate; source_tree=$tree; tests_tree=$tests; scripts_tree=$scripts }
     $audit = Hash "$typing/devcpp.exe"
     Json "$typing/build.json" ($identity + @{ executable_sha256=$audit; build='SPIDER_MEMORY_AUDIT'; exit=0 })
     $typingArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot/measure-spider-typing.ps1`" -OutputDir `"$typing/native`" -Exe `"$slot/devcpp.exe`" -Rounds 5 -Keys 120 -Units 10000 -Ime off"
@@ -62,6 +63,7 @@ try {
         Hidden-Run 900 "powershell.exe $typingArgs"
     }
     Json "$typing/run.json" ($identity + @{ executable_sha256=$audit; ime='off'; rounds=5; keys_per_round=120; units=10000; frequency=[Diagnostics.Stopwatch]::Frequency; exit=0 })
+    }
 
     $exe = "$root/third_party/out/IDE/devcpp.exe"
     if (!(Test-Path -LiteralPath $exe)) { throw 'Missing candidate IDE' }
@@ -95,8 +97,8 @@ function Check([bool]$ok, [string]$what) {
     $script = [IO.File]::ReadAllText("$ui/views-probe.ps1")
     $script = $script.Replace('Import-Module (Join-Path', ('Add-Type -Path ' + "'" + "$PSScriptRoot/GateUiSampler.cs".Replace("'", "''") + "'" + "`nImport-Module (Join-Path"))
     Text "$ui/views-probe.ps1" $script
-    $args = "-NoProfile -ExecutionPolicy Bypass -File `"$ui/views-probe.ps1`" -Inside -Exe `"$exe`" -OutputDir `"$ui/native`""
-    Logged "$ui/views.log" { Hidden-Run 150 "powershell.exe $args" }
+    $viewArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$ui/views-probe.ps1`" -Inside -Exe `"$exe`" -OutputDir `"$ui/native`""
+    Logged "$ui/views.log" { Hidden-Run 150 "powershell.exe $viewArgs" }
     Move-Item -LiteralPath "$ui/native/samples.csv" -Destination "$ui/samples.csv"
     Move-Item -LiteralPath "$ui/native/marks.csv" -Destination "$ui/marks.csv"
     Move-Item -LiteralPath "$ui/native/samples.csv.image.sha256" -Destination "$ui/image.sha256"
