@@ -129,6 +129,40 @@ class EvaluationTests(unittest.TestCase):
         m['minimum_sessions'] = 4
         self.assertFalse(evaluate(m, r)['pass'])
 
+    def test_separate_fixed_corpus_scenarios(self):
+        m, rows = fixture()
+        m.update(version=2, design='fixed-corpus', minimum_projects=1, minimum_sessions=3,
+                 fixed_projects={'cpp-indexed': ['p0']}, session_protocol='fresh sessions',
+                 replicates=5000)
+        for block in m['blocks']:
+            block['project'] = 'p0'
+        ops = {op for op, _ in LIMITS}
+        mapping = {op: (['stream'] if op == 'passive-diagnostics'
+                        else ['incoming', 'edit-incoming']) for op in ops}
+        m['scenarios'] = {'cpp-indexed': mapping}
+        m['cells'] = [dict(cell, scenario=scenario) for cell in m['cells']
+                      for scenario in mapping[cell['operation']]]
+        rows = [dict(row, scenario=scenario) for row in rows if row.get('kind') != 'progress'
+                for scenario in mapping[row['operation']]] + [
+                    row for row in rows if row.get('kind') == 'progress']
+        result = evaluate(m, rows)
+        self.assertTrue(result['pass'], result)
+        self.assertEqual(result['family_size'], 21)
+        self.assertEqual(len(result['comparisons']), 21)
+        for row in rows:
+            if row.get('scenario') == 'edit-incoming' and row['arm'] == 'on':
+                row['latency_ms'] = 300
+        result = evaluate(m, rows)
+        self.assertFalse(result['pass'])
+        self.assertTrue(any(not c['passed'] and c['scenario'] == 'edit-incoming'
+                            for c in result['comparisons']))
+        missing = copy.deepcopy(m)
+        missing['cells'].pop()
+        self.assertFalse(evaluate(missing, rows)['pass'])
+        missing = copy.deepcopy(m)
+        del missing['scenarios']['cpp-indexed']['deep-diagnostics']
+        self.assertFalse(evaluate(missing, rows)['pass'])
+
 
 if __name__ == '__main__':
     unittest.main()

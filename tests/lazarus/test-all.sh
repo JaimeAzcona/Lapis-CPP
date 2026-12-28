@@ -31,6 +31,11 @@ grep -a "^  FAIL" $O/transport.log
 $PS tests/lazarus/test-methods.ps1 -Seconds 14400 -Out "$1-methods" > $O/methods.log 2>&1; told methods $?
 $PS tests/lazarus/test-pyright-pauses.ps1 -Out "$1-pauses" > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
 $PS tests/lazarus/test-campaign.ps1 > $O/campaign.log 2>&1; told campaign $?
+python -B tests/lazarus/test_verify_preparation.py > $O/verify-preparation.log 2>&1; told verify-preparation $?
+python -B tests/lazarus/test_verify_relationships.py > $O/verify-relationships.log 2>&1; told verify-relationships $?
+python -B tests/lazarus/test_verify_native_delivery.py > $O/verify-native-delivery.log 2>&1; told verify-native-delivery $?
+python -B tests/lazarus/test_native_evidence.py > $O/native-evidence.log 2>&1; told native-evidence $?
+python -B tests/lazarus/test_qualify_passive.py > $O/qualify-passive.log 2>&1; told qualify-passive $?
 # The gate is closed: the program must not contain the graph's requests. The other
 # name is a control, which shows that the search itself works.
 X=third_party/out/IDE/devcpp.exe

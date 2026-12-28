@@ -1873,13 +1873,23 @@ begin
     // By the rests alone, as after a change that reaches files besides its own.
     B.Broker.Limits.DiagnosticsMs := 0;
     for I := 1 to 2 do Check(EditAndWait(5000), 'the rests alone are enough');
-    // The same load without them.
+    // The same load without them. This deliberately modeled server requires
+    // a quiet interval; it is a sensitivity control, not a Pyright timing model.
     TIsoSession.Pauses := False;
     B.Broker.Limits.StartsPerSecond := 1000000;
     for I := 1 to 2 do begin
       Was := B.Broker.Stats.Started;
       Check(not EditAndWait(2500), 'without them this load keeps the diagnostics away');
       Check(B.Broker.Stats.Started >= Was + 2, 'the unpaused control actually sends repeated requests');
+      Check(S.Undiagnosed > 0, 'the edited revision is still awaiting diagnostics');
+      B.Broker.CancelAll;
+      T := GetTickCount64 + 5000;
+      while (S.Undiagnosed > 0) and (GetTickCount64 < T) do B.Tick;
+      Check(S.Undiagnosed = 0, 'diagnostics recover when graph traffic stops');
+      Check(Length(S.Diagnostics(Main)) = 1, 'the recovered revision has diagnostics');
+      Check(Pos('len=' + IntToStr(Length(B.Text[LowerCase(Main)])), S.Diagnostics(Main)[0].Message) > 0,
+        'recovered diagnostics describe the edited text');
+      B.Broker.BeginBatch(MaxInt);
     end;
     WriteLn(Format('diagnostics at most %d ms after an edit, %d graph answers', [Worst, B.Broker.Stats.Outcomes[goAnswered]]));
     B.Broker.CancelAll;
@@ -1969,41 +1979,45 @@ begin
     I.Params := '{"pressure":{"bytes":901}}';
     Broker.Submit(I); Broker.Tick;
     Check((Broker.Stats.Finished = 2) and (Broker.Stats.Started = 1) and (B.Last = goDeferred), 'slow method is fenced');
-    Inc(Broker.Skew, 6000);
+    Inc(Broker.Skew, 4000);
+    Broker.Submit(I); Broker.Tick;
+    Check((Broker.Stats.Finished = 3) and (Broker.Stats.Started = 1) and (B.Last = goDeferred),
+      'slow method remains fenced before five seconds');
+    Inc(Broker.Skew, 2000);
     I.Params := '{"pressure":{"bytes":902,"delay":100}}';
     Ticket := Broker.Submit(I);
     T := GetTickCount64 + 10000;
     while (Broker.InFlight = 0) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
     Check(Broker.InFlight = 1, 'retry started');
     Broker.Cancel(Ticket);
-    Check((Broker.Stats.Finished = 3) and (B.Last = goCancelled), 'retry cancelled');
+    Check((Broker.Stats.Finished = 4) and (B.Last = goCancelled), 'retry cancelled');
     T := GetTickCount64 + 10000;
     while (S.SideOwed <> 0) and (GetTickCount64 < T) do Pump;
     Check(S.SideOwed = 0, 'cancelled reply settled');
     I.Params := '{"pressure":{"bytes":903}}';
     Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 4) and (Broker.Stats.Started = 2) and (B.Last = goDeferred),
+    Check((Broker.Stats.Finished = 5) and (Broker.Stats.Started = 2) and (B.Last = goDeferred),
       'abandonment cannot clear the slow fence');
     Inc(Broker.Skew, 6000);
     I.Params := '{"pressure":{"bytes":904,"delay":100}}';
     Broker.Submit(I);
     T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 5) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 5) and (Broker.Stats.Started = 3) and (B.Last = goAnswered), 'slow retry answered');
+    while (Broker.Stats.Finished < 6) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 6) and (Broker.Stats.Started = 3) and (B.Last = goAnswered), 'slow retry answered');
     I.Params := '{"pressure":{"bytes":905}}';
     Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 6) and (Broker.Stats.Started = 3) and (B.Last = goDeferred), 'slow retry refences');
+    Check((Broker.Stats.Finished = 7) and (Broker.Stats.Started = 3) and (B.Last = goDeferred), 'slow retry refences');
     Inc(Broker.Skew, 6000);
     I.Params := '{"pressure":{"bytes":906}}';
     Broker.Submit(I);
     T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 7) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 7) and (Broker.Stats.Started = 4) and (B.Last = goAnswered), 'fast retry clears the fence');
+    while (Broker.Stats.Finished < 8) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 8) and (Broker.Stats.Started = 4) and (B.Last = goAnswered), 'fast retry clears the fence');
     I.Params := '{"pressure":{"bytes":907}}';
     Broker.Submit(I);
     T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 8) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 8) and (Broker.Stats.Started = 5) and (B.Last = goAnswered), 'fast method remains eligible');
+    while (Broker.Stats.Finished < 9) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
+    Check((Broker.Stats.Finished = 9) and (Broker.Stats.Started = 5) and (B.Last = goAnswered), 'fast method remains eligible');
   finally Broker.Free; B.Free end;
 end;
 

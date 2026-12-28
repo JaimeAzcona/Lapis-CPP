@@ -33,9 +33,16 @@ if ($Control) {
     Replace-Anchor 'constructor TLspClient.Create;' ('function TLspClient.ProbeQuiet: Boolean; ' +
         'begin Result := (fPending.Count = 0) and (InterlockedCompareExchange(ProbePendingWrites, 0, 0) = 0) end; ' +
         'constructor TLspClient.Create;')
-    Replace-Anchor 'Result := fNextId;' 'WireBefore(Method); Result := fNextId;'
+    Replace-Anchor 'fNextId := 1;' 'fNextId := 1; LifeOpen(Self);'
+    Replace-Anchor 'FreeAndNil(fOutQueue);' 'LifeClose(Self); FreeAndNil(fOutQueue);'
+    Replace-Anchor 'Result := fNextId;' 'WireBefore(Method); Result := fNextId; LifeQueue(Self, Result, Method, False);'
+    Replace-Anchor 'fOnNotification(Method, Params);' 'LifeNotification(Self, Method, Params, ''diagnostic_dispatched''); fOnNotification(Method, Params);'
+    Replace-Anchor 'if fPending.TryGetValue(Id, Handler) then begin' 'if fPending.TryGetValue(Id, Handler) then begin LifeStage(Self, Id, ''dispatched'');'
+    Replace-Anchor 'Handler(Res, '''');' 'Handler(Res, ''''); LifeStage(Self, Id, ''delivered'');'
+    Replace-Anchor 'Handler(nil, ErrText);' 'Handler(nil, ErrText); LifeStage(Self, Id, ''delivered'');'
     Replace-Anchor 'fOutQueue.PushItem(Data);' 'InterlockedIncrement(ProbePendingWrites); fOutQueue.PushItem(Data);'
-    Replace-Anchor 'Inc(Offset, Written);' 'Inc(Offset, Written); if Offset = DWORD(Length(Data)) then InterlockedDecrement(ProbeClient.ProbePendingWrites);'
+    Replace-Anchor 'Inc(Offset, Written);' 'Inc(Offset, Written); if Offset = DWORD(Length(Data)) then begin InterlockedDecrement(ProbeClient.ProbePendingWrites); LifeWrite(ProbeClient, 0, Data) end;'
+    Replace-Anchor 'I := Length(Buf);' 'LifeRead(fClient, @Chunk[0], Got, WireClock); I := Length(Buf);'
 } else {
     Replace-Anchor 'fNextId := 1;' 'fNextId := 1; LifeOpen(Self);'
     Replace-Anchor 'FreeAndNil(fOutQueue);' 'LifeClose(Self); FreeAndNil(fOutQueue);'
@@ -54,6 +61,7 @@ if ($Control) {
     Replace-Anchor 'Handler(Res, '''');' 'Handler(Res, ''''); LifeStage(Self, Id, ''delivered'');'
     Replace-Anchor 'Handler(nil, ErrText);' 'Handler(nil, ErrText); LifeStage(Self, Id, ''delivered'');'
 }
+Replace-Anchor "if Assigned(Params) then`n    Msg.AddPair('params', Params);`n  Inc(fNextId);" "if Assigned(Params) then`n    Msg.AddPair('params', Params);`n  LifeContext(Self, Result, Params);`n  Inc(fNextId);"
 Save-Unit 'LspClient.pas'
 
 # The run chooses the reference limit: 0 for complete lists, or the number of the product.
@@ -67,13 +75,21 @@ if ($Control) {
 }
 Save-Unit 'ClangdSupport.pas'
 
-if (!$Control) {
-    # Observe the editor's actual diagnostic underline after it has been drawn.
+    # Observe accepted publications and the editor's actual painted underline.
+    $unit = Read-Unit 'LspSession.pas'
+    Replace-Anchor 'uses Windows, StrUtils' 'uses IsolationLifecycle, Windows, StrUtils'
+    Replace-Anchor 'fDiags.AddOrSetValue(K, List.ToArray);' 'fDiags.AddOrSetValue(K, List.ToArray); LifeAccepted(fClient, Uri, Params);'
+    Save-Unit 'LspSession.pas'
     $unit = Read-Unit 'Lazarus/LclLanguage.pas'
-    Replace-Anchor 'uses StrUtils, Math, FpcFiles,' 'uses IsolationLifecycle, StrUtils, Math, FpcFiles,'
-    Replace-Anchor 'uses IsolationLifecycle, StrUtils, Math, FpcFiles, LclAsk, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport;' 'uses IsolationLifecycle, StrUtils, Math, FpcFiles, LclAsk, LclEditPreview, LclMain, PyrightSupport, PythonEnvironment, LclPythonFold, SynEdit, FolderSearch, LspCapabilities, CMakeSupport; type TLifeSession = class(TLspSession);'
-    Replace-Anchor 'until (X >= B.X) or (X > E.Text.Width);' 'until (X >= B.X) or (X > E.Text.Width); LifeDiagnosticPaint(TLifeSession(Server).Client, PathToUri(E.FileName), D.Message, Server.DocumentVersion(E.FileName));'
+    if ($Control) {
+        Replace-Anchor 'uses StrUtils, Math, FpcFiles,' 'uses IsolationLifecycle, LspClient, StrUtils, Math, FpcFiles,'
+    } else {
+        Replace-Anchor 'uses StrUtils, Math, FpcFiles,' 'uses IsolationLifecycle, StrUtils, Math, FpcFiles,'
+    }
+    Replace-Anchor 'constructor TLanguageActions.Create' "type TLifeSession = class(TLspSession);`nconstructor TLanguageActions.Create"
+    Replace-Anchor 'until (X >= B.X) or (X > E.Text.Width);' 'until (X >= B.X) or (X > E.Text.Width); if (A.X < E.Text.ClientWidth) and (B.X > 0) and (Y >= 0) and (Y < E.Text.ClientHeight) then LifeDiagnosticPaint(TLifeSession(Server).Client, PathToUri(E.FileName), D.Message, Server.DocumentVersion(E.FileName), D.StartLine, D.StartChar, D.EndLine, D.EndChar);'
     Save-Unit 'LclLanguage.pas'
+if (!$Control) {
     # Memory runs keep the reply text of the graph until they let the decoder go on.
     $unit = Read-Unit 'Lazarus/SpiderBroker.pas'
     Replace-Anchor 'uses fpjson, FpcJsonAccess, LspDocuments;' 'uses IsolationPressure, IsolationLifecycle, fpjson, FpcJsonAccess, LspDocuments; type TLifeSession = class(TLspSession);'

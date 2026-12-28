@@ -314,6 +314,7 @@ var F: TLiveFixture; S: PLiveScenario;
   Counts: array[0..8] of TSpread; Ops, FirstOp: Integer; More: Boolean; Second, Bad, Spot, Place, Scenario, Ext, Header, Body, Item, Unit_, Commands, Cxx, Text, Params, At, Want, First, AreaItem: String;
   Under, Edited, Loaded, Rebuild, AttemptCompleted: Boolean; T, Answer: Double; Deadline, Began: QWord; Other: TEditor; Found: TSearchRec;
   AttemptToken: Int64; AttemptClient: Pointer; AttemptArm: String;
+  {$IFNDEF CONTROL}NativeStats: TGraphStats;{$ENDIF}
   Alone: array[0..4] of Double;
   Tried: array[0..8] of Integer;
   Quota, Most: Integer;
@@ -588,6 +589,21 @@ begin
           LateParams := Params;
           if Under and not AskLate then Press(S^.Method, Params, False);
           Pause(BeforeWait);
+          AttemptToken := 0;
+          if (GetEnvironmentVariable('LAPIS_NATIVE_INPUTS') = '1') and (Op in [0, 1, 2, 4]) then begin
+            {$IFDEF CONTROL}
+            AttemptArm := 'm7';
+            {$ELSE}
+            if Under then AttemptArm := 'graph-on' else AttemptArm := 'graph-off';
+            {$ENDIF}
+            AttemptClient := TSessionAccess(Session(MainFile)).Client;
+            AttemptToken := WireAttemptBegin(AttemptClient, Target + '/' + CommandsByOp[Op],
+              AttemptArm, PathToUri(MainFile), PairNo, Session(MainFile).DocumentVersion(MainFile), N <= 3);
+            {$IFNDEF CONTROL}NativeStats := Broker.Stats;{$ENDIF}
+            if Op <> 4 then WireAttemptVersion(AttemptClient, Session(MainFile).DocumentVersion(MainFile));
+          end;
+          AttemptCompleted := False;
+          try
           case Op of
             0: T := Completion(0, First);
             1: T := Definition(Line, Col);
@@ -598,6 +614,16 @@ begin
             6: T := CodeAction;
             7: T := GoBack;
             8: T := OtherRoot;
+          end;
+          AttemptCompleted := True;
+          finally
+            if AttemptToken <> 0 then WireAttemptEnd(AttemptClient, AttemptToken, AttemptCompleted);
+            {$IFNDEF CONTROL}
+            if AttemptToken <> 0 then
+              WriteLn('qual_client_work run=', RunId, ' attempt=', AttemptToken, ' frequency=', Frequency,
+                ' tick_wall=', Broker.Stats.TickWallTicks - NativeStats.TickWallTicks,
+                ' submit_wall=', Broker.Stats.SubmitWallTicks - NativeStats.SubmitWallTicks);
+            {$ENDIF}
           end;
           FinishPressure;
           Learn(Op);
@@ -644,13 +670,17 @@ begin
         Caret(Spot, Place, Length(Place));
         Application.ProcessMessages;
         Under := PressureSide(Side, FirstSide);
-        {$IFNDEF CONTROL}
+        {$IFDEF CONTROL}
+        AttemptArm := 'm7';
+        {$ELSE}
         if Under then AttemptArm := 'graph-on' else AttemptArm := 'graph-off';
+        {$ENDIF}
         AttemptClient := TSessionAccess(Session(MainFile)).Client;
         AttemptToken := WireAttemptBegin(AttemptClient, Target, AttemptArm, PathToUri(MainFile),
           PairNo, Session(MainFile).DocumentVersion(MainFile), N <= 3);
-        AttemptCompleted := False;
+        {$IFNDEF CONTROL}
         {$ENDIF}
+        AttemptCompleted := False;
         StartPressure('off', 'diagnostics', Kind, Index, False);
         {$IFNDEF CONTROL}
         if Under then begin
@@ -661,14 +691,19 @@ begin
           if Target = 'stream' then StartStream(Default_) else StartStream(Harsh);
         end;
         {$ENDIF}
-        {$IFNDEF CONTROL}
+        {$IFNDEF CONTROL}NativeStats := Broker.Stats;{$ENDIF}
         try
           T := Diagnostics(Bad);
           AttemptCompleted := True;
-        finally WireAttemptEnd(AttemptClient, AttemptToken, AttemptCompleted) end;
-        {$ELSE}
-        T := Diagnostics(Bad);
-        {$ENDIF}
+        finally
+          WireAttemptEnd(AttemptClient, AttemptToken, AttemptCompleted);
+          {$IFNDEF CONTROL}
+          if AttemptToken <> 0 then
+            WriteLn('qual_client_work run=', RunId, ' attempt=', AttemptToken, ' frequency=', Frequency,
+              ' tick_wall=', Broker.Stats.TickWallTicks - NativeStats.TickWallTicks,
+              ' submit_wall=', Broker.Stats.SubmitWallTicks - NativeStats.SubmitWallTicks);
+          {$ENDIF}
+        end;
         FinishPressure;
         if Under then Row(Target, 'diagnostics', T) else Row('off', 'diagnostics', T);
         if (N > 3) and ((Sides = 1) or (Under and PressureOverlap(0))) then Counts[4].Add(Samples[1], False);

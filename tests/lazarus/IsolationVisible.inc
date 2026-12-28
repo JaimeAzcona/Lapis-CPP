@@ -7,13 +7,14 @@ begin
 end;
 
 function TBench.Completion(Expect: Integer; const First: String): Double;
-var T: QWord; L: TListBox;
+var T: QWord; L: TListBox; EndStamp: Int64;
 begin
   L := MainForm.Language.CompletionList;
   Need(not L.Visible, 'no popup before');
   Stall.Arm;
   try
     T0 := Counter;
+    WireAttemptInput(TSessionAccess(Session(MainFile)).Client, T0);
     WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/completion');
     MenuPath('Search|Code Completion').Click;
     T := GetTickCount64 + 10000;
@@ -22,7 +23,9 @@ begin
       if not L.Visible then WaitForInput;
     end;
     L.Update;
-    Result := Ms(Counter - T0);
+    EndStamp := Counter;
+    Result := Ms(EndStamp - T0);
+    WireAttemptMeasure(TSessionAccess(Session(MainFile)).Client, EndStamp, 0);
   finally Stall.Finish end;
   if L.Visible then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/completion');
   Need(L.Visible, 'completion popup, status ' + MainForm.Statusbar.SimpleText);
@@ -32,13 +35,14 @@ begin
 end;
 
 function TBench.Definition(Line, Col: Integer): Double;
-var T: QWord; Other: TEditor;
+var T: QWord; Other: TEditor; EndStamp: Int64;
 begin
   Other := MainForm.FindEditor(OtherFile);
   Other.Text.LogicalCaretXY := Point(1, 1);
   Stall.Arm;
   try
     T0 := Counter;
+    WireAttemptInput(TSessionAccess(Session(MainFile)).Client, T0);
     WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
     MenuPath('Search|Goto Implementation').Click;
     T := GetTickCount64 + 10000;
@@ -47,7 +51,9 @@ begin
       if MainForm.Editor <> Other then WaitForInput;
     end;
     Other.Text.Update;
-    Result := Ms(Counter - T0);
+    EndStamp := Counter;
+    Result := Ms(EndStamp - T0);
+    WireAttemptMeasure(TSessionAccess(Session(MainFile)).Client, EndStamp, 0);
   finally Stall.Finish end;
   if MainForm.Editor = Other then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/definition');
   Need((MainForm.Editor = Other) and (Other.Text.LogicalCaretXY.Y = Line) and (Other.Text.LogicalCaretXY.X = Col),
@@ -252,6 +258,7 @@ begin
   Application.QueueAsyncCall(EnterName, 0);
   Stall.Arm;
   T0 := Counter;
+  WireAttemptInput(TSessionAccess(Session(MainFile)).Client, T0);
   WireArmVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/rename');
   MenuPath('Search|Rename Symbol').Click;
   T := GetTickCount64 + 10000;
@@ -260,6 +267,7 @@ begin
     if Preview = '' then WaitForInput;
   end;
   Result := Ms(Shown - T0) - ThinkMs;
+  if Shown > 0 then WireAttemptMeasure(TSessionAccess(Session(MainFile)).Client, Shown, ThinkMs);
   Application.ProcessMessages;
   Need((Stall.DialogMs > 0) and (Stall.DialogMs <= Result), 'rename dialog before preview');
   if Shown > 0 then WireVisible(TSessionAccess(Session(MainFile)).Client, 'textDocument/rename');

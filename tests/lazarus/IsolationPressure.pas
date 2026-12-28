@@ -55,6 +55,8 @@ procedure WireArmDiagnostic(Client: Pointer; const Uri, Marker: String);
 procedure WireFlush;
 function WireAttemptBegin(Client: Pointer; const Scenario, Arm, Uri: String; Pair, BaseVersion: Integer; Warmup: Boolean): Int64;
 procedure WireAttemptVersion(Client: Pointer; Version: Integer);
+procedure WireAttemptInput(Client: Pointer; Stamp: Int64);
+procedure WireAttemptMeasure(Client: Pointer; Stamp: Int64; ThinkMs: Double);
 procedure WireAttemptEnd(Client: Pointer; Token: Int64; Completed: Boolean);
 var OnBefore: procedure(const Method: String) of object = nil;
 // The broker calls this only after accepting a request for transport.
@@ -329,6 +331,10 @@ function WireAttemptBegin(Client: Pointer; const Scenario, Arm, Uri: String; Pai
 begin Result := LifeAttemptBegin(Client, Scenario, Arm, Uri, Pair, BaseVersion, Warmup) end;
 procedure WireAttemptVersion(Client: Pointer; Version: Integer);
 begin LifeAttemptVersion(Client, Version) end;
+procedure WireAttemptInput(Client: Pointer; Stamp: Int64);
+begin LifeAttemptInput(Client, Stamp) end;
+procedure WireAttemptMeasure(Client: Pointer; Stamp: Int64; ThinkMs: Double);
+begin LifeAttemptMeasure(Client, Stamp, ThinkMs) end;
 procedure WireAttemptEnd(Client: Pointer; Token: Int64; Completed: Boolean);
 begin LifeAttemptEnd(Client, Token, Completed) end;
 

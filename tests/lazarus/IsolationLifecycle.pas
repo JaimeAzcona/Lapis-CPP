@@ -8,31 +8,43 @@ function LifeUriKey(const Uri: String): String;
 procedure LifeOpen(Client: Pointer);
 procedure LifeClose(Client: Pointer);
 procedure LifeQueue(Client: Pointer; Id: Integer; const Method: String; Graph: Boolean);
+procedure LifeContext(Client: Pointer; Id: Integer; Params: TObject);
 procedure LifeWrite(Client: Pointer; Id: Integer; const Data: TBytes);
 procedure LifeRead(Client: Pointer; Data: Pointer; Count: Integer; Stamp: Int64);
 procedure LifeStage(Client: Pointer; Id: Integer; const Stage: String);
 procedure LifeNotification(Client: Pointer; const Method: String; Params: TObject; const Stage: String);
+procedure LifeAccepted(Client: Pointer; const Uri: String; Params: TObject);
 procedure LifeVisible(Client: Pointer; const Method: String);
 procedure LifeArmVisible(Client: Pointer; const Method: String);
 procedure LifeDiagnosticVisible(Client: Pointer; const Uri: String; Version: Integer);
 procedure LifeArmDiagnostic(Client: Pointer; const Uri, Marker: String);
-procedure LifeDiagnosticPaint(Client: Pointer; const Uri, Message: String; Version: Integer);
+procedure LifeDiagnosticPaint(Client: Pointer; const Uri, Message: String; Version, SL, SC, EL, EC: Integer);
 procedure LifeFlush;
 procedure LifeBindLane(Client, Lane: Pointer; Id: Integer);
 procedure LifeLaneStage(Lane: Pointer; Id: Integer; const Stage: String);
 procedure LifeUnsent(Client: Pointer; Id: Integer; const Reason: String);
 function LifeAttemptBegin(Client: Pointer; const Scenario, Arm, Uri: String; Pair, BaseVersion: Integer; Warmup: Boolean): Int64;
 procedure LifeAttemptVersion(Client: Pointer; Version: Integer);
+procedure LifeAttemptInput(Client: Pointer; Stamp: Int64);
+procedure LifeAttemptMeasure(Client: Pointer; Stamp: Int64; ThinkMs: Double);
 procedure LifeAttemptEnd(Client: Pointer; Token: Int64; Completed: Boolean);
 implementation
 uses Windows, Classes, Generics.Collections, fpjson, jsonparser;
 
 type
-  TRequest = record Token: Int64; Kind, Method: String; Lane: Pointer; Reused, Delivered, Visible: Boolean end;
+  TAccepted = class
+    Version: Integer;
+    Items: TDictionary<String, Boolean>;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+  TRequest = record Token, Attempt: Int64; Kind, Method, Uri: String; Version: Integer;
+    Lane: Pointer; Reused, Delivered, Visible: Boolean end;
   TConnection = class
     Number: Int64;
     Requests: TDictionary<Integer, TRequest>;
     Diagnostics: TDictionary<String, Integer>;
+    Accepted: TObjectDictionary<String, TAccepted>;
     ArmMethod: String;
     ArmId, ArmCount: Integer;
     DiagnosticUri, DiagnosticMarker: String;
@@ -54,6 +66,7 @@ var
   Lines: TStringList;
   Enabled: Boolean;
   NextConnection, NextRequest, NextAttempt, Frequency: Int64;
+  RunIdentity: String;
   Dropped, Flushed: Boolean;
 
 function NowStamp: Int64;
@@ -128,9 +141,15 @@ end;
 
 constructor TConnection.Create;
 begin inherited Create; Requests := TDictionary<Integer, TRequest>.Create;
-  Diagnostics := TDictionary<String, Integer>.Create end;
+  Diagnostics := TDictionary<String, Integer>.Create;
+  Accepted := TObjectDictionary<String, TAccepted>.Create([doOwnsValues]) end;
 destructor TConnection.Destroy;
-begin Diagnostics.Free; Requests.Free; inherited Destroy end;
+begin Accepted.Free; Diagnostics.Free; Requests.Free; inherited Destroy end;
+
+constructor TAccepted.Create;
+begin inherited Create; Items := TDictionary<String, Boolean>.Create end;
+destructor TAccepted.Destroy;
+begin Items.Free; inherited Destroy end;
 
 procedure Emit(C: TConnection; const Event: String; Stamp: Int64; Id: Integer;
   const R: TRequest; const Uri: String = ''; Version: Integer = -1; const Reason: String = '');
@@ -139,10 +158,12 @@ begin
   if Lines.Count >= 500000 then begin Dropped := True; Exit end;
   J := TJSONObject.Create;
   try
-    J.Add('event', Event); J.Add('connection', C.Number); J.Add('stamp', Stamp);
+    J.Add('event', Event); J.Add('run', RunIdentity); J.Add('connection', C.Number); J.Add('stamp', Stamp);
     if Id > 0 then J.Add('id', Id);
     if R.Token > 0 then begin
       J.Add('request', R.Token); J.Add('kind', R.Kind); J.Add('method', R.Method);
+      if R.Attempt > 0 then begin J.Add('attempt', R.Attempt); J.Add('request_uri', R.Uri);
+        J.Add('request_version', R.Version) end;
     end;
     if Uri <> '' then begin
       J.Add('uri', Uri); Key := LifeUriKey(Uri); if Key <> '' then J.Add('uri_key', Key);
@@ -216,6 +237,28 @@ begin
     if not Graph and (C.ArmMethod = Method) then begin Inc(C.ArmCount); C.ArmId := Id end;
     // Reused IDs cannot safely identify late frames or callbacks.
     Emit(C, 'queued', NowStamp, Id, R);
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure LifeContext(Client: Pointer; Id: Integer; Params: TObject);
+var C: TConnection; R: TRequest; U: TJSONData;
+begin
+  if not Enabled or (Id <= 0) then Exit;
+  EnterCriticalSection(Guard);
+  try
+    try
+      if not Connections.TryGetValue(Client, C) or (C.Attempt = 0) or
+         not C.Requests.TryGetValue(Id, R) or R.Reused or (R.Kind <> 'foreground') then Exit;
+      R.Attempt := C.Attempt;
+      R.Version := C.AttemptVersion;
+      R.Uri := '';
+      if Params is TJSONData then begin
+        U := TJSONData(Params).FindPath('textDocument.uri');
+        if (U <> nil) and (U.JSONType = jtString) then R.Uri := U.AsString;
+      end;
+      C.Requests.AddOrSetValue(Id, R);
+      Emit(C, 'request_context', NowStamp, Id, R);
+    except Dropped := True end;
   finally LeaveCriticalSection(Guard) end;
 end;
 
@@ -439,18 +482,20 @@ end;
 procedure LifeOpen(Client: Pointer);
 begin try DoLifeOpen(Client) except Dropped := True end end;
 
-procedure EmitAttempt(C: TConnection; const Event: String; Completed: Boolean);
+procedure EmitAttempt(C: TConnection; const Event: String; Completed: Boolean; Stamp: Int64 = 0; ThinkMs: Double = 0);
 var J: TJSONObject; Key: String;
 begin
   if Lines.Count >= 500000 then begin Dropped := True; Exit end;
   J := TJSONObject.Create;
   try
-    J.Add('event', Event); J.Add('connection', C.Number); J.Add('stamp', NowStamp);
+    if Stamp = 0 then Stamp := NowStamp;
+    J.Add('event', Event); J.Add('run', RunIdentity); J.Add('connection', C.Number); J.Add('stamp', Stamp);
     J.Add('attempt', C.Attempt); J.Add('scenario', C.AttemptScenario); J.Add('arm', C.AttemptArm);
     J.Add('pair', C.AttemptPair); J.Add('warmup', C.AttemptWarmup); J.Add('base_version', C.AttemptBase);
     J.Add('uri', C.AttemptUri); Key := LifeUriKey(C.AttemptUri); if Key <> '' then J.Add('uri_key', Key);
     if C.AttemptVersion >= 0 then J.Add('version', C.AttemptVersion);
     if Event = 'attempt_end' then J.Add('completed', Completed);
+    if Event = 'attempt_measure' then J.Add('think_ms', ThinkMs);
     Lines.Add(J.AsJSON);
   finally J.Free end;
 end;
@@ -482,6 +527,32 @@ begin
       if not Connections.TryGetValue(Client, C) or (C.Attempt = 0) then Exit;
       if C.AttemptVersion >= 0 then begin Dropped := True; Exit end;
       C.AttemptVersion := Version; EmitAttempt(C, 'attempt_version', False);
+    except Dropped := True end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure LifeAttemptInput(Client: Pointer; Stamp: Int64);
+var C: TConnection;
+begin
+  if not Enabled then Exit;
+  EnterCriticalSection(Guard);
+  try
+    try
+      if Connections.TryGetValue(Client, C) and (C.Attempt <> 0) then
+        EmitAttempt(C, 'attempt_input', False, Stamp);
+    except Dropped := True end;
+  finally LeaveCriticalSection(Guard) end;
+end;
+
+procedure LifeAttemptMeasure(Client: Pointer; Stamp: Int64; ThinkMs: Double);
+var C: TConnection;
+begin
+  if not Enabled then Exit;
+  EnterCriticalSection(Guard);
+  try
+    try
+      if Connections.TryGetValue(Client, C) and (C.Attempt <> 0) then
+        EmitAttempt(C, 'attempt_measure', False, Stamp, ThinkMs);
     except Dropped := True end;
   finally LeaveCriticalSection(Guard) end;
 end;
@@ -554,23 +625,72 @@ begin
     except Dropped := True end;
   finally LeaveCriticalSection(Guard) end;
 end;
-procedure LifeDiagnosticPaint(Client: Pointer; const Uri, Message: String; Version: Integer);
-var C: TConnection; Match: Boolean;
+function DiagnosticKey(SL, SC, EL, EC: Integer; const Message: String): String;
 begin
-  if not Enabled then Exit;
-  Match := False;
+  Result := IntToStr(SL) + ',' + IntToStr(SC) + ',' + IntToStr(EL) + ',' +
+    IntToStr(EC) + ':' + Message;
+end;
+
+procedure LifeAccepted(Client: Pointer; const Uri: String; Params: TObject);
+var C: TConnection; A: TAccepted; J, V, Item: TJSONData; Key, Sig: String;
+  I: Integer;
+  function Number(const Path: String): Integer;
+  var N: TJSONData;
+  begin
+    N := Item.FindPath(Path);
+    if (N = nil) or (N.JSONType <> jtNumber) then Exit(0);
+    Result := N.AsInteger + 1;
+  end;
+begin
+  if not Enabled or not (Params is TJSONObject) then Exit;
   EnterCriticalSection(Guard);
   try
-    try if Connections.TryGetValue(Client, C) then
-      Match := (C.DiagnosticUri <> '') and (C.DiagnosticUri = LifeUriKey(Uri)) and (C.DiagnosticMarker <> '') and (Pos(C.DiagnosticMarker, Message) > 0)
+    try
+      if not Connections.TryGetValue(Client, C) then Exit;
+      Key := LifeUriKey(Uri); if Key = '' then Exit;
+      C.Accepted.Remove(Key);
+      V := TJSONObject(Params).Find('version');
+      if (V = nil) or (V.JSONType <> jtNumber) then Exit;
+      A := TAccepted.Create; A.Version := V.AsInteger;
+      C.Accepted.Add(Key, A);
+      J := TJSONObject(Params).Find('diagnostics');
+      if J is TJSONArray then
+        for I := 0 to TJSONArray(J).Count - 1 do begin
+          Item := TJSONArray(J).Items[I];
+          V := Item.FindPath('message');
+          if (V = nil) or (V.JSONType <> jtString) then Continue;
+          Sig := DiagnosticKey(Number('range.start.line'), Number('range.start.character'),
+            Number('range.end.line'), Number('range.end.character'), V.AsString);
+          A.Items.AddOrSetValue(Sig, True);
+        end;
+      Emit(C, 'diagnostic_accepted', NowStamp, 0, Default(TRequest), Uri, A.Version);
     except Dropped := True end;
   finally LeaveCriticalSection(Guard) end;
-  if Match then LifeDiagnosticVisible(Client, Uri, Version);
+end;
+
+procedure LifeDiagnosticPaint(Client: Pointer; const Uri, Message: String; Version, SL, SC, EL, EC: Integer);
+var C: TConnection; A: TAccepted; Key, Sig: String;
+begin
+  if not Enabled then Exit;
+  EnterCriticalSection(Guard);
+  try
+    try if Connections.TryGetValue(Client, C) then begin
+      Key := LifeUriKey(Uri);
+      Sig := DiagnosticKey(SL, SC, EL, EC, Message);
+      if (Key <> '') and C.Accepted.TryGetValue(Key, A) and (A.Version = Version) and
+         (C.DiagnosticUri = Key) and (C.DiagnosticMarker <> '') and
+         (Pos(C.DiagnosticMarker, Message) > 0) and A.Items.ContainsKey(Sig) then begin
+        A.Items.Remove(Sig);
+        Emit(C, 'diagnostic_visible', NowStamp, 0, Default(TRequest), Uri, A.Version);
+      end;
+    end
+    except Dropped := True end;
+  finally LeaveCriticalSection(Guard) end;
 end;
 
 var Path: String; C: TConnection;
 procedure LifeFlush;
-var H: THandle; Stream: THandleStream;
+var H: THandle; Stream: THandleStream; C: TConnection;
 begin
   if not Enabled then Exit;
   EnterCriticalSection(Guard);
@@ -580,6 +700,8 @@ begin
       FILE_ATTRIBUTE_NORMAL, 0);
     if H = INVALID_HANDLE_VALUE then begin Dropped := True; Exit end;
     try
+      // The capture ends here even if the editor still owns its connections.
+      for C in Connections.Values do Emit(C, 'trace_end', NowStamp, 0, Default(TRequest));
       if Dropped then Lines.Add('{"event":"trace_gap"}');
       Stream := THandleStream.Create(H);
       try Lines.SaveToStream(Stream) finally Stream.Free end;
@@ -590,6 +712,7 @@ end;
 
 initialization
   Path := SysUtils.GetEnvironmentVariable('LAPIS_LIFECYCLE_TRACE'); Enabled := Path <> '';
+  RunIdentity := SysUtils.GetEnvironmentVariable('LAPIS_ISO_RUN');
   if Enabled then begin
     InitializeCriticalSection(Guard); Connections := TDictionary<Pointer, TConnection>.Create;
     Lines := TStringList.Create; QueryPerformanceFrequency(Frequency);

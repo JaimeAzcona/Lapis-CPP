@@ -1,3 +1,34 @@
+## Convergence checkpoint · 2026-12-28
+
+**NO-GO for qualification.** The production gate and certification remain closed.
+See [convergence findings](M8_3A_CONVERGENCE.md), the
+[Python investigation](M8_3A_PYTHON_EXPLICIT_INVESTIGATION.md) and
+[evidence locations](M8_3A_EVIDENCE_LOCATIONS.md).
+
+- The old Pyright starvation assumption was timing-dependent. A trace delivered
+  diagnostics after 2,261 ms amid 20 requests. The original assertion remains
+  available. Controlled quiet-window and retry regressions passed 121 checks,
+  and real Pyright passed 17.
+- Default-policy explicit Python exploratory deltas were +90.0 ms completion,
+  +48.2 ms definition and +40.8 ms rename. All 32 pressure batches interrupted
+  with unresolved work. Historical adverse pilot results remain in force.
+- A semantic probe confirmed 14 distinct relationships in 73 submissions,
+  with 30 stale and 29 deferred outcomes. The 16/20 floor remains unvalidated.
+  Native delivery checks passed 45 foreground and 15 diagnostic observations,
+  including warmups. Post-run CSV inventories are exploratory only.
+- The scenario-separated evaluator and preparation binding checks passed 31
+  focused tests. The native client budget, contention classification, gate
+  proof semantics and trusted recording remain incomplete. Independent review
+  identified modal paint ordering and semantic rejection risks. Malformed
+  semantic outcomes now fail closed.
+- The illustrative four-lane design has 84 comparisons. Thirty blocks per lane
+  remain an unpowered planning ceiling. Synthetic temporal sensitivity found
+  92/100 coverage at correlation 0.8. No validated fixed sample size exists.
+- No fresh integrated preparation, short trial, full campaign or production
+  activation has occurred. Resolve the listed blockers before expensive prep.
+  The final numerical contract, fixed sample design and full execution require
+  operator approval. Preserve all historical evidence and worktrees.
+
 ## Integrated preparation and recovery checkpoint · 2026-12-28
 
 **NO-GO for qualification.** The two-tier architecture and end-to-end measurement direction remain approved. No full campaign or production activation occurred. Final sample design, numeric contract and execution require separate operator approval.

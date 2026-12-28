@@ -11,6 +11,7 @@ import math
 import random
 import re
 from pathlib import Path
+from native_evidence import validate_native_components
 
 ARMS = ('m7', 'off', 'on')
 # The receipt inventory is useful for development, but the native collector and
@@ -39,7 +40,8 @@ def finite(value):
 def evaluate(manifest, rows):
     errors = []
     try:
-        if manifest['version'] != 1 or manifest['replicates'] < 1000:
+        version = manifest['version']
+        if version not in (1, 2) or manifest['replicates'] < 1000:
             raise ValueError('invalid version or bootstrap count')
         if manifest['alpha'] != .05 or type(manifest['seed']) is not int:
             raise ValueError('invalid confidence settings')
@@ -53,6 +55,9 @@ def evaluate(manifest, rows):
         design = manifest.get('design', 'independent-projects')
         if design not in ('independent-projects', 'fixed-corpus'):
             raise ValueError('unknown sampling design')
+        scoped = version == 2
+        if scoped and design != 'fixed-corpus':
+            raise ValueError('scenario-separated design requires fixed corpus')
         if type(manifest.get('minimum_projects')) is not int or manifest['minimum_projects'] < 1:
             raise ValueError('minimum_projects must be positive')
         for block in blocks:
@@ -81,10 +86,32 @@ def evaluate(manifest, rows):
                     raise ValueError('fixed project set differs from stratum inventory')
                 if len(set(counts.values())) != 1 or min(counts.values()) < manifest['minimum_sessions']:
                     raise ValueError('fixed corpus requires balanced sufficient sessions per project and stratum')
+        strata = set(blockmap.values())
+        scenarios = manifest.get('scenarios', {}) if scoped else {
+            s: {op: [''] for op, _ in LIMITS} for s in strata}
+        if scoped:
+            operations = {op for op, _ in LIMITS}
+            if not isinstance(scenarios, dict) or set(scenarios) != strata:
+                raise ValueError('scenario strata differ')
+            for s, mapping in scenarios.items():
+                if not isinstance(mapping, dict) or set(mapping) != operations:
+                    raise ValueError('incomplete scenario operations')
+                for op, names in mapping.items():
+                    if (not isinstance(names, list) or not names or len(set(names)) != len(names)
+                            or any(not isinstance(n, str) or not n for n in names)):
+                        raise ValueError('invalid scenario inventory')
+                    if op == 'passive-diagnostics':
+                        if names != ['stream']:
+                            raise ValueError('invalid passive scenario')
+                    elif set(names) not in ({'incoming', 'edit-incoming'}, {'references', 'edit-references'}):
+                        raise ValueError('explicit scenarios must include edited and unedited pressure')
+                if len({tuple(sorted(names)) for op, names in mapping.items() if op.startswith('deep-')}) != 1:
+                    raise ValueError('explicit operation scenarios differ')
         cellmap = {}
         for cell in cells:
-            key = cell['stratum'], cell['operation'], cell['mode']
-            if key in cellmap or key[0] not in blockmap.values():
+            scenario = cell['scenario'] if scoped else ''
+            key = cell['stratum'], cell['operation'], cell['mode'], scenario
+            if key in cellmap or key[0] not in blockmap.values() or scenario not in scenarios.get(key[0], {}).get(key[1], []):
                 raise ValueError('duplicate cell or unknown stratum')
             if key[2] not in ('all', 'uncontended', 'client') or not finite(cell['limit_ms']):
                 raise ValueError('invalid metric or limit')
@@ -95,15 +122,17 @@ def evaluate(manifest, rows):
             cellmap[key] = cell
         if set(blockmap.values()) != {k[0] for k in cellmap}:
             raise ValueError('stratum without cells')
-        for stratum in set(blockmap.values()):
-            if {(op, mode) for s, op, mode in cellmap if s == stratum} != LIMITS.keys():
+        for stratum in strata:
+            required = {(op, mode, scenario) for op, mode in LIMITS for scenario in scenarios[stratum][op]}
+            if {(op, mode, scenario) for s, op, mode, scenario in cellmap if s == stratum} != required:
                 raise ValueError(f'incomplete acceptance family {stratum}')
-        expected = {(bid, op, i, arm) for bid, stratum in blockmap.items()
-                    for (s, op, mode), cell in cellmap.items() if s == stratum
+        expected = {(bid, op, scenario, i, arm) for bid, stratum in blockmap.items()
+                    for (s, op, mode, scenario), cell in cellmap.items() if s == stratum
                     for i in range(1, cell['attempts'] + 1) for arm in ARMS}
         # One physical attempt supplies all metric modes for an operation.
-        for s, op, _ in cellmap:
-            if len({c['attempts'] for (ss, oo, _), c in cellmap.items() if (ss, oo) == (s, op)}) != 1:
+        for s, op, _, scenario in cellmap:
+            if len({c['attempts'] for (ss, oo, _, sc), c in cellmap.items()
+                    if (ss, oo, sc) == (s, op, scenario)}) != 1:
                 raise ValueError('inconsistent attempt count across modes')
         data = {}
         measured_progress = []
@@ -111,7 +140,7 @@ def evaluate(manifest, rows):
             if row.get('kind') == 'progress':
                 measured_progress.append(row)
                 continue
-            key = row['block'], row['operation'], row['attempt'], row['arm']
+            key = row['block'], row['operation'], row['scenario'] if scoped else '', row['attempt'], row['arm']
             if key not in expected or key in data:
                 errors.append(f'unexpected or duplicate attempt {key}')
                 continue
@@ -125,7 +154,7 @@ def evaluate(manifest, rows):
             if row.get('wire_ms') is not None and not finite(row['wire_ms']):
                 errors.append(f'invalid wire time {key}')
             stratum = blockmap[key[0]]
-            if key[3] == 'on' and (stratum, key[1], 'client') in cellmap and not finite(row.get('client_ms')):
+            if key[4] == 'on' and (stratum, key[1], 'client', key[2]) in cellmap and not finite(row.get('client_ms')):
                 errors.append(f'missing client timing {key}')
         missing = expected - data.keys()
         if missing:
@@ -158,12 +187,12 @@ def evaluate(manifest, rows):
             errors.append('missing measured semantic progress blocks')
         descriptive = []
         grouped = defaultdict(list)
-        for (bid, op, i, arm), row in data.items():
-            grouped[blockmap[bid], op, arm].append(row)
-        for (stratum, op, arm), observations in sorted(grouped.items()):
+        for (bid, op, scenario, i, arm), row in data.items():
+            grouped[blockmap[bid], op, scenario, arm].append(row)
+        for (stratum, op, scenario, arm), observations in sorted(grouped.items()):
             latency = [r['latency_ms'] for r in observations if finite(r.get('latency_ms'))]
             wire = [r['wire_ms'] for r in observations if finite(r.get('wire_ms'))]
-            descriptive.append(dict(stratum=stratum, operation=op, arm=arm,
+            descriptive.append(dict(stratum=stratum, operation=op, scenario=scenario, arm=arm,
                                     attempts=len(observations), statuses=dict(Counter(r.get('status') for r in observations)),
                                     contention=dict(Counter(r.get('contention') for r in observations)),
                                     latency_p50_ms=quantile(latency, .5) if latency else None,
@@ -175,9 +204,9 @@ def evaluate(manifest, rows):
         # An unknown attribution can change the conditional population. Do not
         # certify the uncontended bound until every on-arm passive attempt is
         # classified. The all-attempt result still includes every delivery.
-        for (bid, op, i, arm), row in data.items():
+        for (bid, op, scenario, i, arm), row in data.items():
             if op == 'passive-diagnostics' and arm == 'on' and row.get('contention') == 'unknown':
-                errors.append(f'unknown conditional attribution {(bid, op, i, arm)}')
+                errors.append(f'unknown conditional attribution {(bid, op, scenario, i, arm)}')
         # Simultaneous one-sided percentile block bootstrap with Bonferroni.
         # Client timings are directly measured on-arm overhead; other modes
         # compare pooled p95 with each matched control.
@@ -187,7 +216,7 @@ def evaluate(manifest, rows):
             raise ValueError('too few bootstrap replicates for multiplicity family')
         rng = random.Random(manifest['seed'])
         reports = []
-        for (stratum, op, mode), cell in cellmap.items():
+        for (stratum, op, mode, scenario), cell in cellmap.items():
             ids = [bid for bid, s in blockmap.items() if s == stratum]
             distinct = {project_by_block[b] for b in ids}
             if design == 'independent-projects' and (len(distinct) < manifest['minimum_projects'] or len(ids) < 2):
@@ -200,10 +229,10 @@ def evaluate(manifest, rows):
             for bid in ids:
                 group = []
                 for i in range(1, cell['attempts'] + 1):
-                    on = data[bid, op, i, 'on']
+                    on = data[bid, op, scenario, i, 'on']
                     if mode == 'uncontended' and on['contention'] != 'none':
                         continue
-                    group.append((on, data[bid, op, i, 'off'], data[bid, op, i, 'm7']))
+                    group.append((on, data[bid, op, scenario, i, 'off'], data[bid, op, scenario, i, 'm7']))
                 groups[bid] = group
             def statistic(sample):
                 pairs = [pair for bid in sample for pair in groups[bid]]
@@ -234,7 +263,7 @@ def evaluate(manifest, rows):
             for j, estimate in enumerate(observed):
                 upper = quantile(draws[j], 1 - alpha)
                 control = 'direct' if mode == 'client' else ('off', 'm7')[j]
-                reports.append(dict(stratum=stratum, operation=op, mode=mode, control=control,
+                reports.append(dict(stratum=stratum, operation=op, scenario=scenario, mode=mode, control=control,
                                     estimate_ms=estimate, upper_ms=upper, limit_ms=cell['limit_ms'],
                                     samples=sum(map(len, groups.values())), projects=len(distinct), sessions=len(ids),
                                     passed=upper <= cell['limit_ms']))
@@ -365,6 +394,7 @@ def validate_evidence(manifest, rows, root):
 
 def certify(manifest, rows, root):
     errors = validate_evidence(manifest, rows, root)
+    errors.extend(validate_native_components(manifest, rows, root))
     if not NATIVE_EVIDENCE_VERIFIER_AVAILABLE:
         errors.append('native receipt, semantic relationship and gate artifact verification is incomplete')
     return {'pass': False, 'errors': errors} if errors else evaluate(manifest, rows)
@@ -388,7 +418,8 @@ def main():
             raise ValueError('evidence contract identity mismatch')
         for key in ('version', 'design', 'blocks', 'cells', 'progress', 'replicates', 'alpha', 'seed',
                     'minimum_projects', 'minimum_sessions', 'fixed_projects', 'session_protocol',
-                    'candidate', 'tools', 'workload_sha256', 'schedule', 'opportunities', 'blocks_per_stratum'):
+                    'candidate', 'tools', 'workload_sha256', 'schedule', 'opportunities', 'blocks_per_stratum',
+                    'native_plan', 'semantic_fixtures', 'gate_checks', 'scenarios'):
             if manifest.get(key) != contract.get(key):
                 raise ValueError(f'evidence differs from frozen contract: {key}')
         rows = [json.loads(line) for line in args.attempts.read_text(encoding='utf-8-sig').splitlines()]

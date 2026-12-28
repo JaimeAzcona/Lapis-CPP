@@ -90,6 +90,7 @@ type
     LongestTickUs: Int64; // by the clock
     BusiestTick: QWord;   // most processor cycles the UI thread used in a tick
     TickWallTicks, TickThreadCycles: QWord; // cumulative UI tick measurements
+    SubmitWallTicks: QWord; // cumulative synchronous SubmitFor time, measured separately
   end;
 
   // Counts reply text from the first stored byte until the decoder frees it.
@@ -1036,6 +1037,7 @@ end;
 
 function TGraphBroker.SubmitFor(const Intent: TGraphIntent; Token: Int64): Int64;
 var Work: TWork; Session: TLspSession; Permitted: Boolean; Latest: TTurn; Kind: TCostKind;
+  {$IFDEF LAPIS_QUAL_TICKS}Began, Ended: Int64;{$ENDIF}
   procedure Doom(Why: TGraphOutcome);
   begin
     if Work.Doomed then Exit;
@@ -1043,6 +1045,7 @@ var Work: TWork; Session: TLspSession; Permitted: Boolean; Latest: TTurn; Kind: 
     Work.Verdict := Why;
   end;
 begin
+  {$IFDEF LAPIS_QUAL_TICKS}QueryPerformanceCounter(Began); try{$ENDIF}
   if FGone or (Clock >= FBatchEnd) then Exit(0);
   // Shared hard limits apply to explicit analysis as well as passive work.
   if (Length(Intent.Path) > 1024) or (Length(Intent.Params) > 65536) then Exit(0);
@@ -1082,6 +1085,12 @@ begin
   if Work.DeepToken <> 0 then FAnalysis.Submitted(Work.DeepToken, Work.Ticket);
   if FTimer <> nil then FTimer.Enabled := True;
   Result := Work.Ticket;
+  {$IFDEF LAPIS_QUAL_TICKS}
+  finally
+    QueryPerformanceCounter(Ended);
+    Inc(FStats.SubmitWallTicks, QWord(Ended - Began));
+  end;
+  {$ENDIF}
 end;
 
 procedure TGraphBroker.BeginBatch(Starts: Integer);

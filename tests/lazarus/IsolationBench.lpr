@@ -20,6 +20,11 @@ uses Interfaces, {$IFDEF TICKSTEPS}IsolationSteps,{$ENDIF} Windows, SysUtils, Cl
 type
   TSessionAccess = class(TLspSession);
 
+  TQualAttempt = record
+    Line, Column, Version, TargetVersion: Integer;
+    Lease, Stamp: Int64;
+  end;
+
 {$I IsolationTimerTypes.inc}
 
   // Counted attempts of one command.
@@ -56,7 +61,7 @@ type
     {$IFNDEF CONTROL}
     Broker: TGraphBroker;
     FormTickets: TDictionary<Int64, Boolean>;
-    QualLines: TDictionary<Int64, Integer>;
+    QualLines: TDictionary<Int64, TQualAttempt>;
     QualUnique: TDictionary<Integer, Boolean>;
     QualRejected: Integer;
     FormSubmitted, FormSent, FormCompleted, FormUnsent, FormHeld: Integer;

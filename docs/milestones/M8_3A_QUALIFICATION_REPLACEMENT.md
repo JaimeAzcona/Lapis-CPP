@@ -1,3 +1,5 @@
+> Convergence update, 2026-12-28. The scenario-separated proposal and current limitations are in [M8_3A_CONVERGENCE.md](M8_3A_CONVERGENCE.md). The 30-block design and semantic floor remain unapproved. Certification is disabled.
+
 # M8.3a proposed qualification contract
 
 Status: operator approval required. The shared-server two-tier architecture stays in place. The operator approved end-to-end measurement and removal of the 100-overlap quota. No full campaign or production activation is authorized.

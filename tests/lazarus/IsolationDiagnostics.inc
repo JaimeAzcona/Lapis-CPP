@@ -65,6 +65,7 @@ end;
 // Each asks for another place, because the broker joins equal ones.
 procedure TBench.Feed;
 var I: TGraphIntent; Ticket: Int64; Line: Integer;
+  Attempt: TQualAttempt; Event: TJSONObject; Disposition: String;
 begin
   if StreamDeferred then Exit;
   while Broker.Waiting < 2 do begin
@@ -74,11 +75,49 @@ begin
     I.Path := MainFile;
     I.DocumentBytes := FixtureByteBound(MainFile);
     Line := StreamLine + Asked mod 300;
-    I.Params := Format('{%s,"position":{"line":%d,"character":%d}}', [StreamUri, Line, StreamChar]);
+    Attempt.Line := Line;
+    Attempt.Column := StreamChar;
+    Attempt.Version := Session(MainFile).DocumentVersion(MainFile);
+    // Experimental relationship probe. The normal stream retains its original
+    // declaration query until the changed workload has been reviewed.
+    if GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1' then begin
+      Attempt.Column := Pos('area(', Main.Text.Lines[Line]) - 1;
+      Need(Attempt.Column >= 0, 'relationship call site exists');
+      Attempt.Lease := Session(MainFile).Lease;
+      Attempt.Stamp := LspMutations;
+      Attempt.TargetVersion := Session(OtherFile).DocumentVersion(OtherFile);
+      I.Origin.Lease := Attempt.Lease;
+      I.Origin.Stamp := Attempt.Stamp;
+    end;
+    I.Params := Format('{%s,"position":{"line":%d,"character":%d}}', [StreamUri, Line, Attempt.Column]);
     I.Receiver := Streamed;
     // The batch of the product ends after a time. The user would begin the next.
     Ticket := Broker.Submit(I);
-    if (Ticket <> 0) and Assigned(QualLines) and not QualLines.ContainsKey(Ticket) then QualLines.Add(Ticket, Line);
+    if Ticket = 0 then Disposition := 'rejected'
+    else if Assigned(QualLines) and QualLines.ContainsKey(Ticket) then Disposition := 'coalesced'
+    else Disposition := 'accepted';
+    if (Disposition = 'accepted') and Assigned(QualLines) then QualLines.Add(Ticket, Attempt);
+    if GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1' then begin
+        Event := TJSONObject.Create;
+        try
+          Event.Add('run', RunId);
+          Event.Add('ticket', Ticket);
+          Event.Add('submission', Asked);
+          Event.Add('disposition', Disposition);
+          Event.Add('line', Attempt.Line);
+          Event.Add('column', Attempt.Column);
+          Event.Add('revision', Attempt.Version);
+          Event.Add('target_revision', Attempt.TargetVersion);
+          Event.Add('target_text', MainForm.FindEditor(OtherFile).BufferText);
+          Event.Add('lease', Attempt.Lease);
+          Event.Add('stamp', Attempt.Stamp);
+          Event.Add('uri', PathToUri(MainFile));
+          Event.Add('target_uri', PathToUri(OtherFile));
+          Event.Add('method', I.Method);
+          Event.Add('params', I.Params);
+          WriteLn('qual_relationship_submit ', Event.AsJSON);
+        finally Event.Free end;
+    end;
     if Ticket = 0 then Broker.BeginBatch(MaxInt)
     else if Assigned(FormTickets) and not FormTickets.ContainsKey(Ticket) then begin
       FormTickets.Add(Ticket, False);
@@ -88,11 +127,41 @@ begin
 end;
 
 procedure TBench.Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
-var Sent: Boolean; Line: Integer; Name, Source: String;
+var Sent: Boolean; Line: Integer; Name, Source: String; Attempt: TQualAttempt; Event: TJSONObject;
 begin
-  if Assigned(QualLines) and QualLines.TryGetValue(Ticket, Line) then begin
+  if Assigned(QualLines) and QualLines.TryGetValue(Ticket, Attempt) then begin
     QualLines.Remove(Ticket);
-    if (Outcome = goAnswered) and (Reply <> nil) and (Length(Reply.Items) = 1) and (Reply.Skipped = 0) and
+    Line := Attempt.Line;
+    if GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1' then begin
+      // Record all outcomes, including stale, empty and truncated responses.
+      // A downstream verifier must independently check the source and target.
+      Event := TJSONObject.Create;
+      try
+        Event.Add('run', RunId);
+        Event.Add('ticket', Ticket);
+        Event.Add('line', Line);
+        Event.Add('column', Attempt.Column);
+        Event.Add('revision', Attempt.Version);
+        Event.Add('current_revision', Session(MainFile).DocumentVersion(MainFile));
+        Event.Add('target_revision', Attempt.TargetVersion);
+        Event.Add('current_target_revision', Session(OtherFile).DocumentVersion(OtherFile));
+        Event.Add('target_text', MainForm.FindEditor(OtherFile).BufferText);
+        Event.Add('uri', PathToUri(MainFile));
+        Event.Add('target_uri', PathToUri(OtherFile));
+        Event.Add('outcome', Ord(Outcome));
+        if (Line >= 0) and (Line < Main.Text.Lines.Count) then Event.Add('source', Main.Text.Lines[Line]);
+        if Reply <> nil then begin
+          Event.Add('seen', Reply.Seen);
+          Event.Add('skipped', Reply.Skipped);
+          Event.Add('lease', Reply.Origin.Lease);
+          Event.Add('stamp', Reply.Origin.Stamp);
+          if Length(Reply.Items) = 1 then Event.Add('reply', Reply.Items[0]);
+        end;
+        WriteLn('qual_relationship ', Event.AsJSON);
+      finally Event.Free end;
+    end;
+    if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') <> '1') and
+       (Outcome = goAnswered) and (Reply <> nil) and (Length(Reply.Items) = 1) and (Reply.Skipped = 0) and
        (Line >= 0) and (Line < Main.Text.Lines.Count) then begin
       Name := 'use_' + IntToStr(Line - StreamLine);
       Source := Main.Text.Lines[Line];
@@ -136,7 +205,7 @@ begin
   if (GetEnvironmentVariable('LAPIS_QUAL_TICKS') = '1') and not Assigned(QualLines) then begin
     Need(GraphTickTracking, 'qualification tick tracking requires -dLAPIS_QUAL_TICKS');
     CheckFixtureParser;
-    QualLines := TDictionary<Int64, Integer>.Create;
+    QualLines := TDictionary<Int64, TQualAttempt>.Create;
     QualUnique := TDictionary<Integer, Boolean>.Create;
     QualRejected := 0;
   end;
@@ -194,6 +263,7 @@ begin
   {$ENDIF}
   Stall.Arm;
   T0 := Counter;
+  WireAttemptInput(TSessionAccess(Session(MainFile)).Client, T0);
   Main.Text.CommandProcessor(ecChar, 'q', nil);
   Main.Text.Update;
   Stall.DialogMs := Ms(Counter - T0); // of the character itself
@@ -203,8 +273,8 @@ begin
     Now := Counter;
     if (Changed = 0) and (Session(MainFile).DocumentVersion(MainFile) > Version) then begin
       Changed := Now;
-      {$IFNDEF CONTROL}
       WireAttemptVersion(TSessionAccess(Session(MainFile)).Client, Session(MainFile).DocumentVersion(MainFile));
+      {$IFNDEF CONTROL}
       StreamAt := Broker.Stats.Started;
       StreamChanged := Now;
       TurnMs := 0;
@@ -240,6 +310,7 @@ begin
   Need(Changed <> 0, 'the change was sent');
   if Seen then begin
     Result := Ms(Now - T0);
+    WireAttemptMeasure(TSessionAccess(Session(MainFile)).Client, Now, 0);
     Need(Result < DiagnosticLimit, 'late diagnostics');
   end else Result := DiagnosticLimit;
   Appeared := T0 + System.Round(Result * Frequency / 1000);

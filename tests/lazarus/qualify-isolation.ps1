@@ -28,7 +28,8 @@ param(
     [string]$OutputDir = '',
     [string]$Node = '', [string]$Pyright = '',
     [switch]$Continue, [string]$Repeat = '', [switch]$List, [switch]$Trial,
-    [switch]$Prepare, [string]$After = '', [switch]$Files, [string]$With = ''
+    [switch]$Prepare, [string]$After = '', [switch]$Files, [string]$With = '',
+    [string]$PreparationManifestSha256 = '', [string]$PreparationStepsSha256 = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
@@ -313,6 +314,7 @@ function Test-Manifest($Manifest) {
 function Copy-Preparation {
     # The same programs, regressions and traces. Test-Manifest has compared everything.
     foreach ($name in $preparationFiles) {
+        [void][IO.Directory]::CreateDirectory((Split-Path "$OutputDir\$name"))
         Copy-Item -LiteralPath "$After/$name" "$OutputDir/$name"
         if ((Get-Hash "$OutputDir/$name") -ne $preparationReceipt.$name) { throw "Preparation file $name changed while it was copied" }
     }
@@ -339,6 +341,17 @@ function Invoke-Preparation {
     $lines = @(Get-Content -LiteralPath $log)
     $last = "$($lines[-1])"
     if ($code -or $last -cne 'ALL PASSED' -or $lines -cmatch '^\s*FAIL') { throw "The regressions failed, see $log" }
+    # Bind the nested regression logs as well as the driver summary to step 0.
+    # The original regression output remains in place.
+    $regressionRoot = "$root\third_party\out\$regressionName"
+    $nestedLogs = @(Get-ChildItem -LiteralPath $regressionRoot -Recurse -File -Filter '*.log')
+    if (!$nestedLogs.Count) { throw "No nested regression logs in $regressionRoot" }
+    foreach ($file in $nestedLogs) {
+        $relative = $file.FullName.Substring($regressionRoot.Length + 1)
+        $destination = "$OutputDir\regressions\$relative"
+        [void][IO.Directory]::CreateDirectory((Split-Path $destination))
+        Copy-Item -LiteralPath $file.FullName -Destination $destination
+    }
     foreach ($part in @('-Build','-QualProbe'),@('-Build','-TickSteps'),@('-SelfTest'),@('-Trace')) {
         $name = ($part -join '').Trim('-')
         if (Invoke-Runner $part "$logs\0-$name.log") { throw "$name failed, see $logs\0-$name.log" }
@@ -473,11 +486,23 @@ try {
             $ended = @(@(if (Test-Path -LiteralPath "$After\steps.jsonl") { foreach ($line in [IO.File]::ReadAllLines("$After\steps.jsonl")) { try { ConvertFrom-Json $line } catch { } } }) |
                 Where-Object { $_.event -eq 'end' -and $_.step -eq 0 -and $_.name -ceq 'preparation' -and $_.valid -eq $true -and $_.exit -eq 0 })
             if ($ended.Count -ne 1 -or !(Test-Path -LiteralPath "$After\manifest.json")) { throw "No complete preparation in $After" }
+            if (!$PreparationManifestSha256 -or !$PreparationStepsSha256) {
+                if (!$Trial) { throw 'Supply independently recorded preparation manifest and steps SHA-256 hashes' }
+                $PreparationManifestSha256 = Get-Hash "$After/manifest.json"
+                $PreparationStepsSha256 = Get-Hash "$After/steps.jsonl"
+            }
+            $candidate = "$(git rev-parse HEAD)"
+            & python -I -B "$PSScriptRoot/verify_preparation.py" $After --manifest-sha256 $PreparationManifestSha256 --steps-sha256 $PreparationStepsSha256 --candidate $candidate
+            if ($LASTEXITCODE) { throw 'Preparation artifact verification failed' }
             $source = [IO.File]::ReadAllText("$After\manifest.json") | ConvertFrom-Json
             Use-BuildSlot $source.build_slot
             $preparationReceipt = $ended[0].files
             $preparationFiles = 'trace-m7.txt','trace-m7.log','trace-off.txt','trace-off.log','trace-graph.txt','trace-graph.log',
                 'logs/0-regressions.log','logs/0-Build-QualProbe.log','logs/0-Build-TickSteps.log','logs/0-SelfTest.log','logs/0-Trace.log','logs/0-files.log'
+            $regressionNames = 'Isolation','Core','IDE','editor','documents','spider-host','spider-python','language-guards',
+                'test-python','test-recovery','test-diagnostics','test-spider-debug','test-ide-views','locations',
+                'file-watch','transport','methods','pyright-pauses','campaign','verify-preparation','verify-relationships','verify-native-delivery','native-evidence','qualify-passive'
+            $preparationFiles += @($regressionNames | ForEach-Object { "regressions/$_.log" })
             foreach ($name in ($preparationFiles + 'logs/HiddenDesktop.exe')) {
                 $path = "$After/$name"
                 if (!$preparationReceipt.$name -or !(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Hash $path) -ne $preparationReceipt.$name) {

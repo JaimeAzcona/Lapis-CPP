@@ -18,6 +18,8 @@ param(
     [string]$Hidden = 'third_party/out/HiddenDesktop.exe',
     [switch]$SelfTest, [switch]$Build, [switch]$QualProbe, [switch]$TickSteps, [switch]$Trace, [switch]$Peer, [switch]$Report,
     [switch]$Dialog, [switch]$Memory, [switch]$Form,
+    # Capture a separate native lifecycle trace for each measured process.
+    [switch]$NativeEvidence,
     [ValidateSet('','cpp','c','py')][string]$Live = '', [switch]$Index,
     # clangd with the reference limit of the product instead of complete lists.
     [switch]$ProductLimit,
@@ -60,6 +62,9 @@ if (!$env:LAPIS_CAMPAIGN -and [Threading.Mutex]::TryOpenExisting('Local\LapisIso
 }
 if (!('LapisCampaign' -as [type])) { Add-Type -Path "$PSScriptRoot\CampaignTools.cs" }
 $result = 0
+$previousLifecycleTrace = $env:LAPIS_LIFECYCLE_TRACE
+$previousNativeInputs = $env:LAPIS_NATIVE_INPUTS
+if ($NativeEvidence) { $env:LAPIS_NATIVE_INPUTS = '1' }
 
 Push-Location $root
 $path = $env:Path
@@ -228,6 +233,7 @@ try {
                 $seed = Get-Random -Minimum 1 -Maximum 2147483647
                 $env:LAPIS_ISO_SEED = "$seed"
                 $base = "$runs/$set-$name-r$turn-$run"
+                if ($NativeEvidence) { $env:LAPIS_LIFECYCLE_TRACE = "$base.lifecycle.jsonl" }
                 $record = [ordered]@{
                     run=$run; set=$set; variant=$name; round=$turn; attempts=$Attempts
                     seed=$seed; scenarios=$Scenarios; position=++$position; begun=(Get-Date -Format s); status='started'
@@ -240,6 +246,12 @@ try {
                     Invoke-Harness $name "$base.log" $list
                     $record.csv = (Get-FileHash "$base.csv").Hash
                     $record.log = (Get-FileHash "$base.log").Hash
+                    if ($NativeEvidence) {
+                        if (!(Test-Path -LiteralPath "$base.lifecycle.jsonl" -PathType Leaf)) {
+                            throw 'Missing native lifecycle trace'
+                        }
+                        $record.lifecycle = (Get-FileHash -LiteralPath "$base.lifecycle.jsonl").Hash
+                    }
                     $record.status = 'complete'
                 } catch {
                     $record.status = 'failed'
@@ -264,6 +276,10 @@ try {
     }
 } finally {
     $env:Path = $path
+    if ($NativeEvidence) {
+        $env:LAPIS_LIFECYCLE_TRACE = $previousLifecycleTrace
+        $env:LAPIS_NATIVE_INPUTS = $previousNativeInputs
+    }
     foreach ($name in 'RUN','SEED','REFLIMIT','NODE','PYRIGHT') { Remove-Item "Env:LAPIS_ISO_$name" -ErrorAction SilentlyContinue }
     Pop-Location
 }
