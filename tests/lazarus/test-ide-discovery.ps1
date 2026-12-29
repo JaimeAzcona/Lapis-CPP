@@ -185,8 +185,8 @@ try {
     $rows = Rows
     $rows | ForEach-Object { "     $_" }
     [IdeInput]::Save($main, "$OutputDir\validated.png")
-    Check (@($rows -match 'caller \| uses \| leaf \| pair\.c:3 \| clangd: direct use, validated$').Count -eq 1) 'the use of leaf is validated'
-    Check (@($rows -match '(?<!not )validated$').Count -eq 1) 'and nothing else, not the call and not what the header has'
+    Check (@($rows -match 'caller \| uses \| leaf \| pair\.c:3 \| clangd: direct use, validated with its settings$').Count -eq 1) 'the use of leaf is validated'
+    Check (@($rows -match '(?<!not )validated( with its settings)?$').Count -eq 1) 'and nothing else, not the call and not what the header has'
     Show-File 'pair.h'
     [IdeInput]::Key($main, 0x23, $true, $false, $false) # the end of the file
     [IdeInput]::Type($main, ' ')
@@ -200,7 +200,8 @@ try {
     Start-Sleep -Milliseconds 500
     $rows = Rows
     $rows | ForEach-Object { "     $_" }
-    Check ([bool]($rows -match 'caller.*may call.*leaf.*not validated') -and !($rows -match '(?<!not )validated$')) 'with an unsaved header nothing is validated'
+    Check ([bool]($rows -match 'pair\.h is not saved')) 'the reason is shown'
+    Check ([bool]($rows -match 'caller.*may call.*leaf.*not validated') -and !($rows -match '(?<!not )validated( with its settings)?$')) 'with an unsaved header nothing is validated'
     Show-File 'pair.h'
     [IdeInput]::Key($main, 0x5A, $true, $false, $false)
     Show-File 'main.cpp'

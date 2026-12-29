@@ -155,8 +155,16 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
-6. **The UI stalls of item 9**, see above. The semantic probe no longer moves in steps of five and keeps what it confirmed. That compiles, but has not been run.
-7. **The exit condition of M8.3b** asks for validated uses for each server. C has them. C++ needs the syntax tree and Python every binding of a name, both as in the strict check. Until then nothing is validated there.
+6. **The UI stalls of item 9**, see above.
+7. **Old diagnostics after a header is saved.** The first two cases below should also leave old diagnostics in the editor, because clangd is not told of the change. That follows from the code and has not been tried. It is older than this work and not corrected.
+8. **The exit condition of M8.3b** asks for validated uses for each server. C has them. C++ needs the syntax tree and Python every binding of a name, both as in the strict check. Until then nothing is validated there.
+
+## The corrected semantic probe
+
+Run once with real Pyright, 17 attempts and 3 to warm up: **all 20 places confirmed, none rejected.** Before, steps of five could reach only four of them, and each attempt forgot what the last one had confirmed.
+
+- **The field `unique_confirmed` of a row is still 0,** because it counts only while the attempt is timed, and the answers came before. The list in `qual_fixture_lines` is the one to read.
+- **It says nothing about variety.** All 20 places name the same method. The fixtures in `tests/lazarus/semantics` are for that.
 
 ## Validated uses in C
 
@@ -166,8 +174,8 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 2. The definition at the place is that target and nothing else.
 3. The server finds the same symbol, with the same number, at the target itself.
 4. The outline of the current text has the function around the place, and the target once with a body.
-5. The text has the target's name at the place, outside of the head of the function. Neither name is a macro of the file, and none of the three places is inside of `#if`.
-6. No open header is unsaved, and no text has changed since the analysis began.
+5. The text has the target's name at the place, outside of the head of the function. Neither name is a macro of the file, and none of the three places is inside of `#if`, a comment, a text or a directive.
+6. No other file has changed on disk since the server was given this one, no other open file is unsaved, Python files aside, and no text has changed since the analysis began.
 
 Two more questions for each place, at most 64 places in one analysis. What fails stays a report. Each analysis withdraws what the last one validated.
 
@@ -178,15 +186,30 @@ Two more questions for each place, at most 64 places in one analysis. What fails
 | C, blind once | 39 | 35 | **0** | 0 |
 | C++ and Python | | 0 | **0** | |
 
+These files did not change during the test, see below.
+
 - **The six that are not validated:** functions made or named by a macro, one in an attribute, one under `#if`, and two in a function that returns a pointer to a function.
 - **The fixtures are small,** and the last version was written after all three had been seen once. The faults it corrected were lost uses, not false ones.
-- **Tests that the check itself works:** each of ten safeguards was switched off in turn, and a test failed every time.
+- **Tests that the check itself works:** each of 15 safeguards was switched off in turn, and a test failed every time.
 - **Two faults found on the way:** a use stayed validated after a later analysis had refused it, and in a second file nothing was validated.
+
+**`4a24b43` could show false ones.** The table says nothing about files that change, and the independent review went there. With real clangd it got a false use in four ways, all through an included file that defines a macro:
+
+| How | Before | Now |
+| --- | --- | --- |
+| A header of another folder is saved. It belongs to another clangd, and this one is not told. | False, and stays | Refused, with the reason |
+| An included file with a name that no server handles, such as `.tbl`, is saved. | False, and stays | Refused, with the reason |
+| A header is saved, and clangd goes on answering from the old one for seconds. | False until the next change | Refused, with the reason |
+| An open `.c` that is included is not saved. | False | Refused, with the reason |
+| An open file without a server becomes unsaved after the analysis. | Stays validated | Withdrawn |
+
+All answers of the server agree in these cases, because all are old. So rule 6 does not rely on what clangd says about its state. The review's own cases were run again with the correction, and none is validated. It also found that the text check accepted comments and texts, and missed directives that a backslash splits. Both are corrected. Among about 30 kinds of difficult C in a single file it found no false one.
 
 **What it does not cover:**
 
-- It holds for the settings that clangd uses for the file. Whether they are those of the build is not checked.
-- A header that another program changes is only known when clangd reads it again.
+- **It refuses often.** Once any other file is saved, a file has to be closed and opened again before its uses are validated. The list says so. clangd can report when it is idle (`clangdFileStatus`), which may allow more. That has not been tried.
+- **It holds for the settings that clangd uses** for the file, and the list says "with its settings". Whether they are those of the build is not checked.
+- **A file that another program changes outside of the project's folder** is not noticed.
 
 ## Before production
 

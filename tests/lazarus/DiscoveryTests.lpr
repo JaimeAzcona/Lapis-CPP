@@ -56,6 +56,7 @@ type
     function Open(const Name, Value: String): TLspSession;
     procedure Close(const Name: String);
     procedure Edit(const Name, Value: String);
+    procedure Reopen(const Name: String); // with the text that it has
     procedure Tick;
     procedure Run(Ms: Integer);
     function Await(States: array of TAnalysisState; Ms: Integer = 30000): Boolean;
@@ -187,6 +188,12 @@ begin
   for P in Order do if P <> Files + Name then Kept := Kept + [P];
   Order := Kept;
   Manager.Close(Files + Name);
+end;
+
+procedure TBench.Reopen(const Name: String);
+begin
+  Close(Name);
+  Open(Name, Text[LowerCase(Files + Name)]);
 end;
 
 procedure TBench.Edit(const Name, Value: String);
@@ -815,7 +822,7 @@ const
 procedure TestText;
 
   // | marks caller, target and site, in the order of the text: target, caller, site.
-  function Refused(const Marked: String): Boolean;
+  function Refused(const Marked: String): String;
   var Text: String; At: array[0..2] of Integer; I, N: Integer; T: TCText;
   begin
     Text := '';
@@ -824,11 +831,19 @@ procedure TestText;
       if Marked[I] = '|' then begin At[N] := Length(Text) + 1; Inc(N) end else Text := Text + Marked[I];
     Check(N = 3, 'three marks');
     T := TCText.Create(Text);
-    try Result := T.Refusal('g', 'f', At[1], At[0], At[2]) <> '' finally T.Free end;
+    try Result := T.Refusal('g', 'f', At[1], At[0], At[2]) finally T.Free end;
   end;
 
-  procedure Fine(const Marked, What: String); begin Check(not Refused(Marked), 'not refused: ' + What) end;
-  procedure Bad(const Marked, What: String); begin Check(Refused(Marked), 'refused: ' + What) end;
+  procedure Fine(const Marked, What: String);
+  begin
+    Check(Refused(Marked) = '', 'not refused: ' + What + ': ' + Refused(Marked));
+  end;
+
+  // For this reason and no other: a reader that lost its way refuses everything.
+  procedure Bad(const Marked, Why, What: String);
+  begin
+    Check(Pos(Why, Refused(Marked)) > 0, 'refused: ' + What + ': ' + Refused(Marked));
+  end;
 
 begin
   Fine('int |f(void){} int |g(int a[2]) { return |f(); }', 'plain');
@@ -837,26 +852,39 @@ begin
   Fine('/*'#10'#if A'#10'*/ int |f(){} int |g(){ |f(); }', 'a directive in a comment');
   Fine('char *s = "\"#if";'#10'int |f(){} int |g(){ char c = ''"''; |f(); }', 'texts');
   Fine('#define A(x) \'#10'  #x'#10'int |f(){} int |g(){ |f(); }', 'a directive of two lines');
-  Bad('int |f(){} int |g(){ |ff(); }', 'another name');
-  Bad('int |f(){} int |g(){ h|f(); }', 'the end of a name');
-  Bad('int |e(){} int |g(){ |f(); }', 'another target');
-  Bad('#define f h'#10'int |f(){} int |g(){ |f(); }', 'a macro of that name');
-  Bad('int |f(){} int |g(){ |f(); }'#10'  #  undef f', 'a macro that is removed');
-  Bad('#define X "/*"'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'a comment that is none');
-  Bad('#define X // /*'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'a comment in a comment');
-  Bad('/* */ #define f h'#10'int |f(){} int |g(){ |f(); }', 'a directive after a comment');
-  Bad('#define /**/ f h'#10'int |f(){} int |g(){ |f(); }', 'a comment before the name');
-  Bad('%:define f h'#10'int |f(){} int |g(){ |f(); }', 'another spelling of #');
-  Bad('??=define f h'#10'int |f(){} int |g(){ |f(); }', 'and one more');
-  Bad('#if A'#10'int |f(){}'#10'#else'#10'int f(){}'#10'#endif'#10'int |g(){ |f(); }', 'a target under a condition');
-  Bad('int |f(){} int |g(){'#10'#ifdef A'#10'|f();'#10'#endif'#10'}', 'a place under a condition');
-  Bad('int |f(){}'#10'#if A'#10'int |g(){ |f(); }'#10'#endif', 'a caller under a condition');
-  Bad('int |f(){} int |g(){ |f(); }'#10'#endif', 'conditions that do not match');
-  Bad('int |f(){} int |g(int a[sizeof(|f())]) { }', 'in the head');
-  Bad('int |f(){} int (|g)(void) { |f(); }', 'a name in brackets');
-  Bad('int |f(){} int |g(a) int a; { |f(); }', 'an old head');
-  Bad('int |f(){} int |g(/* { */) { |f(); }', 'a comment in the head');
-  Bad('int |f(){} int |g(){ |f(); } /*', 'a comment without an end');
+  Bad('int |f(){} int |g(){ |ff(); }', 'another name stands there', 'another name');
+  Bad('int |f(){} int |g(){ h|f(); }', 'another name stands there', 'the end of a name');
+  Bad('int |e(){} int |g(){ |f(); }', 'at the target', 'another target');
+  Bad('#define f h'#10'int |f(){} int |g(){ |f(); }', 'also a macro', 'a macro of that name');
+  Bad('int |f(){} int |g(){ |f(); }'#10'  #  undef f', 'also a macro', 'a macro that is removed');
+  Bad('#define X "/*"'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'also a macro', 'a comment that is none');
+  Bad('#define X // /*'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'also a macro', 'a comment in a comment');
+  Bad('/* */ #define f h'#10'int |f(){} int |g(){ |f(); }', 'also a macro', 'a directive after a comment');
+  Bad('#define /**/ f h'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'a comment before the name');
+  Bad('%:define f h'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'another spelling of #');
+  Bad('??=define f h'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'and one more');
+  Bad('#if A'#10'int |f(){}'#10'#else'#10'int f(){}'#10'#endif'#10'int |g(){ |f(); }', 'condition', 'a target under a condition');
+  Bad('int |f(){} int |g(){'#10'#ifdef A'#10'|f();'#10'#endif'#10'}', 'condition', 'a place under a condition');
+  Bad('int |f(){}'#10'#if A'#10'int |g(){ |f(); }'#10'#endif', 'condition', 'a caller under a condition');
+  Bad('int |f(){} int |g(){ |f(); }'#10'#endif', 'not understood', 'conditions that do not match');
+  Bad('int |f(){} int |g(int a[sizeof(|f())]) { }', 'in the head', 'in the head');
+  Bad('int |f(){} int (|g)(void) { |f(); }', 'in the head', 'a name in brackets');
+  Bad('int |f(){} int |g(a) int a; { |f(); }', 'in the head', 'an old head');
+  Bad('int |f(){} int |g(/* { */) { |f(); }', 'in the head', 'a comment in the head');
+  Bad('int |f(){} int |g(){ /* |f(); */ }', 'in a comment', 'a place in a comment');
+  Bad('int |f(){} int |g(){ // |f();'#10'}', 'in a comment', 'one in a comment of one line');
+  Bad('int |f(){} int |g(){ puts("|f"); }', 'in a comment', 'one in a text');
+  Bad('int |f(){} int |g(){'#10'#pragma x |f'#10'}', 'in a comment', 'one in a directive');
+  Bad('int |f(){} int |g(){'#10'#define X /*'#10'*/ |f'#10'}', 'in a comment', 'one in a directive that a comment makes longer');
+  Bad('#i\'#10'f 1'#10'int |f(){} int |g(){ |f(); }'#10'#end\'#10'if', 'not understood', 'a joined condition');
+  Bad('#def\'#10'ine f h'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'a joined definition');
+  Bad('#define f\'#10'f h'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'a joined name');
+  Bad('/\'#10'* #define X'#10'*/ int |f(){} int |g(){ |f(); }', 'not understood', 'a joined comment');
+  Bad('/* *\'#10'/'#10'#if A'#10'/* */ int |f(){} int |g(){ |f(); }', 'not understood', 'a joined end of a comment');
+  Bad('// x\ '#10'int |f(){} int |g(){ |f(); }', 'not understood', 'a comment that may go on');
+  Bad('#unknown'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'an unknown directive');
+  Fine('#define X 1 /* a'#10'#if b */'#10'int |f(){} int |g(){ /* f */ |f(); /* f */ }', 'comments around');
+  Bad('int |f(){} int |g(){ |f(); } /*', 'not understood', 'a comment without an end');
 end;
 
 procedure TestValidated;
@@ -905,8 +933,36 @@ begin
     Ask('again', Uses_);
     B.Unsaved := 'api.h';
     Ask('an unsaved header', '');
+    Check(Pos('api.h is not saved', String.Join(' ', B.D.Gaps)) > 0, 'and says why');
+    // A source can be included, too.
     B.Unsaved := 'far.c';
-    Ask('another unsaved source', Uses_);
+    Ask('another unsaved source', '');
+    B.Unsaved := 'use.c';
+    Ask('the server has the unsaved text of the file itself', Uses_);
+    Check(Pos('check', String.Join(' ', B.D.Gaps)) = 0, 'nothing to explain');
+    // Not every file has a server that counts its edits.
+    B.Unsaved := 'api.h';
+    B.Run(600);
+    Check((B.Validated = '') and (B.D.Validated = 0), 'withdrawn when a file gets unsaved');
+    for Why in B.D.Gaps do Check(Copy(Why, Length(Why) - 1, 2) <> ': ', 'withdrawn with a reason: ' + Why);
+    B.Unsaved := '';
+    Ask('saved again', Uses_);
+    // The disk. The server does not say when it has read it.
+    LspFilesChanged(Files + 'one\use.c');
+    Ask('the file itself was saved', Uses_);
+    LspFilesChanged(Files + 'one\conf.tbl');
+    Ask('another file was saved', '');
+    Check(Pos('since use.c was opened', String.Join(' ', B.D.Gaps)) > 0, 'and says so');
+    LspFilesChanged(Files + 'one\use.c');
+    Ask('then the file itself', '');
+    B.Reopen('one\use.c');
+    Ask('opened again', Uses_);
+    LspFilesChanged;
+    Ask('any file may have changed', '');
+    B.Reopen('one\use.c');
+    Ask('opened once more', Uses_);
+    LspChangesTaken;
+    Ask('only files that no server includes', Uses_);
     Misled('the target has another number', PrepareMethod + '|number');
     Misled('the target is there twice', PrepareMethod + '|twice');
     Misled('the definition is elsewhere', DefinitionMethod + '|shift');

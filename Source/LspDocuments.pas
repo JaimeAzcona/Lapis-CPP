@@ -22,6 +22,7 @@ type
       {$ENDIF}
       Version: Integer; // zero while disconnected
       Revision: Int64; // local, never reused when a path is reopened
+      {$IFDEF FPC}Opened: Int64;{$ENDIF} // the count of changes on disk at that time
       Dirty: Boolean;
       SnapshotBytes: Integer; // zero when the current text is unknown
     end;
@@ -76,6 +77,9 @@ type
     // For a server that looks at the disk again only when a document was saved: tells
     // it so for one open document. Its text and the revisions stay as they are.
     procedure Refresh;
+    // Whether another file has changed on disk since the server was given this document.
+    // The server may have included it, and nothing says when it has read it again.
+    function OthersChanged(const Path: String): Boolean;
     // One that the server has open, or ''.
     function AnyOpen: String;
     {$ENDIF}
@@ -90,9 +94,13 @@ function LspMutations: Int64;
 // How many of these only opened a file. That gives a server the text that it could read
 // from the disk already, so what it said before still holds.
 function LspOpenings: Int64;
-// The IDE learned that files changed on disk. DocumentSaved counts by itself.
-// Only graph results depend on it: the revisions that rename checks stay.
-procedure LspFilesChanged;
+// The IDE learned that this file changed on disk, or that some did. DocumentSaved counts
+// by itself. Only graph results depend on it: the revisions that rename checks stay.
+procedure LspFilesChanged(const Path: String = '');
+// The same after NoteFileChange was told of each file, or if no server includes them.
+procedure LspChangesTaken;
+// For OthersChanged. Counts no mutation. UI thread.
+procedure NoteFileChange(const Path: String);
 // The same as soon as Windows reports a change that nobody has looked at. Any thread.
 procedure LspDiskTouched;
 {$ENDIF}
@@ -100,7 +108,11 @@ procedure LspDiskTouched;
 implementation
 
 {$IFDEF FPC}
-var Mutations, Touches, Openings: Int64;
+var
+  Mutations, Touches, Openings: Int64;
+  // The last change on disk with its file, and the last one of any other file.
+  DiskCount, LatestChange, OtherChange: Int64;
+  LatestFile: String;
 
 function LspMutations: Int64;
 begin
@@ -123,9 +135,26 @@ begin
   NoteLspActivity;
 end;
 
-procedure LspFilesChanged;
+procedure LspFilesChanged(const Path: String);
+begin
+  NoteFileChange(Path);
+  Mutated;
+end;
+
+procedure LspChangesTaken;
 begin
   Mutated;
+end;
+
+procedure NoteFileChange(const Path: String);
+var Name: String;
+begin
+  if Path = '' then Name := '' else Name := TLspDocuments.Key(Path);
+  if Name <> LatestFile then OtherChange := LatestChange;
+  Inc(DiskCount);
+  LatestFile := Name;
+  LatestChange := DiskCount;
+  if Name = '' then OtherChange := DiskCount; // it can be any file
 end;
 {$ENDIF}
 
@@ -224,6 +253,7 @@ begin
   Touch(D);
   D.Version := 1;
   D.Dirty := False;
+  {$IFDEF FPC}D.Opened := DiskCount;{$ENDIF}
   {$IFDEF FPC}
   if FSync.Change = lcIncremental then D.SentText := Text;
   D.SnapshotBytes := Length(Text); // local source snapshot, even without didOpen support
@@ -387,6 +417,7 @@ var D: TDocument; Params: TJSONObject;
   {$IFDEF FPC}Text: String;{$ENDIF}
 begin
   {$IFDEF FPC}
+  NoteFileChange(Path);
   Mutated; // also for a file unknown here, which a server may read from the disk
   {$ENDIF}
   Result := FItems.TryGetValue(Key(Path), D);
@@ -415,6 +446,13 @@ begin
   Params := DocumentId(Path);
   if FSync.IncludeText then Params.AddPair('text', Text);
   FClient.Notify('textDocument/didSave', Params);
+end;
+
+function TLspDocuments.OthersChanged(const Path: String): Boolean;
+var D: TDocument;
+begin
+  if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit(True);
+  if Key(Path) = LatestFile then Result := OtherChange > D.Opened else Result := LatestChange > D.Opened;
 end;
 
 function TLspDocuments.AnyOpen: String;

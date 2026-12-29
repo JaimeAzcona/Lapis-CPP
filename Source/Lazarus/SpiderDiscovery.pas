@@ -19,7 +19,7 @@ unit SpiderDiscovery;
 
 interface
 
-uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, EditorPositions, SpiderGraph, SpiderBroker;
+uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, EditorPositions, SpiderGraph, SpiderBroker, SpiderProof;
 
 const
   // The production gate, see docs/milestones/M8_ACCEPTANCE.md. Only a test build opens
@@ -108,7 +108,7 @@ type
       Src, Dst: Integer;
       CallerLine, CallerColumn, TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer;
       Definition, Present: TWitness;
-      Judged: Boolean;
+      Judged, Good: Boolean;
     end;
     // How far the first of FStoring has come.
     TProgress = record
@@ -146,6 +146,9 @@ type
     FUnchecked, FValidated: Integer; // calls beyond the limit, and validated uses
     FOnUnsaved: TUnsavedCheck;
     FVerdict: String; // the scope of the validated uses
+    FRefusal: String; // why the last analysis validates none of a file
+    FNextLook: QWord;
+    FProof: TCText; // of FText
     FTarget: Integer; // what the name of the analysis stands for, by its definition
     FAnswered: TDictionary<String, Boolean>; // names asked by itself, in this epoch
     FEnabled, FVisible, FTicking: Boolean;
@@ -192,7 +195,8 @@ type
     procedure AskChecks(Question: TQuestion; First: Integer);
     function WitnessStep(Question: TQuestion): Boolean;
     function VerdictStep(Question: TQuestion): Boolean;
-    function UnsavedHeader: Boolean;
+    function Doubt(const Path: String): String;
+    procedure LookAgain;
     function OneBody(F: TFile; Check: TCheck): Boolean;
     function StartVerdict: Boolean;
     procedure SeekNames(F: TFile);
@@ -285,7 +289,7 @@ function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
 
 implementation
 
-uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, SpiderProof;
+uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments;
 
 const
   LongestText = 262144; // read for names, and outlined without the user
@@ -586,6 +590,7 @@ begin
   FFailed.Free;
   FStoring.Free;
   FChecks.Free;
+  FProof.Free;
   FScopes.Free;
   FAnswered.Free;
   FOpen.Free;
@@ -778,6 +783,7 @@ begin
   QueryPerformanceCounter(Began);
   try
     Refresh;
+    if FValidated > 0 then LookAgain;
     Digest;
     if FVisible then begin
       PumpAnalysis;
@@ -935,6 +941,7 @@ begin
   FChecks.Clear;
   FUnchecked := 0;
   FValidated := 0;
+  FRefusal := '';
 end;
 
 procedure TSpiderDiscovery.RestartAnalysis;
@@ -1330,6 +1337,7 @@ procedure TSpiderDiscovery.ReadLines(const Path: String);
 var I, Count: Integer;
 begin
   if SameFileName(FTextPath, Path) then Exit;
+  FreeAndNil(FProof);
   FTextPath := Path;
   FLines := nil;
   if not TextOf(Path, FText) then Exit;
@@ -1347,6 +1355,7 @@ end;
 
 procedure TSpiderDiscovery.DropLines;
 begin
+  FreeAndNil(FProof);
   FText := '';
   FTextPath := '';
   FLines := nil;
@@ -1997,14 +2006,45 @@ begin
   end;
 end;
 
-function TSpiderDiscovery.UnsavedHeader: Boolean;
-var Path: String;
+// Why the server may not know what the file includes, or ''. All its answers can agree and
+// still be about old headers: it goes on answering from them while it reads the new ones,
+// and it is not told of every file. So only what it read when it opened this file counts.
+function TSpiderDiscovery.Doubt(const Path: String): String;
+var Other: String; Session: TLspSession; I: Integer;
 begin
-  Result := True;
-  if not Assigned(FOnUnsaved) then Exit;
-  for Path in FFiles() do
-    if not MatchText(ExtractFileExt(Path), ['.c', '.cpp', '.cc', '.cxx', '.py', '.pyw', '.pyi']) and FOnUnsaved(Path) then Exit;
-  Result := False;
+  Result := '';
+  Session := FServers.Find(Path);
+  if not Assigned(FOnUnsaved) or (Session = nil) then Exit('it is not known which files are saved');
+  if Session.OthersChanged(Path) then
+    Exit('another file has changed since ' + ExtractFileName(Path) + ' was opened. Close it and open it again to have its uses checked');
+  for I := 0 to FServers.Count - 1 do
+    if (FServers.Items[I] <> Session) and FServers.Items[I].FilesUnsettled then Exit('files are changing on the disk');
+  // Any name can be included. Python files are the exception.
+  for Other in FFiles() do
+    if not SameFileName(Other, Path) and not MatchText(ExtractFileExt(Other), ['.py', '.pyw', '.pyi']) and FOnUnsaved(Other) then
+      Exit(ExtractFileName(Other) + ' is not saved, and the language server may read it from the disk');
+end;
+
+// Not every change of a file that could be included is counted as one.
+procedure TSpiderDiscovery.LookAgain;
+var C: TCheck; Last, Why: String;
+begin
+  if GetTickCount64 < FNextLook then Exit;
+  FNextLook := GetTickCount64 + 250;
+  Last := '';
+  for C in FChecks do begin
+    if not C.Good or (C.Path = Last) then Continue;
+    Last := C.Path;
+    Why := Doubt(Last);
+    if Why = '' then Continue;
+    FGraph.RemoveOrigin(FVerdict);
+    FScopes.Remove(FVerdict);
+    FVerdict := '';
+    FValidated := 0;
+    FRefusal := Why;
+    Changed;
+    Exit;
+  end;
 end;
 
 // The outline of the current text must have the caller around the place, and the target
@@ -2053,7 +2093,7 @@ end;
 
 // One check in each step. All facts are stored together at the end.
 function TSpiderDiscovery.VerdictStep(Question: TQuestion): Boolean;
-var C, Other: TCheck; F: TFile; Proof: TCText; Good: Boolean; Caller, Target, Site: Integer;
+var C, Other: TCheck; F: TFile; Good: Boolean; Caller, Target, Site: Integer; Why: String;
 
 begin
   Result := False;
@@ -2061,7 +2101,6 @@ begin
     if Phase = 0 then begin
       SetLength(Facts, FChecks.Count);
       Phase := 1;
-      if UnsavedHeader then Next := FChecks.Count;
     end;
     if Next < FChecks.Count then begin
       C := FChecks[Next];
@@ -2074,13 +2113,13 @@ begin
         Good := Good and ((Other.Line <> C.Line) or (Other.Column <> C.Column) or (Other.Path <> C.Path) or
           ((Other.TargetLine = C.TargetLine) and (Other.TargetColumn = C.TargetColumn)));
       if not Good then Exit;
+      Why := Doubt(C.Path);
+      if Why <> '' then begin FRefusal := Why; Exit end;
       ReadLines(F.Path);
       if not OneBody(F, C) or not Offset(C.CallerLine, C.CallerColumn, Caller) or
          not Offset(C.TargetLine, C.TargetColumn, Target) or not Offset(C.Line, C.Column, Site) then Exit;
-      Proof := TCText.Create(FText);
-      try
-        if Proof.Refusal(C.Caller, C.Target, Caller, Target, Site) <> '' then Exit;
-      finally Proof.Free end;
+      if FProof = nil then FProof := TCText.Create(FText);
+      if FProof.Refusal(C.Caller, C.Target, Caller, Target, Site) <> '' then Exit;
       if not NewFact(Question, wrReferences, C.Src, C.Dst, C.Path, C.Line, C.Column, C.EndLine, C.EndColumn, Facts[Mapped]) then Exit;
       Facts[Mapped].Support := wsProof;
       Facts[Mapped].Proof := 'calls, definition and target agree in the current text';
@@ -2089,6 +2128,7 @@ begin
       SetLength(Facts[Mapped].Inputs, 1);
       Facts[Mapped].Inputs[0].Key := C.Path;
       Facts[Mapped].Inputs[0].Fingerprint := Facts[Mapped].Site.Incarnation;
+      C.Good := True;
       Inc(Mapped);
       Exit;
     end;
@@ -2258,6 +2298,7 @@ begin
     Result := ['outline: ' + Several(FSkipped, 'open file is', 'open files are') + ' beyond the limit of ' + IntToStr(DiscoveryFileLimit)];
   if (FState <> asNone) and (FUnchecked > 0) then
     Result := Result + ['check of a use: ' + Several(FUnchecked, 'use was', 'uses were') + ' not checked, there are too many'];
+  if (FState <> asNone) and (FRefusal <> '') then Result := Result + ['check of a use: ' + FRefusal];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
     if not C.Gap or ((FState <> asNone) and not FScopes.ContainsKey(C.Scope)) then Continue;

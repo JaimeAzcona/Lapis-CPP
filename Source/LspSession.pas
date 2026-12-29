@@ -237,6 +237,9 @@ type
     function Quiet: Boolean;
     function Pending: Integer; // editor requests without an answer
     function DocumentRevision(const FileName: String): Int64;
+    function OthersChanged(const FileName: String): Boolean;
+    // A change on disk that nobody has looked at yet.
+    function FilesUnsettled: Boolean;
     function DocumentSnapshotBytes(const FileName: String): Integer;
     function DocumentUnsent(const FileName: String): Boolean;
     procedure AttachSide(const Lane: ILspSideLane);
@@ -505,6 +508,16 @@ begin
   Result := fDocuments.Unsent(FileName);
 end;
 
+function TLspSession.OthersChanged(const FileName: String): Boolean;
+begin
+  Result := fDocuments.OthersChanged(FileName);
+end;
+
+function TLspSession.FilesUnsettled: Boolean;
+begin
+  Result := (fMissed <> []) or (Assigned(fWatch) and fWatch.Unsettled);
+end;
+
 function TLspSession.DocumentSnapshotBytes(const FileName: String): Integer;
 begin
   Result := fDocuments.SnapshotBytesOf(FileName);
@@ -671,6 +684,7 @@ begin
         if C.Event = feChanged then Continue;
       end else begin
         Result := True;
+        NoteFileChange(C.Path);
         fSaved.Remove(Key(C.Path)); // what the editor wrote may come back with its old time
       end;
       Changes[N] := C;
@@ -678,6 +692,7 @@ begin
     end;
     SetLength(Changes, N);
     if lnMany in News then fSaved.Clear;
+    if News <> [] then NoteFileChange('');
     Result := Result or (News <> []);
   end;
   // A server that starts reads the files as they are.

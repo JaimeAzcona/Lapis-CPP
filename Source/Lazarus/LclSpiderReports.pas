@@ -261,7 +261,7 @@ begin
       Item.SubItems.Add(RelationText(Relation));
       Item.SubItems.Add(Target);
       Item.SubItems.Add(Format('%s:%d', [ExtractFileName(Path), Line]));
-      Item.SubItems.Add(Format('%s: %s, %s', [Provider, Reason, IfThen(Validated, 'validated', 'not validated')]));
+      Item.SubItems.Add(Format('%s: %s, %s', [Provider, Reason, IfThen(Validated, 'validated with its settings', 'not validated')]));
     end
   else if I - Length(FRows) <= High(FGaps) then begin
     Item.Caption := 'Not fully known';

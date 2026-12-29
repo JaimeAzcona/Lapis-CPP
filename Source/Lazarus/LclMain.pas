@@ -2364,7 +2364,7 @@ begin
   if not SameFilePath(OldPath, Path) then StyleEditor(E);
   if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
   if (OldPath <> '') and not SameFilePath(OldPath, Path) then FLanguage.DocumentClosed(OldPath);
-  if FLanguage.SessionFor(E.FileName) = nil then LspFilesChanged; // the session counts its own files
+  if FLanguage.SessionFor(E.FileName) = nil then LspFilesChanged(E.FileName); // the session counts its own files
   FLanguage.DocumentSaved(E.FileName, E);
   RefreshTree;
   EditorPageChanged(Self);
@@ -2394,7 +2394,7 @@ begin
   CheckDiskChanges;
   if Sender = FDiskTimer then begin
     RefreshPythonFolder;
-    if FLanguage.Servers.TakeFileChanges then LspFilesChanged;
+    if FLanguage.Servers.TakeFileChanges then LspChangesTaken;
   end;
 end;
 
@@ -2418,7 +2418,7 @@ begin
     for I := 0 to FPythonFolders.Count - 1 do begin
       P := TPythonFolder(FPythonFolders[I]);
       if (P.Watch = nil) or not P.Watch.Take(Files, Problem) then Continue;
-      LspFilesChanged; // only after a Python file or folder came, went or was replaced
+      LspChangesTaken; // only after a Python file or folder came, went or was replaced
       if Problem <> P.WatchProblem then begin
         P.WatchProblem := Problem;
         if FSpiderPane <> nil then FSpiderPane.InventoryChanged;
@@ -2454,12 +2454,12 @@ begin
             FDebugNotes := '';
             if E.IsPython then begin E.Reload; FPythonDebug.Reloaded(Path) end else FDebug.ReloadEditor(E);
             if Assigned(EditorRecovery) then EditorRecovery.Forget(E);
-            LspFilesChanged; // after the reload, because a failed one is tried again every second
+            LspFilesChanged(Path); // after the reload, because a failed one is tried again every second
             FLanguage.DocumentSaved(Path);
             Statusbar.SimpleText := 'Reloaded ' + Path;
             if FDebugNotes <> '' then Statusbar.SimpleText := Statusbar.SimpleText + '. ' + FDebugNotes;
           end else if Status <> dsSame then begin
-            LspFilesChanged; // before the question, while graph replies still arrive
+            LspFilesChanged(Path); // before the question, while graph replies still arrive
             Answer := DiskPrompt(Path, Status = dsMissing, E.Text.Modified);
             if Status = dsMissing then begin
               if Answer = mrYes then begin
