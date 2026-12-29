@@ -108,7 +108,7 @@ function New-Repository {
     }
     Save "$here\measure-isolation.ps1" $fake
     Save "$here\measure-files.ps1" $fakeFiles
-    Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`necho ALL PASSED`n"
+    Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`nmkdir -p third_party/out/`$1 && echo pass > third_party/out/`$1/part.log`necho ALL PASSED`n"
     Save "$repo\scripts\build.ps1" '# nothing'
     Save "$repo\Source\Main.pas" 'the control'
     Save "$repo\.gitignore" "third_party/`n"

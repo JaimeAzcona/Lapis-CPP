@@ -64,7 +64,7 @@ The six attack and blind fixtures were not used to correct the engine. The engin
 
 ## In the IDE
 
-Only in a build with `LAPIS_SPIDER_SEMANTICS`. A list below the graph shows the reports with their places and what is not fully known. *Analyze symbol at cursor*, *Cancel*, *Resume*, *Go to place* and *Go to target* work on it. Each row says that it is not validated. An analysis stays when the user goes to the source and back.
+Only in a build with `LAPIS_SPIDER_SEMANTICS`. A list below the graph shows the reports with their places and what is not fully known. *Analyze symbol at cursor*, *Cancel*, *Resume*, *Go to place* and *Go to target* work on it. Each row says whether it is validated. An analysis stays when the user goes to the source and back.
 
 `tests/lazarus/test-ide-discovery.ps1` builds this IDE and drives it on a hidden desktop with both real servers. It passed five times in a row. With clangd suspended, typing went on after 62–105 ms (time until the test saw the change), Cancel worked, and the IDE closed within 150 ms and left no server.
 
@@ -143,7 +143,8 @@ Third run, on `60f9fb2`, the current engine, with the same settings:
 | Longest stall, off / on | 82.2 / 82.4 | 78.5 / 100.9 | 118.8 / 88.2 | |
 
 - **Items 7 and 8: met** on that commit. 97 pairs for each natural row, 420 forced attempts that met their request and 5 that did not, no result lost. Again only 0 to 5 of 97 natural commands met a graph request.
-- **Item 9: not met.** One tick of the engine took 63.4 ms, once in the C run, and it lies in a stall of over 50 ms. That is attributable to the graph as the rule is written. It did not come again in six more C runs with every part timed, one of them with all window rounds, where no tick took over 6.1 ms. Its cause is unknown.
+- **Item 9: not met as written.** In some of its steps the longest stall over 50 ms is longer with discovery on, for example resizing in C++, 100.9 ms against 78.5. The graph used at most 0.1 ms inside of the stalls over 20 ms of those steps.
+- **One tick of the engine took 63.4 ms,** once in the C run, while an analysis ran and nobody used the window. That is not one of the steps of item 9, but it is time of the graph itself. It did not come again in six more C runs with every part timed, one of them with all window rounds, where no tick took over 6.1 ms. Its cause is unknown.
 - **Stalls over 50 ms in general:** 68 off and 83 on, with the second run 145 and 148. C++ has more with discovery on here, and had about as many in the second run.
 - **Many samples have more than 10 and up to 40 ms of graph work** while the graph is shown, 144 in this run and 8 in the second. They are the update of the report list. In a timed run the slowest took 34 ms for about 1 ms of computing, so the native controls wait. It is not the new code: in four alternating runs of each, the build of `18898c4` had six of them and that of `60f9fb2` none. The run with five of them had about three times as many waits as most others, with discovery off as well.
 - **To decide item 9** the bench should note computing time besides elapsed time. It does not yet.
@@ -164,6 +165,27 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 
 - **`admission`** cancelled a request that had not been sent, in some runs. Then nothing is owed and the server is free. The old broker suspended it all the same. The test now waits until the request has reached the server: 0 failures in 40 runs, before that 15 in 25.
 - **`pacing`** expected a second 8 MiB request to start at once. The server rests about 2,000 ms after the first, which is just what the test skipped. It now waits for the start: 0 failures in 20 runs, before that 1 in 8.
+
+## Test results of the current engine
+
+`test-all.sh` on `039b72a`, whose code is that of `60f9fb2`. 30 of 32 suites passed at once.
+
+| Suite | Result |
+| --- | --- |
+| Isolation | 1,751 checks passed |
+| Passive policy, run apart | 29 checks passed |
+| Transport | 58 tests, 723 checks passed |
+| Pyright pauses | 83 checks passed |
+| File watching | 387 checks passed |
+| Editor, documents, Python, locations, IDE views, debugger | Passed |
+| Discovery, scripted server | 7,897 checks passed |
+| Discovery, real servers, C, C++ and Python | 0 differences without a listed reason. 30 of 31 uses validated in C, none false |
+| Discovery in the IDE | Passed |
+| Ordinary IDE | Contains no broker, lane or discovery code |
+| Methods | **Failed**, only `semantics-c`, see Open 5 |
+| Campaign tool | **Failed**, then passed after a correction of its test, see below |
+
+The campaign tool has copied the logs of the regressions since 2026-12-28, before this work. The stand-in for the regressions in its test wrote none. It does now.
 
 ## Open
 
@@ -230,6 +252,21 @@ All answers of the server agree in these cases, because all are old. So rule 6 d
 
 ## Before production
 
-Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the operator's approval. None has been claimed.
+Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the operator's approval. On the code of `60f9fb2`:
+
+| Item | State |
+| --- | --- |
+| 1 Regression | All but `semantics-c`, which is known and needs a decision |
+| 2 Right build | Shown by the IDE test and the search for names in the ordinary build |
+| 3 Semantics | No false validated use. Not every expected definition is found; those missing have a listed reason |
+| 4 Freshness | Covered by the scripted server and the cases of the review. Not run as one list |
+| 5 Faults | Covered by the scripted server, and a suspended clangd in the IDE |
+| 6 Resources | **Open.** The memory after 20 rounds has not been measured |
+| 7 Natural latency | Met |
+| 8 Forced contention | Met |
+| 9 UI | **Not met as written** |
+| 10 Progress | **Open.** The probe confirms 20 of 20 places, but all name the same method |
+| 11 Shutdown | **Open.** Tested, but not 20 times for each state |
+| 12 Endurance | **Open.** Not begun |
 
 Related: [branch reconciliation plan](BRANCH_RECONCILIATION.md).
