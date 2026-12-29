@@ -165,7 +165,8 @@ type
     procedure FolderAction(Sender: TObject);
     function SelectedFolder: String;    procedure SearchAction(Sender: TObject);
     procedure NewProject;
-    function CloseProject: Boolean;
+    function ConfirmCloseProject: Boolean;
+    procedure CloseProject;
     procedure CloseEditor(E: TEditor);
     procedure RestoreSession(Sender: TObject);
     procedure GoLine(Sender: TObject);
@@ -3138,7 +3139,7 @@ begin
     end;
     5: Close;
     6: NewProject;
-    7: CloseProject;
+    7: if ConfirmCloseProject then CloseProject;
     8: for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
       E := TEditor(EditorPageControlLeft.Pages[I]);
       if (E.Text.Modified or (E.FileName = '')) and not SaveEditor(E, False) then Break;
@@ -3236,12 +3237,12 @@ begin
   E.Free;
 end;
 
-// Like actCloseProjectExecute: ask about every modified project file first, then close them all.
-function TMainForm.CloseProject: Boolean;
-var I: Integer; E: TEditor; OldRoot: String;
+// Ask about every modified project file before closing any editor.
+function TMainForm.ConfirmCloseProject: Boolean;
+var I: Integer; E: TEditor;
 begin
-  Result := not Assigned(FProject);
-  if Result then Exit;
+  if FProject = nil then Exit(True);
+  Result := False;
   if (FBuild.Stage <> bsIdle) or FDebug.Running or FGit.Running then begin
     Statusbar.SimpleText := 'Wait until building, debugging and Git finish.';
     Exit;
@@ -3250,6 +3251,13 @@ begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
     if FProject.HasFile(E.FileName) and not ConfirmClose(E) then Exit;
   end;
+  Result := True;
+end;
+
+procedure TMainForm.CloseProject;
+var I: Integer; E: TEditor; OldRoot: String;
+begin
+  if FProject = nil then Exit;
   SaveProjectLayout;
   for I := EditorPageControlLeft.PageCount - 1 downto 0 do begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
@@ -3265,7 +3273,6 @@ begin
   LeftProjectSheet.Caption := 'Project';
   RefreshTree;
   EditorPageChanged(Self);
-  Result := True;
 end;
 
 // Port of actNewProjectExecute. Unlike the Delphi IDE, which keeps the new units in unsaved
@@ -3277,6 +3284,7 @@ var
   Path, Settings: String;
   Values: TCompilerOptionsValues;
   Created: TStringList;
+  ReplaceProject: Boolean;
 begin
   if (FBuild.Stage <> bsIdle) or FDebug.Running then begin
     Statusbar.SimpleText := 'Wait until building and debugging finish.';
@@ -3285,7 +3293,8 @@ begin
   D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1, cmbCompilers.Text);
   try
     if D.ShowModal <> mrOK then Exit;
-    if Assigned(FProject) and not D.SourceOnly then begin
+    ReplaceProject := Assigned(FProject) and not D.SourceOnly;
+    if ReplaceProject then begin
       if MessageDlg(Format('Close %s and start new project?', [ExtractFileName(FProject.FileName)]),
         mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
     end;
@@ -3296,7 +3305,7 @@ begin
       if not S.Execute then Exit;
       Path := ExpandFileName(S.FileName);
     finally S.Free end;
-    if Assigned(FProject) and not D.SourceOnly and not CloseProject then Exit;
+    if ReplaceProject and not ConfirmCloseProject then Exit;
     Values := nil;
     if cmbCompilers.ItemIndex >= 0 then
       SetLength(Values, TdevCompilerSet(cmbCompilers.Items.Objects[cmbCompilers.ItemIndex]).OptionCount);
@@ -3311,6 +3320,8 @@ begin
         Exit;
       end end;
     finally Created.Free end;
+    // Keep the project and its editors open until the new files exist.
+    if ReplaceProject then CloseProject;
     Inc(FProjectNumber);
     OpenFile(Path);
     Statusbar.SimpleText := 'Created ' + Path;

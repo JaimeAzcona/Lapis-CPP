@@ -167,6 +167,24 @@ Start-Sleep -Milliseconds 600
 if ((Get-FileHash $dev).Hash -ne $hash -or (Get-ProjectTab) -ne 'Lapis New.dev') { throw 'Destination cancel closed the existing project' }
 Write-Host '[PASS] destination cancel keeps the existing project open'
 
+$blocked = Join-Path $Dir 'destination collision'
+[void][IO.Directory]::CreateDirectory($blocked)
+$blockedUnit = Join-Path $blocked 'main.cpp'
+$blockedProject = Join-Path $blocked 'Lapis New.dev'
+[IO.File]::WriteAllText($blockedUnit, 'int existing;')
+Invoke-NewProject 'OK'
+Invoke-LclAnswer $p 'Yes' 10
+Invoke-FileDialog $p 'Save New Project' $blockedProject
+$box = Wait-LclWindow $p '\|(Window|#32770)\|Error$'
+$button = Get-Handle $box '\|Button\|'
+Click $button
+Wait-Title ('^' + [regex]::Escape($unit) + ' - ')
+if ((Get-ProjectTab) -ne 'Lapis New.dev' -or (Get-FileHash $dev).Hash -ne $hash -or
+    [IO.File]::ReadAllText($blockedUnit) -ne 'int existing;' -or (Test-Path -LiteralPath $blockedProject)) {
+    throw 'A refused destination changed the original project or files'
+}
+Write-Host '[PASS] destination collision keeps the existing project and editor open'
+
 # Project > Add to Project and Remove from Project rewrite only the unit sections.
 $header = Join-Path $Dir 'helper.h'
 Set-Content -LiteralPath $header -Value '#pragma once' -Encoding ascii

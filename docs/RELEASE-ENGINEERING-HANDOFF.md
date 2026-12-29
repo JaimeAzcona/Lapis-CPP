@@ -2,7 +2,7 @@
 
 ## Continuation, 29 December 2026
 
-**NO-GO for public release.** The clean release worktree and the remote release branch both started at 78ca264. The M8.3b checkout, shared tools and SDK stayed outside this work. All checks ran serially. Paths in this section are relative to the release worktree.
+**NO-GO for public release.** The clean release worktree and the remote release branch both started at 78ca264. The M8.3b checkout, shared tools and SDK stayed outside this work. Verification suites ran serially. Paths in this section are relative to the release worktree.
 
 ### Unicode compiler discovery and CMake
 
@@ -10,7 +10,8 @@
 * Direct probes in `third_party/out/cmake-probe-5f02686f` isolated the failure. The Unicode path failed with either `-fno-use-linker-plugin` or `-no-canonical-prefixes` alone. The existing alias alone still failed to load the linker plugin. The alias with `-no-canonical-prefixes` configured and built the mixed C/C++ Ninja fixture. This is still a DOS-alias dependency for bundled GNU in this layout. A Unicode installation without an alias remains unverified for Clang and a known limitation for this GCC path.
 * Native CMake now passes the GNU driver and its required option as a compiler list and retains the regular UTF-8 driver path for Clang. The shared CMake tool finder uses wide Windows PATH lookup. The fallback aliases only the prefix through the last non-ASCII directory component, preserving ASCII tool directory names. The Windows PowerShell fixture reads UTF-8 compilation databases explicitly and still checks the actual driver and executable.
 * Offline Win64 build `third_party/out/build-release-a1` passed. Its executable SHA-256 is 71C21D016795E4380E1530831530FDC53E3F3C676FED301B5EC58D59306781CF. A **development overlay** at `third_party/out/verify-cmake-a1/IDE 東` uses that executable and a private copy of the prior verified ZIP payload. CMake and DebugCMake passed on the overlay in `functional-f43243b9`. Dev and NewProject passed after the fixture's UTF-8 read correction in `functional-c47b1af9`. Both profiles built and ran, and the CMake and Dev fixtures confirmed clean clangd diagnostics. NewProject also verified reopen, version resource, search, save and rebuild. Window passed all six assertions in the same directory. There is no confirmed window implementation defect from this repeat.
-* The CMake checkpoint was pushed as 198107d. Continue from the current branch and retain earlier candidate and test evidence. New application bytes still need a fresh packaged candidate. Real MSI lifecycle tests require the approved disposable guest in [Installer validation](INSTALLER-VALIDATION.md).
+* The CMake checkpoint was pushed as 198107d. `third_party/out/dec29-final/path-and-project/path.log` independently verified wide PATH tool discovery. Direct probes in `third_party/out/dec29-unicode-probes` configured, built and ran the mixed-language CMake fixture from a Unicode project root with both compilers installed in ASCII paths. WinLibs Make passed with a raw Unicode working directory and tool path. LLVM-MinGW Make failed with `readdir .: Invalid argument`.
+* Raw Unicode WinLibs GDB paths failed to load the bundled Python module. Explicit child-only `PYTHONHOME` and `PYTHONPATH` restored the embedded Python import of GDB 18.1, but left the vendor data-directory path unresolved. The direct debug probes also failed to launch a dynamically linked inferior with that Unicode PATH and to open a Unicode executable supplied on the command line. This was diagnostic evidence only. The product still uses the existing alias for bundled GDB in the Unicode layout.
 
 ### DLL paths and staged publication
 
@@ -39,7 +40,22 @@
 | `dist/dec29-ide-repeat/Lapis++-0.1.0-win64.msi` | 4124672 | 3D8E9A201253785DF9F196FFB0DB734FF66E967C68307B97F9458AE4A7180651 |
 
 * The first candidates passed all 72 ZIP file hashes, MSI static checks, comparison of all 72 cabinet files and six launches across portable and simulated installed layouts. They covered settings preservation and a Unicode explicit configuration path. The verified extraction is `third_party/out/pkg 東-878b54fa`. The portable copy in it now contains test settings. Both IDE-only ZIP runs had identical bytes on this host with the same inputs. Full ZIP repeatability and real MSI transactions remain open. No new full ZIP was produced while M8.3b was active.
-* Use the fresh extracted IDE-only build with the existing local toolchain and Python paths for live picker and execution verification. Use a new full candidate for bundled-tool sign-off. Reuse the current MSI extraction to author guest lifecycle fixtures once a disposable guest is available.
+* Packaging changes and the negative fixture were pushed as 75aa7b6. Live checks of the extracted IDE-only ZIP passed with the local optional tools. In `third_party/out/dec29-final/profile-run1/results.log`, the picker preserved configuration on trust refusal, added GCC, replaced it with Clang under the same profile key, built and ran a mixed C/C++ project with each compiler, and removed the active profile while keeping the editor and project open. `python-run1/results.log` and `python-console.log` verified interpreter selection and persistence, Python 3.14 execution, optional local Pyright diagnostics, Unicode console I/O, pause, cancellation, repeated runs and worker shutdown. The tools and language server came from the existing local kits.
+
+### New Project destination failure and current candidate
+
+* Reproduced a destination collision closing the project and editor that were open. The existing files survived, but the active project was lost from the window. The preceding package baseline is in `third_party/out/dec29-final/newproject-refusal-before/results.log`. The close confirmation and any requested saves now happen before creating the new files. The current project and its editors close only after successful creation.
+* The updated NewProject fixture passed with both compiler profiles on the development overlay in `third_party/out/functional-190bbead`. The latest extracted portable ZIP also passed destination cancellation and collision, creation, reopen, unit add and remove, run parameters and Project Options with an existing GCC profile. See `third_party/out/dec29-project-fix/packaged-project/results.log`.
+* The final extracted ZIP passed the isolated fullscreen and maximized window fixture in `third_party/out/functional-5c439558`. The two isolated repeats this session passed. The previously intermittent failure remains without a reproduction in these runs.
+* The current Win64 build in `third_party/out/dec29-project-fix/build` contains this project's close-order fix. Its executable SHA-256 is 4F15745F42C3E09705B4EEA6A8DF9A422A4E3421D13365BD284E6E1CBD27C730 and its helper is 1222B8BF5BEA66581831A8A4200F819466D4AF55C642C684EFF6C07B3BF73947. The extraction in `third_party/out/pkg 東-c769c151` passed 72 ZIP hashes, all 72 MSI cabinet files, static installer checks and six launches. The portable copy now contains disposable test settings.
+
+| Current unsigned file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `dist/dec29-project-ide/Lapis++-0.1.0-win64-portable-ide.zip` | 3951945 | CE8F6D4B8E81EF7F19C0CCB2A7273AFC0FA3CCA6CC4750D233E65ED4A3CE834F |
+| `dist/dec29-project-ide/Lapis++-0.1.0-win64.msi` | 4124672 | D8A88A4D8D32FC3FF0839D446E2790BCA145FE71010430A74863C294D49A8D42 |
+
+* The current installed extraction was used to author 0.1.1 test-only upgrade and rollback fixtures in `dist/dec29-project-guest`. The rollback database remained locked until the authoring PowerShell process exited. Digests were readable in a fresh process. No MSI lifecycle action was run.
+* Resume in an approved disposable Windows guest with the current MSI and the test-only upgrade and rollback fixtures. Use [Installer validation](INSTALLER-VALIDATION.md) for actual transactions. A second writable volume and a Unicode path without a usable DOS alias are needed to verify cross-volume publication and qualify GNU compatibility. Then build and verify a fresh full portable candidate when the machine is available. Live compiler-profile changes during a build or debug session, Narrator, high contrast, mixed-monitor DPI and the redistribution clearances remain open.
 
 ## Second controlled wind-down, 26 December 2026
 
