@@ -47,15 +47,22 @@
 * Reproduced a destination collision closing the project and editor that were open. The existing files survived, but the active project was lost from the window. The preceding package baseline is in `third_party/out/dec29-final/newproject-refusal-before/results.log`. The close confirmation and any requested saves now happen before creating the new files. The current project and its editors close only after successful creation.
 * The updated NewProject fixture passed with both compiler profiles on the development overlay in `third_party/out/functional-190bbead`. The latest extracted portable ZIP also passed destination cancellation and collision, creation, reopen, unit add and remove, run parameters and Project Options with an existing GCC profile. See `third_party/out/dec29-project-fix/packaged-project/results.log`.
 * The final extracted ZIP passed the isolated fullscreen and maximized window fixture in `third_party/out/functional-5c439558`. The two isolated repeats this session passed. The previously intermittent failure remains without a reproduction in these runs.
-* The current Win64 build in `third_party/out/dec29-project-fix/build` contains this project's close-order fix. Its executable SHA-256 is 4F15745F42C3E09705B4EEA6A8DF9A422A4E3421D13365BD284E6E1CBD27C730 and its helper is 1222B8BF5BEA66581831A8A4200F819466D4AF55C642C684EFF6C07B3BF73947. The extraction in `third_party/out/pkg 東-c769c151` passed 72 ZIP hashes, all 72 MSI cabinet files, static installer checks and six launches. The portable copy now contains disposable test settings.
+* `third_party/out/dec29-project-fix/active-profile/results.log` verified Toolchain Setup deferral during a real custom Make recipe and a live GDB breakpoint in the final extracted IDE. Aborting the build stopped the recipe process. The inferior completed after continuing from the breakpoint.
+* The current Win64 build in `third_party/out/dec29-project-fix/build` contains the close-order fix pushed as 3ef914a. Its executable SHA-256 is 4F15745F42C3E09705B4EEA6A8DF9A422A4E3421D13365BD284E6E1CBD27C730 and its helper is 1222B8BF5BEA66581831A8A4200F819466D4AF55C642C684EFF6C07B3BF73947. The extraction in `third_party/out/pkg 東-c769c151` passed 72 ZIP hashes, all 72 MSI cabinet files, static installer checks and six launches. The portable copy now contains disposable test settings.
 
 | Current unsigned file | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `dist/dec29-project-ide/Lapis++-0.1.0-win64-portable-ide.zip` | 3951945 | CE8F6D4B8E81EF7F19C0CCB2A7273AFC0FA3CCA6CC4750D233E65ED4A3CE834F |
 | `dist/dec29-project-ide/Lapis++-0.1.0-win64.msi` | 4124672 | D8A88A4D8D32FC3FF0839D446E2790BCA145FE71010430A74863C294D49A8D42 |
 
-* The current installed extraction was used to author 0.1.1 test-only upgrade and rollback fixtures in `dist/dec29-project-guest`. The rollback database remained locked until the authoring PowerShell process exited. Digests were readable in a fresh process. No MSI lifecycle action was run.
-* Resume in an approved disposable Windows guest with the current MSI and the test-only upgrade and rollback fixtures. Use [Installer validation](INSTALLER-VALIDATION.md) for actual transactions. A second writable volume and a Unicode path without a usable DOS alias are needed to verify cross-volume publication and qualify GNU compatibility. Then build and verify a fresh full portable candidate when the machine is available. Live compiler-profile changes during a build or debug session, Narrator, high contrast, mixed-monitor DPI and the redistribution clearances remain open.
+* The first 0.1.1 guest fixture run under `dist/dec29-project-guest` reproduced the rollback database staying locked until PowerShell exited. The fixture author now releases its views, writable database and Installer COM object before returning. The repeat under `dist/dec29-guest-ready` hashed both files in the same process and confirmed the type 19 rollback action and its position after InstallExecute and before InstallFinalize. See `third_party/out/dec29-project-fix/guest-ready.log`. No MSI lifecycle action was run.
+
+| Test-only guest file | SHA-256 |
+| --- | --- |
+| `dist/dec29-guest-ready/upgrade.msi` | AA474985FE6A08E866D17668E7D1E3E5934BDD4AAA9B7C46E2E0137ED7B02C13 |
+| `dist/dec29-guest-ready/rollback.msi` | C72BAD407557B3495002843DF309081244097AA7342CD3E94E21755CDCBD6824 |
+
+* Resume in an approved disposable Windows guest with the current MSI and the test-only upgrade and rollback fixtures. Use [Installer validation](INSTALLER-VALIDATION.md) for actual transactions. A second writable volume and a Unicode path without a usable DOS alias are needed to verify cross-volume publication and qualify GNU compatibility. Then build and verify a fresh full portable candidate when the machine is available. Toolbar profile switching during an active task, Narrator, high contrast, mixed-monitor DPI and the redistribution clearances remain open.
 
 ## Second controlled wind-down, 26 December 2026
 

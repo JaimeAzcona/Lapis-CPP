@@ -24,16 +24,27 @@ function Invoke-Method($object,$method,[object[]]$values=@()) {
     $object.GetType().InvokeMember($method,'InvokeMethod',$null,$object,$values)
 }
 $installer = New-Object -ComObject WindowsInstaller.Installer
-$db = Invoke-Method $installer OpenDatabase @("$Output\rollback.msi",1)
-foreach ($sql in @(
-    'CREATE TABLE ~CustomAction~ (~Action~ CHAR(72) NOT NULL, ~Type~ SHORT NOT NULL, ~Source~ CHAR(72), ~Target~ CHAR(255) PRIMARY KEY ~Action~)',
-    "INSERT INTO ~CustomAction~ (~Action~,~Type~,~Target~) VALUES ('LapisFail',19,'LAPIS_TEST_ROLLBACK')",
-    "INSERT INTO ~InstallExecuteSequence~ (~Action~,~Sequence~) VALUES ('InstallExecute',6500)",
-    "INSERT INTO ~InstallExecuteSequence~ (~Action~,~Sequence~) VALUES ('LapisFail',6550)"
-)) {
-    $view = Invoke-Method $db OpenView @($sql.Replace('~',[char]96))
-    [void](Invoke-Method $view Execute)
-    [void](Invoke-Method $view Close)
+$db = $null
+try {
+    $db = Invoke-Method $installer OpenDatabase @("$Output\rollback.msi",1)
+    foreach ($sql in @(
+        'CREATE TABLE ~CustomAction~ (~Action~ CHAR(72) NOT NULL, ~Type~ SHORT NOT NULL, ~Source~ CHAR(72), ~Target~ CHAR(255) PRIMARY KEY ~Action~)',
+        "INSERT INTO ~CustomAction~ (~Action~,~Type~,~Target~) VALUES ('LapisFail',19,'LAPIS_TEST_ROLLBACK')",
+        "INSERT INTO ~InstallExecuteSequence~ (~Action~,~Sequence~) VALUES ('InstallExecute',6500)",
+        "INSERT INTO ~InstallExecuteSequence~ (~Action~,~Sequence~) VALUES ('LapisFail',6550)"
+    )) {
+        $view = Invoke-Method $db OpenView @($sql.Replace('~',[char]96))
+        try {
+            [void](Invoke-Method $view Execute)
+        } finally {
+            try { [void](Invoke-Method $view Close) }
+            finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
+        }
+    }
+    [void](Invoke-Method $db Commit)
+} finally {
+    # Release the writable database before returning it to the caller.
+    if ($db) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db) }
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
 }
-[void](Invoke-Method $db Commit)
 Write-Host "TEST ONLY. Guest fixtures in $Output for $($meta.version)"
