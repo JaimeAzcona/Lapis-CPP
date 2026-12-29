@@ -189,6 +189,28 @@ gap incoming * extra m.dispatch > s.Tall.area @ m22 : uses of a method count for
 gap incoming * extra s.Shape.name > s.Square.area @ s3 : uses of a method count for those that override it
 gap incoming * extra s.Square.area > s.Square.area @ s4 : uses of a method count for those that override it
 
+gap references * extra - > s.scale @ m.using : a using declaration names it
+gap references * extra m.defaulted > s.pick.int @ m38 : a default value counts for the function that has it
+gap references * missing m38 : a default value counts for the function that has it
+gap references * extra m.objects > s.Point.ctor @ m.qualified : the place is the start of the qualified name
+gap references * missing m14 : the place is the start of the qualified name
+gap references * missing m17 : a destructor that runs at the end of a block is not written there
+gap references * extra m.dispatch > s.Square.area @ m21 : uses of a method count for the whole family of overrides
+gap references * extra m.dispatch > s.Square.area @ m23 : uses of a method count for the whole family of overrides
+gap references * extra m.dispatch > s.Tall.area @ m21 : uses of a method count for the whole family of overrides
+gap references * extra m.dispatch > s.Tall.area @ m22 : uses of a method count for the whole family of overrides
+gap references * extra m.dispatch > s.Tall.area @ m23 : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.area > s.Square.area @ h.Shape.area : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.area > s.Square.area @ s.Shape.area : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.area > s.Tall.area @ h.Shape.area : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.area > s.Tall.area @ s.Shape.area : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.name > s.Square.area @ s3 : uses of a method count for the whole family of overrides
+gap references * extra s.Shape.name > s.Tall.area @ s3 : uses of a method count for the whole family of overrides
+gap references * extra s.Square.area > s.Square.area @ s4 : uses of a method count for the whole family of overrides
+gap references * extra s.Square.area > s.Tall.area @ h.Square.area : uses of a method count for the whole family of overrides
+gap references * extra s.Square.area > s.Tall.area @ s.Square.area : uses of a method count for the whole family of overrides
+gap references * extra s.Square.area > s.Tall.area @ s4 : uses of a method count for the whole family of overrides
+
 gap proof * missing m13 s1 : the definition is the object or the class, not the constructor
 gap proof * missing m20 : the using-declaration is named beside the function
 gap proof * missing m21 m22 m23 : a method that is overridden looks like one with two bodies

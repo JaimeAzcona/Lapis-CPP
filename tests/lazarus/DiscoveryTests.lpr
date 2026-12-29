@@ -26,6 +26,7 @@ type
   public
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
+    function AnswerScope(const Method: String): String; override;
   end;
 
   TSkewBroker = class(TGraphBroker)
@@ -63,10 +64,17 @@ type
     procedure Sound; // no fact is ever more than a report
   end;
 
+var Missing: String; // what the server says that it leaves out
+
 function Permit(Session: TLspSession; const Method: String): Boolean; begin Result := True end;
 
 function TPeerSession.FindServer: String; begin Result := ParamStr(0) end;
 function TPeerSession.Arguments: String; begin Result := '--discovery-peer' end;
+function TPeerSession.AnswerScope(const Method: String): String;
+begin
+  Result := '';
+  if (Method = 'textDocument/references') or (Method = IncomingMethod) then Result := Missing;
+end;
 class function TPeerSession.ServerName: String; begin Result := 'clangd' end;
 class function TPeerSession.LanguageId(const FileName: String): String; begin Result := 'cpp' end;
 function TSkewBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
@@ -330,7 +338,7 @@ begin
 end;
 
 procedure TestAnalysis;
-var B: TBench;
+var B: TBench; R: TSpiderReport;
 begin
   B := TBench.Create;
   try
@@ -340,6 +348,9 @@ begin
     Check(Pos('validated', B.D.Status) > 0, 'it says that nothing is validated');
     Check(not B.D.CanResume, 'nothing is left');
     B.Sound;
+    // The outline only says where a function begins, but a target is its name.
+    for R in B.D.Reports(True) do
+      if R.Target = 'leaf' then Check((R.TargetLine = 1) and (R.TargetColumn = 5), 'the target is the name');
     // At a use, of a function in another file.
     B.Start('one\main.cpp', 10, 14);
     Check(B.Await([asComplete]), 'at a use');
@@ -360,6 +371,26 @@ begin
     B.Start('one\main.cpp', 1, 6);
     Check(B.Await([asComplete, asIncomplete]), 'a server that repeats itself');
     Check(B.Found(True) = Everything, 'gives the same: '#10 + B.Found(True));
+    // A call that the server cannot place is no relationship, but it is not kept quiet.
+    Command('callHierarchy/incomingCalls|nowhere');
+    B.Start('one\main.cpp', 1, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asIncomplete), 'calls without a place');
+    Check((Pos('call ', B.Found(True)) = 0) and (Pos('2 calls without a place', B.D.Gaps[0]) > 0), 'are a gap: ' + B.D.Gaps[0]);
+    // What Pyright says of another name for an imported function.
+    Command('textDocument/prepareCallHierarchy|alias');
+    B.Start('one\main.cpp', 1, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asComplete), 'callers of a module: ' + B.D.Status);
+    Check(Pos('use other leaf other.cpp 3 3', B.Found(True)) > 0, 'are kept as uses');
+    // A call inside of a function with the same name. The server names two definitions,
+    // so it stays open which one it is. It is not the function around it.
+    Command('');
+    B.Open('one\third.cpp', 'int leaf()'#10'{'#10'  leaf();'#10'}'#10);
+    B.Start('one\third.cpp', 3, 4);
+    Check(B.Await([asComplete, asIncomplete]), 'a call in a function of the same name');
+    for R in B.D.Reports(True) do
+      Check((R.Relation <> wrReferences) or (ExtractFileName(R.Path) = 'third.cpp') or (R.TargetPath <> Files + 'one\third.cpp') or
+        (R.TargetLine <> 1), 'uses elsewhere are not given to the function around the call');
+    B.Sound;
   finally B.Free end;
 end;
 
@@ -478,6 +509,21 @@ begin
   B := TBench.Create;
   try
     B.Settle('ready');
+    // A server that searched only a part, though it answered every question.
+    Missing := 'the index is off';
+    B.Start('one\main.cpp', 1, 6);
+    B.Await([asComplete, asIncomplete]);
+    Check((B.D.State = asIncomplete) and (Pos(Missing, B.D.Gaps[0]) > 0), 'a part of the project is not everything');
+    Check(Pos('call middle leaf', B.Found(True)) > 0, 'what it found is kept');
+    // It learned the rest while it was answering, so the answer can still lack it.
+    B.Start('one\main.cpp', 1, 6);
+    T := GetTickCount64 + 10000;
+    while (B.D.Broker.InFlight = 0) and (GetTickCount64 < T) do B.Tick;
+    Missing := '';
+    B.Await([asComplete, asIncomplete]);
+    Check(B.D.State = asIncomplete, 'an index finished during the question completes nothing');
+    B.Start('one\main.cpp', 1, 6);
+    Check(B.Await([asComplete]), 'asked again it is complete');
     Command('textDocument/references|error');
     B.Start('one\main.cpp', 1, 6);
     Check(B.Await([asIncomplete]), 'one refusal');
@@ -491,8 +537,9 @@ begin
 
     // One server stops answering.
     Command('callHierarchy/incomingCalls|mute');
+    Before := Asked(IncomingMethod);
     B.Start('one\main.cpp', 1, 6);
-    while Asked(IncomingMethod) < 3 do B.Tick;
+    while Asked(IncomingMethod) = Before do B.Tick;
     B.Run(100);
     Inc(Skew, 6000);
     B.Run(200);

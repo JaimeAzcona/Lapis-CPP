@@ -3,7 +3,8 @@
 // "int name(" in the first column and end with "}" there, and calls "name(" in them. So
 // a test knows every true relationship. A control file says how it misbehaves:
 // "method|word|number" in each line, "*" for every method. Words: delay, mute, error,
-// huge, twice (every item two times) and crash (once, then the line is ignored).
+// huge, twice (every item two times), nowhere (calls without places), alias (a symbol
+// of the call hierarchy is called a module) and crash (once, then the line is ignored).
 unit DiscoveryPeer;
 
 {$mode delphi}{$H+}
@@ -22,6 +23,7 @@ type
 
 var
   Input, Output: THandle;
+  Nowhere, Alias: Boolean;
   Texts: TDictionary<String, String>;
   Functions: TArray<TFunction>;
   Places: TArray<TPlace>;
@@ -157,7 +159,11 @@ begin
     for P in Places do
       if not P.Declared and (P.Name = Name) then List.Add(TJSONObject.Create(['uri', P.Uri, 'range', NameSpan(P)]));
   end else if Method = 'textDocument/prepareCallHierarchy' then begin
-    for F in Functions do if F.Name = Name then List.Add(Item(F));
+    for F in Functions do
+      if F.Name = Name then begin
+        List.Add(Item(F));
+        if Alias then TJSONObject(List.Items[List.Count - 1]).Integers['kind'] := 2;
+      end;
   end else
     for I := 0 to High(Functions) do begin
       if (Method = 'callHierarchy/incomingCalls') or (Functions[I].Name = Name) then
@@ -167,8 +173,9 @@ begin
           Ranges := TJSONArray.Create;
           for P in Places do
             if not P.Declared and (P.Owner = I) and (P.Name = F.Name) then Ranges.Add(NameSpan(P));
-          if Ranges.Count = 0 then Ranges.Free
-          else if Method = 'callHierarchy/incomingCalls' then
+          if Ranges.Count = 0 then begin Ranges.Free; Continue end;
+          if Nowhere then Ranges.Clear;
+          if Method = 'callHierarchy/incomingCalls' then
             List.Add(TJSONObject.Create(['from', Item(Functions[I]), 'fromRanges', Ranges]))
           else List.Add(TJSONObject.Create(['to', Item(F), 'fromRanges', Ranges]));
         end;
@@ -232,6 +239,8 @@ begin
       finally Stream.Free end;
       Handled := False;
       Count := 1;
+      Nowhere := False;
+      Alias := False;
       Read(Control);
       for I := 0 to Lines.Count - 1 do begin
         Parts.DelimitedText := Lines[I];
@@ -239,6 +248,8 @@ begin
         Word := Parts[1];
         if Word = 'delay' then Sleep(StrToInt(Parts[2]))
         else if Word = 'twice' then Count := 2
+        else if Word = 'nowhere' then Nowhere := True
+        else if Word = 'alias' then Alias := True
         else if Word = 'mute' then Handled := True
         else if (Word = 'crash') and not FileExists(Mark) then begin
           TFileStream.Create(Mark, fmCreate).Free;

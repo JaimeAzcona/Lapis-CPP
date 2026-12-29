@@ -178,6 +178,10 @@ gap outgoing * kind p3 p4 p5 m14 m15 m20 x1 : the function the name is declared 
 gap outgoing * missing m33 : nothing is reported for a call through a variable
 gap outgoing * twice m40 m42 : one target for each overload in the library
 
+gap incoming * missing m3 m6 m21 m22 m33 m34 m35 : Pyright looks for the written name of the function, not for another name of it
+gap incoming * missing p7 : a decorator is not reported as a call
+gap incoming * extra m.use_either > m.either.second @ m31 : all functions of the same name are given
+
 gap proof * missing x1 : an assignment to this attribute in the file may have replaced it
 gap proof * missing m29 : the definition has two targets
 gap proof * missing p9 m40 m42 m43 : a file outside the project, which nobody watches

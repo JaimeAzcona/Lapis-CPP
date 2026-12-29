@@ -36,6 +36,7 @@ type
     class function ServerName: String; override;
     function CancelSafe(const Method: String): Boolean; override;
     function NeedsPauses: Boolean; override;
+    function AnswerScope(const Method: String): String; override;
     // Problem: a missing tool, so no server starts. Warning: the server runs, but
     // without a usable interpreter only the bundled standard library stubs resolve.
     property Problem: String read FProblem;
@@ -91,6 +92,14 @@ end;
 function TPyright.NeedsPauses: Boolean;
 begin
   Result := True;
+end;
+
+// Pyright looks for the written name of the function and keeps what resolves to it.
+function TPyright.AnswerScope(const Method: String): String;
+begin
+  Result := '';
+  if Method = 'callHierarchy/incomingCalls' then
+    Result := 'Pyright does not report calls by another name, as after "import ... as", or by a decorator.';
 end;
 
 const ConfigFiles: array[0..1] of String = ('pyrightconfig.json', 'pyproject.toml');

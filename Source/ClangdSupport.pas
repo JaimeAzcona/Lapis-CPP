@@ -89,6 +89,7 @@ type
     property IndexProgress: String read FIndexed;
     function ReferencesNote(Count: Integer): String; override;
     function ReferencesScope: String; override;
+    function AnswerScope(const Method: String): String; override;
     {$ENDIF}
     class function ServerName: String; override;
     class function LanguageId(const FileName: String): String; override;
@@ -289,7 +290,15 @@ end;
 // Without an index clangd knows only the open files and the headers they include.
 function TClangd.ReferencesScope: String;
 begin
+  Result := AnswerScope('textDocument/references');
+  if (Result = '') and LearnedSince then
+    Result := 'The project index was still being built when this search began. Search again to see all uses.';
+end;
+
+function TClangd.AnswerScope(const Method: String): String;
+begin
   Result := '';
+  if (Method <> 'textDocument/references') and (Method <> 'callHierarchy/incomingCalls') then Exit;
   if not BackgroundIndex then Result := 'Only open files and their headers were searched: the project index is off.'
   else if not OwnDatabase and (FLaunchedIndex = '') then
     Result := 'Only open files and their headers were searched: there is no compilation database to index.'
@@ -298,9 +307,7 @@ begin
     if FIndexed <> '' then Result := Result + ' (' + FIndexed + ' files)';
     Result := Result + ', so uses in other files may be missing.';
   end else if FIndex = ixUnknown then
-    Result := 'clangd has not said whether its project index is complete, so uses in other files may be missing.'
-  else if LearnedSince then
-    Result := 'The project index was still being built when this search began. Search again to see all uses.';
+    Result := 'clangd has not said whether its project index is complete, so uses in other files may be missing.';
 end;
 
 function TClangd.RestartHint: String;

@@ -42,6 +42,7 @@ type
     Name, Plain, Qualified: String; // Plain: without the scopes that some servers add
     Kind: TNodeKind;
     Line, Column, EndLine, EndColumn: Integer; // as the server counts, from 0
+    NameLine, NameColumn: Integer;
     Node: Integer;
   end;
 
@@ -63,6 +64,7 @@ type
       Kind: TQuestionKind;
       Explicit: Boolean;
       Path, Name, Scope: String;
+      Limits: String; // what the server leaves out, when it was asked or when it answered
       Line, Column, Size: Integer; // of the name, as the server counts
       Owner: Integer; // node around the place
       Item: String; // of the call hierarchy, as the server wrote it
@@ -95,7 +97,7 @@ type
       Stack: TArray<Integer>;
       Places: TLspLocations;
       Facts, Uses_: TArray<TWebFact>; // Uses_: what a call hierarchy says about others than functions
-      Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Src, Dst: Integer;
+      Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Placeless, Src, Dst: Integer;
     end;
   private
     FServers: TLspManager;
@@ -149,6 +151,7 @@ type
     procedure Digest;
     function StoreStep(Question: TQuestion): Boolean; // True when all is stored
     function OutlineStep(Question: TQuestion): Boolean;
+    procedure FindName(var S: TOutlineSymbol);
     function DefinitionStep(Question: TQuestion): Boolean;
     function ReferencesStep(Question: TQuestion): Boolean;
     function PrepareStep(Question: TQuestion): Boolean;
@@ -230,7 +233,7 @@ function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
 
 implementation
 
-uses Windows, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, EditorPositions;
+uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, EditorPositions;
 
 const
   LongestText = 262144; // read for names, and outlined without the user
@@ -387,6 +390,11 @@ begin
     end;
   end;
   SetLength(Result, Count);
+end;
+
+function Several(Count: Integer; const One, Many: String): String;
+begin
+  if Count = 1 then Result := '1 ' + One else Result := IntToStr(Count) + ' ' + Many;
 end;
 
 function PlainName(const Name: String): String; // without its scopes
@@ -917,6 +925,10 @@ begin
     if Question.Kind = qkReferences then I.Params := I.Params + ',"context":{"includeDeclaration":false}';
     I.Params := I.Params + '}';
   end;
+  // An index that is finished in the meantime does not complete an answer.
+  Question.Limits := '';
+  if FServers.Find(Question.Path) <> nil then
+    Question.Limits := FServers.Find(Question.Path).AnswerScope(MethodOf[Question.Kind]);
   Question.Ticket := FBroker.Submit(I);
   Result := Question.Ticket <> 0;
   if not Result then Exit;
@@ -1015,6 +1027,10 @@ begin
         Q.Items := Copy(Reply.Items);
         Q.Seen := Reply.Seen;
         Q.Skipped := Reply.Skipped;
+      end;
+      if (Q.Limits = '') and UseContext(Q.Path) then begin
+        Q.Limits := FSession.AnswerScope(MethodOf[Q.Kind]);
+        if (Q.Limits = '') and (Q.Kind = qkReferences) then Q.Limits := FSession.ReferencesNote(Q.Seen);
       end;
       if not Q.Explicit and (Q.Kind = qkDefinition) then FAnswered.AddOrSetValue(Q.Scope, True);
       FStoring.Add(Q);
@@ -1165,7 +1181,8 @@ begin
   Result := FGraph.Intern(N);
 end;
 
-// The symbol of an outline around this place that has this name, else a new node.
+// The symbol of an outline whose own name is at this place, else a new node. It is not
+// enough to be inside of it: an overload can call another one of the same name.
 // nkExternal: the server did not say what it is.
 function TSpiderDiscovery.NodeAt(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
 var F: TFile; I: Integer; Plain: String;
@@ -1176,7 +1193,9 @@ begin
   // They are sorted, so the last one that fits is the innermost.
   if (F.Outlined = FEpoch) and InContext(F) then
     for I := High(F.Outline) downto 0 do
-      if Within(Line, Column, F.Outline[I]) and (F.Outline[I].Node >= 0) and (F.Outline[I].Plain = Plain) and
+      if (((Line = F.Outline[I].NameLine) and (Column = F.Outline[I].NameColumn)) or
+          ((Line = F.Outline[I].Line) and (Column = F.Outline[I].Column))) and
+         (F.Outline[I].Node >= 0) and (F.Outline[I].Plain = Plain) and
          ((F.Outline[I].Kind = Kind) or ((Kind = nkExternal) and (F.Outline[I].Kind <> nkGroup))) then
         Exit(F.Outline[I].Node);
   Result := NewNode(F.Path, Name, Kind, Line, Column);
@@ -1313,7 +1332,12 @@ var C, Outcome: TCoverage; I: Integer; Marked: TArray<TWebFact>;
 begin
   C := Default(TCoverage);
   C.Scope := Scope;
-  C.Reason := Reason;
+  C.Reason := Question.Limits;
+  if Reason <> '' then begin
+    if C.Reason <> '' then C.Reason := C.Reason + ' Also, ';
+    C.Reason := C.Reason + Reason;
+  end;
+  C.Partial := Question.Limits <> '';
   C.Seed := FileNode(Question.Path);
   C.Kind := Relation;
   C.Direction := wdForward;
@@ -1327,9 +1351,9 @@ begin
   Marked := Copy(Facts);
   for I := 0 to High(Marked) do Marked[I].Origin := Scope;
   // An incomplete answer is added to what is there. Outdated reports must not stay with it.
-  if Capped or (Mapped < Count) then FGraph.RemoveOrigin(Scope);
+  if C.Partial or Capped or (Mapped < Count) then FGraph.RemoveOrigin(Scope);
   if FGraph.Submit(C, Marked, FGraph.Fence, Outcome) then begin
-    if Question.Explicit and (Count > 0) and (Outcome.Unmaterialized > 0) and not Capped then Inc(FGaps);
+    if Question.Explicit and not Capped and (C.Partial or ((Count > 0) and (Outcome.Unmaterialized > 0))) then Inc(FGaps);
   end else if Question.Explicit then begin
     Inc(FGaps);
     FProblem := 'There is no room for all results.';
@@ -1374,6 +1398,37 @@ begin
   if Result = 0 then Result := B.EndColumn - A.EndColumn;
 end;
 
+// A flat outline only says where the declaration begins. The name is in its first
+// lines, for a function before a bracket. Not found, the beginning stays. This decides
+// where the user is taken, never which symbol it is.
+procedure TSpiderDiscovery.FindName(var S: TOutlineSymbol);
+const HeadLines = 8; LongestLine = 1000;
+var L, I, First, Column: Integer; Text: String; Found: Boolean;
+begin
+  if (S.NameLine <> S.Line) or (S.NameColumn <> S.Column) or (S.Plain = '') or not (S.Plain[1] in Letters) then Exit;
+  Found := False;
+  for L := S.Line to Min(S.EndLine, S.Line + HeadLines - 1) do begin
+    if not LineText(L, Text) then Exit;
+    if Length(Text) > LongestLine then SetLength(Text, LongestLine);
+    First := 1;
+    if (L = S.Line) and not TryEditorColumn(Text, S.Column, First, FSession.Encoding) then Exit;
+    I := PosEx(S.Plain, Text, First);
+    while I > 0 do begin
+      First := I + Length(S.Plain);
+      if ((I = 1) or not (Text[I - 1] in Letters)) and ((First > Length(Text)) or not (Text[First] in Letters)) then begin
+        while (First <= Length(Text)) and (Text[First] = ' ') do Inc(First);
+        if (not Found or ((First <= Length(Text)) and (Text[First] = '('))) and TryLspOffset(Text, I, Column, FSession.Encoding) then begin
+          S.NameLine := L;
+          S.NameColumn := Column;
+          Found := True;
+        end;
+        if Found and ((S.Kind <> nkCallable) or ((First <= Length(Text)) and (Text[First] = '('))) then Exit;
+      end;
+      I := PosEx(S.Plain, Text, First);
+    end;
+  end;
+end;
+
 function TSpiderDiscovery.OutlineStep(Question: TQuestion): Boolean;
 var F: TFile; V: TJSONData; I, Parent: Integer; Mark: String;
 
@@ -1392,6 +1447,8 @@ var F: TFile; V: TJSONData; I, Parent: Integer; Mark: String;
       List[Count].Column := P.Column;
       List[Count].EndLine := P.EndLine;
       List[Count].EndColumn := P.EndColumn;
+      List[Count].NameLine := P.NameLine;
+      List[Count].NameColumn := P.NameColumn;
       Inc(Count);
     end;
     Kids := TJSONObject(Value).Find('children');
@@ -1432,7 +1489,9 @@ begin
         Parent := List[Stack[Top - 1]].Node;
         List[I].Qualified := List[Stack[Top - 1]].Qualified + Mark + List[I].Name;
       end else Parent := FileNode(F.Path);
-      List[I].Node := NewNode(F.Path, List[I].Qualified, List[I].Kind, List[I].Line, List[I].Column);
+      ReadLines(F.Path);
+      FindName(List[I]);
+      List[I].Node := NewNode(F.Path, List[I].Qualified, List[I].Kind, List[I].NameLine, List[I].NameColumn);
       Stack[Top] := I;
       Inc(Top);
       if NewFact(Question, wrContains, Parent, List[I].Node, F.Path, List[I].Line, List[I].Column,
@@ -1587,15 +1646,14 @@ begin
     SetLength(Facts, Mapped);
     Cut := Next < Length(Places);
     if Cut and (Question.Skipped = 0) then Inc(FGaps);
-    Store(Question, wrReferences, ScopeOf(Question), Facts, Question.Seen, Mapped, Cut or (Question.Skipped > 0),
-      FSession.ReferencesScope);
+    Store(Question, wrReferences, ScopeOf(Question), Facts, Question.Seen, Mapped, Cut or (Question.Skipped > 0));
   end;
   Result := True;
 end;
 
 // The symbols at the place. Each is asked for its callers and its calls.
 function TSpiderDiscovery.PrepareStep(Question: TQuestion): Boolean;
-var I, Used, Node: Integer; V: TJSONData; P: TReportedPlace; Ok: Boolean;
+var I, Used, Node: Integer; Kind: TNodeKind; V: TJSONData; P: TReportedPlace; Ok: Boolean;
 
   procedure Add(Kind: TQuestionKind);
   var Q: TQuestion;
@@ -1620,7 +1678,11 @@ begin
     V := ParseItem(Question.Items[I]);
     try Ok := ReadPlace(V, '', P) and (P.Name <> '') finally V.Free end;
     if not Ok then Continue;
-    Node := NodeAt(P.Path, P.Name, KindOf(P.Kind), P.NameLine, P.NameColumn);
+    // Pyright calls another name for an imported function a module. What has callers is
+    // none, so what it is stays open.
+    Kind := KindOf(P.Kind);
+    if Kind = nkGroup then Kind := nkExternal;
+    Node := NodeAt(P.Path, P.Name, Kind, P.NameLine, P.NameColumn);
     if Node < 0 then Continue;
     Add(qkIncoming);
     Add(qkOutgoing);
@@ -1636,7 +1698,7 @@ end;
 
 // Possible calls. That a call happens, or that it reaches this function, is not known.
 function TSpiderDiscovery.CallsStep(Question: TQuestion): Boolean;
-var Path, Member: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Cut, Any: Boolean;
+var Path, Member, Reason: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Cut, Any: Boolean;
   Node, I, L1, C1, L2, C2: Integer; Wrapped: TJSONObject;
 begin
   Result := False;
@@ -1665,6 +1727,7 @@ begin
         if not (FGraph.Nodes[Dst].IsSymbol or (FGraph.Nodes[Dst].Kind = nkExternal)) then Exit;
         Ranges := TJSONObject(V).Find('fromRanges');
         Any := False;
+        if (Ranges = nil) or (Ranges.Count = 0) then Inc(Placeless);
         if Ranges is TJSONArray then
           for I := 0 to Ranges.Count - 1 do begin
             if FactCount + UseCount >= AnalysisSites then Break;
@@ -1697,7 +1760,9 @@ begin
     SetLength(Uses_, UseCount);
     if UseMapped > 0 then
       Store(Question, wrReferences, 'uses|' + ScopeOf(Question), Uses_, UseMapped, UseMapped, False);
-    Store(Question, wrCalls, ScopeOf(Question), Facts, Question.Seen - UseMapped, Mapped, Cut or (Question.Skipped > 0));
+    Reason := '';
+    if Placeless > 0 then Reason := 'the server reports ' + Several(Placeless, 'call', 'calls') + ' without a place';
+    Store(Question, wrCalls, ScopeOf(Question), Facts, Question.Seen - UseMapped, Mapped, Cut or (Question.Skipped > 0), Reason);
   end;
   Result := True;
 end;
@@ -1709,11 +1774,6 @@ var F: TFile;
 begin
   Result := 0;
   for F in FOpen do Inc(Result, Ord(F.Outlined = FEpoch));
-end;
-
-function Several(Count: Integer; const One, Many: String): String;
-begin
-  if Count = 1 then Result := '1 ' + One else Result := IntToStr(Count) + ' ' + Many;
 end;
 
 function TSpiderDiscovery.Status: String;
@@ -1816,6 +1876,8 @@ begin
     if Length(Result) = Limit then Break;
     C := FGraph.Coverage[I];
     if not C.Gap or ((FState <> asNone) and (FScopes.IndexOf(C.Scope) < 0)) then Continue;
+    // Uses are stored with the calls of the same answer, which has the same limits.
+    if StartsStr('uses|', C.Scope) and (C.AdmissionLoss = alNone) then Continue;
     S := C.Reason;
     if C.Stale then S := 'not asked again since the last change'
     else if C.Capped or (C.AdmissionLoss <> alNone) then S := 'cut off, there is more'

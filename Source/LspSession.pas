@@ -260,6 +260,9 @@ type
     function ReferencesNote(Count: Integer): String; virtual;
     // Which files a references search covers, if that is less than the whole project; else ''.
     function ReferencesScope: String; virtual;
+    // What the answers to this method leave out at this time, whoever asks; '' if nothing
+    // is known to be.
+    function AnswerScope(const Method: String): String; virtual;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
     class function LanguageId(const FileName: String): String; virtual; abstract;
@@ -688,6 +691,11 @@ begin
 end;
 
 function TLspSession.ReferencesScope: String;
+begin
+  Result := '';
+end;
+
+function TLspSession.AnswerScope(const Method: String): String;
 begin
   Result := '';
 end;
