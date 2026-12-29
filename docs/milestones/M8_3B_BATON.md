@@ -2,7 +2,7 @@
 
 Semantic discovery behind the closed production gate. The rules are in the [acceptance contract](M8_ACCEPTANCE.md). M8.3a is closed, but it was never qualified for performance, see the [closure record](M8_3A_CLOSURE.md).
 
-**State on 2026-12-29:** one kind of relationship is validated, direct uses inside of one C, C++ or Python file. The code for C++ and Python is new, and its independent review is not finished. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
+**State on 2026-12-29:** one kind of relationship is validated, direct uses inside of one C, C++ or Python file. The code for C++ and Python had an independent review, which found real faults. They are corrected, see below. The final acceptance runs on `cb9f5ac` are under way. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
 
 ## Defects of the audit
 
@@ -88,6 +88,28 @@ A reviewer who had not written the code read all of it and reported 12 findings.
 | 10 | All calls of a function in a closed file were refused if the server called it a module | Kept |
 | 11 | Cancelled requests can add to the two in all | Intended, see above. Now written down |
 | 12 | A call outside of the text was dropped without a word | A gap |
+
+## Independent review of `d07e91c`
+
+A second reviewer who had not written the code attacked the validation with the real servers. **It was wrong before:** 22 of 139 validated uses in C and C++ and 23 of 74 in Python were false, in sources written to deceive. Nothing false in ordinary code of the older fixtures had shown this.
+
+| | Finding | Now |
+| --- | --- | --- |
+| 1 | C, C++: a function that is only declared counted as defined, if its head had a brace, as in `Options o = {}` | The body itself is looked for |
+| 2 | C, C++: another program changed an included file with an unusual name, such as `m.tbl`, and nobody noticed | Every file counts that a source can include |
+| 3 | Python: private names mean something else inside of a class | Refused |
+| 4 | Python: `import` or `case` in a class can bind the name of a method | Refused |
+| 5 | Python: `self` can be bound again, and a method can be made static later | Refused |
+| 6 | C++: braces in the type of the result or in the values of members counted as the body | Told apart |
+| 7 | Python: a word before a quote was read as the prefix of a text | Only the real prefixes count |
+| 8 | A read one byte behind the end of a file | Corrected |
+| 9 | Giving a file to the server again could leave it closed if its text could not be read. Only read in the code | Reads first |
+
+**The renewal** lost no text, version or diagnostics and did not loop, in edits, saves, crashes and closings at different moments. The probe is kept: `test-review-probe.ps1`. The corrections themselves were not reviewed by a second person.
+
+## Closed files that another program changes
+
+The practical test found it: `text.cpp` was closed, another program added four lines, and a new analysis led to the old line as if it were current. clangd keeps what it had when the file was open. Such reports are now shown as outdated, with the advice to open the file. Headers are not affected, since clangd reads them again.
 
 ## What it costs the editor
 
@@ -231,7 +253,8 @@ Run once with real Pyright, 17 attempts and 3 to warm up: **all 20 places confir
 
 - Pyright's marks for the target must cover every place of its name in the file, and none may bind it again. Code that Pyright takes for unreachable has no marks, so a binding there is refused, too.
 - Refused as well: a decorated target, `import *`, and files with `globals`, `setattr`, `exec` and the like.
-- A method counts only as `self.name()` in a method of the class that defines it.
+- A method counts only as `self.name()` in a method of the class that defines it, and only if that first parameter is surely not bound again.
+- Private names (`__name`) are refused where Python changes them. So is a name that an import or a pattern in the class binds, too.
 - What other files replace at run time is not looked at. The status line says so.
 
 Two or three more questions for each place, at most 64 places in one analysis. What fails stays a report, and the list names how many were refused and why the first one was. Each analysis withdraws what the last one validated.
