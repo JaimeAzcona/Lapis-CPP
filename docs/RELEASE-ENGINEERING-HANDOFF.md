@@ -23,7 +23,23 @@
 
 * Reproduced actual deletion of a disposable handwritten C file. A .dev override output of `handwritten main.c.` bypassed the string comparison during Clean even though Windows deleted `handwritten main.c`. See `third_party/out/project-alias-reproduction.log`.
 * The shared build and clean guard now compares normalized Win32 paths and expands generated DOS aliases when present. Tests rejected a trailing period on the file, a trailing period on the parent directory and a real DOS alias. They verified the source bytes survived each attempt. The targeted checks address lexical path aliases and generated short names. File identity through reparse points and hard links remains unqualified.
-* `third_party/out/project-alias-verified.log` passed 88 generation/safety, 9 Python 3.14, 44 GNU and 40 Clang checks. This run used the same private extracted-tool copy as the DLL checkpoint. The next independent task is packaging input rejection and fresh offline artifacts from the latest native build.
+* `third_party/out/project-alias-verified.log` passed 88 generation/safety, 9 Python 3.14, 44 GNU and 40 Clang checks. This run used the same private extracted-tool copy as the DLL checkpoint. The DLL checkpoint is 4ab0f4a and the path comparison checkpoint is c19c830.
+
+### Packaging input rejection and fresh IDE-only candidates
+
+* The baseline packaged a copy of ConsolePauser truncated to 4,096 bytes. The invalid ZIP and MSI in `third_party/out/package-truncated-baseline/invalid-output` are negative test evidence only. The packager now checks the AMD64 PE32+ headers, expected subsystem and file-backed section bounds of the staged IDE and helper before authoring. It also retains the existing version, signature-option and pinned archive checks.
+* `test-release-package-inputs.ps1` passed missing and truncated helper plus missing, corrupt and locked pinned archive rejection. Every case left the output absent and removed its private stage. See `third_party/out/package-inputs.log` and `package-inputs-673f2241`. Abrupt process or guest power interruption needs separate verification.
+* The Win64 build in `third_party/out/dec29-final/build` used native source c19c830. The executable SHA-256 is DF8398665A58CA5493221ADC965DA5D0184CDA04406EFFC54BAEF820A4FB3207 and the helper is AA708896E7895286D6251B430927D2B1A83D3968665C95D1FE88B6A4C9AD47D5. Logs in `third_party/out/dec29-final` record the build, first packaging run, verification and the identical-input repeat.
+
+| Unsigned file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `dist/dec29-ide/Lapis++-0.1.0-win64-portable-ide.zip` | 3951951 | 3147787AD5B6E73BD578132ABFF5A6C0C1AD1241BCD5F8E580E4B12F23C624BC |
+| `dist/dec29-ide/Lapis++-0.1.0-win64.msi` | 4124672 | 4C1F34ADABC04EE840A47D5780DF4F08348F37E4588B1921E70069D9B3394EA4 |
+| `dist/dec29-ide-repeat/Lapis++-0.1.0-win64-portable-ide.zip` | 3951951 | 3147787AD5B6E73BD578132ABFF5A6C0C1AD1241BCD5F8E580E4B12F23C624BC |
+| `dist/dec29-ide-repeat/Lapis++-0.1.0-win64.msi` | 4124672 | 3D8E9A201253785DF9F196FFB0DB734FF66E967C68307B97F9458AE4A7180651 |
+
+* The first candidates passed all 72 ZIP file hashes, MSI static checks, comparison of all 72 cabinet files and six launches across portable and simulated installed layouts. They covered settings preservation and a Unicode explicit configuration path. The verified extraction is `third_party/out/pkg 東-878b54fa`. The portable copy in it now contains test settings. Both IDE-only ZIP runs had identical bytes on this host with the same inputs. Full ZIP repeatability and real MSI transactions remain open. No new full ZIP was produced while M8.3b was active.
+* Use the fresh extracted IDE-only build with the existing local toolchain and Python paths for live picker and execution verification. Use a new full candidate for bundled-tool sign-off. Reuse the current MSI extraction to author guest lifecycle fixtures once a disposable guest is available.
 
 ## Second controlled wind-down, 26 December 2026
 

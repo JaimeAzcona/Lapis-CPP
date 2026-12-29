@@ -28,6 +28,33 @@ function Copy-VerifiedFile($Source,$Destination,$Hash) {
     [IO.File]::Copy($Source,$Destination)
     if ((Get-FileHash -LiteralPath $Destination).Hash -ne $Hash) { throw "SHA-256 mismatch $Source" }
 }
+function Assert-ReleaseExecutable([string]$Path, [string]$Subsystem) {
+    $stream = [IO.File]::OpenRead($Path)
+    $reader = $null
+    try {
+        $reader = [System.Reflection.PortableExecutable.PEReader]::new($stream, 'LeaveOpen')
+        $image = $reader.PEHeaders
+        if (!$image.IsExe -or $image.IsDll -or $image.CoffHeader.Machine -ne 'Amd64' -or
+            $image.PEHeader.Magic -ne 'PE32Plus' -or $image.PEHeader.Subsystem -ne $Subsystem -or
+            $image.SectionHeaders.Length -eq 0) {
+            throw "Expected an AMD64 PE32+ $Subsystem executable"
+        }
+        $headerSize = $image.PEHeader.SizeOfHeaders
+        if ($headerSize -le 0 -or $headerSize -gt $stream.Length) { throw 'Incomplete PE headers' }
+        foreach ($section in $image.SectionHeaders) {
+            if ($section.SizeOfRawData -eq 0) { continue }
+            if ($section.SizeOfRawData -lt 0 -or $section.PointerToRawData -lt $headerSize -or
+                ([long]$section.PointerToRawData + $section.SizeOfRawData) -gt $stream.Length) {
+                throw "Incomplete PE section $($section.Name)"
+            }
+        }
+    } catch {
+        throw "Invalid release executable '$Path': $($_.Exception.GetBaseException().Message)"
+    } finally {
+        if ($reader) { $reader.Dispose() }
+        $stream.Dispose()
+    }
+}
 function Assert-ApprovedSignature($Path) {
     if (!$SignerThumbprint) { return }
     $sig = Get-AuthenticodeSignature -LiteralPath $Path
@@ -53,6 +80,8 @@ try {
         [void][IO.Directory]::CreateDirectory($dir)
     }
     Copy-Item -LiteralPath "$Binaries\devcpp.exe","$Binaries\ConsolePauser.exe" -Destination $stage
+    Assert-ReleaseExecutable "$stage\devcpp.exe" WindowsGui
+    Assert-ReleaseExecutable "$stage\ConsolePauser.exe" WindowsCui
     foreach ($exe in 'devcpp','ConsolePauser') { Assert-ApprovedSignature "$stage\$exe.exe" }
     if ((Get-Item "$stage\devcpp.exe").VersionInfo.ProductVersion -ne $version) { throw 'Rebuild the IDE for this version' }
     foreach ($file in $spec.templates) { Copy-Item -LiteralPath "$root\Templates\$file" -Destination "$stage\Templates" }
