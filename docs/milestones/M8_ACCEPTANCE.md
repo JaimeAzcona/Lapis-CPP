@@ -2,6 +2,8 @@
 
 **Approved by the operator on 2026-12-28.** Replaces the M8.3a qualification contract as the condition for further work. The old contract, its thresholds and its failed verdicts stay on record in [M8_3A_QUALIFICATION](M8_3A_QUALIFICATION.md) and the [closure record](M8_3A_CLOSURE.md). M8.3a was never qualified for performance, and this document does not change that.
 
+**Changed by the operator on 2026-12-29:** [item 9](#item-9-how-stalls-are-judged) has a rule that can be decided. The results measured before that stay judged by the old one.
+
 ## Three separate decisions
 
 | Level | Question | Condition |
@@ -31,7 +33,7 @@ These are not measured against a limit. One violation fails.
 - **Pairs.** Attempts alternate between the arms, and the arm that goes first changes from pair to pair. The first three pairs warm up and are discarded. Nothing else is.
 - **Increase** is the p95 of graph-on minus the p95 of graph-off. The earlier 60 ms was itself an allowed increase (20 ms client and 40 ms server), so it is no absolute budget, and it is not used here.
 - **Natural** means default limits and a script that does not know what the graph is doing. **Forced** means that the editor action is sent right after a graph request was written.
-- **UI stall** is the time in which the UI thread does not answer a window message. It is attributable to the graph unless the same step stalls as long in graph-off.
+- **UI stall** is the time in which the UI thread does not answer a window message. What makes one attributable to the graph is in [item 9](#item-9-how-stalls-are-judged).
 
 ## The gate
 
@@ -45,12 +47,31 @@ Run in this order, on one clean commit. Items 1–6 and 11 are functional and ar
 6. **Resources.** Queues and memory stay within the declared limits. After 20 rounds of load and rest private memory is within 5 MiB of the level after the first.
 7. **Natural latency.** 100 pairs each of diagnostics after an edit, completion and definition, for C, C++ and Python. The increase is at most 20 ms. If a row misses it, 200 more pairs are taken once, and all 300 decide.
 8. **Forced contention.** 30 attempts for each explicit method and server. No editor reply is lost or wrong, and the UI does not stall. The added time is reported. If any attempt adds more than 500 ms, explicit analysis stays off for that server.
-9. **UI.** No attributable stall over 50 ms while typing, panning, zooming, switching views, opening files and resizing, over three runs of each arm. Intervals from 20 to 50 ms are reported for both arms with their step, and do not fail. The M8.2 limit of 40 ms for creating native controls stays.
+9. **UI.** No stall over 50 ms in which discovery used more than 10 ms, and no material increase of recurring stalls over graph-off. The steps are typing, panning, zooming, switching views, opening files, resizing and looking at the graph while an analysis runs. See [below](#item-9-how-stalls-are-judged). The M8.2 limit of 40 ms for creating native controls stays.
 10. **Progress.** With the user idle every open file is outlined and all 20 distinct targets of the probe are resolved. An analysis interrupted by typing and by editor commands finishes afterwards without being started again.
 11. **Shutdown.** 20 exits each while idle, during an analysis and with a stuck server. Every one ends within the existing limit and leaves no process.
 12. **Endurance.** One hour of mixed work, then about a week of ordinary use on at least three real projects, with a note of every problem.
 
 Item 7 rests on 100 attempts because the largest of them exceeds the true p95 with more than 99% confidence if they are independent. That finds a clear regression. It cannot show a difference of a few milliseconds, and nobody should claim that it does.
+
+### Item 9: how stalls are judged
+
+Written before anything was measured by it. The numbers of the earlier runs were known.
+
+**What counts as work of discovery.** All elapsed time of the UI thread in the engine, in the broker, in filling the list of reports, and in every window message of the report pane and its controls. That includes painting, layout and resizing them. Nested parts count once. Elapsed time decides, computing time is noted beside it: a wait inside of the list is still a wait that the list caused.
+
+**What is run.** For each server 20 rounds of all window steps in each arm, in the order on, off, off, on, in one process. The watcher asks the UI thread about once in a millisecond.
+
+**It fails if either is true:**
+
+1. **Attributable stall.** Any stall over 50 ms in graph-on, in any step, contains more than 10 ms of discovery's work.
+2. **Material increase.** For one server, graph-on has at least 5 more stalls over 50 ms than graph-off and more than 1.2 times as many, and exchanging the arms at random inside of the pairs of rounds gives such a difference in less than 5% of the cases. If that happens, the 20 rounds are taken once more, and all 40 decide.
+
+The unit of the second test is the pair of rounds, not the single stall, because stalls come in groups. It is taken for all steps together. A step that stands out alone is reported.
+
+**What is not explained stays so.** Every stall over 50 ms in graph-on is listed with its step, its length, the time of discovery and the computing time of the UI thread. Without a cause that was found it is called unexplained, not unrelated.
+
+It cannot show that discovery never adds a stall. Twenty rounds find an increase that a user would notice.
 
 ## No longer required
 
