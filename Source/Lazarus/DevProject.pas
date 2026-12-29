@@ -100,6 +100,9 @@ implementation
 
 uses Windows, IniFiles, StrUtils, FpcFiles, CMakeSupport, VcpkgSupport;
 
+function GetLongPathNameW(ShortPath, LongPath: PWideChar; Capacity: DWORD): DWORD; stdcall;
+  external 'kernel32';
+
 function Quote(const S: String): String;
 begin
   Result := '"' + S + '"';
@@ -997,14 +1000,40 @@ end;
 
 procedure TDevProject.CheckOutputs(const Paths: array of String; const ResourceFile: String);
 var Inputs: TStringList; U: TUnitInfo; S: String;
+  function Key(const Path: String): String;
+  var Full, Buffer: UnicodeString; Size, Count: DWORD;
+  begin
+    // Use the same lexical normalization as ordinary Win32 file operations,
+    // which can treat a path ending in a dot as the existing input.
+    Result := StringReplace(Path, '/', '\', [rfReplaceAll]);
+    Full := UTF8Decode(Result);
+    SetLength(Buffer, Length(Full) + 1);
+    Count := GetFullPathNameW(PWideChar(Full), Length(Buffer), PWideChar(Buffer), PLPWSTR(nil));
+    if (Count > 0) and (Count < DWORD(Length(Buffer))) then begin
+      SetLength(Buffer, Count);
+      Full := Buffer;
+      Result := UTF8Encode(Full);
+    end;
+    // Resolve generated DOS aliases when present. Ordinary paths need no
+    // filesystem lookup in this comparison.
+    if Pos('~', Result) = 0 then Exit;
+    Size := GetLongPathNameW(PWideChar(Full), nil, 0);
+    if Size = 0 then Exit;
+    SetLength(Buffer, Size);
+    Count := GetLongPathNameW(PWideChar(Full), PWideChar(Buffer), Size);
+    if (Count > 0) and (Count < Size) then begin
+      SetLength(Buffer, Count);
+      Result := UTF8Encode(Buffer);
+    end;
+  end;
   procedure Check(const Path: String);
   begin
-    if Inputs.IndexOf(StringReplace(Path, '/', '\', [rfReplaceAll])) >= 0 then
+    if Inputs.IndexOf(Key(Path)) >= 0 then
       raise Exception.Create('Build output conflicts with a project input: ' + Path);
   end;
   procedure IncludeInput(const Path: String);
   begin
-    if Path <> '' then Inputs.Add(StringReplace(Path, '/', '\', [rfReplaceAll]));
+    if Path <> '' then Inputs.Add(Key(Path));
   end;
 begin
   // Unit paths and output paths are already absolute. Sort once, after adding

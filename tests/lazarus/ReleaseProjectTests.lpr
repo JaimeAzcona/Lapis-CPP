@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 program ReleaseProjectTests;
 {$mode delphi}{$H+}{$codepage utf8}
-uses SysUtils, Classes, StrUtils, FpcFiles, CompilerProfile, DevProject, ProjectTemplates, LclBuild, PythonProject;
+uses Windows, SysUtils, Classes, StrUtils, FpcFiles, CompilerProfile, DevProject, ProjectTemplates, LclBuild, PythonProject;
 
 var
   Root, Templates: String;
@@ -141,6 +141,54 @@ procedure TBuildLog.Finish(Code: DWORD; Cancelled: Boolean);
 begin
   Done := True;
   Success := (Code = 0) and not Cancelled;
+end;
+
+procedure OutputAliases;
+const SourceName = 'handwritten main.c';
+var
+  Folder, Source, ProjectFile: String;
+  ShortName: UnicodeString;
+  ShortLength: DWORD;
+  Profile: TdevCompilerSet;
+  Log: TBuildLog;
+  Builder: TBuild;
+  procedure RejectOutput(const Name: String);
+  var Project: TDevProject; Refused: Boolean;
+  begin
+    TFile.WriteAllText(ProjectFile, '[Project]'#13#10'OverrideOutput=1'#13#10'OverrideOutputName=' +
+      Name + #13#10'UnitCount=1'#13#10'[Unit1]'#13#10'FileName=' + SourceName + #13#10);
+    Project := TDevProject.Create(ProjectFile);
+    try
+      Refused := False;
+      try Builder.Start(Profile, Source, baClean, Project)
+      except on E: Exception do Refused := Pos('conflicts with a project input', E.Message) <> 0 end;
+      Check(FileExists(Source), 'Clean removed the source via ' + Name);
+      Check(Refused and (TFile.ReadAllText(Source) = 'preserve'), 'Clean accepted the source alias ' + Name);
+    finally Project.Free end;
+  end;
+begin
+  Folder := Root + 'Output aliases\';
+  ForceDirectories(Folder);
+  Source := Folder + SourceName;
+  ProjectFile := Folder + 'alias.dev';
+  TFile.WriteAllText(Source, 'preserve');
+  Profile := TdevCompilerSet.CreateCustom(Folder, 'test', 'x86_64-w64-mingw32', '1', False);
+  Log := TBuildLog.Create;
+  Builder := TBuild.Create('', Log.Line, Log.Finish);
+  try
+    RejectOutput(SourceName + '.');
+    RejectOutput(ExcludeTrailingPathDelimiter(Folder) + '.\' + SourceName);
+    SetLength(ShortName, Length(Source) + MAX_PATH);
+    ShortLength := GetShortPathNameW(PWideChar(UTF8Decode(Source)), PWideChar(ShortName), Length(ShortName));
+    if (ShortLength > 0) and (ShortLength < DWORD(Length(ShortName))) then begin
+      SetLength(ShortName, ShortLength);
+      if not SameFileName(UTF8Encode(ShortName), Source) then RejectOutput(UTF8Encode(ShortName));
+    end;
+  finally
+    Builder.Free;
+    Log.Free;
+    Profile.Free;
+  end;
 end;
 
 procedure PythonStarter(const Interpreter: String);
@@ -353,6 +401,7 @@ begin
     if ParamCount = 0 then begin
       Safety;
       ExistingResources;
+      OutputAliases;
       GenerateAll;
       PythonStarter('');
     end else if ParamStr(1) = '--python' then PythonStarter(ParamStr(2))

@@ -19,6 +19,12 @@
 * The focused project suite used the private toolchain copy from the extracted ZIP. See `third_party/out/projects-dll-comma-before.log` for the baseline and `projects-dll-comma-after.log` for 82 generation/safety, 9 Python 3.14, 44 GNU and 40 Clang checks passed. These are development coordinator tests against extracted tools.
 * Direct DLL probes in `third_party/out/dll-probe-東` showed GNU ld turning the non-ASCII leaf into `?` and failing to open it. Clang produced the DLL and import library with their exact names. Runtime import of a Unicode DLL leaf remains unverified. Continue with project output protection and packaging input rejection. Retest staged publication on a second volume when one is available.
 
+### Project input preservation
+
+* Reproduced actual deletion of a disposable handwritten C file. A .dev override output of `handwritten main.c.` bypassed the string comparison during Clean even though Windows deleted `handwritten main.c`. See `third_party/out/project-alias-reproduction.log`.
+* The shared build and clean guard now compares normalized Win32 paths and expands generated DOS aliases when present. Tests rejected a trailing period on the file, a trailing period on the parent directory and a real DOS alias. They verified the source bytes survived each attempt. The targeted checks address lexical path aliases and generated short names. File identity through reparse points and hard links remains unqualified.
+* `third_party/out/project-alias-verified.log` passed 88 generation/safety, 9 Python 3.14, 44 GNU and 40 Clang checks. This run used the same private extracted-tool copy as the DLL checkpoint. The next independent task is packaging input rejection and fresh offline artifacts from the latest native build.
+
 ## Second controlled wind-down, 26 December 2026
 
 **NO-GO for public release or promotion.** The current candidate is ready to begin comprehensive verification. See the remaining gates below. This section supersedes the earlier snapshot retained below. The operator requested immediate wind-down with about 20% usage left. No new qualification, production graph requests, downloads, signing, registry changes, installation or publication. M8 remains independent and off limits.
