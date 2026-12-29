@@ -166,6 +166,7 @@ type
     // The asked file was edited or saved since the server started, so an index may
     // still have an older text of it. Of the result being delivered, like the next.
     property AskedFileChanged: Boolean read fReplyTouched;
+    function Touched(const FileName: String): Boolean;
     // Learned was called since the result was asked for.
     function LearnedSince: Boolean;
     // The server now knows more than before, so an earlier request may have missed it.
@@ -263,6 +264,9 @@ type
     // What the answers to this method leave out at this time, whoever asks; '' if nothing
     // is known to be.
     function AnswerScope(const Method: String): String; virtual;
+    // As ReferencesNote, for an answer that somebody else than the editor got. Here: how
+    // many of the uses are in the file that was asked about.
+    function LimitNote(const FileName: String; Count, Here: Integer): String; virtual;
     {$ENDIF}
     class function ServerName: String; virtual; abstract;
     class function LanguageId(const FileName: String): String; virtual; abstract;
@@ -688,6 +692,17 @@ end;
 function TLspSession.ReferencesNote(Count: Integer): String;
 begin
   Result := '';
+end;
+
+function TLspSession.LimitNote(const FileName: String; Count, Here: Integer): String;
+begin
+  Result := '';
+end;
+
+// Edited or saved since this server started.
+function TLspSession.Touched(const FileName: String): Boolean;
+begin
+  Result := fTouched.ContainsKey(Key(FileName));
 end;
 
 function TLspSession.ReferencesScope: String;

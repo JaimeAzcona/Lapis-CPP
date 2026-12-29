@@ -99,7 +99,9 @@ function TPyright.AnswerScope(const Method: String): String;
 begin
   Result := '';
   if Method = 'callHierarchy/incomingCalls' then
-    Result := 'Pyright does not report calls by another name, as after "import ... as", or by a decorator.';
+    Result := 'Pyright does not report calls by another name, as after "import ... as", or by a decorator.'
+  else if Method = 'callHierarchy/outgoingCalls' then
+    Result := 'Pyright does not report calls through a variable.';
 end;
 
 const ConfigFiles: array[0..1] of String = ('pyrightconfig.json', 'pyproject.toml');

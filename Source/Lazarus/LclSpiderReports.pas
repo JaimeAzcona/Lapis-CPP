@@ -204,13 +204,15 @@ begin
 end;
 
 procedure TSpiderReports.UpdateList;
-var Was: TSpiderReport; I, Index: Integer; Had: Boolean;
+const Shown = 1000;
+var Was: TSpiderReport; I, Index, Left: Integer; Had: Boolean;
 begin
   Index := FList.ItemIndex;
   Had := (Index >= 0) and (Index <= High(FRows));
   if Had then Was := FRows[Index];
-  FRows := Distinct(FDiscovery.Reports(FDiscovery.State <> asNone));
+  FRows := Distinct(FDiscovery.Reports(FDiscovery.State <> asNone, Shown, Left));
   FGaps := FDiscovery.Gaps;
+  if Left > 0 then FGaps := [Format('%d more reports are not shown', [Left])] + FGaps;
   FList.Items.Count := Length(FRows) + Length(FGaps);
   // The selection stays with its report, not with its number.
   Index := -1;

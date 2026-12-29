@@ -172,6 +172,8 @@ type
     function CompareNodes(A, B: Integer): Integer;
     function Canonical(Id: Integer): Integer;
     function Observation(Id: Integer): TWebFact;
+    // Without a copy, for a pass over everything. Gives the origin.
+    function Glance(Id: Integer; out Kind: TRelation; out Outdated: Boolean): String;
     function Evidence(EdgeId, Offset: Integer; out Grade: TGrade): TWebFact;
     function First(Id: Integer; Reverse: Boolean): Integer;
     function AfterLast(Id: Integer; Reverse: Boolean): Integer;
@@ -540,6 +542,7 @@ begin
   end;
   if FScopes.TryGetValue(Origin,Id) then begin
     FCoverage[Id].Materialized := 0;
+    FCoverage[Id].Stale := False; // nothing outdated is left
     FCoverage[Id].Evicted := True;
     Changed;
   end;
@@ -1280,6 +1283,14 @@ begin
   if (Id<0) or (Id>=FCount) then raise ERangeError.Create('Unknown observation');
   Result := FFacts[Id];
   Result.Inputs := Copy(Result.Inputs);
+end;
+
+function TWebGraph.Glance(Id: Integer; out Kind: TRelation; out Outdated: Boolean): String;
+begin
+  if (Id<0) or (Id>=FCount) then raise ERangeError.Create('Unknown observation');
+  Kind := FFacts[Id].Kind;
+  Outdated := (FFacts[Id].Fence<FFence) or (FFacts[Id].SiteState=wfStale);
+  Result := FFacts[Id].Origin;
 end;
 
 function TWebGraph.Evidence(EdgeId, Offset: Integer; out Grade: TGrade): TWebFact;

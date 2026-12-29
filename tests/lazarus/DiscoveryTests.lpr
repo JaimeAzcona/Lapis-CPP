@@ -620,7 +620,7 @@ end;
 
 // The time that the UI thread needs for one tick or one answer of a large file.
 procedure TestLarge;
-var B: TBench; S: TStringList; I: Integer; Big: String; T: QWord;
+var B: TBench; S: TStringList; I: Integer; Big: String; T: QWord; Began, Ended, Rate: Int64;
 begin
   S := TStringList.Create;
   B := TBench.Create(False);
@@ -645,15 +645,143 @@ begin
     B.Sound;
     WriteLn(Format('  %d bytes, %d facts, longest part on the UI thread %.1f ms, %s', [Length(Big), B.D.Graph.FactCount, B.D.LongestUs / 1000, B.D.LongestKind]));
     Check(B.D.LongestUs < 50000, 'no part takes 50 ms');
+    // What the list costs while the user looks on.
+    QueryPerformanceFrequency(Rate);
+    QueryPerformanceCounter(Began);
+    for I := 1 to 10 do begin B.D.Reports(True); B.D.Gaps end;
+    QueryPerformanceCounter(Ended);
+    WriteLn(Format('  the list takes %.1f ms', [(Ended - Began) * 100 / Rate]));
+    Check((Ended - Began) * 100 / Rate < 20, 'the list is quick');
   finally B.Free; S.Free end;
 end;
 
+// What the review of 2026-12-28 found. Each of these gave a wrong or a silent result.
+
+procedure TestTwoSymbols; // an answer that is half stored when the next analysis begins
+var B: TBench; S: TStringList; I, Before: Integer; T: QWord; R: TSpiderReport;
+begin
+  S := TStringList.Create;
+  B := TBench.Create(False);
+  try
+    S.LineBreak := #10;
+    S.Add('int hub()'); S.Add('{'); S.Add('}');
+    S.Add('int quiet()'); S.Add('{'); S.Add('}');
+    for I := 1 to 480 do S.Add(Format('int function_%d()'#10'{'#10'  hub(); /* %s */'#10'}', [I, StringOfChar('x', 300)]));
+    B.Open('one\big.cpp', S.Text);
+    B.Settle('ready');
+    Before := Asked(ReferencesMethod);
+    B.Start('one\big.cpp', 1, 6);
+    T := GetTickCount64 + 20000;
+    while (Asked(ReferencesMethod) = Before) and (GetTickCount64 < T) do B.Tick;
+    // The answer arrives, but nobody looks at the graph, so only its beginning is stored.
+    T := GetTickCount64 + 500;
+    while GetTickCount64 < T do begin Application.ProcessMessages; CheckSynchronize(2); B.D.Broker.Tick end;
+    B.Start('one\big.cpp', 4, 6);
+    Check(B.Await([asComplete, asIncomplete]), 'the second analysis ends');
+    for R in B.D.Reports(True) do Check(R.Target <> 'hub', 'nothing of the first symbol is in it');
+    Check((B.D.State = asComplete) and (Length(B.D.Reports(True)) = 0), 'nobody uses it: ' + B.D.Status);
+  finally B.Free; S.Free end;
+end;
+
+procedure TestHonest; // whatever is missing or outdated is said
+var B: TBench; S: String; I, All, Left: Integer; R: TArray<TSpiderReport>; G: String; Row: TSpiderReport;
+
+  function GapWith(const Part: String): Boolean;
+  var Each: String;
+  begin
+    Result := False;
+    for Each in B.D.Gaps do Result := Result or (Pos(Part, Each) > 0);
+  end;
+
+begin
+  B := TBench.Create;
+  try
+    B.Settle('ready');
+    // Complete, and then the text changes.
+    B.Start('one\main.cpp', 1, 6);
+    Check(B.Await([asComplete]), 'complete');
+    B.Edit('one\main.cpp', #10 + Main);
+    B.Tick;
+    Check((B.D.State = asIncomplete) and (Pos('every question', B.D.Status) = 0), 'an edit ends that: ' + B.D.Status);
+    Check(Pos('has changed', B.D.Status) > 0, 'with the reason');
+    Check(B.D.CanResume, 'and it can be asked again');
+    B.D.Resume;
+    Check(B.Await([asComplete]) and (Pos('call middle leaf main.cpp 7 3', B.Found(True)) > 0), 'which finds the new places');
+    // The real reason, not that nobody has asked.
+    Missing := 'the index is off';
+    B.Start('one\main.cpp', 2, 6);
+    B.Await([asIncomplete, asComplete]);
+    B.Edit('one\other.cpp', Other + #10);
+    B.Tick;
+    B.Start('one\main.cpp', 2, 6);
+    B.Await([asIncomplete, asComplete]);
+    Check(GapWith(Missing) and not GapWith('not asked again'), 'the reason of the last answer');
+    Missing := '';
+    // Places that the text does not have.
+    Command('callHierarchy/incomingCalls|outside');
+    B.Start('one\main.cpp', 2, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asIncomplete) and GapWith('not in the text'), 'a call outside of the text');
+    Check(Pos('call middle leaf', B.Found(True)) > 0, 'keeps the others');
+    // The function is in a closed file, and the server calls it a module.
+    Command('textDocument/prepareCallHierarchy|closed');
+    B.Start('one\main.cpp', 5, 6);
+    Check(B.Await([asComplete, asIncomplete]), 'a module in a closed file');
+    Check(Pos('call middle leaf closed.cpp 7 3', B.Found(True)) > 0, 'its calls are kept: '#10 + B.Found(True) + B.D.Status);
+    // A damaged answer is dropped once, and says so.
+    for G in TArray<String>.Create('textDocument/documentSymbol', 'textDocument/definition', 'textDocument/prepareCallHierarchy') do begin
+      Command(G + '|broken');
+      B.Edit('one\other.cpp', Other + #10#10);
+      B.Start('one\main.cpp', 2, 6);
+      Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asIncomplete) and (Length(B.D.Gaps) > 0), 'a damaged answer to ' + G);
+      B.Run(100);
+    end;
+    Command('');
+    B.Edit('one\other.cpp', Other);
+    B.Start('one\main.cpp', 2, 6);
+    Check(B.Await([asComplete]), 'the next answers are taken again: ' + B.D.Status);
+    // One caller with more calls than are stored.
+    S := 'int many()'#10'{'#10;
+    for I := 1 to 600 do S := S + '  leaf();'#10;
+    B.Open('one\many.cpp', S + '}'#10);
+    B.Start('one\many.cpp', 1, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asIncomplete) and GapWith('there is more'), 'the cut in the last item: ' + B.D.Status);
+    // A short list says how much is left, and has the current ones first.
+    All := Length(B.D.Reports(False));
+    R := B.D.Reports(False, 5, Left);
+    Check((Length(R) = 5) and (Left = All - 5), 'a list that is cut');
+    B.Edit('one\other.cpp', Other + #10);
+    B.Settle('asked again');
+    B.Start('one\main.cpp', 2, 6);
+    B.Await([asComplete, asIncomplete]);
+    for Row in B.D.Reports(False, 5, Left) do Check(not Row.Outdated, 'current ones first');
+    Check(Left > 0, 'the others are counted');
+    B.Sound;
+  finally B.Free end;
+end;
+
+procedure TestManyFiles;
+var B: TBench; I: Integer; T: QWord;
+begin
+  B := TBench.Create;
+  try
+    for I := 1 to 66 do B.Open(Format('one\file%d.cpp', [I]), Format('int file_%d()'#10'{'#10'}'#10, [I]));
+    T := GetTickCount64 + 30000;
+    while (B.D.Outlined < 64) and (GetTickCount64 < T) do B.Tick;
+    Check(B.D.Outlined = 64, 'as many as it takes');
+    Check(Pos('64 of 68', B.D.Status) > 0, 'and not all: ' + B.D.Status);
+    Check((Length(B.D.Gaps) > 0) and (Pos('4 open files', B.D.Gaps[0]) > 0), 'with a gap');
+    B.Start('one\main.cpp', 1, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.D.State = asIncomplete), 'an analysis without them is not complete');
+  finally B.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..11] of TPart = (
+const Parts: array[0..14] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
-  (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge));
+  (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
+  (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

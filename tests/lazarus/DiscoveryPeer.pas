@@ -4,7 +4,9 @@
 // a test knows every true relationship. A control file says how it misbehaves:
 // "method|word|number" in each line, "*" for every method. Words: delay, mute, error,
 // huge, twice (every item two times), nowhere (calls without places), alias (a symbol
-// of the call hierarchy is called a module) and crash (once, then the line is ignored).
+// of the call hierarchy is called a module), closed (the same, in a file that is not
+// open), outside (one more call at a place that the text does not have), broken (one more
+// item with a number that is none) and crash (once, then the line is ignored).
 unit DiscoveryPeer;
 
 {$mode delphi}{$H+}
@@ -23,7 +25,7 @@ type
 
 var
   Input, Output: THandle;
-  Nowhere, Alias: Boolean;
+  Nowhere, Alias, Closed, Outside: Boolean;
   Texts: TDictionary<String, String>;
   Functions: TArray<TFunction>;
   Places: TArray<TPlace>;
@@ -162,7 +164,8 @@ begin
     for F in Functions do
       if F.Name = Name then begin
         List.Add(Item(F));
-        if Alias then TJSONObject(List.Items[List.Count - 1]).Integers['kind'] := 2;
+        if Closed then TJSONObject(List.Items[List.Count - 1]).Strings['uri'] := StringReplace(F.Uri, 'main.cpp', 'closed.cpp', []);
+        if Alias or Closed then TJSONObject(List.Items[List.Count - 1]).Integers['kind'] := 2;
       end;
   end else
     for I := 0 to High(Functions) do begin
@@ -175,6 +178,7 @@ begin
             if not P.Declared and (P.Owner = I) and (P.Name = F.Name) then Ranges.Add(NameSpan(P));
           if Ranges.Count = 0 then begin Ranges.Free; Continue end;
           if Nowhere then Ranges.Clear;
+          if Outside then Ranges.Add(Span(99999, 0, 99999, 4));
           if Method = 'callHierarchy/incomingCalls' then
             List.Add(TJSONObject.Create(['from', Item(Functions[I]), 'fromRanges', Ranges]))
           else List.Add(TJSONObject.Create(['to', Item(F), 'fromRanges', Ranges]));
@@ -183,7 +187,7 @@ begin
 end;
 
 procedure RunDiscoveryPeer;
-var Msg, P: TJSONObject; Method, Control, Mark, Word, Log: String; Lines, Parts: TStringList; Id, I, K, Count: Integer; Handled: Boolean;
+var Msg, P: TJSONObject; Method, Control, Mark, Word, Log: String; Lines, Parts: TStringList; Id, I, K, Count: Integer; Handled, Broken: Boolean;
   Value: TJSONData; Stream: TFileStream;
 
   function Read(const Name: String): Boolean;
@@ -241,6 +245,9 @@ begin
       Count := 1;
       Nowhere := False;
       Alias := False;
+      Closed := False;
+      Outside := False;
+      Broken := False;
       Read(Control);
       for I := 0 to Lines.Count - 1 do begin
         Parts.DelimitedText := Lines[I];
@@ -250,6 +257,9 @@ begin
         else if Word = 'twice' then Count := 2
         else if Word = 'nowhere' then Nowhere := True
         else if Word = 'alias' then Alias := True
+        else if Word = 'closed' then Closed := True
+        else if Word = 'outside' then Outside := True
+        else if Word = 'broken' then Broken := True
         else if Word = 'mute' then Handled := True
         else if (Word = 'crash') and not FileExists(Mark) then begin
           TFileStream.Create(Mark, fmCreate).Free;
@@ -264,6 +274,12 @@ begin
       end;
       if not Handled then begin
         Value := Answer(Method, P);
+        if Broken and (Value.Count > 0) then begin
+          TJSONArray(Value).Add(Value.Items[0].Clone);
+          if Value.Items[Value.Count - 1].FindPath('location.range.start') <> nil then
+            TJSONObject(Value.Items[Value.Count - 1].FindPath('location.range.start')).Floats['line'] := 1e300
+          else TJSONObject(Value.Items[Value.Count - 1].FindPath('range.start')).Floats['line'] := 1e300;
+        end;
         if Count = 2 then
           for K := 0 to Value.Count - 1 do TJSONArray(Value).Add(Value.Items[K].Clone);
         Send(TJSONObject.Create(['jsonrpc', '2.0', 'id', Id, 'result', Value]));

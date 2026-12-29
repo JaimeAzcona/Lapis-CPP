@@ -22,6 +22,7 @@ const
   // it. No setting, file or variable does.
   SemanticDiscoveryAdmitted = {$IFDEF LAPIS_SPIDER_SEMANTICS}True{$ELSE}False{$ENDIF};
 
+  DiscoveryFileLimit = 64;   // open files looked at, the active one first
   DiscoveryNames = 64;       // definitions asked for one file
   DiscoveryQuestions = 256;  // without the user, until a text changes
   AnalysisQuestions = 512;   // for one analysis, repeated ones included
@@ -98,7 +99,8 @@ type
       Stack: TArray<Integer>;
       Places: TLspLocations;
       Facts, Uses_: TArray<TWebFact>; // Uses_: what a call hierarchy says about others than functions
-      Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Placeless, Src, Dst: Integer;
+      Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Placeless, Lost, Src, Dst: Integer;
+      Cut: Boolean;
     end;
   private
     FServers: TLspManager;
@@ -118,7 +120,9 @@ type
     FSeed: TSeed;
     FState: TAnalysisState;
     FProblem: String;
-    FScopes: TStringList; // of the analysis
+    FScopes: TDictionary<String, Boolean>; // of the analysis
+    FSkipped: Integer; // open files beyond the limit
+    FLost: Boolean; // the symbol of the analysis is not found again
     FTarget: Integer; // what the name of the analysis stands for, by its definition
     FAnswered: TDictionary<String, Boolean>; // names asked by itself, in this epoch
     FEnabled, FVisible, FTicking: Boolean;
@@ -142,6 +146,7 @@ type
     procedure ForgetPassive;
     procedure RestartAnalysis;
     procedure BeginAnalysis;
+    procedure ForgetAnalysis;
     procedure Conclude;
     function Ask(Question: TQuestion): Boolean;
     procedure PumpAnalysis;
@@ -173,6 +178,7 @@ type
       Line, Column, EndLine, EndColumn: Integer; out Fact: TWebFact): Boolean;
     procedure Store(Question: TQuestion; Relation: TRelation; const Scope: String; const Facts: TArray<TWebFact>;
       Count, Mapped: Integer; Capped: Boolean; const Reason: String = '');
+    procedure Lacks(Question: TQuestion; const What: String);
     procedure Gap(Question: TQuestion; Answer: TAnswer; const Reason: String);
     function EncodingOf(Lease: QWord): TLspEncoding;
     function Place(const Path, Text: String; Line, Column: Integer; out Seed: TSeed): Boolean;
@@ -196,8 +202,10 @@ type
     // One line for the user, always with what is still missing.
     function Status: String;
     function Outlined: Integer; // open files whose current outline is here
-    // Of the analysis, or of everything if there is none. Newest answers last.
-    function Reports(AnalysisOnly: Boolean; Limit: Integer = 1000): TArray<TSpiderReport>;
+    // Of the analysis, or of everything if there is none. Current ones first, then in
+    // the order of the answers. Left: how many are not in the result.
+    function Reports(AnalysisOnly: Boolean; Limit: Integer = 1000): TArray<TSpiderReport>; overload;
+    function Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>; overload;
     // Questions without a complete answer, as text.
     function Gaps(Limit: Integer = 100): TArray<String>;
     // Hidden: nothing is asked, and nothing is lost.
@@ -505,8 +513,7 @@ begin
   FAsked := TQuestions.Create;
   FFailed := TQuestions.Create;
   FStoring := TQuestions.Create;
-  FScopes := TStringList.Create;
-  FScopes.CaseSensitive := True;
+  FScopes := TDictionary<String, Boolean>.Create;
   FAnswered := TDictionary<String, Boolean>.Create;
   FTarget := -1;
   FEnabled := True;
@@ -658,11 +665,13 @@ begin
   end;
   FStamp := LspMutations;
   Paths := FFiles();
+  FSkipped := 0;
   Kept := TObjectList<TFile>.Create;
   try
     for Path in Paths do begin
       S := FServers.Find(Path);
-      if (Path = '') or (S = nil) or (Kept.Count = 64) then Continue;
+      if (Path = '') or (S = nil) then Continue;
+      if Kept.Count = DiscoveryFileLimit then begin Inc(FSkipped); Continue end;
       F := FileOf(Path);
       if F = nil then begin
         F := TFile.Create;
@@ -689,7 +698,12 @@ begin
         Q.Epoch := FEpoch;
         FPassive.Add(Q);
       end else F.Seek := True;
-  if Outdated and (FState = asRunning) then RestartAnalysis;
+  if Outdated then
+    case FState of
+      asRunning: RestartAnalysis;
+      // Its reports are outdated, and may have been thrown away.
+      asComplete: FState := asIncomplete;
+    end;
   Changed;
 end;
 
@@ -787,7 +801,6 @@ begin
   if not TextOf(Path, Text) or not Place(Path, Text, Line, Column, Seed) then Exit('There is no name at the cursor.');
   Cancel;
   FSeed := Seed;
-  FScopes.Clear;
   BeginAnalysis;
   Result := '';
 end;
@@ -812,11 +825,12 @@ var F: TFile; Session: TLspSession;
   end;
 
 begin
-  FFrontier.Clear;
-  FFailed.Clear;
+  ForgetAnalysis;
+  FScopes.Clear;
+  FLost := False;
   FQuestionCount := 0;
   FDone := 0;
-  FGaps := 0;
+  FGaps := Ord(FSkipped > 0); // their outlines are never asked for
   FProblem := '';
   FState := asRunning;
   FTarget := -1;
@@ -833,7 +847,8 @@ begin
   Changed;
 end;
 
-procedure TSpiderDiscovery.RestartAnalysis;
+// Also an answer that is half stored: it would be taken for one about the next symbol.
+procedure TSpiderDiscovery.ForgetAnalysis;
 var I: Integer; Tickets: TArray<Int64>; Ticket: Int64;
 begin
   Tickets := nil;
@@ -843,9 +858,23 @@ begin
       FAsked.Delete(I);
     end;
   for Ticket in Tickets do FBroker.Cancel(Ticket);
+  for I := FStoring.Count - 1 downto 0 do
+    if FStoring[I].Explicit then begin
+      if I = 0 then begin
+        FProgress := Default(TProgress);
+        DropLines;
+      end;
+      FStoring.Delete(I);
+    end;
+  FFrontier.Clear;
+  FFailed.Clear;
+end;
+
+procedure TSpiderDiscovery.RestartAnalysis;
+begin
+  ForgetAnalysis;
   if SeedMoved then begin
-    FFrontier.Clear;
-    FFailed.Clear;
+    FLost := True;
     FState := asIncomplete;
     FProblem := 'The text around ' + FSeed.Name + ' has changed. Start the analysis again.';
     Changed;
@@ -867,7 +896,8 @@ end;
 
 function TSpiderDiscovery.CanResume: Boolean;
 begin
-  Result := (FState = asCancelled) or ((FState = asIncomplete) and (FFailed.Count + FFrontier.Count > 0));
+  Result := (FState = asCancelled) or
+    ((FState = asIncomplete) and not FLost and ((FFailed.Count + FFrontier.Count > 0) or (FAnalysisEpoch <> FEpoch)));
 end;
 
 procedure TSpiderDiscovery.Resume;
@@ -1030,10 +1060,7 @@ begin
         Q.Seen := Reply.Seen;
         Q.Skipped := Reply.Skipped;
       end;
-      if (Q.Limits = '') and UseContext(Q.Path) then begin
-        Q.Limits := FSession.AnswerScope(MethodOf[Q.Kind]);
-        if (Q.Limits = '') and (Q.Kind = qkReferences) then Q.Limits := FSession.ReferencesNote(Q.Seen);
-      end;
+      if (Q.Limits = '') and UseContext(Q.Path) then Q.Limits := FSession.AnswerScope(MethodOf[Q.Kind]);
       if not Q.Explicit and (Q.Kind = qkDefinition) then FAnswered.AddOrSetValue(Q.Scope, True);
       FStoring.Add(Q);
       if FStoring.Count = 1 then Digest; // a small answer is done at once
@@ -1110,7 +1137,16 @@ begin
   Q := FStoring[0];
   Done := not UseContext(Q.Path);
   while not Done do begin
-    Done := StoreStep(Q);
+    try
+      Done := StoreStep(Q);
+    except
+      // Such as a number that is none. Without this every tick would try it again.
+      on Exception do begin
+        Done := True;
+        Gap(Q, anUnanswered, 'the answer could not be read');
+        if Q.Explicit and (Q.Skipped = 0) then Inc(FGaps);
+      end;
+    end;
     QueryPerformanceCounter(Now);
     if (Now - Began) * 1000 >= Rate * StoringMs then Break;
   end;
@@ -1355,12 +1391,21 @@ begin
   // An incomplete answer is added to what is there. Outdated reports must not stay with it.
   if C.Partial or Capped or (Mapped < Count) then FGraph.RemoveOrigin(Scope);
   if FGraph.Submit(C, Marked, FGraph.Fence, Outcome) then begin
-    if Question.Explicit and not Capped and (C.Partial or ((Count > 0) and (Outcome.Unmaterialized > 0))) then Inc(FGaps);
+    // Uses that come with the calls are counted with them.
+    if Question.Explicit and not Capped and not StartsStr('uses|', Scope) and (C.Partial or ((Count > 0) and (Outcome.Unmaterialized > 0))) then Inc(FGaps);
   end else if Question.Explicit then begin
     Inc(FGaps);
-    FProblem := 'There is no room for all results.';
+    if Outcome.AdmissionLoss = alInvalidBatch then FProblem := 'An answer does not fit together.'
+    else FProblem := 'There is no room for all results.';
   end;
-  if Question.Explicit and (FScopes.IndexOf(Scope) < 0) then FScopes.Add(Scope);
+  if Question.Explicit then FScopes.AddOrSetValue(Scope, True);
+end;
+
+// Makes the answer a partial one.
+procedure TSpiderDiscovery.Lacks(Question: TQuestion; const What: String);
+begin
+  if Question.Limits <> '' then Question.Limits := Question.Limits + ' Also, ';
+  Question.Limits := Question.Limits + What;
 end;
 
 procedure TSpiderDiscovery.Gap(Question: TQuestion; Answer: TAnswer; const Reason: String);
@@ -1377,8 +1422,9 @@ begin
   Inc(FSequence);
   C.Sequence := FSequence;
   C.Answer := Answer;
+  FGraph.RemoveOrigin(Scope); // what is left there is outdated
   FGraph.Submit(C, [], FGraph.Fence);
-  if Question.Explicit and (FScopes.IndexOf(Scope) < 0) then FScopes.Add(Scope);
+  if Question.Explicit then FScopes.AddOrSetValue(Scope, True);
 end;
 
 function ParseItem(const Text: String): TJSONData;
@@ -1439,7 +1485,7 @@ var F: TFile; V: TJSONData; I, Parent: Integer; Mark: String;
   begin
     with FProgress do begin
       if (Count >= GraphItemLimit) or (Depth > 32) or not ReadPlace(Value, F.Path, P) or (P.Name = '') or
-         not SameFileName(P.Path, F.Path) then Exit;
+         not SameFileName(P.Path, F.Path) then begin Inc(Lost); Exit end;
       if Count = Length(List) then SetLength(List, Count * 2 + 32);
       List[Count] := Default(TOutlineSymbol);
       List[Count].Name := P.Name;
@@ -1497,13 +1543,14 @@ begin
       Stack[Top] := I;
       Inc(Top);
       if NewFact(Question, wrContains, Parent, List[I].Node, F.Path, List[I].Line, List[I].Column,
-         List[I].EndLine, List[I].EndColumn, Facts[Mapped]) then Inc(Mapped);
+         List[I].EndLine, List[I].EndColumn, Facts[Mapped]) then Inc(Mapped) else Inc(Lost);
       Inc(Next);
       Exit;
     end;
     SetLength(Facts, Mapped);
     F.Outline := List;
     F.Outlined := FEpoch;
+    if Lost > 0 then Lacks(Question, Several(Lost, 'symbol was', 'symbols were') + ' not understood');
     // With nested symbols there are more reports than items.
     if Mapped > Question.Seen then Mapped := Question.Seen;
     Store(Question, wrContains, ScopeOf(Question), Facts, Question.Seen, Mapped, Question.Skipped > 0);
@@ -1607,7 +1654,7 @@ begin
 end;
 
 function TSpiderDiscovery.ReferencesStep(Question: TQuestion): Boolean;
-var Text: String; Whole: TJSONObject; L: TLspLocation; I, Size: Integer; Cut: Boolean;
+var Text: String; Whole: TJSONObject; L: TLspLocation; I, Size: Integer;
 begin
   Result := False;
   with FProgress do begin
@@ -1631,6 +1678,11 @@ begin
         if (Whole <> nil) and (Whole.Find('result') is TLspLocationList) then
           Places := TLspLocationList(Whole.Find('result')).Items;
       finally Whole.Free end;
+      // The server does not say when it stops at a limit of its own.
+      Size := 0;
+      for I := 0 to High(Places) do Inc(Size, Ord(SameFileName(Places[I].FileName, Question.Path)));
+      Text := FSession.LimitNote(Question.Path, Question.Seen, Size);
+      if Text <> '' then Lacks(Question, Text);
       Dst := SeedNode;
       SetLength(Facts, AnalysisSites);
       Phase := 1;
@@ -1687,7 +1739,9 @@ begin
     Node := NodeAt(P.Path, P.Name, Kind, P.NameLine, P.NameColumn);
     if Node < 0 then Continue;
     Add(qkIncoming);
-    Add(qkOutgoing);
+    // What calls something is code, whatever the server calls it.
+    if FGraph.Nodes[Node].Kind = nkExternal then Node := NewNode(P.Path, P.Name, nkCallable, P.NameLine, P.NameColumn);
+    if Node >= 0 then Add(qkOutgoing);
     Inc(Used);
   end;
   if Used < Question.Seen then begin
@@ -1700,7 +1754,7 @@ end;
 
 // Possible calls. That a call happens, or that it reaches this function, is not known.
 function TSpiderDiscovery.CallsStep(Question: TQuestion): Boolean;
-var Path, Member, Reason: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Cut, Any: Boolean;
+var Path, Member, Reason: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Any: Boolean;
   Node, I, L1, C1, L2, C2: Integer; Wrapped: TJSONObject;
 begin
   Result := False;
@@ -1732,21 +1786,21 @@ begin
         if (Ranges = nil) or (Ranges.Count = 0) then Inc(Placeless);
         if Ranges is TJSONArray then
           for I := 0 to Ranges.Count - 1 do begin
-            if FactCount + UseCount >= AnalysisSites then Break;
+            if FactCount + UseCount >= AnalysisSites then begin Cut := True; Break end;
             Wrapped := TJSONObject.Create;
             try
               Wrapped.Add('range', Ranges.Items[I].Clone);
-              if not ReadRange(Wrapped, 'range', L1, C1, L2, C2) then Continue;
+              if not ReadRange(Wrapped, 'range', L1, C1, L2, C2) then begin Inc(Lost); Continue end;
             finally Wrapped.Free end;
             // A class that is called, or code outside of functions, is a use and no call
             // between two functions.
             if (FGraph.Nodes[Src].Kind = nkCallable) and (FGraph.Nodes[Dst].Kind = nkCallable) then begin
-              if not NewFact(Question, wrCalls, Src, Dst, Path, L1, C1, L2, C2, Fact) then Continue;
+              if not NewFact(Question, wrCalls, Src, Dst, Path, L1, C1, L2, C2, Fact) then begin Inc(Lost); Continue end;
               Facts[FactCount] := Fact;
               Inc(FactCount);
               if not Any then Inc(Mapped);
             end else begin
-              if not NewFact(Question, wrReferences, Src, Dst, Path, L1, C1, L2, C2, Fact) then Continue;
+              if not NewFact(Question, wrReferences, Src, Dst, Path, L1, C1, L2, C2, Fact) then begin Inc(Lost); Continue end;
               Uses_[UseCount] := Fact;
               Inc(UseCount);
               if not Any then Inc(UseMapped);
@@ -1756,7 +1810,8 @@ begin
       finally V.Free end;
       Exit;
     end;
-    Cut := Next < Length(Question.Items);
+    Cut := Cut or (Next < Length(Question.Items));
+    if Lost > 0 then Lacks(Question, Several(Lost, 'place is', 'places are') + ' not in the text');
     if Cut and (Question.Skipped = 0) then Inc(FGaps);
     SetLength(Facts, FactCount);
     SetLength(Uses_, UseCount);
@@ -1806,6 +1861,8 @@ begin
     asComplete: Exit(FSeed.Name + ': every question was answered. These are reports of the language server, ' +
       'which may not know all files. Nothing here is validated.');
     asIncomplete: begin
+      if (FAnalysisEpoch <> FEpoch) and not FLost then
+        Exit('A text or a language server has changed since ' + FSeed.Name + ' was analyzed. Resume asks again.');
       Result := FSeed.Name + ' is incomplete: ' + Several(FGaps, 'question has', 'questions have') + ' no full answer.';
       if FProblem <> '' then Result := Result + ' ' + FProblem;
       if CanResume then Result := Result + ' Resume asks again.';
@@ -1819,7 +1876,7 @@ begin
     Inc(Unasked, F.Unasked);
     Seeks := Seeks or (F.Seek and (F.Outlined = FEpoch));
   end;
-  Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count, 'open file', 'open files')]);
+  Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count + FSkipped, 'open file', 'open files')]);
   // What was sent is not known yet either.
   Left := FPassive.Count + FStoring.Count + FAsked.Count;
   if Left > 0 then begin
@@ -1851,14 +1908,34 @@ begin
 end;
 
 function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer): TArray<TSpiderReport>;
-var I, Count, L, C: Integer; F: TWebFact; N: TWebNode; R: TSpiderReport;
+var Left: Integer;
+begin
+  Result := Reports(AnalysisOnly, Limit, Left);
+end;
+
+// Runs while the user looks on, over everything that is stored. So it only copies what
+// it shows.
+function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
+var I, Count, L, C: Integer; F: TWebFact; N: TWebNode; R: TSpiderReport; Kind: TRelation; Old, Outdated, Wanted: Boolean;
+  Origin, Last: String;
 begin
   Result := nil;
   Count := 0;
+  Left := 0;
+  Last := '';
+  Wanted := False;
+  for Old := False to True do
   for I := 0 to FGraph.FactCount - 1 do begin
-    if Count = Limit then Break;
+    Origin := FGraph.Glance(I, Kind, Outdated);
+    if (Kind = wrContains) or (Outdated <> Old) then Continue;
+    if AnalysisOnly then begin
+      // Those of one answer share their text.
+      if Pointer(Origin) <> Pointer(Last) then Wanted := FScopes.ContainsKey(Origin);
+      Last := Origin;
+      if not Wanted then Continue;
+    end;
+    if Count >= Limit then begin Inc(Left); Continue end;
     F := FGraph.Observation(I);
-    if (F.Kind = wrContains) or (AnalysisOnly and (FScopes.IndexOf(F.Origin) < 0)) then Continue;
     R := Default(TSpiderReport);
     R.Relation := F.Kind;
     N := FGraph.Nodes[F.Src];
@@ -1875,9 +1952,9 @@ begin
     R.TargetColumn := C + 1;
     R.Provider := F.Provider;
     R.Encoding := EncodingOf(F.Session);
-    R.Outdated := (F.Fence < FGraph.Fence) or (F.SiteState = wfStale);
+    R.Outdated := Outdated;
     if R.Outdated then R.Reason := 'from before the last change'
-    else if F.SiteState <> wfMatched then R.Reason := 'in a file that is not open'
+    else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'
     else R.Reason := 'reported use';
     if Count = Length(Result) then SetLength(Result, Count * 2 + 32);
@@ -1888,23 +1965,28 @@ begin
 end;
 
 function TSpiderDiscovery.Gaps(Limit: Integer): TArray<String>;
-var I: Integer; C: TCoverage; S, What: String; K: TQuestionKind;
+var I, Left: Integer; C: TCoverage; S, What: String; K: TQuestionKind;
 begin
   Result := nil;
+  Left := 0;
+  if FSkipped > 0 then
+    Result := ['outline: ' + Several(FSkipped, 'open file is', 'open files are') + ' beyond the limit of ' + IntToStr(DiscoveryFileLimit)];
   for I := 0 to FGraph.CoverageCount - 1 do begin
-    if Length(Result) = Limit then Break;
     C := FGraph.Coverage[I];
-    if not C.Gap or ((FState <> asNone) and (FScopes.IndexOf(C.Scope) < 0)) then Continue;
+    if not C.Gap or ((FState <> asNone) and not FScopes.ContainsKey(C.Scope)) then Continue;
     // Uses are stored with the calls of the same answer, which has the same limits.
     if StartsStr('uses|', C.Scope) and (C.AdmissionLoss = alNone) then Continue;
+    if Length(Result) >= Limit then begin Inc(Left); Continue end;
     S := C.Reason;
     if C.Stale then S := 'not asked again since the last change'
+    else if C.AdmissionLoss = alInvalidBatch then S := 'the answer does not fit together, so nothing of it is shown'
     else if C.Capped or (C.AdmissionLoss <> alNone) then S := 'cut off, there is more'
     else if (S = '') and (C.Unmaterialized > 0) then S := Several(C.Unmaterialized, 'item was', 'items were') + ' not understood';
     What := Copy(C.Scope, 1, Pos('|', C.Scope + '|') - 1);
     for K := Low(K) to High(K) do if What = MethodOf[K] then What := TitleOf[K];
     Result := Result + [What + ': ' + S];
   end;
+  if Left > 0 then Result := Result + [Several(Left, 'more gap is', 'more gaps are') + ' not shown'];
 end;
 
 end.

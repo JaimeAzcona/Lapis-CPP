@@ -23,7 +23,7 @@ Each was first reproduced on the unchanged source of `b2829c2`.
 | Separate batches for deep analysis | They ended at any input, which was H4. An explicit request now just waits for its turn. |
 | Cost classes for methods | A rest in proportion to the measured time does the same without a table that somebody must maintain. |
 | Leases suspended for good, a global limit of owed answers | They caused H3. The server that owes an answer is held alone. |
-| One request in all | One for each server and two in all. Servers are separate processes. |
+| One request in all | One for each server and two in all. Servers are separate processes. The two do not include cancelled requests that a server still owes; the one for each server does. |
 
 **Kept:** one outstanding request for each server, cancelled ones included; the editor first; fixed limits for queues, replies and stored items; rejection of anything asked about an older text; no additional process and no file-based cancellation of Pyright.
 
@@ -69,6 +69,25 @@ Only in a build with `LAPIS_SPIDER_SEMANTICS`. A list below the graph shows the 
 `tests/lazarus/test-ide-discovery.ps1` builds this IDE and drives it on a hidden desktop with both real servers. It passed five times in a row. With clangd suspended, typing went on after 62–105 ms (time until the test saw the change), Cancel worked, and the IDE closed within 150 ms and left no server.
 
 It found that the status said "done" while the last answers were still missing. That is corrected.
+
+## Independent review of `9210c14`
+
+A reviewer who had not written the code read all of it and reported 12 findings. Nine were reproduced on that commit with the new tests `symbols`, `honest` and `many`. The table says so where one was not.
+
+| | Finding | Now |
+| --- | --- | --- |
+| 1 | An answer that was half stored when the user asked about another symbol went into the new analysis. In the test, 960 uses of the wrong function | Dropped with the old analysis |
+| 2 | After an edit, the status still said that every question was answered, even when the reports had been thrown away | Incomplete, with the reason. *Resume* asks again |
+| 3 | More than 500 calls in the last item were cut without a word | A gap |
+| 4 | The list stopped at 1,000 rows and showed the oldest | Current ones first, and it says how many are left out |
+| 5 | A partial answer after an edit was called "not asked again" | The real reason |
+| 6 | Open files beyond 64 were not mentioned | Counted, and a gap |
+| 7 | Outgoing calls were taken as complete. The limit of clangd's references was judged by the editor's last search. Read in the code, not reproduced | Always a gap for Pyright and for clangd before 20. The graph's own answer is judged |
+| 8 | A number that is none raised an error, again in every tick | The answer is dropped once and named |
+| 9 | The list copied every stored fact at each refresh. Not reproduced as a delay | Copies only what it shows, 0.8 ms with 2,000 facts |
+| 10 | All calls of a function in a closed file were refused if the server called it a module | Kept |
+| 11 | Cancelled requests can add to the two in all | Intended, see above. Now written down |
+| 12 | A call outside of the text was dropped without a word | A gap |
 
 ## Test results of the first checkpoint
 

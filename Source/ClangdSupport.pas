@@ -54,7 +54,8 @@ type
     FIndex: TIndexState;
     FIndexed: String; // files so far, such as 3/13
     FNoReferenceLimit, FTriedWithout: Boolean; // the option is unknown to an old clangd
-    function OwnDatabase: Boolean;{$ENDIF}
+    function OwnDatabase: Boolean;
+    function LimitText(Count, Here: Integer; Changed: Boolean): String;{$ENDIF}
     function QueryDriverArg: String;
   protected
     function FindServer: String; override;
@@ -88,6 +89,7 @@ type
     property IndexState: TIndexState read FIndex;
     property IndexProgress: String read FIndexed;
     function ReferencesNote(Count: Integer): String; override;
+    function LimitNote(const FileName: String; Count, Here: Integer): String; override;
     function ReferencesScope: String; override;
     function AnswerScope(const Method: String): String; override;
     {$ENDIF}
@@ -267,6 +269,16 @@ end;
 // changed any number of them can be gone from the text. Half the limit is allowed
 // for them: more uses of one name are hardly deleted from one file.
 function TClangd.ReferencesNote(Count: Integer): String;
+begin
+  Result := LimitText(Count, ReferencesHere, AskedFileChanged);
+end;
+
+function TClangd.LimitNote(const FileName: String; Count, Here: Integer): String;
+begin
+  Result := LimitText(Count, Here, Touched(FileName));
+end;
+
+function TClangd.LimitText(Count, Here: Integer; Changed: Boolean): String;
 var Limit, Margin: Integer; Known: Boolean;
 begin
   Result := '';
@@ -278,8 +290,8 @@ begin
     Limit := ClangdResultLimit;
     Known := False;
   end;
-  if AskedFileChanged then Margin := Limit div 2 else Margin := Limit div 20;
-  if Count + ReferencesHere + Margin < Limit then Exit;
+  if Changed then Margin := Limit div 2 else Margin := Limit div 20;
+  if Count + Here + Margin < Limit then Exit;
   if not Known then
     Result := Format('This list may be incomplete: %d uses shown. This clangd stops at a limit that it does not tell, so other uses may be missing.', [Count])
   else
@@ -298,6 +310,8 @@ end;
 function TClangd.AnswerScope(const Method: String): String;
 begin
   Result := '';
+  // Older ones offer it, but always answer with an empty list.
+  if (Method = 'callHierarchy/outgoingCalls') and (FMajor < 20) then Result := 'This clangd may not report what a function calls.';
   if (Method <> 'textDocument/references') and (Method <> 'callHierarchy/incomingCalls') then Exit;
   if not BackgroundIndex then Result := 'Only open files and their headers were searched: the project index is off.'
   else if not OwnDatabase and (FLaunchedIndex = '') then
