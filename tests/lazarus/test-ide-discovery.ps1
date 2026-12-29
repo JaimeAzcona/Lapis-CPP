@@ -107,6 +107,18 @@ try {
     $ok = Wait-For { $script:said = Status; $said -match '^Outlines of (\d+) of \1 open files\.$' -and $said -notmatch ' 0 of' } 60000
     Start-Sleep -Milliseconds 300 # the list is filled five times in a second
     Check $ok "every open file is outlined by itself: $said"
+    # The list follows a new size of the window a moment later, in both directions.
+    function List-Fits {
+        $list = List; if (!$list) { return $false }
+        $inner = [IdeInput]::Bounds($list); $outer = [IdeInput]::Bounds([IdeInput]::GetParent($list))
+        [Math]::Abs($inner.R - $outer.R) -le 1 -and [Math]::Abs($inner.B - $outer.B) -le 1 -and [Math]::Abs($inner.L - $outer.L) -le 1
+    }
+    $before = [IdeInput]::Bounds((List))
+    [void][IdeInput]::ShowWindow($main, 9)
+    [void][IdeInput]::MoveWindow($main, 20, 20, 900, 640, $true)
+    Check (Wait-For { $now = [IdeInput]::Bounds((List)); ($now.R - $now.L) -lt ($before.R - $before.L) -and (List-Fits) } 3000) 'the list follows a smaller window'
+    [void][IdeInput]::ShowWindow($main, 3)
+    Check (Wait-For { $now = [IdeInput]::Bounds((List)); ($now.R - $now.L) -eq ($before.R - $before.L) -and (List-Fits) } 3000) 'and a larger one'
     $rows = Rows
     Check ([bool]($rows -match 'main.*uses.*add.*main\.cpp:6.*not validated')) "a use of add in main is reported ($($rows.Count) rows)"
     Check ([bool]($rows -match 'branch.*uses.*leaf.*tool\.py:6.*Pyright.*not validated')) 'and one of leaf in Python'

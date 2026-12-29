@@ -24,6 +24,8 @@ type
     FAll, FRows: TArray<TSpiderReport>; // as given, and each only once
     FGaps: TArray<String>;
     FDirty: Boolean;
+    FPlaced: TPoint; // the size that the controls inside have been placed for
+    FLate: Boolean;
     FReady: TReadyCheck;
     FOnAnalyze, FOnReveal: TNotifyEvent;
     FOnNavigate: TReportNavigate;
@@ -37,6 +39,8 @@ type
     procedure Open(Target: Boolean);
     procedure UpdateList;
     procedure UpdateButtons;
+  protected
+    procedure AlignControls(AControl: TControl; var RemainingClientRect: TRect); override;
   public
     // Stays hidden until Ready, so that the graph is painted before these native
     // controls are made.
@@ -148,6 +152,18 @@ begin
   inherited Destroy;
 end;
 
+// Placing and painting the list and the buttons again takes several ms, and a window that
+// is resized has much else to do. They follow with the timer, five times in a second.
+procedure TSpiderReports.AlignControls(AControl: TControl; var RemainingClientRect: TRect);
+begin
+  if Showing and (FPlaced.X > 0) and ((FPlaced.X <> ClientWidth) or (FPlaced.Y <> ClientHeight)) then begin
+    FLate := True;
+    Exit;
+  end;
+  inherited AlignControls(AControl, RemainingClientRect);
+  if Showing then FPlaced := Classes.Point(ClientWidth, ClientHeight);
+end;
+
 procedure TSpiderReports.Changed(Sender: TObject);
 begin
   FDirty := True; // the timer shows many changes at once
@@ -160,6 +176,11 @@ begin
     if not FReady() then Exit;
     Visible := True;
     if Assigned(FOnReveal) then FOnReveal(Self);
+  end;
+  if FLate then begin
+    FLate := False;
+    FPlaced := Classes.Point(0, 0);
+    ReAlign;
   end;
   if not FDiscovery.Visible then Exit;
   QueryPerformanceCounter(Began);
