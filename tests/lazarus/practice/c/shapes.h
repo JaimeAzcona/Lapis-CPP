@@ -1,3 +1,4 @@
+/* note */
 #pragma once
 struct pair { int first, second; };
 int area(int w, int h); // @decl area

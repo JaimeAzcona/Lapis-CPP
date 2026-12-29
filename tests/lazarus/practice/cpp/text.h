@@ -1,3 +1,4 @@
+/* note */
 #pragma once
 namespace text {
 int scale(int value); // @decl scale.text

@@ -1,3 +1,4 @@
+/* note */
 #pragma once
 int text_length(const char *s); // @decl text_length
 void text_copy(char *to, const char *from); // @decl text_copy

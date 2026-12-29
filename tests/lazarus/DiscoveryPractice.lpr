@@ -302,11 +302,14 @@ begin
 end;
 
 // Whether the current reports lead from this use to its definition, and nowhere else than
-// there or to a declaration of the same function.
+// there or to a declaration of the same function. The project index is off, so clangd knows a
+// definition only from a file that is open. If it is closed, the declaration must be there.
+var Declared: Integer; // how often that was so
 function Judge(const U: TMark; out Said: String): Boolean;
-var R: TSpiderReport; Target, M: TMark; Same, Found: Boolean;
+var R: TSpiderReport; Target, M: TMark; Same, Found, Header: Boolean;
 begin
   Found := False;
+  Header := False;
   Said := '';
   Target := DefOf(U);
   for R in D.Reports(False, MaxInt) do begin
@@ -314,6 +317,7 @@ begin
     Same := SameFileName(R.TargetPath, Target.Path) and (R.TargetLine = Target.Line);
     Found := Found or Same;
     for M in Decls + Defs do Same := Same or (((M.Id = U.Id) or (M.Id = U.Other)) and SameFileName(R.TargetPath, M.Path) and (R.TargetLine = M.Line));
+    for M in Decls do Header := Header or ((M.Id = U.Id) and SameFileName(R.TargetPath, M.Path) and (R.TargetLine = M.Line));
     if not Same and OnDisk(R, U.Id) then begin
       Inc(Unsaved);
       Say(Format('DIFFERS %s: %s is the place in the saved text, but the file is not saved', [U.Id, Where(R.TargetPath, R.TargetLine)]));
@@ -321,9 +325,28 @@ begin
     end;
     if not Same then Said := Said + Format(' [%s %s at %s]', [IfThen(R.Relation = wrCalls, 'may call', 'uses'), R.Target, Where(R.TargetPath, R.TargetLine)]);
   end;
+  if not Found and Header and (Said = '') and (Pos('py ', U.Id) = 0) and (FindEditor(Target.Path) = nil) then begin
+    Inc(Declared);
+    Found := True;
+    Say(Format('DECLARATION of %s is all that is reported, the file of its definition is closed', [U.Id]));
+  end;
   Result := Found and (Said = '');
   if Said <> '' then Said := 'wrong:' + Said;
   if not Found then Said := 'definition not reported ' + Said;
+end;
+
+procedure ExplainGaps;
+var S: String;
+begin for S in D.Gaps do Say('     ' + S) end;
+
+// What there is about a use that was judged wrong.
+procedure Explain(const U: TMark);
+var R: TSpiderReport;
+begin
+  for R in D.Reports(False, MaxInt) do
+    if (R.Target = U.Name) or (LastName(R.Target) = U.Name) then
+      Say(Format('     %s:%d %s in %s%s, outdated %s', [Where(R.Path, R.Line), R.Column, R.Target, Where(R.TargetPath, R.TargetLine), IfThen(FindEditor(R.TargetPath) = nil, ' (closed)'), BoolToStr(R.Outdated, True)]));
+  ExplainGaps;
 end;
 
 { The window }
@@ -503,7 +526,7 @@ begin
           end;
       end else if (Name <> LastName(R.Target)) and (Name <> 'surface') then begin
         Inc(Bad);
-        if Bad <= 3 then Fail(Format('%s: %s has "%s", but the current report says %s', [After, Where(Path, R.Line), Name, R.Target]));
+        if Bad <= 3 then Fail(Format('%s: %s has "%s", but the current report says %s', [After, Where(Path, R.Line) + IfThen(FindEditor(Path) = nil, ' (closed)'), Name, R.Target]));
       end;
     end;
   finally L.Free end;
@@ -591,7 +614,7 @@ begin
       E.Text.LogicalCaretXY := Point(Pos('note', E.Text.Lines[I]) + 4, I + 1);
       Exit;
     end;
-  E.Text.LogicalCaretXY := Point(1, 1);
+  Need(False, 'there is no note in ' + E.FileName);
 end;
 
 procedure UndoTo(E: TEditor; const Text: String);
@@ -884,34 +907,62 @@ begin
   Before := GetTickCount64;
   if not Finish then Fail('the analysis does not end: ' + D.Status);
   U := UseAgain(U);
-  if Judge(U, Said) then Said := 'right' else Fail(U.Id + ' at ' + Where(U.Path, U.Line) + ', which is ' + Where(DefOf(U).Path, DefOf(U).Line) + ': ' + Said);
+  if Judge(U, Said) then Said := 'right'
+  else begin
+    Fail(U.Id + ' at ' + Where(U.Path, U.Line) + ', which is ' + Where(DefOf(U).Path, DefOf(U).Line) + ': ' + Said);
+    Explain(U);
+  end;
   Say(Format('analyze %s: %s after %d ms, %s', [U.Id, Said, GetTickCount64 - Before, D.Status]));
 end;
 
-var Sure: Integer; // validated uses seen
+var Sure, Reopened: Integer; // validated uses seen, how often main.c was opened again for them
 // The function around a use in C, whose uses of the same file can be validated.
 procedure WorkValidate;
-var U: TMark; S, Why: String; L: TStringList; K: Integer;
+var Id: String;
+
+  procedure Ask;
+  var U: TMark; S, Why: String; L: TStringList; K: Integer;
+  begin
+    ReadMarks;
+    for U in Uses_ do if U.Id = Id then Break;
+    L := LinesOf(U.Path);
+    try
+      K := U.Line - 1;
+      while Pos(' use_', L[K]) = 0 do Dec(K);
+      U.Line := K + 1;
+      U.Column := Pos(' use_', L[K]) + 1;
+      U.Name := WordAt(L[K], U.Column);
+    finally L.Free end;
+    Analyze(U);
+    if not Finish then Fail('the analysis does not end: ' + D.Status);
+    CheckReports('analysis of ' + U.Name);
+    Inc(Sure, D.Validated);
+    Why := '';
+    if D.Validated = 0 then
+      for S in D.Gaps do if Pos('check of a use', S) = 1 then Why := ', ' + S;
+    Say(Format('analyze %s: %d validated%s', [U.Name, D.Validated, Why]));
+  end;
+
+const Here: array[0..3] of String = ('c plus_one', 'c pick', 'c factorial', 'c make_pair');
+var Path: String;
 begin
-  if FindEditor(Root + 'c\main.c') = nil then Exit;
-  ReadMarks;
-  repeat U := Uses_[Random(Length(Uses_))] until (Pos('c ', U.Id) = 1) and SameFileName(DefOf(U).Path, U.Path);
-  L := LinesOf(U.Path);
-  try
-    K := U.Line - 1;
-    while Pos(' use_', L[K]) = 0 do Dec(K);
-    U.Line := K + 1;
-    U.Column := Pos(' use_', L[K]) + 1;
-    U.Name := WordAt(L[K], U.Column);
-  finally L.Free end;
-  Analyze(U);
-  if not Finish then Fail('the analysis does not end: ' + D.Status);
-  CheckReports('analysis of ' + U.Name);
-  Inc(Sure, D.Validated);
-  Why := '';
-  if D.Validated = 0 then
-    for S in D.Gaps do if Pos('check of a use', S) = 1 then Why := ', ' + S;
-  Say(Format('analyze %s: %d validated%s', [U.Name, D.Validated, Why]));
+  Path := Root + 'c\main.c';
+  Id := Here[Random(4)];
+  Activate(Path);
+  Ask;
+  if D.Validated > 0 then Exit;
+  // As the product says: save all and open the file again.
+  ShowSource;
+  Step := stSave;
+  Command('File|Save All');
+  Activate(Path);
+  Step := stClose;
+  Command('File|Close');
+  Activate(Path);
+  WaitFor(ServersReady, 30000);
+  Ask;
+  Inc(Reopened);
+  if D.Validated = 0 then begin Fail('nothing is validated although all is saved and main.c was opened again'); ExplainGaps end;
 end;
 
 procedure WorkCancel;
@@ -1003,7 +1054,7 @@ begin
   if Pos('main', Path) > 0 then Activate(Path); // so that each server has a file
 end;
 
-var Late, Declared: Integer;
+var Late: Integer;
 procedure WorkCommand;
 var U: TMark; Shown: String;
 begin
@@ -1083,7 +1134,10 @@ begin
   U := RandomUse;
   Analyze(U);
   if not Finish then Fail('the analysis does not end: ' + D.Status);
-  if not Judge(U, Said) then Fail(U.Id + ' at ' + Where(U.Path, U.Line) + ', which is ' + Where(DefOf(U).Path, DefOf(U).Line) + ': ' + Said);
+  if not Judge(U, Said) then begin
+    Fail(U.Id + ' at ' + Where(U.Path, U.Line) + ', which is ' + Where(DefOf(U).Path, DefOf(U).Line) + ': ' + Said);
+    Explain(U);
+  end;
   CheckReports(Title);
   Clangd := 0; Node := 0;
   for P in MyServers do if SameText(P.szExeFile, 'node.exe') then Inc(Node) else Inc(Clangd);
@@ -1114,7 +1168,7 @@ begin
       if (Sabotage = 'raise') and (Count = 5) then raise Exception.Create('on purpose');
       Works[N]();
     except on E: Exception do begin Fail('exception in ' + StepName[Step] + ': ' + E.Message); DumpExceptionBackTrace(Output) end end;
-    if (Sabotage = 'hang') and (Count = 5) then Sleep(1500);
+    if (Sabotage = 'hang') and (Count = 5) then begin Step := stType; Sleep(1500) end;
     if Sabotage = 'handles' then for I := 1 to 20 do CreateSolidBrush(I);
     Inc(Count);
     Step := stRest;
@@ -1130,8 +1184,8 @@ begin
   Check((Now.Gdi < First.Gdi + 100) and (Now.User < First.User + 100) and (Now.Handles < First.Handles + 200),
     Format('from the first rest to the last: handles %d to %d, GDI %d to %d, USER %d to %d, private %.2f to %.2f MiB',
     [First.Handles, Now.Handles, First.Gdi, Now.Gdi, First.User, Now.User, First.Bytes / MiB, Now.Bytes / MiB]));
-  Check(Sure > 0, Format('%d validated uses were looked at', [Sure]));
-  Say(Format('%d things done, %d servers killed, %d questions about changed files, %d places in unsaved files differed, %d jumps right only the second time, %d to a declaration', [Count, Kills, Prompts, Unsaved, Late, Declared]));
+  Check(Sure > 0, Format('%d validated uses were looked at, main.c was opened again for them %d times', [Sure, Reopened]));
+  Say(Format('%d things done, %d servers killed, %d questions about changed files, %d places in unsaved files differed, %d jumps right only the second time, %d times only a declaration', [Count, Kills, Prompts, Unsaved, Late, Declared]));
   if Sabotage <> 'close' then Command('File|Save All');
 end;
 
@@ -1196,7 +1250,7 @@ begin
   Longest := 0;
   Slowest := '';
   for S := Low(S) to High(S) do begin
-    if (S > stCheck) and (Watch.Longest[S] > Longest) then Longest := Watch.Longest[S];
+    if (Watch.Longest[S] > Longest) then Longest := Watch.Longest[S];
     Slowest := Slowest + Format('%s %d, ', [StepName[S], Watch.Longest[S]]);
   end;
   Say('longest wait for the UI thread, ms: ' + Slowest + Format('%d over 50, %d over 200', [Watch.Over50, Watch.Over200]));
