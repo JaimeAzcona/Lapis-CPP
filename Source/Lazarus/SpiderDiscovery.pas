@@ -1,0 +1,1827 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What Spiderweb learns from the language servers.
+//
+// By itself it asks for the outlines of open files and for the definitions of what they
+// call. When the user asks about one symbol, it also asks for references and possible
+// calls. Everything is stored as a report of the server with its place in the text.
+// Nothing here proves a relationship, so nothing here is ever shown as validated.
+//
+// An analysis that the user started ends when it is done or when the user cancels it.
+// The editor, typing and a hidden graph only make it wait. A change of any text makes
+// all earlier reports outdated, and the analysis then asks again from its beginning.
+unit SpiderDiscovery;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, SpiderGraph, SpiderBroker;
+
+const
+  // The production gate, see docs/milestones/M8_ACCEPTANCE.md. Only a test build opens
+  // it. No setting, file or variable does.
+  SemanticDiscoveryAdmitted = {$IFDEF LAPIS_SPIDER_SEMANTICS}True{$ELSE}False{$ENDIF};
+
+  DiscoveryNames = 64;       // definitions asked for one file
+  DiscoveryQuestions = 256;  // without the user, until a text changes
+  AnalysisQuestions = 512;   // for one analysis, repeated ones included
+  AnalysisItems = 4;         // symbols followed when a place has several
+  AnalysisSites = 500;       // stored for one answer
+  AnalysisAttempts = 3;      // of one question that fails
+  StoringMs = 5;             // in one tick
+  AnalysisWaits = 12;        // for a server that does not answer, 5 s each
+  DiscoveryStore = 24 * 1024 * 1024;
+
+type
+  // Open files, the active one first.
+  TDiscoveryFiles = function: TArray<String> of object;
+
+  TAnalysisState = (asNone, asRunning, asCancelled, asComplete, asIncomplete);
+
+  TOutlineSymbol = record
+    Name, Plain, Qualified: String; // Plain: without the scopes that some servers add
+    Kind: TNodeKind;
+    Line, Column, EndLine, EndColumn: Integer; // as the server counts, from 0
+    Node: Integer;
+  end;
+
+  // One report, ready to be shown.
+  TSpiderReport = record
+    Relation: TRelation;
+    Source, Target: String; // names
+    Path, Provider, Reason: String;
+    Line, Column: Integer; // from 1, Column in the units of the server
+    TargetPath: String;
+    TargetLine, TargetColumn: Integer;
+    Outdated: Boolean;
+  end;
+
+  TSpiderDiscovery = class
+  private type
+    TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing);
+    TQuestion = class
+      Kind: TQuestionKind;
+      Explicit: Boolean;
+      Path, Name, Scope: String;
+      Line, Column, Size: Integer; // of the name, as the server counts
+      Owner: Integer; // node around the place
+      Item: String; // of the call hierarchy, as the server wrote it
+      Epoch: Int64; // when it was thought of
+      Attempts, Waits: Integer;
+      NotBefore: QWord;
+      Ticket: Int64;
+      // The answer, until it is stored.
+      Items: TArray<String>;
+      Seen, Skipped: Integer;
+    end;
+    TQuestions = TObjectList<TQuestion>;
+    TFile = class
+      Path: String;
+      Revision: Int64;
+      Outlined: Int64; // the epoch of the outline, 0 for none
+      Outline: TArray<TOutlineSymbol>;
+      Seek: Boolean; // its names are still to be read
+      Unasked: Integer; // names beyond the limit
+    end;
+    TSeed = record
+      Path, Name, LineText: String;
+      Line, Column, Size: Integer;
+      Ordinal, Total: Integer; // among the places of this name in the file
+    end;
+    // How far the first of FStoring has come.
+    TProgress = record
+      Phase, Next: Integer;
+      List: TArray<TOutlineSymbol>;
+      Stack: TArray<Integer>;
+      Places: TLspLocations;
+      Facts, Uses_: TArray<TWebFact>; // Uses_: what a call hierarchy says about others than functions
+      Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Src, Dst: Integer;
+    end;
+  private
+    FServers: TLspManager;
+    FFiles: TDiscoveryFiles;
+    FBroker: TGraphBroker;
+    FGraph: TWebGraph;
+    FTimer: TTimer;
+    FOpen: TObjectList<TFile>;
+    // To be asked by itself, for the analysis, sent, without an answer, and answered.
+    FPassive, FFrontier, FAsked, FFailed, FStoring: TQuestions;
+    FProgress: TProgress;
+    FAnalysisEpoch: Int64;
+    FStamp, FContent, FLeases, FEpoch: Int64;
+    FHeld: TArray<Int64>; // connections seen at the last look
+    FSequence: QWord;
+    FPassiveCount, FQuestionCount, FDone, FGaps: Integer;
+    FSeed: TSeed;
+    FState: TAnalysisState;
+    FProblem: String;
+    FScopes: TStringList; // of the analysis
+    FTarget: Integer; // what the name of the analysis stands for, by its definition
+    FAnswered: TDictionary<String, Boolean>; // names asked by itself, in this epoch
+    FEnabled, FVisible, FTicking: Boolean;
+    // While an answer is stored: the server and the folder that it is valid for. All
+    // nodes of its reports get them, also those in files of other servers.
+    FSession: TLspSession;
+    FRoot, FConfig: String;
+    FText: String; // of FTextPath, with the beginning of each line
+    FTextPath: String;
+    FLines: TArray<Integer>;
+    FOnChange: TNotifyEvent;
+    FLongestUs: Int64;
+    FLongestKind: String;
+    procedure Timer(Sender: TObject);
+    procedure Changed;
+    function Leases: Int64;
+    function LostServer: Boolean;
+    function FileOf(const Path: String): TFile;
+    function TextOf(const Path: String; out Text: String): Boolean;
+    procedure Refresh;
+    procedure ForgetPassive;
+    procedure RestartAnalysis;
+    procedure BeginAnalysis;
+    procedure Conclude;
+    function Ask(Question: TQuestion): Boolean;
+    procedure PumpAnalysis;
+    procedure PumpPassive;
+    procedure Receive(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+    procedure Failed(Question: TQuestion; Outcome: TGraphOutcome; const Error: String);
+    // Storing the largest answer takes some 40 ms, so each tick does a small part of it.
+    procedure Digest;
+    function StoreStep(Question: TQuestion): Boolean; // True when all is stored
+    function OutlineStep(Question: TQuestion): Boolean;
+    function DefinitionStep(Question: TQuestion): Boolean;
+    function ReferencesStep(Question: TQuestion): Boolean;
+    function PrepareStep(Question: TQuestion): Boolean;
+    function CallsStep(Question: TQuestion): Boolean;
+    procedure SeekNames(F: TFile);
+    function FileNode(const Path: String): Integer;
+    function NewNode(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
+    function NodeAt(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
+    function OwnerAt(const Path: String; Line, Column: Integer): Integer;
+    function UseContext(const Path: String): Boolean;
+    function InContext(F: TFile): Boolean;
+    procedure ReadLines(const Path: String);
+    procedure DropLines;
+    function LineText(Line: Integer; out Text: String): Boolean; // from 0
+    function ScopeOf(Question: TQuestion): String;
+    function SeedNode: Integer;
+    function NewFact(Question: TQuestion; Relation: TRelation; Src, Dst: Integer; const Path: String;
+      Line, Column, EndLine, EndColumn: Integer; out Fact: TWebFact): Boolean;
+    procedure Store(Question: TQuestion; Relation: TRelation; const Scope: String; const Facts: TArray<TWebFact>;
+      Count, Mapped: Integer; Capped: Boolean; const Reason: String = '');
+    procedure Gap(Question: TQuestion; Answer: TAnswer; const Reason: String);
+    function Place(const Path, Text: String; Line, Column: Integer; out Seed: TSeed): Boolean;
+    function SeedMoved: Boolean;
+  protected
+    property Servers: TLspManager read FServers;
+    function NewBroker(Permit: TGraphPermit): TGraphBroker; virtual;
+    function Clock: QWord; virtual;
+  public
+    // Without a permit only the product's own applies, which is closed. Without a timer
+    // the owner calls Tick, as the tests do.
+    constructor Create(Servers: TLspManager; Files: TDiscoveryFiles; Permit: TGraphPermit = nil; WithTimer: Boolean = True);
+    destructor Destroy; override;
+    procedure Tick;
+    // Asks about the symbol at a place of an open file (from 1, bytes). '' or why not.
+    function Analyze(const Path: String; Line, Column: Integer): String;
+    procedure Cancel;
+    // Goes on with a cancelled analysis, or asks again what had no answer.
+    procedure Resume;
+    function CanResume: Boolean;
+    // One line for the user, always with what is still missing.
+    function Status: String;
+    function Outlined: Integer; // open files whose current outline is here
+    // Of the analysis, or of everything if there is none. Newest answers last.
+    function Reports(AnalysisOnly: Boolean; Limit: Integer = 1000): TArray<TSpiderReport>;
+    // Questions without a complete answer, as text.
+    function Gaps(Limit: Integer = 100): TArray<String>;
+    // Hidden: nothing is asked, and nothing is lost.
+    procedure SetVisible(Value: Boolean);
+    procedure SetEnabled(Value: Boolean);
+    property Visible: Boolean read FVisible write SetVisible;
+    // Off: asks nothing by itself. For the control runs of the tests.
+    property Enabled: Boolean read FEnabled write SetEnabled;
+    property State: TAnalysisState read FState;
+    property Subject: String read FSeed.Name;
+    property Done: Integer read FDone;
+    property Graph: TWebGraph read FGraph;
+    property Broker: TGraphBroker read FBroker;
+    property LongestUs: Int64 read FLongestUs; // of one tick or answer. Measurement only
+    property LongestKind: String read FLongestKind;
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
+  end;
+
+const
+  OutlineMethod = 'textDocument/documentSymbol';
+  DefinitionMethod = 'textDocument/definition';
+  ReferencesMethod = 'textDocument/references';
+  PrepareMethod = 'textDocument/prepareCallHierarchy';
+  IncomingMethod = 'callHierarchy/incomingCalls';
+  OutgoingMethod = 'callHierarchy/outgoingCalls';
+
+// Which methods the graph may use with which server. Nothing while the gate is closed.
+function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
+
+type
+  TNamePlace = record Name: String; Line, First: Integer end; // both from 1, bytes
+// Names that a bracket follows, in text order. Only a hint where to ask: comments,
+// texts, preprocessor lines and keywords are left out as far as this can tell.
+function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
+
+implementation
+
+uses Windows, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, EditorPositions;
+
+const
+  LongestText = 262144; // read for names, and outlined without the user
+  Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
+  MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
+    (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod);
+  FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
+    (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy);
+  RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
+    (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls);
+  TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
+    ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls');
+
+function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
+begin
+  Result := SemanticDiscoveryAdmitted and
+    (SameText(Session.ServerName, 'clangd') or SameText(Session.ServerName, 'Pyright')) and
+    ((Method = OutlineMethod) or (Method = DefinitionMethod) or (Method = ReferencesMethod) or
+     (Method = PrepareMethod) or (Method = IncomingMethod) or (Method = OutgoingMethod));
+end;
+
+{ Text }
+
+function LineOf(const Text: String; Line: Integer; out Start: Integer): String; // Line from 1
+var I: Integer;
+begin
+  Start := 1;
+  I := 1;
+  while (Line > 1) and (I <= Length(Text)) do begin
+    if (Text[I] = #10) or ((Text[I] = #13) and ((I = Length(Text)) or (Text[I + 1] <> #10))) then begin
+      Dec(Line);
+      Start := I + 1;
+    end;
+    Inc(I);
+  end;
+  if Line > 1 then begin Start := 0; Exit('') end;
+  I := Start;
+  while (I <= Length(Text)) and not (Text[I] in [#10, #13]) do Inc(I);
+  Result := Copy(Text, Start, I - Start);
+end;
+
+function IsKeyword(const S: String; Python: Boolean): Boolean;
+const
+  Cpp = ' if for while switch return sizeof alignof alignas catch decltype noexcept static_assert typeid defined ' +
+    'new delete throw operator co_await co_yield co_return requires explicit __attribute__ __declspec _Static_assert _Alignof ' +
+    'static_cast dynamic_cast const_cast reinterpret_cast int char bool float double long short unsigned signed void auto ';
+  Py = ' if elif while for in is not and or return yield await lambda assert del raise except with print from import class def match case ';
+begin
+  if Python then Result := (S <> 'print') and (Pos(' ' + S + ' ', Py) > 0)
+  else Result := Pos(' ' + S + ' ', Cpp) > 0;
+end;
+
+function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
+var I, Start, Line, LineStart, Count, K: Integer; Quote: Char; Triple, Fresh: Boolean; Name, Before, Mark: String;
+
+  procedure NewLine;
+  begin
+    Inc(Line);
+    LineStart := I + 1;
+    Fresh := True;
+  end;
+
+  procedure SkipLine; // to its end, with the lines that a backslash adds
+  begin
+    while (I <= Length(Text)) and (Text[I] <> #10) do Inc(I);
+    while (I <= Length(Text)) and not Python and
+      ((Text[I - 1] = '\') or ((Text[I - 1] = #13) and (I > 2) and (Text[I - 2] = '\'))) do begin
+      NewLine;
+      Inc(I);
+      while (I <= Length(Text)) and (Text[I] <> #10) do Inc(I);
+    end;
+  end;
+
+begin
+  Result := nil;
+  Count := 0;
+  I := 1;
+  Line := 1;
+  LineStart := 1;
+  Fresh := True;
+  Before := '';
+  while I <= Length(Text) do begin
+    case Text[I] of
+      #10: begin NewLine; Inc(I) end;
+      #9, #13, ' ': Inc(I);
+      '#':
+        if Python or Fresh then SkipLine else begin Fresh := False; Inc(I) end;
+      '/':
+        if not Python and (Copy(Text, I, 2) = '//') then SkipLine
+        else if not Python and (Copy(Text, I, 2) = '/*') then begin
+          Inc(I, 2);
+          while (I <= Length(Text)) and (Copy(Text, I, 2) <> '*/') do begin
+            if Text[I] = #10 then NewLine;
+            Inc(I);
+          end;
+          Inc(I, 2);
+        end else begin Fresh := False; Inc(I) end;
+      '"', '''': begin
+        Fresh := False;
+        Quote := Text[I];
+        if not Python and (Quote = '"') and (I > 1) and (Text[I - 1] = 'R') then begin
+          Start := I + 1;
+          while (I <= Length(Text)) and (Text[I] <> '(') and (I - Start < 17) do Inc(I);
+          Mark := ')' + Copy(Text, Start, I - Start) + '"';
+          while (I <= Length(Text)) and (Copy(Text, I, Length(Mark)) <> Mark) do begin
+            if Text[I] = #10 then NewLine;
+            Inc(I);
+          end;
+          Inc(I, Length(Mark));
+          Fresh := False;
+          Continue;
+        end;
+        Triple := Python and (Copy(Text, I, 3) = StringOfChar(Quote, 3));
+        if Triple then Inc(I, 3) else Inc(I);
+        while I <= Length(Text) do begin
+          if Text[I] = '\' then begin
+            if (I < Length(Text)) and (Text[I + 1] = #10) then begin Inc(I); NewLine end
+            else Inc(I);
+          end else if Triple and (Copy(Text, I, 3) = StringOfChar(Quote, 3)) then begin Inc(I, 3); Break end
+          else if not Triple and (Text[I] = Quote) then begin Inc(I); Break end
+          else if Text[I] = #10 then begin
+            if not Triple then Break; // it was never closed
+            NewLine;
+          end;
+          Inc(I);
+        end;
+        Fresh := False;
+      end;
+    else
+      Fresh := False;
+      if not (Text[I] in Letters) then begin Inc(I); Before := ''; Continue end;
+      Start := I;
+      while (I <= Length(Text)) and (Text[I] in Letters) do Inc(I);
+      // 1'000 is one number.
+      if Text[Start] in ['0'..'9'] then begin
+        while (I < Length(Text)) and (Text[I] = '''') and (Text[I + 1] in Letters) do begin
+          Inc(I);
+          while (I <= Length(Text)) and (Text[I] in Letters) do Inc(I);
+        end;
+        Continue;
+      end;
+      Name := Copy(Text, Start, I - Start);
+      K := I;
+      while (K <= Length(Text)) and (Text[K] in [' ', #9]) do Inc(K);
+      if (K <= Length(Text)) and (Text[K] = '(') and not IsKeyword(Name, Python) and
+         not (Python and ((Before = 'def') or (Before = 'class'))) then begin
+        if Count = Length(Result) then SetLength(Result, Count * 2 + 32);
+        Result[Count].Name := Name;
+        Result[Count].Line := Line;
+        Result[Count].First := Start - LineStart + 1;
+        Inc(Count);
+      end;
+      Before := Name;
+    end;
+  end;
+  SetLength(Result, Count);
+end;
+
+function PlainName(const Name: String): String; // without its scopes
+var I: Integer;
+begin
+  Result := Name;
+  I := Pos('::', Result);
+  while I > 0 do begin
+    Delete(Result, 1, I + 1);
+    I := Pos('::', Result);
+  end;
+end;
+
+function KindOf(SymbolKind: Integer): TNodeKind;
+begin
+  case SymbolKind of
+    2..4: Result := nkGroup; // module, namespace, package
+    5, 10, 11, 23, 26: Result := nkType;
+    6, 9, 12, 25: Result := nkCallable;
+    7, 8, 22: Result := nkMember;
+  else Result := nkVariable end;
+end;
+
+type
+  TReportedPlace = record
+    Path, Name: String;
+    Kind: Integer; // 0 if none was given
+    Line, Column, EndLine, EndColumn: Integer; // all of it
+    NameLine, NameColumn, NameEndLine, NameEndColumn: Integer;
+  end;
+
+function ReadRange(Value: TJSONData; const Name: String; out L1, C1, L2, C2: Integer): Boolean;
+var R, P: TJSONData;
+  function Corner(const Which: String; out L, C: Integer): Boolean;
+  begin
+    P := TJSONObject(R).Find(Which);
+    Result := P is TJSONObject;
+    if not Result then Exit;
+    L := TJSONObject(P).Get('line', -1);
+    C := TJSONObject(P).Get('character', -1);
+    Result := (L >= 0) and (C >= 0) and (L < 10000000) and (C < 100000000);
+  end;
+begin
+  L1 := 0; C1 := 0; L2 := 0; C2 := 0;
+  Result := Value is TJSONObject;
+  if not Result then Exit;
+  R := TJSONObject(Value).Find(Name);
+  Result := (R is TJSONObject) and Corner('start', L1, C1) and Corner('end', L2, C2) and
+    ((L2 > L1) or ((L2 = L1) and (C2 >= C1)));
+end;
+
+// Location, LocationLink, CallHierarchyItem, SymbolInformation and DocumentSymbol.
+function ReadPlace(Value: TJSONData; const Path: String; out Place: TReportedPlace): Boolean;
+var O: TJSONObject; Uri: String;
+begin
+  Place := Default(TReportedPlace);
+  Result := False;
+  if not (Value is TJSONObject) then Exit;
+  O := TJSONObject(Value);
+  Place.Name := O.Get('name', '');
+  Place.Kind := O.Get('kind', 0);
+  if O.Find('location') is TJSONObject then O := TJSONObject(O.Find('location'));
+  Uri := O.Get('uri', O.Get('targetUri', ''));
+  if Uri = '' then Place.Path := Path
+  else if SameText(Copy(Uri, 1, 7), 'file://') then Place.Path := UriToPath(Uri);
+  if Place.Path = '' then Exit;
+  if (Length(Place.Path) > 1) and (Place.Path[2] = ':') then Place.Path[1] := UpCase(Place.Path[1]);
+  with Place do begin
+    if not ReadRange(O, 'range', Line, Column, EndLine, EndColumn) and
+       not ReadRange(O, 'targetRange', Line, Column, EndLine, EndColumn) then Exit;
+    if not ReadRange(O, 'selectionRange', NameLine, NameColumn, NameEndLine, NameEndColumn) and
+       not ReadRange(O, 'targetSelectionRange', NameLine, NameColumn, NameEndLine, NameEndColumn) then begin
+      NameLine := Line; NameColumn := Column; NameEndLine := EndLine; NameEndColumn := EndColumn;
+    end;
+  end;
+  Result := True;
+end;
+
+function Position(Line, Column: Integer): String;
+begin
+  Result := '{"line":' + IntToStr(Line) + ',"character":' + IntToStr(Column) + '}';
+end;
+
+function Within(Line, Column: Integer; const S: TOutlineSymbol): Boolean;
+begin
+  Result := ((Line > S.Line) or ((Line = S.Line) and (Column >= S.Column))) and
+    ((Line < S.EndLine) or ((Line = S.EndLine) and (Column < S.EndColumn)));
+end;
+
+{ TSpiderDiscovery }
+
+constructor TSpiderDiscovery.Create(Servers: TLspManager; Files: TDiscoveryFiles; Permit: TGraphPermit; WithTimer: Boolean);
+begin
+  inherited Create;
+  FServers := Servers;
+  FFiles := Files;
+  if not Assigned(Permit) then Permit := SemanticPermit;
+  FBroker := NewBroker(Permit);
+  // A question may have to wait for the rest that follows a slow one.
+  FBroker.Limits.BatchMs := 30000;
+  FBroker.Visible := False;
+  FGraph := TWebGraph.Create(DiscoveryStore);
+  FOpen := TObjectList<TFile>.Create;
+  FPassive := TQuestions.Create;
+  FFrontier := TQuestions.Create;
+  FAsked := TQuestions.Create;
+  FFailed := TQuestions.Create;
+  FStoring := TQuestions.Create;
+  FScopes := TStringList.Create;
+  FScopes.CaseSensitive := True;
+  FAnswered := TDictionary<String, Boolean>.Create;
+  FTarget := -1;
+  FEnabled := True;
+  FStamp := -1;
+  FContent := -1;
+  FEpoch := 1;
+  if WithTimer then begin
+    FTimer := TTimer.Create(nil);
+    FTimer.Enabled := False;
+    FTimer.Interval := 100;
+    FTimer.OnTimer := Timer;
+  end;
+end;
+
+destructor TSpiderDiscovery.Destroy;
+begin
+  FOnChange := nil;
+  FState := asNone;
+  FTimer.Free;
+  FBroker.Free; // ends every question
+  FAsked.Free;
+  FFrontier.Free;
+  FPassive.Free;
+  FFailed.Free;
+  FStoring.Free;
+  FScopes.Free;
+  FAnswered.Free;
+  FOpen.Free;
+  FGraph.Free;
+  inherited;
+end;
+
+function TSpiderDiscovery.NewBroker(Permit: TGraphPermit): TGraphBroker;
+begin
+  Result := TGraphBroker.Create(FServers, Permit);
+end;
+
+function TSpiderDiscovery.Clock: QWord;
+begin
+  Result := GetTickCount64;
+end;
+
+procedure TSpiderDiscovery.Timer(Sender: TObject);
+begin
+  Tick;
+end;
+
+procedure TSpiderDiscovery.Changed;
+begin
+  if Assigned(FOnChange) then FOnChange(Self);
+end;
+
+procedure TSpiderDiscovery.SetVisible(Value: Boolean);
+begin
+  if FVisible = Value then Exit;
+  FVisible := Value;
+  FBroker.Visible := Value;
+  if FTimer <> nil then FTimer.Enabled := Value;
+end;
+
+procedure TSpiderDiscovery.SetEnabled(Value: Boolean);
+begin
+  if FEnabled = Value then Exit;
+  FEnabled := Value;
+  FStamp := -1; // look at everything again
+  FContent := -1;
+  if not Value then ForgetPassive;
+end;
+
+// Changes when a server was started, stopped or connected again.
+function TSpiderDiscovery.Leases: Int64;
+var I: Integer;
+begin
+  Result := 0;
+  {$PUSH}{$Q-}{$R-}
+  for I := 0 to FServers.Count - 1 do Result := Result * 31 + FServers.Items[I].Lease;
+  {$POP}
+end;
+
+// A connection that was there has ended. Another server that starts says nothing about
+// what the others have answered.
+function TSpiderDiscovery.LostServer: Boolean;
+var I, K: Integer; Now: TArray<Int64>; Found: Boolean;
+begin
+  Now := nil;
+  for I := 0 to FServers.Count - 1 do
+    if FServers.Items[I].Lease <> 0 then Now := Now + [FServers.Items[I].Lease];
+  Result := False;
+  for I := 0 to High(FHeld) do begin
+    Found := False;
+    for K := 0 to High(Now) do Found := Found or (Now[K] = FHeld[I]);
+    Result := Result or not Found;
+  end;
+  FHeld := Now;
+end;
+
+function TSpiderDiscovery.FileOf(const Path: String): TFile;
+begin
+  for Result in FOpen do if SameFileName(Result.Path, Path) then Exit;
+  Result := nil;
+end;
+
+function TSpiderDiscovery.TextOf(const Path: String; out Text: String): Boolean;
+var S: TLspSession;
+begin
+  Text := '';
+  S := FServers.Find(Path);
+  Result := (S <> nil) and Assigned(S.ReadBuffer) and S.ReadBuffer(Path, Text);
+end;
+
+// The outcomes arrive while the broker cancels, and find nothing here any more.
+procedure TSpiderDiscovery.ForgetPassive;
+var I: Integer; Tickets: TArray<Int64>; Ticket: Int64;
+begin
+  FPassive.Clear;
+  Tickets := nil;
+  for I := FAsked.Count - 1 downto 0 do
+    if not FAsked[I].Explicit then begin
+      Tickets := Tickets + [FAsked[I].Ticket];
+      FAsked.Delete(I);
+    end;
+  for Ticket in Tickets do FBroker.Cancel(Ticket);
+end;
+
+// Looks for changes. Everything that is asked or stored afterwards belongs to FEpoch.
+procedure TSpiderDiscovery.Refresh;
+var Path: String; Paths: TArray<String>; F: TFile; S: TLspSession; Content, Now: Int64; Kept: TObjectList<TFile>; Q: TQuestion; Outdated: Boolean;
+begin
+  Now := Leases;
+  if (LspMutations = FStamp) and (Now = FLeases) then Exit;
+  Content := LspMutations - LspOpenings;
+  Outdated := LostServer or (Content <> FContent);
+  FContent := Content;
+  FLeases := Now;
+  if Outdated then begin
+    Inc(FEpoch);
+    FStoring.Clear;
+    FProgress := Default(TProgress);
+    DropLines;
+    // What else depends on the change is not known, so nothing stays current.
+    FGraph.Invalidate('');
+    FPassiveCount := 0;
+    FAnswered.Clear;
+    if (FGraph.AccountedBytes > DiscoveryStore div 2) or (FGraph.CoverageCount > 8192) then begin
+      FGraph.Free;
+      FGraph := TWebGraph.Create(DiscoveryStore);
+      for F in FOpen do F.Outlined := 0;
+    end;
+  end;
+  FStamp := LspMutations;
+  Paths := FFiles();
+  Kept := TObjectList<TFile>.Create;
+  try
+    for Path in Paths do begin
+      S := FServers.Find(Path);
+      if (Path = '') or (S = nil) or (Kept.Count = 64) then Continue;
+      F := FileOf(Path);
+      if F = nil then begin
+        F := TFile.Create;
+        F.Path := Path;
+      end else FOpen.Extract(F);
+      if F.Revision <> S.DocumentRevision(Path) then begin
+        F.Revision := S.DocumentRevision(Path);
+        F.Outline := nil;
+        F.Outlined := 0;
+      end;
+      Kept.Add(F);
+    end;
+  finally
+    FOpen.Free;
+    FOpen := Kept;
+  end;
+  ForgetPassive;
+  if FEnabled then
+    for F in FOpen do
+      if F.Outlined <> FEpoch then begin
+        Q := TQuestion.Create;
+        Q.Kind := qkOutline;
+        Q.Path := F.Path;
+        Q.Epoch := FEpoch;
+        FPassive.Add(Q);
+      end else F.Seek := True;
+  if Outdated and (FState = asRunning) then RestartAnalysis;
+  Changed;
+end;
+
+procedure TSpiderDiscovery.Tick;
+var Began, Ended, Rate: Int64;
+begin
+  if FTicking then Exit;
+  FTicking := True;
+  QueryPerformanceCounter(Began);
+  try
+    Refresh;
+    Digest;
+    if FVisible then begin
+      PumpAnalysis;
+      PumpPassive;
+    end;
+  finally FTicking := False end;
+  QueryPerformanceCounter(Ended);
+  QueryPerformanceFrequency(Rate);
+  Ended := (Ended - Began) * 1000000 div Rate;
+  if Ended > FLongestUs then begin FLongestUs := Ended; FLongestKind := 'tick' end;
+end;
+
+{ The analysis }
+
+// Finds the name at a place, and what tells it from others of the same name.
+function TSpiderDiscovery.Place(const Path, Text: String; Line, Column: Integer; out Seed: TSeed): Boolean;
+var S: String; First, Last, Start, I: Integer; Session: TLspSession;
+begin
+  Result := False;
+  Seed := Default(TSeed);
+  S := LineOf(Text, Line, Start);
+  if (Start = 0) or (Column < 1) or (Column > Length(S) + 1) then Exit;
+  First := Column;
+  while (First > 1) and (S[First - 1] in Letters) do Dec(First);
+  Last := Column;
+  while (Last <= Length(S)) and (S[Last] in Letters) do Inc(Last);
+  if (Last = First) or (S[First] in ['0'..'9']) then Exit;
+  Session := FServers.Find(Path);
+  if (Session = nil) or not TryLspOffset(S, First, Seed.Column, Session.Encoding) or
+     not TryLspOffset(S, Last, Seed.Size, Session.Encoding) then Exit;
+  Dec(Seed.Size, Seed.Column);
+  Seed.Path := Path;
+  Seed.Name := Copy(S, First, Last - First);
+  Seed.LineText := Trim(S);
+  Seed.Line := Line - 1;
+  Inc(Start, First - 1);
+  I := Pos(Seed.Name, Text);
+  while I > 0 do begin
+    if ((I = 1) or not (Text[I - 1] in Letters)) and
+       ((I + Length(Seed.Name) > Length(Text)) or not (Text[I + Length(Seed.Name)] in Letters)) then begin
+      Inc(Seed.Total);
+      if I <= Start then Seed.Ordinal := Seed.Total;
+    end;
+    I := Pos(Seed.Name, Text, I + Length(Seed.Name));
+  end;
+  Result := True;
+end;
+
+// Finds the symbol of the analysis again in a text that has changed. True if it cannot
+// be told which one it is: another symbol of the same name must not take its place.
+function TSpiderDiscovery.SeedMoved: Boolean;
+var Text: String; I, N, K, Line, LineStart: Integer; Found: TSeed;
+begin
+  Result := True;
+  if not TextOf(FSeed.Path, Text) then Exit;
+  N := 0;
+  I := Pos(FSeed.Name, Text);
+  while I > 0 do begin
+    if ((I = 1) or not (Text[I - 1] in Letters)) and
+       ((I + Length(FSeed.Name) > Length(Text)) or not (Text[I + Length(FSeed.Name)] in Letters)) then begin
+      Inc(N);
+      if N = FSeed.Ordinal then begin
+        Line := 1;
+        LineStart := 1;
+        for K := 1 to I - 1 do
+          if (Text[K] = #10) or ((Text[K] = #13) and (Text[K + 1] <> #10)) then begin Inc(Line); LineStart := K + 1 end;
+        if not Place(FSeed.Path, Text, Line, I - LineStart + 1, Found) then Exit;
+        if (Found.Total <> FSeed.Total) or (Found.LineText <> FSeed.LineText) then Exit;
+        FSeed := Found;
+        Exit(False);
+      end;
+    end;
+    I := Pos(FSeed.Name, Text, I + Length(FSeed.Name));
+  end;
+end;
+
+function TSpiderDiscovery.Analyze(const Path: String; Line, Column: Integer): String;
+var Text: String; Seed: TSeed; S: TLspSession;
+begin
+  Refresh;
+  S := FServers.Find(Path);
+  if S = nil then Exit('No language server has this file.');
+  if S.Lease = 0 then Exit(S.ServerName + ' is not ready.');
+  if not TextOf(Path, Text) or not Place(Path, Text, Line, Column, Seed) then Exit('There is no name at the cursor.');
+  Cancel;
+  FSeed := Seed;
+  FScopes.Clear;
+  BeginAnalysis;
+  Result := '';
+end;
+
+procedure TSpiderDiscovery.BeginAnalysis;
+var F: TFile; Session: TLspSession;
+
+  procedure Add(Kind: TQuestionKind; const Path: String);
+  var Q: TQuestion;
+  begin
+    Q := TQuestion.Create;
+    Q.Kind := Kind;
+    Q.Explicit := True;
+    Q.Path := Path;
+    Q.Name := FSeed.Name;
+    Q.Line := FSeed.Line;
+    Q.Column := FSeed.Column;
+    Q.Size := FSeed.Size;
+    Q.Owner := -1;
+    Q.Epoch := FEpoch;
+    FFrontier.Add(Q);
+  end;
+
+begin
+  FFrontier.Clear;
+  FFailed.Clear;
+  FQuestionCount := 0;
+  FDone := 0;
+  FGaps := 0;
+  FProblem := '';
+  FState := asRunning;
+  FTarget := -1;
+  FAnalysisEpoch := FEpoch;
+  // Outlines first: they give a place the name of the function around it.
+  Session := FServers.Find(FSeed.Path);
+  for F in FOpen do
+    if (F.Outlined <> FEpoch) and (FServers.Find(F.Path) = Session) and
+       (SameFileName(F.Path, FSeed.Path) or (Session.DocumentSnapshotBytes(F.Path) <= LongestText)) then
+      Add(qkOutline, F.Path);
+  Add(qkDefinition, FSeed.Path);
+  Add(qkReferences, FSeed.Path);
+  Add(qkPrepare, FSeed.Path);
+  Changed;
+end;
+
+procedure TSpiderDiscovery.RestartAnalysis;
+var I: Integer; Tickets: TArray<Int64>; Ticket: Int64;
+begin
+  Tickets := nil;
+  for I := FAsked.Count - 1 downto 0 do
+    if FAsked[I].Explicit then begin
+      Tickets := Tickets + [FAsked[I].Ticket];
+      FAsked.Delete(I);
+    end;
+  for Ticket in Tickets do FBroker.Cancel(Ticket);
+  if SeedMoved then begin
+    FFrontier.Clear;
+    FFailed.Clear;
+    FState := asIncomplete;
+    FProblem := 'The text around ' + FSeed.Name + ' has changed. Start the analysis again.';
+    Changed;
+  end else BeginAnalysis;
+end;
+
+procedure TSpiderDiscovery.Cancel;
+var I: Integer; Tickets: TArray<Int64>; Ticket: Int64;
+begin
+  if FState <> asRunning then Exit;
+  FState := asCancelled;
+  Tickets := nil;
+  for I := 0 to FAsked.Count - 1 do
+    if FAsked[I].Explicit then Tickets := Tickets + [FAsked[I].Ticket];
+  // Each comes back through Receive and waits in the frontier for Resume.
+  for Ticket in Tickets do FBroker.Cancel(Ticket);
+  Changed;
+end;
+
+function TSpiderDiscovery.CanResume: Boolean;
+begin
+  Result := (FState = asCancelled) or ((FState = asIncomplete) and (FFailed.Count + FFrontier.Count > 0));
+end;
+
+procedure TSpiderDiscovery.Resume;
+var Q: TQuestion;
+begin
+  if not CanResume then Exit;
+  Refresh;
+  FState := asRunning;
+  FProblem := '';
+  FQuestionCount := 0;
+  while FFailed.Count > 0 do begin
+    Q := FFailed.Extract(FFailed[0]);
+    Q.Attempts := 0;
+    Q.Waits := 0;
+    Q.NotBefore := 0;
+    FFrontier.Add(Q);
+    Dec(FGaps);
+    Dec(FDone);
+  end;
+  if FAnalysisEpoch <> FEpoch then RestartAnalysis;
+  Changed;
+end;
+
+procedure TSpiderDiscovery.Conclude;
+var Q: TQuestion;
+begin
+  if FState <> asRunning then Exit;
+  for Q in FAsked do if Q.Explicit then Exit;
+  for Q in FStoring do if Q.Explicit then Exit;
+  if FFrontier.Count > 0 then begin
+    if FQuestionCount < AnalysisQuestions then Exit;
+    FProblem := 'It stopped after ' + IntToStr(AnalysisQuestions) + ' questions.';
+  end;
+  if (FGaps > 0) or (FFrontier.Count > 0) then FState := asIncomplete else FState := asComplete;
+  Changed;
+end;
+
+{ Questions }
+
+// Takes over the question if the broker accepts it.
+function TSpiderDiscovery.Ask(Question: TQuestion): Boolean;
+var I: TGraphIntent; Q: TQuestion;
+begin
+  I := Default(TGraphIntent);
+  I.Method := MethodOf[Question.Kind];
+  I.Path := Question.Path;
+  I.Explicit := Question.Explicit;
+  I.Focus := Question.Explicit;
+  I.Needs := [FeatureOf[Question.Kind]];
+  I.Receiver := Receive;
+  // An item of the hierarchy is only sent in the epoch that it came from. Opening
+  // files does not end that, so the broker is not told where it came from.
+  if Question.Item <> '' then I.Params := '{"item":' + Question.Item + '}'
+  else begin
+    I.Params := '{"textDocument":{"uri":"' + PathToUri(Question.Path) + '"}';
+    if Question.Kind <> qkOutline then I.Params := I.Params + ',"position":' + Position(Question.Line, Question.Column);
+    if Question.Kind = qkReferences then I.Params := I.Params + ',"context":{"includeDeclaration":false}';
+    I.Params := I.Params + '}';
+  end;
+  Question.Ticket := FBroker.Submit(I);
+  Result := Question.Ticket <> 0;
+  if not Result then Exit;
+  for Q in FAsked do
+    if Q.Ticket = Question.Ticket then begin
+      // The same question twice, for example if a server names a symbol twice.
+      if Question.Explicit then Inc(FDone);
+      Question.Free;
+      Exit;
+    end;
+  FAsked.Add(Question);
+end;
+
+procedure TSpiderDiscovery.PumpAnalysis;
+var I, Out_: Integer; Q: TQuestion; Outlines: Boolean;
+begin
+  if FState <> asRunning then Exit;
+  Out_ := 0;
+  Outlines := False;
+  for Q in FAsked do
+    if Q.Explicit then begin
+      Inc(Out_);
+      Outlines := Outlines or (Q.Kind = qkOutline);
+    end;
+  for Q in FStoring do Outlines := Outlines or (Q.Explicit and (Q.Kind = qkOutline));
+  for Q in FFrontier do Outlines := Outlines or ((Q.Kind = qkOutline) and (Q.Waits + Q.Attempts = 0));
+  I := 0;
+  while (I < FFrontier.Count) and (Out_ < 2) and (FQuestionCount < AnalysisQuestions) do begin
+    Q := FFrontier[I];
+    if Clock < Q.NotBefore then begin Inc(I); Continue end;
+    if Outlines and (Q.Kind <> qkOutline) then begin Inc(I); Continue end;
+    FFrontier.Extract(Q);
+    Inc(FQuestionCount);
+    if not Ask(Q) then begin
+      // The broker is full, or the question is too large for it.
+      Inc(Q.Attempts);
+      Q.NotBefore := Clock + 1000;
+      if Q.Attempts < AnalysisAttempts then FFrontier.Insert(I, Q)
+      else Failed(Q, goOverloaded, '');
+      Break;
+    end;
+    Inc(Out_);
+  end;
+  Conclude;
+end;
+
+procedure TSpiderDiscovery.PumpPassive;
+var I, N: Integer; Q: TQuestion; Next: TQuestions; F: TFile;
+begin
+  if not FEnabled then Exit;
+  // The analysis comes first, but not while all of it waits for a server that does not
+  // answer. The other servers have nothing to do with that.
+  if FState = asRunning then begin
+    for Q in FAsked do if Q.Explicit then Exit;
+    for Q in FFrontier do if Clock >= Q.NotBefore then Exit;
+  end;
+  // One file for each tick. A long one takes some ms.
+  for F in FOpen do
+    if F.Seek then begin SeekNames(F); Exit end;
+  if (FPassive.Count = 0) or (FPassiveCount >= DiscoveryQuestions) then Exit;
+  // A batch only opens when it can be used at once.
+  if Clock < LspActivity + QWord(FBroker.Limits.QuietMs) then Exit;
+  for Q in FAsked do if not Q.Explicit then Exit;
+  Next := TQuestions.Create(False);
+  try
+    for Q in FPassive do
+      if (Next.Count < 4) and (Clock >= Q.NotBefore) then Next.Add(Q);
+    if Next.Count = 0 then Exit;
+    N := Next.Count;
+    FBroker.BeginBatch(N);
+    for I := 0 to N - 1 do begin
+      Q := FPassive.Extract(Next[I]);
+      Inc(FPassiveCount);
+      if not Ask(Q) then Failed(Q, goOverloaded, '');
+    end;
+  finally Next.Free end;
+end;
+
+procedure TSpiderDiscovery.Receive(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
+var Q, Each: TQuestion; Began, Ended, Rate: Int64; Error, Kind: String;
+begin
+  Q := nil;
+  for Each in FAsked do if Each.Ticket = Ticket then Q := Each;
+  if Q = nil then Exit; // forgotten in the meantime
+  QueryPerformanceCounter(Began);
+  FAsked.Extract(Q);
+  Kind := TitleOf[Q.Kind];
+  if Q.Explicit and (FState = asCancelled) and not (Outcome in [goAnswered, goEmpty, goCapped]) then begin
+    FFrontier.Insert(0, Q);
+    Exit;
+  end;
+  if Q.Epoch <> FEpoch then Outcome := goStale;
+  case Outcome of
+    goAnswered, goEmpty, goCapped: begin
+      if Reply <> nil then begin
+        Q.Items := Copy(Reply.Items);
+        Q.Seen := Reply.Seen;
+        Q.Skipped := Reply.Skipped;
+      end;
+      if not Q.Explicit and (Q.Kind = qkDefinition) then FAnswered.AddOrSetValue(Q.Scope, True);
+      FStoring.Add(Q);
+      if FStoring.Count = 1 then Digest; // a small answer is done at once
+    end;
+    // The editor came first, or a file was opened. That is no failure. If a text has
+    // changed, Refresh has thrown the question away or does so in the next tick.
+    goPreempted, goStale, goCancelled:
+      if Q.Explicit then FFrontier.Insert(0, Q)
+      else begin FPassive.Insert(0, Q); Dec(FPassiveCount) end;
+  else
+    Error := '';
+    if Reply <> nil then Error := Reply.Error;
+    Failed(Q, Outcome, Error);
+  end;
+  Conclude;
+  Changed;
+  QueryPerformanceCounter(Ended);
+  QueryPerformanceFrequency(Rate);
+  Ended := (Ended - Began) * 1000000 div Rate;
+  if Ended > FLongestUs then begin FLongestUs := Ended; FLongestKind := Kind end;
+end;
+
+procedure TSpiderDiscovery.Failed(Question: TQuestion; Outcome: TGraphOutcome; const Error: String);
+var Answer: TAnswer; Reason: String;
+
+  procedure Again(Ms: Integer);
+  begin
+    Question.NotBefore := Clock + QWord(Ms);
+    if Question.Explicit then FFrontier.Add(Question) else FPassive.Add(Question);
+  end;
+
+begin
+  Answer := anUnanswered;
+  case Outcome of
+    // Nothing was sent. The server owes an older answer or is not connected.
+    goUnavailable, goDisconnected: begin
+      Inc(Question.Waits);
+      if not Question.Explicit then Dec(FPassiveCount);
+      if not Question.Explicit or (Question.Waits < AnalysisWaits) then begin Again(5000); Exit end;
+      Answer := anUnavailable;
+      Reason := 'the language server does not answer';
+    end;
+    goTimedOut, goOverloaded: begin
+      Inc(Question.Attempts);
+      if Question.Attempts < AnalysisAttempts then begin Again(1000); Exit end;
+      Reason := 'no answer in time';
+    end;
+    goUnsupported: begin
+      Answer := anUnsupported;
+      Reason := 'the language server does not offer it, or it cannot be stopped safely';
+    end;
+    goDeferred: begin Answer := anUnrequested; Reason := 'the file is too large to ask without you' end;
+    goOversized: Reason := 'the answer was too large';
+    goInvalid: Reason := 'the answer could not be read';
+    goError: begin
+      Reason := 'the language server refused';
+      if Error <> '' then Reason := Reason + ': ' + Copy(Error, 1, 200);
+    end;
+  else Reason := 'no answer' end;
+  Gap(Question, Answer, Reason);
+  if not Question.Explicit then begin Question.Free; Exit end;
+  Inc(FDone);
+  Inc(FGaps);
+  if Outcome in [goUnsupported, goError, goOversized] then Question.Free
+  else FFailed.Add(Question); // worth another try when the user says so
+end;
+
+procedure TSpiderDiscovery.Digest;
+var Q: TQuestion; Began, Now, Rate: Int64; Done: Boolean;
+begin
+  if FStoring.Count = 0 then Exit;
+  QueryPerformanceCounter(Began);
+  QueryPerformanceFrequency(Rate);
+  Q := FStoring[0];
+  Done := not UseContext(Q.Path);
+  while not Done do begin
+    Done := StoreStep(Q);
+    QueryPerformanceCounter(Now);
+    if (Now - Began) * 1000 >= Rate * StoringMs then Break;
+  end;
+  if (FTimer <> nil) and Done and (FStoring.Count = 1) then FTimer.Interval := 100
+  else if FTimer <> nil then FTimer.Interval := 15;
+  if not Done then Exit;
+  DropLines;
+  FProgress := Default(TProgress);
+  if Q.Explicit then begin
+    Inc(FDone);
+    if Q.Skipped > 0 then Inc(FGaps);
+  end;
+  FStoring.Delete(0);
+  Conclude;
+  Changed;
+end;
+
+function TSpiderDiscovery.StoreStep(Question: TQuestion): Boolean;
+begin
+  case Question.Kind of
+    qkOutline: Result := OutlineStep(Question);
+    qkDefinition: Result := DefinitionStep(Question);
+    qkReferences: Result := ReferencesStep(Question);
+    qkPrepare: Result := PrepareStep(Question);
+  else Result := CallsStep(Question) end;
+end;
+
+{ The store }
+
+function TSpiderDiscovery.UseContext(const Path: String): Boolean;
+begin
+  FSession := FServers.Find(Path);
+  Result := FSession <> nil;
+  if not Result then Exit;
+  FRoot := FSession.WorkspaceRoot;
+  if FRoot = '' then FRoot := '(no folder)';
+  // Which settings the server really uses for a file is not known here.
+  FConfig := FSession.ServerName;
+end;
+
+function TSpiderDiscovery.InContext(F: TFile): Boolean;
+begin
+  Result := (F <> nil) and (FServers.Find(F.Path) = FSession);
+end;
+
+function TSpiderDiscovery.FileNode(const Path: String): Integer;
+var N: TWebNode;
+begin
+  N := Default(TWebNode);
+  N.Root := FRoot;
+  N.Config := FConfig;
+  N.Source := Path;
+  N.Qualified := ExtractFileName(Path);
+  N.Kind := nkFile;
+  Result := FGraph.Intern(N);
+end;
+
+function TSpiderDiscovery.NewNode(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
+var N: TWebNode;
+begin
+  N := Default(TWebNode);
+  N.Root := FRoot;
+  N.Config := FConfig;
+  N.Source := Path;
+  N.Qualified := Name;
+  N.Kind := Kind;
+  // Only its place tells it from others, and only until a text changes.
+  N.Provisional := True;
+  N.Binding := IntToStr(Line) + ':' + IntToStr(Column);
+  Result := FGraph.Intern(N);
+end;
+
+// The symbol of an outline around this place that has this name, else a new node.
+// nkExternal: the server did not say what it is.
+function TSpiderDiscovery.NodeAt(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
+var F: TFile; I: Integer; Plain: String;
+begin
+  F := FileOf(Path);
+  if F = nil then Exit(NewNode(Path, Name, Kind, Line, Column));
+  Plain := PlainName(Name);
+  // They are sorted, so the last one that fits is the innermost.
+  if (F.Outlined = FEpoch) and InContext(F) then
+    for I := High(F.Outline) downto 0 do
+      if Within(Line, Column, F.Outline[I]) and (F.Outline[I].Node >= 0) and (F.Outline[I].Plain = Plain) and
+         ((F.Outline[I].Kind = Kind) or ((Kind = nkExternal) and (F.Outline[I].Kind <> nkGroup))) then
+        Exit(F.Outline[I].Node);
+  Result := NewNode(F.Path, Name, Kind, Line, Column);
+end;
+
+// The innermost function or type around a place, else its file.
+function TSpiderDiscovery.OwnerAt(const Path: String; Line, Column: Integer): Integer;
+var F: TFile; I: Integer;
+begin
+  F := FileOf(Path);
+  if F = nil then Exit(FileNode(Path));
+  if (F.Outlined = FEpoch) and InContext(F) then
+    for I := High(F.Outline) downto 0 do
+      if Within(Line, Column, F.Outline[I]) and (F.Outline[I].Node >= 0) and (F.Outline[I].Kind in [nkCallable, nkType]) then
+        Exit(F.Outline[I].Node);
+  Result := FileNode(F.Path);
+end;
+
+// What the analysis is about.
+function TSpiderDiscovery.SeedNode: Integer;
+begin
+  Result := NodeAt(FSeed.Path, FSeed.Name, nkExternal, FSeed.Line, FSeed.Column);
+  if (Result >= 0) and (FGraph.Nodes[Result].Kind = nkExternal) and (FTarget >= 0) then Result := FTarget;
+end;
+
+procedure TSpiderDiscovery.ReadLines(const Path: String);
+var I, Count: Integer;
+begin
+  if SameFileName(FTextPath, Path) then Exit;
+  FTextPath := Path;
+  FLines := nil;
+  if not TextOf(Path, FText) then Exit;
+  SetLength(FLines, 256);
+  FLines[0] := 1;
+  Count := 1;
+  for I := 1 to Length(FText) do
+    if (FText[I] = #10) or ((FText[I] = #13) and ((I = Length(FText)) or (FText[I + 1] <> #10))) then begin
+      if Count = Length(FLines) then SetLength(FLines, Count * 2);
+      FLines[Count] := I + 1;
+      Inc(Count);
+    end;
+  SetLength(FLines, Count);
+end;
+
+procedure TSpiderDiscovery.DropLines;
+begin
+  FText := '';
+  FTextPath := '';
+  FLines := nil;
+end;
+
+function TSpiderDiscovery.LineText(Line: Integer; out Text: String): Boolean;
+var Last: Integer;
+begin
+  Text := '';
+  Result := (Line >= 0) and (Line < Length(FLines));
+  if not Result then Exit;
+  if Line < High(FLines) then Last := FLines[Line + 1] - 1 else Last := Length(FText);
+  while (Last >= FLines[Line]) and (FText[Last] in [#10, #13]) do Dec(Last);
+  Text := Copy(FText, FLines[Line], Last - FLines[Line] + 1);
+end;
+
+// A report, and never more. Grade then gives "uncertain" at best, since nobody has
+// checked the binding or what else it depends on.
+function TSpiderDiscovery.NewFact(Question: TQuestion; Relation: TRelation; Src, Dst: Integer; const Path: String;
+  Line, Column, EndLine, EndColumn: Integer; out Fact: TWebFact): Boolean;
+
+  function Offset(L, C: Integer; out Value: Integer): Boolean;
+  var Text: String;
+  begin
+    Result := LineText(L, Text) and TryEditorColumn(Text, C, Value, FSession.Encoding);
+    if Result then Inc(Value, FLines[L] - 2);
+  end;
+
+var F: TFile; Known: Boolean;
+begin
+  Fact := Default(TWebFact);
+  Result := (Src >= 0) and (Dst >= 0);
+  if not Result then Exit;
+  F := FileOf(Path);
+  Known := F <> nil;
+  if Known then begin
+    ReadLines(F.Path);
+    // A place outside the text cannot belong to it.
+    Known := Offset(Line, Column, Fact.Site.First) and Offset(EndLine, EndColumn, Fact.Site.Limit);
+    if not Known then Exit(False);
+  end;
+  Fact.Src := Src;
+  Fact.Dst := Dst;
+  Fact.Kind := Relation;
+  if F <> nil then begin
+    Fact.Site.Source := F.Path;
+    Fact.Site.Incarnation := 'r' + IntToStr(F.Revision);
+    Fact.Site.Encoding := 'bytes';
+    // Another server's buffer can differ from what this server has read.
+    if InContext(F) then Fact.SiteState := wfMatched;
+  end else begin
+    // Nobody has read this file, so there are only the numbers of the server.
+    Fact.Site.Source := Path;
+    Fact.Site.Incarnation := 'not read';
+    Fact.Site.Encoding := 'line and column';
+    Fact.Site.First := (Line and $3FFFF) * 4096 + (Column and $FFF);
+    Fact.Site.Limit := (EndLine and $3FFFF) * 4096 + (EndColumn and $FFF);
+    Fact.SiteState := wfUnknown;
+  end;
+  if Fact.Site.Limit <= Fact.Site.First then Fact.Site.Limit := Fact.Site.First + 1;
+  Fact.Site.OriginalRange := Format('%d:%d-%d:%d', [Line, Column, EndLine, EndColumn]);
+  Fact.Provider := FSession.ServerName;
+  Fact.Method := MethodOf[Question.Kind];
+  Fact.Session := QWord(FSession.Lease);
+  Fact.Support := wsReport;
+  Fact.Applies := waApplicable; // to the settings of this server, whatever they are
+  Fact.TargetState := wfUnknown;
+  if InContext(FileOf(FGraph.Nodes[Dst].Source)) then Fact.TargetState := wfMatched;
+  Fact.InputState := wfUnknown;
+  Fact.IndexState := wfUnknown;
+end;
+
+function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
+begin
+  Result := TitleOf[Question.Kind];
+  if Question.Kind in [qkIncoming, qkOutgoing] then
+    Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
+  else if Question.Explicit and (Question.Kind <> qkOutline) then
+    Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(FSeed.Ordinal)
+  else if Question.Kind = qkDefinition then
+    Exit(Question.Scope);
+  Result := Result + '|' + FConfig + '|' + FRoot + '|' + Question.Path;
+end;
+
+procedure TSpiderDiscovery.Store(Question: TQuestion; Relation: TRelation; const Scope: String; const Facts: TArray<TWebFact>;
+  Count, Mapped: Integer; Capped: Boolean; const Reason: String);
+var C, Outcome: TCoverage; I: Integer; Marked: TArray<TWebFact>;
+begin
+  C := Default(TCoverage);
+  C.Scope := Scope;
+  C.Reason := Reason;
+  C.Seed := FileNode(Question.Path);
+  C.Kind := Relation;
+  C.Direction := wdForward;
+  Inc(FSequence);
+  C.Sequence := FSequence;
+  C.Count := Count;
+  if Count > 0 then C.Answer := anAnswered else C.Answer := anEmpty;
+  C.Capped := Capped;
+  C.MappedItemsKnown := True;
+  if Length(Facts) > 0 then C.MappedItems := Mapped;
+  Marked := Copy(Facts);
+  for I := 0 to High(Marked) do Marked[I].Origin := Scope;
+  // An incomplete answer is added to what is there. Outdated reports must not stay with it.
+  if Capped or (Mapped < Count) then FGraph.RemoveOrigin(Scope);
+  if FGraph.Submit(C, Marked, FGraph.Fence, Outcome) then begin
+    if Question.Explicit and (Count > 0) and (Outcome.Unmaterialized > 0) and not Capped then Inc(FGaps);
+  end else if Question.Explicit then begin
+    Inc(FGaps);
+    FProblem := 'There is no room for all results.';
+  end;
+  if Question.Explicit and (FScopes.IndexOf(Scope) < 0) then FScopes.Add(Scope);
+end;
+
+procedure TSpiderDiscovery.Gap(Question: TQuestion; Answer: TAnswer; const Reason: String);
+var C: TCoverage; Scope: String;
+begin
+  if not UseContext(Question.Path) then Exit;
+  Scope := ScopeOf(Question);
+  C := Default(TCoverage);
+  C.Scope := Scope;
+  C.Reason := Reason;
+  C.Seed := FileNode(Question.Path);
+  C.Kind := RelationOf[Question.Kind];
+  C.Direction := wdForward;
+  Inc(FSequence);
+  C.Sequence := FSequence;
+  C.Answer := Answer;
+  FGraph.Submit(C, [], FGraph.Fence);
+  if Question.Explicit and (FScopes.IndexOf(Scope) < 0) then FScopes.Add(Scope);
+end;
+
+function ParseItem(const Text: String): TJSONData;
+begin
+  Result := nil;
+  try
+    Result := GetJSON(Text, True);
+  except
+    on Exception do ; // counted as not understood
+  end;
+end;
+
+function CompareSymbols(constref A, B: TOutlineSymbol): Integer;
+begin
+  Result := A.Line - B.Line;
+  if Result = 0 then Result := A.Column - B.Column;
+  // The outer one first.
+  if Result = 0 then Result := B.EndLine - A.EndLine;
+  if Result = 0 then Result := B.EndColumn - A.EndColumn;
+end;
+
+function TSpiderDiscovery.OutlineStep(Question: TQuestion): Boolean;
+var F: TFile; V: TJSONData; I, Parent: Integer; Mark: String;
+
+  procedure Add(Value: TJSONData; Depth: Integer);
+  var P: TReportedPlace; Kids: TJSONData; K: Integer;
+  begin
+    with FProgress do begin
+      if (Count >= GraphItemLimit) or (Depth > 32) or not ReadPlace(Value, F.Path, P) or (P.Name = '') or
+         not SameFileName(P.Path, F.Path) then Exit;
+      if Count = Length(List) then SetLength(List, Count * 2 + 32);
+      List[Count] := Default(TOutlineSymbol);
+      List[Count].Name := P.Name;
+      List[Count].Plain := PlainName(P.Name);
+      List[Count].Kind := KindOf(P.Kind);
+      List[Count].Line := P.Line;
+      List[Count].Column := P.Column;
+      List[Count].EndLine := P.EndLine;
+      List[Count].EndColumn := P.EndColumn;
+      Inc(Count);
+    end;
+    Kids := TJSONObject(Value).Find('children');
+    if Kids is TJSONArray then
+      for K := 0 to Kids.Count - 1 do Add(Kids.Items[K], Depth + 1);
+  end;
+
+begin
+  Result := False;
+  F := FileOf(Question.Path);
+  if F = nil then Exit(True);
+  with FProgress do begin
+    if (Phase = 0) and (Next < Length(Question.Items)) then begin
+      V := ParseItem(Question.Items[Next]);
+      try
+        if V <> nil then Add(V, 0);
+      finally V.Free end;
+      Inc(Next);
+      Exit;
+    end;
+    if Phase = 0 then begin
+      SetLength(List, Count);
+      TArrayHelper<TOutlineSymbol>.Sort(List, TComparer<TOutlineSymbol>.Construct(CompareSymbols));
+      SetLength(Stack, Count + 1);
+      SetLength(Facts, Count);
+      Next := 0;
+      Phase := 1;
+      Exit;
+    end;
+    // Which symbol lies in which other one follows from their places alone.
+    if Next < Count then begin
+      I := Next;
+      while (Top > 0) and not Within(List[I].Line, List[I].Column, List[Stack[Top - 1]]) do Dec(Top);
+      List[I].Qualified := List[I].Name;
+      if Top > 0 then begin
+        Mark := '::';
+        if SameText(FSession.ServerName, 'Pyright') then Mark := '.';
+        Parent := List[Stack[Top - 1]].Node;
+        List[I].Qualified := List[Stack[Top - 1]].Qualified + Mark + List[I].Name;
+      end else Parent := FileNode(F.Path);
+      List[I].Node := NewNode(F.Path, List[I].Qualified, List[I].Kind, List[I].Line, List[I].Column);
+      Stack[Top] := I;
+      Inc(Top);
+      if NewFact(Question, wrContains, Parent, List[I].Node, F.Path, List[I].Line, List[I].Column,
+         List[I].EndLine, List[I].EndColumn, Facts[Mapped]) then Inc(Mapped);
+      Inc(Next);
+      Exit;
+    end;
+    SetLength(Facts, Mapped);
+    F.Outline := List;
+    F.Outlined := FEpoch;
+    // With nested symbols there are more reports than items.
+    if Mapped > Question.Seen then Mapped := Question.Seen;
+    Store(Question, wrContains, ScopeOf(Question), Facts, Question.Seen, Mapped, Question.Skipped > 0);
+  end;
+  for I := FPassive.Count - 1 downto 0 do
+    if (FPassive[I].Kind = qkOutline) and SameFileName(FPassive[I].Path, F.Path) then FPassive.Delete(I);
+  F.Seek := FEnabled;
+  Result := True;
+end;
+
+// Thinks of the definitions to ask for: each name once for each function that calls it.
+procedure TSpiderDiscovery.SeekNames(F: TFile);
+const Examined = 1500;
+var Line, Scope, Declared: String; Names: TArray<TNamePlace>; N: TNamePlace; Q: TQuestion;
+  I, K, Column, Size, Owner, Added: Integer; Skip: Boolean; Seen: TDictionary<String, Boolean>;
+begin
+  F.Seek := False;
+  F.Unasked := 0;
+  if not UseContext(F.Path) or (FSession.DocumentSnapshotBytes(F.Path) > LongestText) then Exit;
+  Seen := TDictionary<String, Boolean>.Create;
+  try
+    ReadLines(F.Path);
+    Names := CalledNames(FText, SameText(FSession.ServerName, 'Pyright'));
+    Added := 0;
+    for I := 0 to High(Names) do begin
+      N := Names[I];
+      if (I >= Examined) or (Added >= DiscoveryNames) then begin
+        F.Unasked := Length(Names) - I;
+        Break;
+      end;
+      if not LineText(N.Line - 1, Line) or not TryLspOffset(Line, N.First, Column, FSession.Encoding) or
+         not TryLspOffset(Line, N.First + Length(N.Name), Size, FSession.Encoding) then Continue;
+      Dec(Size, Column);
+      // Where a function is declared, its name comes first inside its own range.
+      Skip := False;
+      for K := 0 to High(F.Outline) do
+        if Within(N.Line - 1, Column, F.Outline[K]) and (F.Outline[K].Plain = N.Name) then begin
+          Declared := 'declared|' + IntToStr(K);
+          if Seen.ContainsKey(Declared) then Continue;
+          Seen.Add(Declared, True);
+          Skip := True;
+        end;
+      if Skip then Continue;
+      Owner := OwnerAt(F.Path, N.Line - 1, Column);
+      if Owner < 0 then Continue;
+      Scope := 'definition|' + N.Name + '|' + FGraph.Nodes[Owner].Qualified + '|' + FConfig + '|' + FRoot + '|' + F.Path;
+      if Seen.ContainsKey(Scope) then Continue;
+      Seen.Add(Scope, True);
+      Inc(Added);
+      if FAnswered.ContainsKey(Scope) then Continue;
+      Q := TQuestion.Create;
+      Q.Kind := qkDefinition;
+      Q.Path := F.Path;
+      Q.Name := N.Name;
+      Q.Scope := Scope;
+      Q.Line := N.Line - 1;
+      Q.Column := Column;
+      Q.Size := Size;
+      Q.Epoch := FEpoch;
+      FPassive.Add(Q);
+    end;
+  finally
+    Seen.Free;
+    DropLines;
+  end;
+end;
+
+function TSpiderDiscovery.DefinitionStep(Question: TQuestion): Boolean;
+var Reason: String; V: TJSONData; P: TReportedPlace; Ok: Boolean;
+begin
+  Result := False;
+  with FProgress do begin
+    if Phase = 0 then begin
+      SetLength(Facts, Length(Question.Items));
+      Src := OwnerAt(Question.Path, Question.Line, Question.Column);
+      Dst := -1;
+      Phase := 1;
+    end;
+    if Next < Length(Question.Items) then begin
+      V := ParseItem(Question.Items[Next]);
+      try Ok := ReadPlace(V, '', P) finally V.Free end;
+      Inc(Next);
+      if not Ok then Exit;
+      // The name is itself the definition.
+      if SameFileName(P.Path, Question.Path) and (P.NameLine = Question.Line) and (P.NameColumn = Question.Column) then begin
+        Inc(Own);
+        Exit;
+      end;
+      Dst := NodeAt(P.Path, Question.Name, nkExternal, P.NameLine, P.NameColumn);
+      if NewFact(Question, wrReferences, Src, Dst, Question.Path, Question.Line, Question.Column,
+         Question.Line, Question.Column + Question.Size, Facts[Mapped]) then Inc(Mapped);
+      Exit;
+    end;
+    SetLength(Facts, Mapped);
+    if Question.Explicit and (Question.Seen = 1) and (Mapped = 1) then FTarget := Dst;
+    Reason := '';
+    if Question.Seen - Own > 1 then Reason := 'the server names several places';
+    Store(Question, wrReferences, ScopeOf(Question), Facts, Question.Seen - Own, Mapped, Question.Skipped > 0, Reason);
+  end;
+  Result := True;
+end;
+
+function TSpiderDiscovery.ReferencesStep(Question: TQuestion): Boolean;
+var Text: String; Whole: TJSONObject; L: TLspLocation; I, Size: Integer; Cut: Boolean;
+begin
+  Result := False;
+  with FProgress do begin
+    if Phase = 0 then begin
+      // One pass over the text is much cheaper than a tree for each place.
+      Size := 0;
+      for I := 0 to High(Question.Items) do Inc(Size, Length(Question.Items[I]) + 1);
+      Text := '';
+      SetLength(Text, Size);
+      Size := 1;
+      for I := 0 to High(Question.Items) do begin
+        Move(Question.Items[I][1], Text[Size], Length(Question.Items[I]));
+        Inc(Size, Length(Question.Items[I]));
+        Text[Size] := ',';
+        Inc(Size);
+      end;
+      if Text <> '' then SetLength(Text, Length(Text) - 1);
+      Text := '{"jsonrpc":"2.0","id":1,"result":[' + Text + ']}';
+      Whole := ReadLocationReply(PAnsiChar(Text), Length(Text), 1);
+      try
+        if (Whole <> nil) and (Whole.Find('result') is TLspLocationList) then
+          Places := TLspLocationList(Whole.Find('result')).Items;
+      finally Whole.Free end;
+      Dst := SeedNode;
+      SetLength(Facts, AnalysisSites);
+      Phase := 1;
+      Exit;
+    end;
+    if (Next < Length(Places)) and (Mapped < AnalysisSites) then begin
+      L := Places[Next];
+      Inc(Next);
+      Text := L.FileName;
+      if (Length(Text) > 1) and (Text[2] = ':') then Text[1] := UpCase(Text[1]);
+      if NewFact(Question, wrReferences, OwnerAt(Text, L.Line - 1, L.Char - 1), Dst, Text,
+         L.Line - 1, L.Char - 1, L.EndLine - 1, L.EndChar - 1, Facts[Mapped]) then Inc(Mapped);
+      Exit;
+    end;
+    SetLength(Facts, Mapped);
+    Cut := Next < Length(Places);
+    if Cut and (Question.Skipped = 0) then Inc(FGaps);
+    Store(Question, wrReferences, ScopeOf(Question), Facts, Question.Seen, Mapped, Cut or (Question.Skipped > 0),
+      FSession.ReferencesScope);
+  end;
+  Result := True;
+end;
+
+// The symbols at the place. Each is asked for its callers and its calls.
+function TSpiderDiscovery.PrepareStep(Question: TQuestion): Boolean;
+var I, Used, Node: Integer; V: TJSONData; P: TReportedPlace; Ok: Boolean;
+
+  procedure Add(Kind: TQuestionKind);
+  var Q: TQuestion;
+  begin
+    Q := TQuestion.Create;
+    Q.Kind := Kind;
+    Q.Explicit := True;
+    Q.Path := Question.Path; // open here, while the symbol can lie in a closed file
+    Q.Name := P.Name;
+    Q.Line := P.NameLine;
+    Q.Column := P.NameColumn;
+    Q.Owner := Node;
+    Q.Item := Question.Items[I];
+    Q.Epoch := FEpoch;
+    FFrontier.Add(Q);
+  end;
+
+begin
+  Used := 0;
+  for I := 0 to High(Question.Items) do begin
+    if Used = AnalysisItems then Break;
+    V := ParseItem(Question.Items[I]);
+    try Ok := ReadPlace(V, '', P) and (P.Name <> '') finally V.Free end;
+    if not Ok then Continue;
+    Node := NodeAt(P.Path, P.Name, KindOf(P.Kind), P.NameLine, P.NameColumn);
+    if Node < 0 then Continue;
+    Add(qkIncoming);
+    Add(qkOutgoing);
+    Inc(Used);
+  end;
+  if Used < Question.Seen then begin
+    if Question.Skipped = 0 then Inc(FGaps);
+    Gap(Question, anUnanswered, 'only some of the symbols at this place were followed');
+  end else if Question.Seen = 0 then
+    Store(Question, wrCalls, ScopeOf(Question), nil, 0, 0, False, 'the server knows no function here');
+  Result := True;
+end;
+
+// Possible calls. That a call happens, or that it reaches this function, is not known.
+function TSpiderDiscovery.CallsStep(Question: TQuestion): Boolean;
+var Path, Member: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Cut, Any: Boolean;
+  Node, I, L1, C1, L2, C2: Integer; Wrapped: TJSONObject;
+begin
+  Result := False;
+  with FProgress do begin
+    if Phase = 0 then begin
+      SetLength(Facts, AnalysisSites);
+      SetLength(Uses_, AnalysisSites);
+      Phase := 1;
+    end;
+    if (Next < Length(Question.Items)) and (FactCount + UseCount < AnalysisSites) then begin
+      Member := 'to';
+      if Question.Kind = qkIncoming then Member := 'from';
+      V := ParseItem(Question.Items[Next]);
+      Inc(Next);
+      try
+        if not (V is TJSONObject) or not ReadPlace(TJSONObject(V).Find(Member), '', P) then Exit;
+        if KindOf(P.Kind) = nkGroup then Node := FileNode(P.Path) // code outside of functions
+        else Node := NodeAt(P.Path, P.Name, KindOf(P.Kind), P.NameLine, P.NameColumn);
+        if Node < 0 then Exit;
+        if Question.Kind = qkIncoming then begin
+          Src := Node; Dst := Question.Owner; Path := P.Path;
+        end else begin
+          Src := Question.Owner; Dst := Node; Path := FGraph.Nodes[Question.Owner].Source;
+        end;
+        // Files and namespaces are no targets of a use.
+        if not (FGraph.Nodes[Dst].IsSymbol or (FGraph.Nodes[Dst].Kind = nkExternal)) then Exit;
+        Ranges := TJSONObject(V).Find('fromRanges');
+        Any := False;
+        if Ranges is TJSONArray then
+          for I := 0 to Ranges.Count - 1 do begin
+            if FactCount + UseCount >= AnalysisSites then Break;
+            Wrapped := TJSONObject.Create;
+            try
+              Wrapped.Add('range', Ranges.Items[I].Clone);
+              if not ReadRange(Wrapped, 'range', L1, C1, L2, C2) then Continue;
+            finally Wrapped.Free end;
+            // A class that is called, or code outside of functions, is a use and no call
+            // between two functions.
+            if (FGraph.Nodes[Src].Kind = nkCallable) and (FGraph.Nodes[Dst].Kind = nkCallable) then begin
+              if not NewFact(Question, wrCalls, Src, Dst, Path, L1, C1, L2, C2, Fact) then Continue;
+              Facts[FactCount] := Fact;
+              Inc(FactCount);
+              if not Any then Inc(Mapped);
+            end else begin
+              if not NewFact(Question, wrReferences, Src, Dst, Path, L1, C1, L2, C2, Fact) then Continue;
+              Uses_[UseCount] := Fact;
+              Inc(UseCount);
+              if not Any then Inc(UseMapped);
+            end;
+            Any := True;
+          end;
+      finally V.Free end;
+      Exit;
+    end;
+    Cut := Next < Length(Question.Items);
+    if Cut and (Question.Skipped = 0) then Inc(FGaps);
+    SetLength(Facts, FactCount);
+    SetLength(Uses_, UseCount);
+    if UseMapped > 0 then
+      Store(Question, wrReferences, 'uses|' + ScopeOf(Question), Uses_, UseMapped, UseMapped, False);
+    Store(Question, wrCalls, ScopeOf(Question), Facts, Question.Seen - UseMapped, Mapped, Cut or (Question.Skipped > 0));
+  end;
+  Result := True;
+end;
+
+{ For the user }
+
+function TSpiderDiscovery.Outlined: Integer;
+var F: TFile;
+begin
+  Result := 0;
+  for F in FOpen do Inc(Result, Ord(F.Outlined = FEpoch));
+end;
+
+function Several(Count: Integer; const One, Many: String): String;
+begin
+  if Count = 1 then Result := '1 ' + One else Result := IntToStr(Count) + ' ' + Many;
+end;
+
+function TSpiderDiscovery.Status: String;
+var F: TFile; Left, Unasked: Integer; Q: TQuestion; Waits: Boolean;
+
+  function Pause: String;
+  begin
+    case FBroker.Hold of
+      ghHidden: Result := ' It goes on when Spiderweb is shown.';
+      ghTyping, ghEditor: Result := ' Paused while the editor works.';
+      ghUnsynchronized: Result := ' Waiting until the language server has the current text.';
+      ghDiagnostics: Result := ' Waiting for the diagnostics.';
+      ghSuspended: Result := ' The language server does not answer. The editor is not affected.';
+    else Result := '' end;
+    if Waits and (Result = '') then Result := ' The language server does not answer. Trying again.';
+    if not FVisible then Result := ' It goes on when Spiderweb is shown.';
+  end;
+
+begin
+  Left := FFrontier.Count;
+  Waits := False;
+  for Q in FAsked do Inc(Left, Ord(Q.Explicit));
+  for Q in FStoring do Inc(Left, Ord(Q.Explicit));
+  for Q in FFrontier do Waits := Waits or (Q.Waits > 0);
+  case FState of
+    asRunning: Exit(Format('Asking about %s: %d answered, %d to go.', [FSeed.Name, FDone, Left]) + Pause);
+    asCancelled: Exit(Format('Cancelled: %s, %d answered, %d not asked. Resume goes on from here.', [FSeed.Name, FDone, Left]));
+    asComplete: Exit(FSeed.Name + ': every question was answered. These are reports of the language server, ' +
+      'which may not know all files. Nothing here is validated.');
+    asIncomplete: begin
+      Result := FSeed.Name + ' is incomplete: ' + Several(FGaps, 'question has', 'questions have') + ' no full answer.';
+      if FProblem <> '' then Result := Result + ' ' + FProblem;
+      if CanResume then Result := Result + ' Resume asks again.';
+      Exit;
+    end;
+  end;
+  Unasked := 0;
+  for F in FOpen do Inc(Unasked, F.Unasked);
+  Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count, 'open file', 'open files')]);
+  if FPassive.Count + FStoring.Count > 0 then begin
+    if FPassiveCount >= DiscoveryQuestions then
+      Result := Result + ' ' + Several(FPassive.Count, 'name was', 'names were') + ' not asked, there are too many.'
+    else Result := Result + ' ' + Several(FPassive.Count + FStoring.Count, 'question', 'questions') + ' to go.' + Pause;
+  end;
+  if Unasked > 0 then Result := Result + ' ' + Several(Unasked, 'more place was', 'more places were') + ' left out.';
+end;
+
+procedure SplitPlace(const S: String; out Line, Column: Integer); // 'line:column…' from 0
+var I: Integer;
+begin
+  Line := 0;
+  Column := 0;
+  I := 1;
+  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Line := Line * 10 + Ord(S[I]) - 48; Inc(I) end;
+  Inc(I);
+  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Column := Column * 10 + Ord(S[I]) - 48; Inc(I) end;
+end;
+
+function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer): TArray<TSpiderReport>;
+var I, Count, L, C: Integer; F: TWebFact; N: TWebNode; R: TSpiderReport;
+begin
+  Result := nil;
+  Count := 0;
+  for I := 0 to FGraph.FactCount - 1 do begin
+    if Count = Limit then Break;
+    F := FGraph.Observation(I);
+    if (F.Kind = wrContains) or (AnalysisOnly and (FScopes.IndexOf(F.Origin) < 0)) then Continue;
+    R := Default(TSpiderReport);
+    R.Relation := F.Kind;
+    N := FGraph.Nodes[F.Src];
+    R.Source := N.Qualified;
+    R.Path := F.Site.Source;
+    SplitPlace(F.Site.OriginalRange, L, C);
+    R.Line := L + 1;
+    R.Column := C + 1;
+    N := FGraph.Nodes[F.Dst];
+    R.Target := N.Qualified;
+    R.TargetPath := N.Source;
+    SplitPlace(N.Binding, L, C);
+    R.TargetLine := L + 1;
+    R.TargetColumn := C + 1;
+    R.Provider := F.Provider;
+    R.Outdated := (F.Fence < FGraph.Fence) or (F.SiteState = wfStale);
+    if R.Outdated then R.Reason := 'from before the last change'
+    else if F.SiteState <> wfMatched then R.Reason := 'in a file that is not open'
+    else if F.Kind = wrCalls then R.Reason := 'possible call'
+    else R.Reason := 'reported use';
+    if Count = Length(Result) then SetLength(Result, Count * 2 + 32);
+    Result[Count] := R;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
+end;
+
+function TSpiderDiscovery.Gaps(Limit: Integer): TArray<String>;
+var I: Integer; C: TCoverage; S: String;
+begin
+  Result := nil;
+  for I := 0 to FGraph.CoverageCount - 1 do begin
+    if Length(Result) = Limit then Break;
+    C := FGraph.Coverage[I];
+    if not C.Gap or ((FState <> asNone) and (FScopes.IndexOf(C.Scope) < 0)) then Continue;
+    S := C.Reason;
+    if C.Stale then S := 'not asked again since the last change'
+    else if C.Capped or (C.AdmissionLoss <> alNone) then S := 'cut off, there is more'
+    else if (S = '') and (C.Unmaterialized > 0) then S := Several(C.Unmaterialized, 'item was', 'items were') + ' not understood';
+    Result := Result + [Copy(C.Scope, 1, Pos('|', C.Scope + '|') - 1) + ': ' + S];
+  end;
+end;
+
+end.

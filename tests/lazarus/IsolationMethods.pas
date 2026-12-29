@@ -816,7 +816,7 @@ begin
 end;
 
 function TMethodRunner.Ask(const Method, Params, Via: String; const Origin: TGraphOrigin; Quiet: Integer): TAnswer;
-var I: TGraphIntent; Token: Int64; Before: Integer; S: TLspSession; Trace: String; Began, LastProbe: QWord; Hold: TGraphHold;
+var I: TGraphIntent; Before: Integer; S: TLspSession; Trace: String; Began, LastProbe: QWord; Hold: TGraphHold;
 begin
   FAnswer := Default(TAnswer);
   FAnswer.Outcome := goCancelled;
@@ -831,7 +831,6 @@ begin
   FBroker.Limits.BatchMs := BatchMs;
   FBroker.Limits.RequestMs := BatchMs; // a time limit would cancel
   Before := FBroker.Stats.Started;
-  Token := FBroker.BeginDeepBatch(1);
   I := Default(TGraphIntent);
   I.Method := Method;
   I.Path := Via;
@@ -839,8 +838,9 @@ begin
   I.Focus := True;
   I.Origin := Origin;
   I.Receiver := Receive;
+  I.Explicit := True;
   FArrived := False;
-  if FBroker.SubmitDeep(Token, I) = 0 then raise Exception.Create('FAIL the broker takes no request');
+  if FBroker.Submit(I) = 0 then raise Exception.Create('FAIL the broker takes no request');
   Trace := GetEnvironmentVariable('LAPIS_BROKER_TRACE');
   Began := GetTickCount64;
   LastProbe := Began;

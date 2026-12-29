@@ -119,14 +119,11 @@ if (!$Control) {
     }
     Wrap-ClientWork 'TGraphBroker.Tick' 0
     Wrap-ClientWork 'TGraphBroker.Submit' 1
-    Wrap-ClientWork 'TGraphBroker.SubmitDeep' 1
-    Wrap-ClientWork 'TGraphBroker.SubmitFor' 1 $true
     Wrap-ClientWork 'TGraphBroker.Finish' 5
     Wrap-ClientWork 'TGraphBroker.Start' 5
     Wrap-ClientWork 'TGraphBroker.BeginBatch' 1
     Wrap-ClientWork 'TGraphBroker.Cancel' 1
-    Wrap-ClientWork 'TGraphBroker.CancelAll' 1
+    Wrap-ClientWork 'TGraphBroker.CancelSome' 1
     Wrap-ClientWork 'TGraphBroker.NoteInput' 1
-    Wrap-ClientWork 'TGraphBroker.InterruptDeep' 1
     Save-Unit 'SpiderBroker.pas'
 }

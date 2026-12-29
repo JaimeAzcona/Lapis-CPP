@@ -78,7 +78,6 @@ begin
     I := Default(TGraphIntent);
     I.Method := 'textDocument/definition';
     I.Path := MainFile;
-    I.DocumentBytes := FixtureByteBound(MainFile);
     Line := StreamLine + Asked mod 300;
     // A separate semantic-only probe uses the frozen first 20 call sites.
     if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and

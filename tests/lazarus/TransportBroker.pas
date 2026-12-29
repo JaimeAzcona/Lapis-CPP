@@ -667,6 +667,8 @@ begin
     T := GetTickCount64 + 5000;
     while (H.Broker.InFlight = 0) and (GetTickCount64 < T) do H.Tick;
     Must((Ticket <> 0) and (H.Broker.InFlight = 1) and (S.SideOwed = 1), 'one graph request is owed');
+    // Cancelled before it is written, it would be owed no more.
+    Must(Await(OnWire, 3000), 'and it reached the server');
     Inc(H.Broker.Skew, H.Broker.Limits.RequestMs + 100);
     H.Tick;
     Must((H.Reports = 1) and (H.Last = goTimedOut), 'the stalled request times out');
@@ -674,7 +676,8 @@ begin
     H.Submit('{"total":300}');
     H.Tick;
     Must((H.Reports = 2) and (H.Last = goUnavailable) and (H.Broker.Stats.Started = 1),
-      'the timed-out lease cannot start another request');
+      Format('the timed-out lease cannot start another request (%d reports, outcome %d, %d started, %d owed)',
+      [H.Reports, Ord(H.Last), H.Broker.Stats.Started, S.SideOwed]));
     Id := 0;
     Must(S.FindDefinition(Files + 'a.cpp', 1, 1, False, H.Located, @Id) and (Id <> 0),
       'foreground requests remain available');

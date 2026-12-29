@@ -2,6 +2,8 @@
 
 These are mandatory tests of the [architecture](M8_ARCHITECTURE.md). See the [M8.1 checkpoint](M8_1_HANDOFF.md) for executed core fixtures and remaining verification. The [M8.0 probes](M8_PROBES.md) supply separate live-server observations. Test both the pure store/query contract and the adapter paths as they become available.
 
+> **Changed on 2026-12-28.** The [acceptance contract](M8_ACCEPTANCE.md) replaces the numbers and the order of the [isolation gate](#isolation-gate) below, and M8.3b no longer waits for it. The fixtures for binding, traversal, coverage and continuation stay mandatory.
+
 ## Phase-specific acceptance
 
 - M8.1 uses supplied observations and proofs only. Require deterministic identity, provenance, freshness, applicability, invalidation, coverage and traversal outcomes, including simulated rebind events. No language validation is performed by the core.

@@ -237,6 +237,7 @@ type
     function Pending: Integer; // editor requests without an answer
     function DocumentRevision(const FileName: String): Int64;
     function DocumentSnapshotBytes(const FileName: String): Integer;
+    function DocumentUnsent(const FileName: String): Boolean;
     procedure AttachSide(const Lane: ILspSideLane);
     procedure DetachSide(const Lane: ILspSideLane);
     function SideRequest(const Method, Params: String): Integer;
@@ -490,6 +491,11 @@ end;
 function TLspSession.DocumentRevision(const FileName: String): Int64;
 begin
   Result := fDocuments.RevisionOf(FileName);
+end;
+
+function TLspSession.DocumentUnsent(const FileName: String): Boolean;
+begin
+  Result := fDocuments.Unsent(FileName);
 end;
 
 function TLspSession.DocumentSnapshotBytes(const FileName: String): Integer;

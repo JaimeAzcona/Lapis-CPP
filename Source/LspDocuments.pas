@@ -48,6 +48,10 @@ type
     function RevisionOf(const Path: String): Int64;
     // UTF-8 bytes of the current local snapshot, or zero if unknown.
     function SnapshotBytesOf(const Path: String): Integer;
+    {$IFDEF FPC}
+    // An open document whose current text the server does not have yet.
+    function Unsent(const Path: String): Boolean;
+    {$ENDIF}
     // The version last sent for an open document; -1 if this set does not track it.
     function VersionOf(const Path: String): Integer;
     property Revision: Int64 read FRevision;
@@ -83,6 +87,9 @@ type
 // change on disk that the IDE knows of. A result computed before the count moved
 // may describe text that no longer exists.
 function LspMutations: Int64;
+// How many of these only opened a file. That gives a server the text that it could read
+// from the disk already, so what it said before still holds.
+function LspOpenings: Int64;
 // The IDE learned that files changed on disk. DocumentSaved counts by itself.
 // Only graph results depend on it: the revisions that rename checks stay.
 procedure LspFilesChanged;
@@ -93,11 +100,16 @@ procedure LspDiskTouched;
 implementation
 
 {$IFDEF FPC}
-var Mutations, Touches: Int64;
+var Mutations, Touches, Openings: Int64;
 
 function LspMutations: Int64;
 begin
   Result := Mutations + InterlockedExchangeAdd64(Touches, 0);
+end;
+
+function LspOpenings: Int64;
+begin
+  Result := Openings;
 end;
 
 procedure LspDiskTouched;
@@ -188,6 +200,14 @@ begin
     Result := D.SnapshotBytes;
 end;
 
+{$IFDEF FPC}
+function TLspDocuments.Unsent(const Path: String): Boolean;
+var D: TDocument;
+begin
+  Result := FItems.TryGetValue(Key(Path), D) and ((D.Version = 0) or D.Dirty);
+end;
+{$ENDIF}
+
 function TLspDocuments.VersionOf(const Path: String): Integer;
 var D: TDocument;
 begin
@@ -200,6 +220,7 @@ var Text: String; Doc: TJSONObject;
 begin
   if not Assigned(FClient) or (D.Version <> 0) or not FRead(D.Path, Text) then Exit;
   if Assigned(FPrepare) then FPrepare(D.Path);
+  {$IFDEF FPC}if D.Revision = 0 then Inc(Openings);{$ENDIF}
   Touch(D);
   D.Version := 1;
   D.Dirty := False;

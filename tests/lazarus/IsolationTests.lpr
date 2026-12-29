@@ -7,7 +7,7 @@ program IsolationTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses Interfaces, Windows, SysUtils, Classes, SyncObjs, Generics.Collections, Forms, fpjson, jsonparser, FpcJsonAccess,
-  LspFrames, LspOutbox, LspClient, LspDocuments, LspSession, LspCapabilities, LspLifecycle, LspManager, SpiderAnalysisPolicy, SpiderBroker, IsolationPeer, TransportTestBroker;
+  LspFrames, LspOutbox, LspClient, LspDocuments, LspSession, LspCapabilities, LspLifecycle, LspManager, SpiderBroker, IsolationPeer, TransportTestBroker;
 
 const MiB = 1024 * 1024;
 
@@ -936,7 +936,7 @@ begin
     B.Ask('{"bytes":4001}');
     B.Tick(1500);
     Check((B.Last = goPreempted) and (B.Seen = 1), 'the editor''s request preempts');
-    Check(B.Broker.Hold in [ghEditor, ghTyping], 'and holds back others');
+    Check(B.Broker.Hold in [ghEditor, ghTyping, ghOwed], 'and holds back others');
     T := GetTickCount64 + 5000;
     while (B.Locations = 0) and (GetTickCount64 < T) do Pump;
     Check((B.Locations = 1) and (B.Lost = 0), 'the editor''s answer arrives');
@@ -950,7 +950,7 @@ begin
     Check((B.Last = goStale) and (S.SideOwed <= 1), 'an edit ends the request, trace ' + B.Trace);
     B.Ask('{"bytes":4003}');
     B.Tick(1500);
-    Check((B.Broker.InFlight = 0) and (B.Broker.Hold in [ghTyping, ghUnsynchronized]), 'no start on unsent text');
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold in [ghTyping, ghUnsynchronized, ghOwed, ghResting]), 'no start on unsent text');
     B.Settle('flush');
     B.Broker.CancelAll;
     // The reply is here, but the text changes before it is delivered.
@@ -1096,17 +1096,17 @@ begin
     B.Tick;
     B.Tick;
     B.Tick;
-    Check((B.Broker.InFlight = 1) and (S1.SideOwed = 1) and (S2.SideOwed = 0), 'one global request, other server waits');
-    Check(B.Broker.Hold = ghInFlight, 'two requests in all');
+    Check((B.Broker.InFlight = 2) and (S1.SideOwed = 1) and (S2.SideOwed = 1), 'one request for each server');
+    Check((B.Broker.Hold = ghInFlight) and (B.Broker.Waiting = 1), 'two requests in all');
     B.Written(S1);
     B.Written(S2);
     B.Broker.CancelAll;
-    Check((B.Seen = 3) and (S1.SideOwed = 1), 'an unanswered cancelled request is still owed');
-    // The cancelled request remains on the wire. Global debt prevents another start.
+    Check((B.Seen = 3) and (S1.SideOwed = 1) and (S2.SideOwed = 1), 'an unanswered cancelled request is still owed');
+    // The cancelled request remains on the wire. Its server gets nothing more.
     B.Broker.BeginBatch(100);
     B.Ask('{"bytes":200}', Two);
     B.Tick(1000);
-    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghOwed), 'unanswered debt fences both servers');
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghOwed), 'unanswered debt fences the server');
     B.Broker.CancelAll;
     // The queue is bounded, and a refusal calls nobody.
     B.Broker.BeginBatch(100);
@@ -1465,7 +1465,10 @@ begin
       B.Settle('hurry');
       B.Broker.BeginBatch(2);
       B.Ask('{"bytes":8388608,"n":2}');
-      B.Tick;
+      // The server still rests in proportion to the reply before.
+      T := GetTickCount64;
+      repeat B.Tick until (B.Broker.InFlight = 1) or (GetTickCount64 - T > 5000);
+      Check(B.Broker.InFlight = 1, 'the second large request starts');
       T := GetTickCount64;
       while (B.Broker.Stored.Stored = 0) and (GetTickCount64 - T < 5000) do Sleep(0);
       Check(B.Broker.Stored.Stored > 0, 'the reply is arriving');
@@ -1630,7 +1633,7 @@ begin
     B.Tick;
     B.Tick;
     B.Written(S);
-    Check((B.Broker.InFlight = 1) and (B.Broker.Hold = ghInFlight) and (Calls = 0), 'nor one that waits for a reply');
+    Check((B.Broker.InFlight = 2) and (B.Broker.Hold = ghInFlight) and (Calls = 0), 'nor one that waits for a reply');
     B.Broker.CancelAll;
     B.Ask('{"bytes":3}');
     B.Broker.NoteInput;
@@ -1742,64 +1745,69 @@ end;
 
 // A slow hierarchy must not hold back cheap work after new input. The clock
 // advances only for broker decisions; the peer supplies a real measured duration.
+// After each request the server rests in proportion to the time that one took.
 procedure TestCostAdmission;
-var B: TBench; Hierarchy: Int64;
+var B: TBench; S: TLspSession; Cost: Integer;
+
+  procedure Asked(const Pressure: String; Explicit: Boolean);
+  var I: TGraphIntent;
+  begin
+    I := Default(TGraphIntent);
+    I.Method := 'callHierarchy/incomingCalls';
+    I.Path := Files + 'one\main.cpp';
+    I.Params := '{"pressure":' + Pressure + '}';
+    I.Explicit := Explicit;
+    I.Receiver := B.Graph;
+    Check(B.Broker.Submit(I) <> 0, 'taken');
+  end;
+
 begin
-  TIsoSession.Pauses := True;
   B := TBench.Create;
   try
     B.Broker.Limits.QuietMs := 0;
-    B.Broker.Limits.DiagnosticsMs := 0;
-    B.Open(Files + 'one\main.cpp');
+    S := B.Open(Files + 'one\main.cpp');
     B.Broker.BeginBatch(MaxInt);
-    B.Ask('{"bytes":900,"delay":1100}', '', False, 'callHierarchy/incomingCalls');
-    B.WaitFor(1, 'slow hierarchy');
-    Check(B.Last = goAnswered, 'slow hierarchy answered');
-    B.Tick(2000); // allow the ordinary post-answer rest to expire
-    B.Broker.NoteInput;
-    Hierarchy := B.Ask('{"bytes":901}', '', False, 'callHierarchy/incomingCalls');
-    B.Ask('{"bytes":902}', '', False, 'textDocument/documentSymbol');
-    B.Tick(100);
-    Check((B.Broker.InFlight = 1) and (B.Broker.Waiting = 1), 'only the cheap outline starts after input');
-    B.Broker.Cancel(Hierarchy);
-    Check(B.Broker.InFlight = 1, 'hierarchy remained queued during its cost-based quiet period');
-    B.WaitFor(3, 'outline and cancelled hierarchy');
-    Check(B.Last = goAnswered, 'outline answered');
-    B.Broker.BeginBatch(MaxInt);
-    B.Tick(2100);
-    B.Broker.NoteInput;
-    B.Ask('{"bytes":903}', '', False, 'callHierarchy/incomingCalls');
-    B.Tick(1800);
-    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'cost quiet is capped at two seconds');
-    B.Tick(300);
-    B.WaitFor(4, 'hierarchy after the capped quiet');
-    B.Broker.BeginBatch(MaxInt);
-    B.Tick(2100);
-    B.Broker.NoteInput;
-    B.Ask('{"bytes":904}', '', False, 'callHierarchy/incomingCalls');
-    B.Tick(1600);
-    Check(B.Broker.InFlight = 1, 'fast reply reduces the next quiet period');
-    B.WaitFor(5, 'hierarchy after decay');
-    B.Broker.BeginBatch(MaxInt);
-    B.Tick(2100);
-    B.Broker.NoteInput;
-    TIsoSession.Pauses := False;
-    B.Ask('{"bytes":905}', '', False, 'callHierarchy/incomingCalls');
-    B.Tick(100);
-    Check(B.Broker.InFlight = 1, 'servers without pauses keep their original admission');
-    B.WaitFor(6, 'unpaused hierarchy');
+    Asked('{"bytes":900,"delay":1100}', False);
+    B.WaitFor(1, 'a slow answer');
+    Check(B.Last = goAnswered, 'answered');
+    Asked('{"bytes":901}', False);
+    B.Tick(3500);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'a passive request waits four times as long');
+    B.Tick(1500);
+    B.WaitFor(2, 'and then goes');
+    B.Tick(1000);
+    Asked('{"bytes":902,"delay":1100}', True);
+    B.WaitFor(3, 'explicit and slow');
+    Asked('{"bytes":903}', True);
+    B.Tick(500);
+    Check((B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'what the user asked for waits as well');
+    B.Tick(900);
+    Check(B.Broker.InFlight = 1, 'but only as long as the answer took');
+    B.WaitFor(4, 'answered');
+    B.Tick(1000);
+    // A cancelled request keeps the server busy until its answer. That counts.
+    Asked('{"bytes":904,"delay":1500}', True);
+    B.Tick;
+    B.Written(S);
+    B.Broker.CancelAll;
+    Asked('{"bytes":905}', True);
+    Cost := 0;
+    while (S.SideOwed > 0) and (Cost < 5000) do begin B.Tick; Sleep(10); Inc(Cost, 10) end;
+    B.Tick(500);
+    Check((S.SideOwed = 0) and (B.Broker.InFlight = 0) and (B.Broker.Hold = ghResting), 'the rest follows the real end of the work');
+    B.Tick(1500);
+    B.WaitFor(6, 'and ends');
+    Check(B.Last = goAnswered, 'answered at last');
   finally
     B.Free;
-    TIsoSession.Pauses := False;
   end;
 end;
 
 // A server that computes diagnostics only in a pause between requests, and a graph
 // that always has more to ask. Both must get on.
 procedure TestPauses;
-// A 235 ms request is followed by the broker's independent 470 ms
-// adaptive rest. The peer must require a longer gap to distinguish the
-// diagnostic pause policy from that existing protection.
+// A 235 ms request is followed by the broker's own rest of 940 ms. The peer must
+// require a longer gap to distinguish the diagnostic pause policy from that.
 const Rest = 1200;
 var B: TBench; S: TLspSession; Main, Other: String; I, Was, Began: Integer; T, Edited, Worst: QWord; Id: Int64;
 
@@ -1876,6 +1884,7 @@ begin
     // The same load without them. This deliberately modeled server requires
     // a quiet interval; it is a sensitivity control, not a Pyright timing model.
     TIsoSession.Pauses := False;
+    B.Broker.Limits.PassiveRest := 0;
     B.Broker.Limits.StartsPerSecond := 1000000;
     for I := 1 to 2 do begin
       Was := B.Broker.Stats.Started;
@@ -1935,7 +1944,7 @@ begin
     B.Ask('{"bytes":906}');
     B.Tick;
     Check((B.Broker.Stats.Started = Was) and (B.Last = goUnavailable),
-      'later requests remain unavailable on the suspended lease');
+      'nor for later requests, while the answer is owed');
   finally
     B.Free;
     TIsoSession.Pauses := False;
@@ -1950,79 +1959,8 @@ begin
   while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do Pump;
 end;
 
-procedure TestPassiveRetry;
-var B: TBench; S: TLspSession; Broker: TPolicyClockBroker; I: TGraphIntent; T: QWord; Ticket: Int64;
-begin
-  B := TBench.Create;
-  Broker := nil;
-  try
-    B.Text.AddOrSetValue(LowerCase(Files + 'one\main.cpp'), 'int area;');
-    S := B.Manager.Bind(Files + 'one\main.cpp', Files + 'one', TPolicySession);
-    T := GetTickCount64 + 10000;
-    while (S.State <> csReady) and (GetTickCount64 < T) do Pump;
-    Check(S.State = csReady, 'retry policy peer ready');
-    B.Settle('retry snapshot');
-    Broker := TPolicyClockBroker.Create(B.Manager, Permit, False);
-    Broker.Limits.QuietMs := 0;
-    Broker.Limits.RestMs := 0;
-    Broker.Limits.BatchMs := 60000;
-    I := Default(TGraphIntent);
-    I.Method := 'textDocument/documentSymbol';
-    I.Path := Files + 'one\main.cpp';
-    I.Params := '{"pressure":{"bytes":900,"delay":100}}';
-    I.Receiver := B.Graph;
-    Broker.BeginBatch(10);
-    Broker.Submit(I);
-    T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished = 0) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 1) and (Broker.Stats.Started = 1) and (B.Last = goAnswered), 'slow answer observed');
-    I.Params := '{"pressure":{"bytes":901}}';
-    Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 2) and (Broker.Stats.Started = 1) and (B.Last = goDeferred), 'slow method is fenced');
-    Inc(Broker.Skew, 4000);
-    Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 3) and (Broker.Stats.Started = 1) and (B.Last = goDeferred),
-      'slow method remains fenced before five seconds');
-    Inc(Broker.Skew, 2000);
-    I.Params := '{"pressure":{"bytes":902,"delay":100}}';
-    Ticket := Broker.Submit(I);
-    T := GetTickCount64 + 10000;
-    while (Broker.InFlight = 0) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check(Broker.InFlight = 1, 'retry started');
-    Broker.Cancel(Ticket);
-    Check((Broker.Stats.Finished = 4) and (B.Last = goCancelled), 'retry cancelled');
-    T := GetTickCount64 + 10000;
-    while (S.SideOwed <> 0) and (GetTickCount64 < T) do Pump;
-    Check(S.SideOwed = 0, 'cancelled reply settled');
-    I.Params := '{"pressure":{"bytes":903}}';
-    Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 5) and (Broker.Stats.Started = 2) and (B.Last = goDeferred),
-      'abandonment cannot clear the slow fence');
-    Inc(Broker.Skew, 6000);
-    I.Params := '{"pressure":{"bytes":904,"delay":100}}';
-    Broker.Submit(I);
-    T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 6) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 6) and (Broker.Stats.Started = 3) and (B.Last = goAnswered), 'slow retry answered');
-    I.Params := '{"pressure":{"bytes":905}}';
-    Broker.Submit(I); Broker.Tick;
-    Check((Broker.Stats.Finished = 7) and (Broker.Stats.Started = 3) and (B.Last = goDeferred), 'slow retry refences');
-    Inc(Broker.Skew, 6000);
-    I.Params := '{"pressure":{"bytes":906}}';
-    Broker.Submit(I);
-    T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 8) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 8) and (Broker.Stats.Started = 4) and (B.Last = goAnswered), 'fast retry clears the fence');
-    I.Params := '{"pressure":{"bytes":907}}';
-    Broker.Submit(I);
-    T := GetTickCount64 + 10000;
-    while (Broker.Stats.Finished < 9) and (GetTickCount64 < T) do begin Broker.Tick; Pump end;
-    Check((Broker.Stats.Finished = 9) and (Broker.Stats.Started = 5) and (B.Last = goAnswered), 'fast method remains eligible');
-  finally Broker.Free; B.Free end;
-end;
-
 procedure TestDiscoveryPolicy;
-var B: TBench; Broker: TGraphBroker; I: TGraphIntent; Token, Ticket: Int64; T: QWord; Main: String;
+var B: TBench; Broker: TGraphBroker; I: TGraphIntent; Ticket: Int64; T: QWord; Main: String; Before: Integer;
 begin
   Main := Files + 'one\main.cpp';
   B := TBench.Create;
@@ -2043,33 +1981,31 @@ begin
     Check(Ticket <> 0, 'passive ticket');
     Broker.Tick;
     Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'expensive passive work deferred');
-    Token := Broker.BeginDeepBatch(1);
-    Check(Token <> 0, 'explicit initiation');
-    Check(Broker.SubmitDeep(Token + 1, I) = 0, 'wrong token rejected');
+    // The same request as part of an analysis that the user started. No batch is open.
+    Broker.Limits.BatchMs := 0;
+    Broker.BeginBatch(0);
+    I.Explicit := True;
     I.Params := StringOfChar('x', 65537);
-    Check(Broker.SubmitDeep(Token, I) = 0, 'oversized deep input rejected');
-    I.Params := '{"pressure":{"shape":"empty"}}';
-    Ticket := Broker.SubmitDeep(Token, I);
-    Check(Ticket <> 0, 'deep ticket accepted');
-    T := GetTickCount64 + 10000;
-    while (Broker.DeepProgress.Finished = 0) and (GetTickCount64 < T) do begin
-      Pump;
-      Broker.Tick;
-    end;
-    Check(Broker.DeepProgress.Finished = 1, 'deep request completed');
-    Check(Broker.DeepProgress.Unresolved = 1, 'transport answer is not semantic proof');
-    Broker.ConfirmDeepVerified(Token, Ticket);
-    Check(Broker.DeepProgress.State = asComplete, 'consumer confirms test evidence');
-    Token := Broker.BeginDeepBatch(2);
-    Ticket := Broker.SubmitDeep(Token, I);
+    Check(Broker.Submit(I) = 0, 'oversized input rejected');
+    I.Params := '{"pressure":{"bytes":900}}';
+    Check(Broker.Submit(I) <> 0, 'explicit work needs no batch');
+    // The user goes on working. That puts the request off and does not end it (H4).
+    Broker.Limits.QuietMs := 300;
     Broker.NoteInput;
-    Check(Broker.DeepProgress.State = asInterrupted, 'foreground interrupts analysis');
-    Check(Broker.SubmitDeep(Token, I) = 0, 'interrupted token rejected');
-    Check(Broker.Stats.Started = 1, 'queued work never started after input');
-    Token := Broker.BeginDeepBatch(1);
+    Broker.Tick;
+    Check((Broker.Waiting = 1) and (Broker.Hold = ghTyping), 'H4: input puts it off');
     NoteLspActivity;
-    Check(Broker.SubmitDeep(Token, I) = 0, 'foreground activity rejects submission before next tick');
-    Check(Broker.DeepProgress.State = asInterrupted, 'activity interrupts batch');
+    Broker.BeginBatch(4);
+    Broker.Tick;
+    Check((Broker.Waiting = 1) and (Broker.Stats.Started = 0), 'H4: so do the editor and new passive work');
+    Broker.Visible := False;
+    Broker.Tick;
+    Check((Broker.Waiting = 1) and (Broker.Hold = ghHidden), 'H4: and hiding the graph');
+    Broker.Visible := True;
+    Before := B.Seen;
+    T := GetTickCount64 + 10000;
+    while (B.Seen = Before) and (GetTickCount64 < T) do begin Pump; Broker.Tick end;
+    Check((B.Last = goAnswered) and (Broker.Stats.Started = 1), 'H4: then it is answered');
   finally
     Broker.Free;
     B.Free;
@@ -2096,30 +2032,120 @@ begin
     I.Path := Main;
     I.Params := '{"pressure":{"shape":"empty"}}';
     I.Receiver := B.Graph;
-    I.DocumentBytes := 1;
     Broker.BeginBatch(1);
     Ticket := Broker.Submit(I);
     Check(Ticket <> 0, 'oversized request gets outcome');
     Broker.Tick;
-    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'small forged hint cannot admit large snapshot');
+    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'a large text is not asked about');
     Small := 'a' + #$C3#$A9;
     B.Edit(Main, Small);
     Check(S.DocumentSnapshotBytes(Main) = 0, 'dirty snapshot size unknown');
-    I.DocumentBytes := 999999;
     Broker.BeginBatch(1);
     Broker.Submit(I);
+    Before := B.Seen;
     Broker.Tick;
-    Check((B.Last = goDeferred) and (Broker.Stats.Started = 0), 'dirty snapshot cannot be admitted by hint');
+    Check((B.Seen = Before) and (Broker.Stats.Started = 0) and (Broker.Hold in [ghTyping, ghUnsynchronized]), 'unsent text is waited for');
     S.DocumentSaved(Main);
     Check(S.DocumentSnapshotBytes(Main) = 3, 'refreshed snapshot counts UTF-8 bytes');
     Broker.BeginBatch(1);
     Ticket := Broker.Submit(I);
-    Check(Ticket <> 0, 'small request accepted with oversized hint');
+    Check(Ticket <> 0, 'small request accepted');
     Before := B.Seen;
     Broker.Tick;
-    Check(B.Seen = Before, 'small snapshot is eligible despite oversized hint');
+    Check(B.Seen = Before, 'small snapshot is eligible');
     Broker.Cancel(Ticket);
-    Check(B.Last = goCancelled, 'large forged hint does not defer small snapshot');
+    Check(B.Last = goCancelled, 'and not deferred');
+  finally
+    Broker.Free;
+    B.Free;
+  end;
+end;
+
+// Defects found by the independent audit of M8.3a (H3, H4, M3). Each part states
+// what a user needs, not how the broker does it.
+procedure TestRecovery;
+var B: TBench; One, Two: String; S1, S2: TLspSession; Gate: TPeerGate; T: QWord; Was: Integer; Ticket: Int64;
+begin
+  One := Files + 'one\main.cpp';
+  Two := Files + 'two\main.cpp';
+  Gate := TPeerGate.Create;
+  B := TBench.Create;
+  try
+    S1 := B.Open(One, Files + 'one');
+    S2 := B.Open(Two, Files + 'two');
+    B.Settle('recovery');
+    B.Broker.Limits.BatchMs := 600000;
+    B.Broker.BeginBatch(100);
+    // One server takes a request and does not answer in time.
+    B.Ask('{"bytes":900,"gate":"' + Gate.Name + '"}', One);
+    B.Tick;
+    B.Written(S1);
+    Gate.Arrived(S1);
+    B.Tick(B.Broker.Limits.RequestMs);
+    B.WaitFor(1, 'the request times out');
+    Check((B.Last = goTimedOut) and (S1.SideOwed = 1), 'timed out with its answer outstanding');
+    // The other server is not affected.
+    B.Ask('{"bytes":901}', Two);
+    B.Tick(1000);
+    B.WaitFor(2, 'H3: another server goes on while one is stuck');
+    Check((B.Last = goAnswered) and (S1.SideOwed = 1), 'H3: answered by the other server, not ' + OutcomeName[B.Last]);
+    // Nothing more goes to the stuck server, and whoever asks learns why.
+    Was := B.Broker.Stats.Started;
+    B.Ask('{"bytes":902}', One);
+    B.Tick(1000);
+    B.WaitFor(3, 'work for a stuck server ends');
+    Check((B.Last = goUnavailable) and (B.Broker.Stats.Started = Was), 'a stuck server gets no more work');
+    // The late answer is not published, and the server is usable again.
+    Gate.Release;
+    T := GetTickCount64 + 5000;
+    while (S1.SideOwed <> 0) and (GetTickCount64 < T) do B.Tick;
+    Check((S1.SideOwed = 0) and (B.Seen = 3), 'the late answer settles the debt and reaches nobody');
+    B.Tick(10000); // the longest rest
+    Ticket := B.Ask('{"bytes":903}', One);
+    B.Tick(1000);
+    B.WaitFor(4, 'H3: the server is used again after its late answer');
+    Check((Ticket <> 0) and (B.Last = goAnswered) and (B.Broker.Stats.Started = Was + 1), 'H3: and answers');
+    Check(S1.State = csReady, 'without a restart');
+  finally
+    B.Free;
+    Gate.Free;
+  end;
+end;
+
+// M3: work that arrives before the edited text was sent waits for it.
+procedure TestUnsentText;
+var B: TBench; S: TLspSession; Broker: TPolicyClockBroker; I: TGraphIntent; Main: String; T: QWord;
+begin
+  Main := Files + 'one\main.cpp';
+  B := TBench.Create;
+  Broker := nil;
+  try
+    B.Text.AddOrSetValue(LowerCase(Main), 'int area;');
+    S := B.Manager.Bind(Main, Files + 'one', TPolicySession);
+    T := GetTickCount64 + 10000;
+    while (S.State <> csReady) and (GetTickCount64 < T) do Pump;
+    B.Settle('unsent');
+    Broker := TPolicyClockBroker.Create(B.Manager, Permit, False);
+    I := Default(TGraphIntent);
+    I.Method := 'textDocument/documentSymbol';
+    I.Path := Main;
+    I.Params := '{"pressure":{"bytes":900}}';
+    I.Receiver := B.Graph;
+    B.Edit(Main, 'int areas;');
+    Broker.BeginBatch(4);
+    Check(Broker.Submit(I) <> 0, 'accepted while the text is unsent');
+    Broker.Tick;
+    Check((B.Seen = 0) and (Broker.Stats.Started = 0) and not S.Synchronized, 'M3: waits, and is not sent');
+    T := GetTickCount64 + 5000;
+    while (B.Seen = 0) and (GetTickCount64 < T) do begin Pump; Broker.Tick end;
+    Check((B.Seen = 1) and (B.Last = goAnswered), 'M3: answered once the text was sent');
+    // Too large after the edit: still a gap, never a request.
+    B.Edit(Main, StringOfChar('x', 262145));
+    Broker.BeginBatch(4);
+    Broker.Submit(I);
+    T := GetTickCount64 + 5000;
+    while (B.Seen = 1) and (GetTickCount64 < T) do begin Pump; Broker.Tick end;
+    Check((B.Last = goDeferred) and (Broker.Stats.Started = 1), 'the size counts after the wait');
   finally
     Broker.Free;
     B.Free;
@@ -2127,14 +2153,14 @@ begin
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..19] of TPart = (
+const Parts: array[0..20] of TPart = (
   (Name: 'frames'; Run: TestFrames), (Name: 'slices'; Run: TestSlices), (Name: 'outbox'; Run: TestOutbox),
   (Name: 'client'; Run: TestClient), (Name: 'outcomes'; Run: TestOutcomes), (Name: 'fences'; Run: TestFences),
   (Name: 'scheduling'; Run: TestScheduling), (Name: 'teardown'; Run: TestTeardown), (Name: 'wire'; Run: TestWire),
   (Name: 'nowait'; Run: TestNoWait), (Name: 'heap'; Run: TestHeap), (Name: 'lane'; Run: TestLane),
-  (Name: 'retry'; Run: TestPassiveRetry),
   (Name: 'cost'; Run: TestCostAdmission),
-  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy), (Name: 'snapshot'; Run: TestSnapshotBoundary));
+  (Name: 'pauses'; Run: TestPauses), (Name: 'pacing'; Run: TestPacing), (Name: 'memory'; Run: TestMemory), (Name: 'cycles'; Run: TestCycles), (Name: 'discovery'; Run: TestDiscoveryPolicy), (Name: 'snapshot'; Run: TestSnapshotBoundary),
+  (Name: 'recovery'; Run: TestRecovery), (Name: 'unsent'; Run: TestUnsentText));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

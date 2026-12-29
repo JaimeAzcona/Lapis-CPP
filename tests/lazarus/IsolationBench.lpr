@@ -86,9 +86,7 @@ type
     {$IFNDEF CONTROL}
     // The product's limits and those of the bench. A stream of short requests.
     Default_, Harsh: TGraphLimits;
-    SizePath: String;
-    SizeValue: Integer;
-    Streaming, StreamDeferred, DeepPressure: Boolean;
+    Streaming, StreamDeferred: Boolean;
     StreamUri: String;
     StreamChanged, StreamWritten, StreamArrived: Int64;
     StreamLine, StreamChar, StreamDone, StreamBad, StreamFrom, StreamAt, StreamSent, StreamAll: Integer;
@@ -117,7 +115,6 @@ type
     function PressureFields(KeyStart: Int64): String;
     procedure RequireIndex(const Params: String);
     {$IFNDEF CONTROL}
-    function FixtureByteBound(const Path: String): Integer;
     procedure Tick;
     procedure Feed;
     procedure Streamed(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
@@ -297,23 +294,6 @@ begin
   Result := MainForm.Language.SessionFor(Path);
 end;
 
-{$IFNDEF CONTROL}
-function TBench.FixtureByteBound(const Path: String): Integer;
-var Info: TSearchRec;
-begin
-  // Generated fixtures are saved before the run. The only edits in this bench
-  // are bounded single-character changes. Reserve 4096 bytes for those edits.
-  if SizePath <> Path then begin
-    SizeValue := 0;
-    if FindFirst(Path, faAnyFile, Info) = 0 then begin
-      if (Info.Size > 0) and (Info.Size <= MaxInt - 4096) then SizeValue := Info.Size + 4096;
-      FindClose(Info);
-    end;
-    SizePath := Path;
-  end;
-  Result := SizeValue;
-end;
-{$ENDIF}
 procedure TBench.Submit(const Path, Method, Params: String);
 {$IFDEF CONTROL}
 begin
@@ -321,12 +301,11 @@ begin
   Need(TSessionAccess(Session(Path)).Client.Request(Method, GetJSON(Params, True), NaiveReply) <> 0, 'naive request');
 end;
 {$ELSE}
-var I: TGraphIntent; Ticket, Token: Int64;
+var I: TGraphIntent; Ticket: Int64;
 begin
   I := Default(TGraphIntent);
   I.Method := Method;
   I.Path := Path;
-  I.DocumentBytes := FixtureByteBound(Path);
   I.Params := Params;
   I.Receiver := Graph;
   // From here on a wait can be the graph's doing.
@@ -335,13 +314,9 @@ begin
   if ((Roots = 0) and (Method = 'textDocument/prepareCallHierarchy')) or
      (Method = 'textDocument/references') or (Method = 'callHierarchy/incomingCalls') or
      (Method = 'callHierarchy/outgoingCalls') then begin
-    DeepPressure := True;
-    Token := Broker.BeginDeepBatch(1);
-    Ticket := Broker.SubmitDeep(Token, I);
-  end else begin
-    if DeepPressure then begin Broker.BeginBatch(MaxInt); DeepPressure := False end;
-    Ticket := Broker.Submit(I);
+    I.Explicit := True;
   end;
+  Ticket := Broker.Submit(I);
   Need(Ticket <> 0, 'graph intent');
   if Roots > 0 then Samples[1 + Ord(Path = SecondFile)].Ticket := Ticket;
 end;

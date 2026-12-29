@@ -336,6 +336,18 @@ Also authorized: taking over the unfinished work of the parallel team, the harne
 - **Files that other programs change** · The monitoring is approved, subject to verification of its correctness and performance.
 - **Before the campaign** · Six independent audits, then the corrections. The full campaign does not start until they are complete and a verdict on readiness is given.
 
+### M8 operator decisions · 2026-12-28
+
+Made after an independent audit of M8.3a. These decisions take precedence over sections 8, 9 and 12 where they differ. The older wording stays as history.
+
+- **Three decisions instead of one** · Engineering, production and release readiness are separate, see the [acceptance contract](M8_ACCEPTANCE.md).
+- **M8.3a is closed** as an engineering milestone. Performance qualification was not achieved, see the [closure record](M8_3A_CLOSURE.md).
+- **M8.3b may start** behind the closed production gate. "Isolation gate" in section 8 now means the production gate.
+- **Dropped as conditions for development** · The 20 ms interval rule, the quota of natural overlaps, the campaign of 1,440 processes and statistical certification. UI stalls are limited to 50 ms against a graph-off control.
+- **Explicit analysis pauses** for foreground work and resumes. Only the user, a closed workspace or a lost server ends it.
+- **One request for each server** · Two in all, as section 8 proposed. A server that owes an answer holds back only itself.
+- Unchanged: no additional server processes, no Pyright file cancellation, no release or activation without approval.
+
 ## 10. Verification and regression strategy
 
 Use [CoreTests](../../tests/lazarus/CoreTests.lpr), [EditorTests](../../tests/lazarus/EditorTests.lpr) and [LspTestPeer](../../tests/lazarus/LspTestPeer.pas), plus disposable live fixtures. Assert exact normalized tuples, spans, absence of false edges and stop reasons. An initialized tab, successful exit or nonempty graph alone fails the test design.
@@ -380,7 +392,7 @@ Each phase builds on the previous one. Require focused build/test evidence, a cl
 | M8.1 · Pure core | Capture M7 controls. Implement observations, context-scoped identities, proofs, coverage, snapshot queries and stable ordering without LCL or server traffic. | Exact [binding and traversal fixtures](M8_CONTRACT_TESTS.md) pass with shuffled inputs, origin removal, scope changes, cutoffs and independent proof revocation. Existing core checks stay green. |
 | M8.2 · Structural Global only | Prototype sibling host, inventory, hierarchical layout, selection, fit, file search, groups, culling and source navigation. | Pass the [host controls](M8_CONTRACT_TESTS.md#native-host-and-release-controls), first-paint and unused budgets. Assert zero graph semantic actions, requests, capability changes, hidden bindings and semantic ingestion. Stop on invariant failure. |
 | M8.3a · Mandatory isolation gate | Characterize and stress a test-only broker against the actual shared path. Record limits, ownership and callback order. | [All isolation checks](M8_CONTRACT_TESTS.md#isolation-gate) pass before product traffic. Require review of shared changes. If evidence is incomplete or isolation fails, stop for architecture review. |
-| M8.3b · Narrow providers | After gate passage admit scoped outlines, definitions, references and possible calls. Preserve complete continuations, site evidence and gaps. | Pinned controls, unsaved rebind, negative calls, cancellation and restart cases pass. Require a demonstrated validated direct-use subset per enabled provider. Never promote an unproven call. |
+| M8.3b · Narrow providers | Behind the closed production gate (decision of 2026-12-28) build scoped outlines, definitions, references and possible calls. Preserve complete continuations, site evidence and gaps. | Pinned controls, unsaved rebind, negative calls, cancellation and restart cases pass. Require a demonstrated validated direct-use subset per enabled provider. Never promote an unproven call. |
 | M8.4 · Four-pillar checkpoint | Connect Global evidence, Local depth and filters, Impact, Trace, inspector, pins, source jumps, history and entry points. | Validate real direct witnesses. Explore four reported hops where available with visible confidence, show the disconnected frontier and navigate back with camera intact. Demonstrate candidate, partial, empty and unavailable results. Independent usability and accuracy review. |
 | M8.5 · Broader discovery | Fair group batches, resolved includes, simple import hints and C++ inheritance trials. | Requalify traffic before widening. Demonstrate disconnected seeding, exact evidence, applicability, invalidation, bounded cost and reported recall. Record unresolved and deferred relationships. |
 | M8.6 · Layout and scale | Organic force-directed layout alongside hierarchical, semantic zoom, interactive grouping, stable incremental placement, keyboard access and visual polish. | Both layouts pass deterministic geometry, hit, pin, contrast, DPI, light/dark and input checks. Meet separate correctness and responsiveness gates on all sizes. Advanced acceleration and persistent layout history may wait for measurement. |

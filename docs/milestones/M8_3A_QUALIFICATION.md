@@ -1,5 +1,7 @@
 # M8.3a qualification
 
+> **Superseded on 2026-12-28** by the [acceptance contract](M8_ACCEPTANCE.md). Kept unchanged below as the contract under which M8.3a was judged NO-GO. Do not start the campaigns described here.
+
 The operator approved development of the shared-server architecture and a revised
 qualification proposal. See [the proposal](M8_3A_SHARED_SERVER_PROPOSAL.md).
 Its numerical limits and revised overlap method await explicit approval. The

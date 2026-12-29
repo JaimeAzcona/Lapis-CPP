@@ -22,7 +22,7 @@ type
   // in this test. The measured candidate still uses the production policy.
   TProbeBroker = class(TGraphBroker)
   protected
-    function DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision; override;
+    function DecidePassive(Session: TLspSession; const Intent: TGraphIntent): TPassiveDecision; override;
   end;
   TRun = class
     Manager: TLspManager;
@@ -63,10 +63,10 @@ begin
   Result := True;
 end;
 
-function TProbeBroker.DecidePassive(Session: TLspSession; const Intent: TGraphIntent; Cost: QWord; Slow: Boolean): TPassiveDecision;
+function TProbeBroker.DecidePassive(Session: TLspSession; const Intent: TGraphIntent): TPassiveDecision;
 begin
   if TPaced.Off then Result := pdEligible
-  else Result := inherited DecidePassive(Session, Intent, Cost, Slow);
+  else Result := inherited DecidePassive(Session, Intent);
 end;
 constructor TRun.Create;
 begin
@@ -108,14 +108,13 @@ end;
 // Symbol lists and definitions put Pyright's analysis off, the others do not.
 procedure TRun.Feed;
 const Methods: array[0..3] of String = ('documentSymbol', 'definition', 'prepareCallHierarchy', 'typeDefinition');
-var I: TGraphIntent; Source: String;
+var I: TGraphIntent;
 begin
   while Broker.Waiting < 2 do begin
     Inc(Asked);
     I := Default(TGraphIntent);
     I.Method := 'textDocument/' + Methods[Asked mod 4];
     if Odd(Asked div 4) then I.Path := Main else I.Path := Helper;
-    if Read(I.Path, Source) then I.DocumentBytes := Length(Source);
     I.Params := Format('{"textDocument":{"uri":"%s"},"position":{"line":%d,"character":4}}', [PathToUri(I.Path), 1 + Asked mod 30]);
     I.Receiver := Graph;
     if Broker.Submit(I) = 0 then Broker.BeginBatch(MaxInt);
@@ -223,6 +222,8 @@ begin
     WriteLn(Format('an edit that changes nothing: diagnostics %s, the graph waited %d ms',
       [BoolToStr(R.Session.Undiagnosed = 0, 'came', 'did not come'), GetTickCount64 - T]));
 
+    // Without the pauses, but with the broker's own rest after each request. With
+    // neither, Pyright gave no diagnostics within 10 s (seen on 2026-12-28).
     // Record real-server behavior without assuming starvation. The original
     // starvation assertion remains available as a historical probe below.
     TPaced.Off := True;

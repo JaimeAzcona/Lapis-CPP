@@ -1,3 +1,5 @@
+> **Closed on 2026-12-28.** Work continues in the [M8.3b baton](M8_3B_BATON.md). This file is history. Its verdicts stand under the old contract, see the [closure record](M8_3A_CLOSURE.md).
+
 ## Current handoff · 2026-12-28
 
 **NO-GO for qualification.** The latest focused native UI run on freshly built
