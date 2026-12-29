@@ -2,7 +2,9 @@
 // What semantic discovery costs the editor: the real main form, editor, engine and
 // language servers. Both arms run in one process with the same files and servers. In
 // graph-off Spiderweb is open in the same way, but discovery is switched off.
-//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced attempts> <seed> <window rounds>
+//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced attempts> <seed> <window rounds> [tick|paint]
+// The last one puts a fault of 60 ms into each round with discovery, to prove that it is
+// found: into the engine, or into painting the list of reports.
 // Natural: the user edits, looks at the graph, asks about a symbol, goes back after a
 // random time and gives a command. Forced: discovery goes on behind the source, which the
 // product never does, and the command is given right after a request of the named method was sent. See docs/milestones/M8_ACCEPTANCE.md, items 7 to 9.
@@ -14,8 +16,8 @@ program DiscoveryBench;
 {$IFNDEF LAPIS_QUAL_TICKS}{$FATAL The broker does not add up its time.}{$ENDIF}
 
 uses
-  Interfaces, Windows, SysUtils, StrUtils, Classes, Math, Forms, Controls, StdCtrls, Menus, LCLType, SynEditKeyCmds,
-  LclMain, LclEditor, LclLanguage, LspSession, LspLifecycle, SpiderBroker, SpiderDiscovery;
+  Interfaces, Windows, SysUtils, StrUtils, Classes, Math, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Menus, LCLType, SynEditKeyCmds,
+  LclMain, LclEditor, LclLanguage, LspSession, LspLifecycle, SpiderBroker, SpiderDiscovery, LclSpiderReports;
 
 type
   TArm = (arOff, arOn);
@@ -28,6 +30,7 @@ type
   public
     Window: HWND;
     Csv: TStringList; // only touched when the thread has ended
+    Asked: Integer;
   end;
 
 const
@@ -35,28 +38,197 @@ const
   ActionName: array[TActionKind] of String = ('definition', 'completion', 'diagnostics');
   Functions = 150;
   TimeoutMs = 10000;
+  FaultMs = 60;
+  LookMs = 3000;
 
 var
   Frequency, Began: Int64;
   Kind, Root, MainFile, OtherFile: String;
-  Phase: PAnsiChar; // replaced as a whole, because the other thread reads it
+  Phase: PAnsiChar; // arm, step and round. Replaced as a whole, because the other thread reads it
+  Round: Integer; // of the window steps, from 1. 0: none of them
   Csv: TStringList;
   Watch: TWatch;
   Marker: Integer;
   Sent, Overlaps: Int64;
   Target: TPoint; // the symbol of the analysis
   Collided: Boolean;
+  UiThread: THandle;
+  Rate: Double; // cycles of the UI thread in one ms of computing
+  // Work of discovery outside of the ticks of engine and broker, which count themselves.
+  // Version is odd while these change, because the other thread reads them.
+  Version, Depth: Integer;
+  Spent, OuterBegan, OuterTicks: Int64;
+  Pane: TSpiderReports;
+  Fault: String;
+  FaultDue: Boolean;
+  Refresh, Change: TNotifyEvent; // of the product
 
-// What the graph has used of the UI thread so far, without painting. Read by the other
-// thread while it changes, which is exact enough: nothing here is a String.
-function GraphWork: Int64;
-begin Result := MainForm.Discovery.Work + Int64(MainForm.Discovery.Broker.Stats.TickWallTicks) end;
+function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): LongBool; stdcall; external 'kernel32.dll';
+
+function CreateWaitableTimerExW(Security: Pointer; Name: PWideChar; Flags, Access: DWORD): THandle; stdcall; external 'kernel32.dll';
 
 function Counter: Int64;
 begin QueryPerformanceCounter(Result) end;
 
 function Ms(Ticks: Int64): Double;
 begin Result := Ticks * 1000.0 / Frequency end;
+
+function Cycles: QWord;
+begin QueryThreadCycleTime(UiThread, Result) end;
+
+function EngineTicks: Int64;
+begin Result := MainForm.Discovery.Work + Int64(MainForm.Discovery.Broker.Stats.TickWallTicks) end;
+
+// All that discovery has used of the UI thread so far, also of what goes on right now:
+// a message inside of it can answer the other thread.
+function GraphWork: Int64;
+var V: Integer;
+begin
+  repeat
+    V := Version;
+    if Depth > 0 then Result := Spent + OuterTicks + Counter - OuterBegan else Result := Spent + EngineTicks;
+  until not Odd(V) and (V = Version);
+end;
+
+type
+  TPart = record Began: Int64; Cycles: QWord end;
+
+procedure Enter(out Part: TPart);
+begin
+  Part.Cycles := Cycles;
+  Part.Began := Counter;
+  if Depth = 0 then begin
+    Inc(Version);
+    OuterBegan := Part.Began;
+    OuterTicks := EngineTicks;
+    Depth := 1;
+    Inc(Version);
+  end else Inc(Depth);
+end;
+
+// Kind and Code only describe the longer parts in the results.
+procedure Leave(const Part: TPart; Kind: PAnsiChar; Code: UINT = 0);
+var Took: Int64; Used: QWord;
+begin
+  Took := Counter - Part.Began;
+  if Depth = 1 then begin
+    Inc(Version);
+    // Ticks inside of this part count themselves.
+    Inc(Spent, Counter - OuterBegan - (EngineTicks - OuterTicks));
+    Depth := 0;
+    Inc(Version);
+  end else Dec(Depth);
+  Used := Cycles - Part.Cycles;
+  if Ms(Took) >= 3 then
+    Csv.Add(Format('part,%s,%.1f,%.3f,%.3f,%d,%s %x', [StrPas(Phase), Ms(Part.Began - Began), Ms(Took), Used / Rate, Depth, StrPas(Kind), Code]));
+end;
+
+{ Counting the work of the report pane }
+
+type
+  // Layout that LCL does outside of any message. These replace the class of the pane, of
+  // its row of buttons and of its list, so they must not have fields.
+  TCountedPane = class(TSpiderReports)
+  protected
+    procedure AlignControls(Control: TControl; var Space: TRect); override;
+    procedure DoAutoSize; override;
+    procedure DoSendBoundsToInterface; override;
+    procedure UpdateShowing; override;
+  end;
+  TCountedTools = class(TFlowPanel)
+  protected
+    procedure AlignControls(Control: TControl; var Space: TRect); override;
+    procedure DoAutoSize; override;
+    procedure DoSendBoundsToInterface; override;
+    procedure UpdateShowing; override;
+  end;
+  TCountedList = class(TListView)
+  protected
+    procedure DoSendBoundsToInterface; override;
+    procedure UpdateShowing; override;
+  end;
+  THandlers = class
+    class procedure Refreshed(Sender: TObject);
+    class procedure Changed(Sender: TObject);
+  end;
+
+procedure TCountedPane.AlignControls(Control: TControl; var Space: TRect);
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'pane align') end end;
+
+procedure TCountedPane.DoAutoSize;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'pane autosize') end end;
+
+procedure TCountedPane.DoSendBoundsToInterface;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'pane bounds') end end;
+
+procedure TCountedPane.UpdateShowing;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'pane showing') end end;
+
+procedure TCountedTools.AlignControls(Control: TControl; var Space: TRect);
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'buttons align') end end;
+
+procedure TCountedTools.DoAutoSize;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'buttons autosize') end end;
+
+procedure TCountedTools.DoSendBoundsToInterface;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'buttons bounds') end end;
+
+procedure TCountedTools.UpdateShowing;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'buttons showing') end end;
+
+procedure TCountedList.DoSendBoundsToInterface;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'list bounds') end end;
+
+procedure TCountedList.UpdateShowing;
+var P: TPart;
+begin Enter(P); try inherited finally Leave(P, 'list showing') end end;
+
+class procedure THandlers.Refreshed(Sender: TObject);
+var P: TPart;
+begin Enter(P); try Refresh(Sender) finally Leave(P, 'refresh') end end;
+
+class procedure THandlers.Changed(Sender: TObject);
+begin
+  if FaultDue and (Fault = 'tick') then begin FaultDue := False; Sleep(FaultMs) end;
+  Change(Sender);
+end;
+
+const HookName = 'DiscoveryBench';
+
+function Counted(W: HWND; M: UINT; WP: WPARAM; LP: LPARAM): LRESULT; stdcall;
+var P: TPart; Name: PAnsiChar;
+begin
+  Name := 'message';
+  if (Pane <> nil) and Pane.List.HandleAllocated and (W = Pane.List.Handle) then Name := 'message of the list';
+  Enter(P);
+  try
+    if FaultDue and (Fault = 'paint') and (M = WM_PAINT) and (W = Pane.List.Handle) then begin FaultDue := False; Sleep(FaultMs) end;
+    Result := CallWindowProcW(WNDPROC(GetPropW(W, HookName)), W, M, WP, LP);
+  finally Leave(P, Name, M) end;
+end;
+
+function Hook(W: HWND; Unused: LPARAM): LongBool; stdcall;
+begin
+  Result := True;
+  if GetPropW(W, HookName) <> 0 then Exit;
+  SetPropW(W, HookName, THandle(GetWindowLongPtrW(W, GWLP_WNDPROC)));
+  SetWindowLongPtrW(W, GWLP_WNDPROC, LONG_PTR(@Counted));
+end;
+
+function IsHooked(W: HWND; Missing: LPARAM): LongBool; stdcall;
+begin
+  Result := True;
+  if GetPropW(W, HookName) = 0 then Inc(PInteger(Missing)^);
+end;
 
 procedure Need(Ok: Boolean; const What: String);
 begin
@@ -65,21 +237,28 @@ end;
 
 procedure SetPhase(Arm: TArm; const Name: String);
 begin
-  Phase := StrNew(PAnsiChar(AnsiString(ArmName[Arm] + ',' + Name))); // a few hundred short texts, not freed
+  Phase := StrNew(PAnsiChar(AnsiString(Format('%s,%s,%d', [ArmName[Arm], Name, Round])))); // some thousand short texts, not freed
 end;
 
 procedure TWatch.Execute;
-var Start, Work: Int64; Took: Double; Answer: PtrUInt; Was: String;
+var Start, Work: Int64; Used: QWord; Took: Double; Answer: PtrUInt; Was: String; Timer: THandle; Due: Int64;
 begin
+  Timer := CreateWaitableTimerExW(nil, nil, 2, $1F0003); // Sleep(1) can take 16 ms
   while not Terminated do begin
     Was := StrPas(Phase);
     Work := GraphWork;
+    Used := Cycles;
     Start := Counter;
     Answer := 0;
     SendMessageTimeout(Window, WM_NULL, 0, 0, SMTO_NORMAL, TimeoutMs, Answer);
     Took := Ms(Counter - Start);
-    if Took >= 3 then Csv.Add(Format('wait,%s,%.1f,%.3f,%.3f', [Was, Ms(Start - Began), Took, Ms(GraphWork - Work)]));
-    Sleep(1);
+    Used := Cycles - Used;
+    // A tick that had already begun counts from its beginning.
+    if Took >= 3 then Csv.Add(Format('wait,%s,%.1f,%.3f,%.3f,%.3f', [Was, Ms(Start - Began), Took, Min(Took, Ms(GraphWork - Work)), Min(Took, Used / Rate)]));
+    Inc(Asked);
+    Due := -10000; // 1 ms
+    SetWaitableTimer(Timer, Due, 0, nil, nil, False);
+    WaitForSingleObject(Timer, 100);
   end;
 end;
 
@@ -212,13 +391,71 @@ begin
   for I := 0 to High(List) do Result := Result or (Pos(Part, List[I].Message) > 0);
 end;
 
+// The busiest of some short times, so that being interrupted does not count.
+procedure Calibrate;
+var I: Integer; Start: Int64; Used: QWord;
+begin
+  UiThread := OpenThread($0800, False, GetCurrentThreadId); // limited information
+  Need(UiThread <> 0, 'no handle of the UI thread');
+  for I := 1 to 20 do begin
+    Used := Cycles;
+    Start := Counter;
+    repeat until Ms(Counter - Start) >= 5;
+    Rate := Max(Rate, (Cycles - Used) / Ms(Counter - Start));
+  end;
+end;
+
+procedure CountPane;
+var I: Integer; T: QWord; Timer: TTimer;
+begin
+  Pane := MainForm.FindComponent('SpiderwebReports') as TSpiderReports;
+  T := GetTickCount64 + 20000;
+  while not (Pane.HandleAllocated and Pane.List.HandleAllocated) and (GetTickCount64 < T) do Spin;
+  Need(Pane.HandleAllocated and Pane.List.HandleAllocated, 'the reports do not appear');
+  Need((TCountedPane.InstanceSize = TSpiderReports.InstanceSize) and (TCountedList.InstanceSize = TListView.InstanceSize), 'a counted class has fields');
+  PPointer(Pane)^ := Pointer(TCountedPane);
+  PPointer(Pane.List)^ := Pointer(TCountedList);
+  Timer := nil;
+  for I := 0 to Pane.ComponentCount - 1 do begin
+    if Pane.Components[I] is TTimer then Timer := TTimer(Pane.Components[I]);
+    if Pane.Components[I].ClassType = TFlowPanel then PPointer(Pane.Components[I])^ := Pointer(TCountedTools);
+  end;
+  Need(Timer <> nil, 'the reports have no timer');
+  Refresh := Timer.OnTimer;
+  Timer.OnTimer := THandlers.Refreshed;
+  Change := MainForm.Discovery.OnChange;
+  MainForm.Discovery.OnChange := THandlers.Changed;
+  Hook(Pane.Handle, 0);
+  EnumChildWindows(Pane.Handle, @Hook, 0);
+end;
+
+procedure NeedCounted;
+var Missing: Integer; S: String;
+begin
+  Missing := 0;
+  IsHooked(Pane.Handle, LPARAM(@Missing));
+  EnumChildWindows(Pane.Handle, @IsHooked, LPARAM(@Missing));
+  Need(Missing = 0, 'a window of the reports was made again and is not counted');
+  Need(Depth = 0, 'a part of the work has no end');
+end;
+
+function Analyze(Line, Column: Integer): String;
+var P: TPart;
+begin
+  Enter(P);
+  try Result := MainForm.Discovery.Analyze(MainFile, Line, Column) finally Leave(P, 'analyze') end;
+end;
+
 { Attempts }
 
 // Switching discovery off does not end what the user asked for.
 procedure Choose(Arm: TArm);
+var P: TPart;
 begin
+  Enter(P);
   MainForm.Discovery.Cancel;
   MainForm.Discovery.Enabled := Arm = arOn;
+  Leave(P, 'choose');
   Idle;
 end;
 
@@ -233,7 +470,7 @@ var Start: Int64; Line: Integer; Name: String; Done: Boolean;
     if Method = '' then Exit;
     First := MainForm.Discovery.Broker.Stats.Started;
     MainForm.Discovery.Visible := True;
-    MainForm.Discovery.Analyze(MainFile, Target.Y, Target.X);
+    Analyze(Target.Y, Target.X);
     T := Counter;
     repeat
       Spin;
@@ -316,7 +553,7 @@ begin
   SetPhase(Arm, 'graph');
   Target := Point(Editor.Text.LogicalCaretXY.X, Line + 1);
   if (Arm = arOn) and not Forced then begin
-    Why := MainForm.Discovery.Analyze(MainFile, Target.Y, Target.X);
+    Why := Analyze(Target.Y, Target.X);
     Need(Why = '', 'the analysis does not begin: ' + Why);
   end;
   Pause(Wait);
@@ -371,10 +608,20 @@ end;
 
 // What the user does with the window while discovery works.
 procedure Window(Arm: TArm);
-var I, K: Integer; Graph: TWinControl; Line: Integer;
+var I, K: Integer; Graph: TWinControl; Line: Integer; Before: Int64; Busy: Double; T: QWord;
+
+  procedure Ask;
+  var Why: String;
+  begin
+    if Arm = arOff then Exit;
+    Why := Analyze(LineWith('return total + common(') + 1, 22);
+    Need(Why = '', 'the analysis does not begin: ' + Why);
+  end;
+
 begin
   SetPhase(Arm, 'between');
   Choose(Arm);
+  Before := MainForm.Discovery.Broker.Stats.Started;
   Line := LineWith('note');
   Editor.Text.LogicalCaretXY := Point(Pos('note', Editor.Text.Lines[Line]), Line + 1);
   Editor.Text.InsertTextAtCaret('x');
@@ -382,9 +629,24 @@ begin
   SetPhase(Arm, 'show graph');
   ShowGraph;
   Spin;
-  if Arm = arOn then MainForm.Discovery.Analyze(MainFile, LineWith('return total + common(') + 1, 22);
-  SetPhase(Arm, 'pan and zoom');
   Graph := Screen.ActiveControl;
+  SetPhase(Arm, 'graph'); // nobody touches the window
+  Ask;
+  FaultDue := (Arm = arOn) and (Fault <> '');
+  if FaultDue then begin
+    // Nothing is sent yet, so the next tick of the engine is the first to report a change.
+    MainForm.Discovery.Enabled := False;
+    MainForm.Discovery.Enabled := True;
+  end;
+  Busy := 0;
+  T := GetTickCount64;
+  while GetTickCount64 < T + LookMs do begin
+    Spin;
+    if MainForm.Discovery.State = asRunning then Busy := GetTickCount64 - T;
+  end;
+  Need(not FaultDue, 'the fault did not happen');
+  SetPhase(Arm, 'pan and zoom');
+  Ask;
   for I := 1 to 60 do begin
     if Graph <> nil then
       for K in TArray<Integer>.Create(VK_LEFT, VK_DOWN, VK_ADD, VK_SUBTRACT, VK_RIGHT, VK_UP) do begin
@@ -394,11 +656,13 @@ begin
       end;
   end;
   SetPhase(Arm, 'resize');
+  Ask;
   for I := 1 to 10 do begin
     MainForm.SetBounds(0, 0, 1200 - 20 * (I and 1), 800 - 20 * (I and 1));
     Pause(60);
   end;
   SetPhase(Arm, 'switch views');
+  Ask;
   for I := 1 to 10 do begin ShowSource; Pause(80); ShowGraph; Pause(80) end;
   SetPhase(Arm, 'open file');
   for I := 1 to 5 do begin MainForm.OpenFile(OtherFile); Pause(80); Editor; ShowGraph; Pause(80) end;
@@ -410,9 +674,14 @@ begin
   for I := 1 to 60 do begin Editor.Text.CommandProcessor(ecChar, 'x', nil); Pause(30) end;
   for I := 1 to 60 do Editor.Text.Undo;
   SetPhase(Arm, 'between');
+  NeedCounted;
+  Before := MainForm.Discovery.Broker.Stats.Started - Before;
+  Inc(Sent, Before);
+  Need((Before > 0) = (Arm = arOn), Format('%d requests with discovery %s', [Before, ArmName[Arm]]));
+  Csv.Add(Format('round,%s,%d,%d,%.0f', [ArmName[Arm], Round, Before, Busy]));
 end;
 
-var I: Integer; T: QWord; S: TStringList;
+var I: Integer; T: QWord;
 begin
   Kind := ParamStr(1);
   QueryPerformanceFrequency(Frequency);
@@ -421,7 +690,9 @@ begin
   Root := IncludeTrailingPathDelimiter(ExpandFileName(ParamStr(4)));
   ForceDirectories(Root);
   RandSeed := StrToInt(ParamStr(8));
+  Fault := ParamStr(10);
   WriteFiles;
+  Calibrate;
   Application.Initialize;
   try
     Application.CreateForm(TMainForm, MainForm);
@@ -436,6 +707,7 @@ begin
     T := GetTickCount64 + 60000;
     while (MainForm.Discovery.Outlined < 2) and (GetTickCount64 < T) do Spin;
     Need(MainForm.Discovery.Outlined >= 2, 'discovery does not work: ' + MainForm.Discovery.Status);
+    CountPane;
     ShowSource;
     Began := Counter;
     SetPhase(arOff, 'between');
@@ -445,16 +717,21 @@ begin
     Watch.Priority := tpHighest;
     Watch.Start;
     // on, off, off, on: neither arm has the cold start, or always follows the other.
-    for I := 0 to 2 * StrToInt(ParamStr(9)) - 1 do Window(TArm(Ord((I and 3) in [0, 3])));
+    for I := 0 to 2 * StrToInt(ParamStr(9)) - 1 do begin
+      Round := I div 2 + 1; // of both arms, one after the other
+      Window(TArm(Ord((I and 3) in [0, 3])));
+    end;
+    Round := 0;
     Natural(StrToInt(ParamStr(6)));
     Forced(StrToInt(ParamStr(7)));
     Watch.Terminate;
     while not Watch.Finished do Spin; // it may wait for an answer of this thread
     Watch.WaitFor;
     Csv.AddStrings(Watch.Csv);
+    NeedCounted;
     Need(Sent > 0, 'graph-on sent no request');
     Need(GraphWork > 0, 'the time of the graph is not counted');
-    Csv.Add(Format('total,requests,%d,overlaps,%d,longest engine step ms,%.1f,%s,all graph work ms,%.0f', [Sent, Overlaps, MainForm.Discovery.LongestUs / 1000, MainForm.Discovery.LongestKind, Ms(GraphWork)]));
+    Csv.Add(Format('total,requests,%d,overlaps,%d,longest engine step ms,%.1f,%s,all graph work ms,%.0f,GHz,%.2f,ms from one question to the next,%.2f', [Sent, Overlaps, MainForm.Discovery.LongestUs / 1000, MainForm.Discovery.LongestKind, Ms(GraphWork), Rate / 1e6, Ms(Counter - Began) / Watch.Asked]));
     Csv.SaveToFile(ParamStr(5));
     WriteLn('DONE ', Kind, ', ', Sent, ' graph requests, ', Overlaps, ' commands while one was owed');
     Flush(Output);

@@ -2,8 +2,12 @@
 # latency of definition, completion and diagnostics with discovery on and off in pairs,
 # and how long the UI thread does not answer. See docs/milestones/M8_ACCEPTANCE.md, items
 # 7 to 9. The window is on a hidden desktop. Do nothing else on the machine meanwhile.
-#   powershell -File tests/lazarus/measure-discovery.ps1 [-Kinds cpp] [-Natural 100] [-Forced 30] [-Rounds 4]
-param([string[]]$Kinds = @('c','cpp','py'), [int]$Natural = 100, [int]$Forced = 30, [int]$Rounds = 4, [int]$Seed = 1,
+#   powershell -File tests/lazarus/measure-discovery.ps1 [-Kinds cpp] [-Natural 100] [-Forced 30] [-Rounds 20]
+# Only item 9, the window: -Natural 0 -Forced 0. If the report asks for 20 more rounds, run
+# it again, then: python tests/lazarus/report_discovery.py <first folder> <second folder>
+# -Fault tick or paint puts a stall into each round, which the report must find.
+param([string[]]$Kinds = @('c','cpp','py'), [int]$Natural = 100, [int]$Forced = 30, [int]$Rounds = 20, [int]$Seed = 1,
+    [ValidateSet('', 'tick', 'paint')][string]$Fault = '',
     [string]$OutputDir, [string]$Clangd, [string]$PythonTools, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -39,7 +43,7 @@ try {
         [IO.File]::WriteAllLines("$profile_\devcpp.ini", @('[Options]', 'UseClangd=1', 'UseCMake=0', "ClangdPath=$Clangd",
             '[Python]', 'UsePyright=1', "NodePath=$PythonTools\node.exe", "PyrightPath=$PythonTools\package\langserver.index.js"))
         $seconds = 300 + 14 * (3 * $Natural + 10 * $Forced) + 60 * $Rounds
-        & $runner $seconds "`"$target\DiscoveryBench.exe`" $kind -c `"$profile_`" `"$OutputDir\$kind-work`" `"$OutputDir\$kind.csv`" $Natural $Forced $Seed $Rounds"
+        & $runner $seconds "`"$target\DiscoveryBench.exe`" $kind -c `"$profile_`" `"$OutputDir\$kind-work`" `"$OutputDir\$kind.csv`" $Natural $Forced $Seed $Rounds $Fault"
         if ($LASTEXITCODE) { $failed = $true; "FAIL $kind" }
     }
     & python -I -B tests\lazarus\report_discovery.py $OutputDir
