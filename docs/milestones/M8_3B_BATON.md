@@ -126,10 +126,27 @@ The bench then aimed at a named method, noted how much of each stall the graph u
 
 **Item 9: still not met as written.** It compares the longest stall of each arm. If both arms stall now and then, graph-on has the longer one half of the time, whatever the graph does.
 
-- **What speaks against the graph as the cause:** over all steps, 77 such stalls with it off and 65 with it on. In none of the steps above did the graph use more than 0.1 ms inside of a stall over 20 ms. The most anywhere was 5.1 ms.
+- **What speaks against the graph as the cause:** over all steps, 77 such stalls with it off and 65 with it on. In none of the steps above did the graph use more than 0.1 ms inside of a stall over 20 ms. (This said that the most anywhere was 5.1 ms. That was wrong: eight samples of that run have 17 to 40 ms of graph work, see the third run.)
 - **What this does not cover:** painting the list of reports is not counted as work of the graph.
 - **Resizing stalls for over 50 ms without discovery too.** That is a matter of M8.2, not of the server work.
 - **For the operator:** a rule that can be decided would be "no stall over 50 ms in which the graph used more than 10 ms, and not clearly more such stalls than in graph-off". The contract has not been changed.
+
+Third run, on `60f9fb2`, the current engine, with the same settings:
+
+| Added by discovery, ms | C | C++ | Python | Limit |
+| --- | --- | --- | --- | --- |
+| Definition, p95 | -7.3 | -1.4 | +1.0 | 20 |
+| Completion, p95 | -3.1 | -0.8 | -14.0 | 20 |
+| Diagnostics, p95 | -1.1 | +0.6 | -0.0 | 20 |
+| Most that one forced attempt added | 51.1 | 49.7 | 58.0 | 500 |
+| Stalls over 50 ms, off / on | 24 / 21 | 17 / 32 | 27 / 30 | |
+| Longest stall, off / on | 82.2 / 82.4 | 78.5 / 100.9 | 118.8 / 88.2 | |
+
+- **Items 7 and 8: met** on that commit. 97 pairs for each natural row, 420 forced attempts that met their request and 5 that did not, no result lost. Again only 0 to 5 of 97 natural commands met a graph request.
+- **Item 9: not met.** One tick of the engine took 63.4 ms, once in the C run, and it lies in a stall of over 50 ms. That is attributable to the graph as the rule is written. It did not come again in six more C runs with every part timed, one of them with all window rounds, where no tick took over 6.1 ms. Its cause is unknown.
+- **Stalls over 50 ms in general:** 68 off and 83 on, with the second run 145 and 148. C++ has more with discovery on here, and had about as many in the second run.
+- **Many samples have more than 10 and up to 40 ms of graph work** while the graph is shown, 144 in this run and 8 in the second. They are the update of the report list. In a timed run the slowest took 34 ms for about 1 ms of computing, so the native controls wait. It is not the new code: in four alternating runs of each, the build of `18898c4` had six of them and that of `60f9fb2` none. The run with five of them had about three times as many waits as most others, with discovery off as well.
+- **To decide item 9** the bench should note computing time besides elapsed time. It does not yet.
 
 ## Test results of the first checkpoint
 
@@ -155,7 +172,7 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
-6. **The UI stalls of item 9**, see above.
+6. **The UI stalls of item 9**, with one unexplained tick of 63.4 ms, see above.
 7. **Old diagnostics after a header is saved.** The first two cases below should also leave old diagnostics in the editor, because clangd is not told of the change. That follows from the code and has not been tried. It is older than this work and not corrected.
 8. **The exit condition of M8.3b** asks for validated uses for each server. C has them. C++ needs the syntax tree and Python every binding of a name, both as in the strict check. Until then nothing is validated there.
 
