@@ -249,6 +249,7 @@ type
     function RefreshPythonFolder: Boolean;
     property PythonFolder: TPythonProject read PythonFolderValue;
     property PythonFolders: TObjectList read FPythonFolders;
+    {$IFDEF LAPIS_SPIDER_SEMANTICS}property Discovery: TSpiderDiscovery read FDiscovery;{$ENDIF}
     property Language: TLanguageActions read FLanguage;
     property Project: TDevProject read FProject;
     // Find/Replace settings of this session (Search Again uses them).
