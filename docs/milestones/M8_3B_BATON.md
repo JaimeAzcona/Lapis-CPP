@@ -2,7 +2,7 @@
 
 Semantic discovery behind the closed production gate. The rules are in the [acceptance contract](M8_ACCEPTANCE.md). M8.3a is closed, but it was never qualified for performance, see the [closure record](M8_3A_CLOSURE.md).
 
-**State on 2026-12-28:** the broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
+**State on 2026-12-29:** a first kind of relationship is validated, direct uses inside of one C file. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
 
 ## Defects of the audit
 
@@ -33,7 +33,7 @@ Each was first reproduced on the unchanged source of `b2829c2`.
 
 - **By itself:** outlines of open files, then the definitions of the names they call. At most 64 names for each file and 256 questions until a text changes.
 - **When the user asks about a symbol:** definition, references, possible callers and calls, one step deep.
-- **Every relationship is a report of the server.** The engine cannot store anything stronger, and the tests check each stored fact.
+- **Every relationship is a report of the server,** except the validated uses below. The tests check each stored fact.
 - **What is missing is named:** refused, cut off, unanswered, unsupported and outdated.
 - **After an edit** nothing from before is current. A running analysis begins again if its symbol can be found without doubt. Otherwise it ends as incomplete.
 - **Answers are stored in steps of about 5 ms.** Before that, storing a large outline took 35–54 ms in one piece. Now the longest step is 18–25 ms, in a file of 246 KB with 1,201 functions.
@@ -101,10 +101,35 @@ A reviewer who had not written the code read all of it and reported 12 findings.
 | Most that one forced attempt added | 44.4 | 29.8 | 58.9 | 500 |
 
 - **Item 7, natural latency: met** on that commit. Only 1 to 3 of 97 commands in a row met a graph request, so this says little about collisions. Differences of a few milliseconds mean nothing.
-- **Item 8, forced contention: not decided.** All 270 commands met a request and none lost its result, but the bench did not note which method. The contract asks for 30 of each.
-- **Item 9, UI stalls: not met as written.** Two steps stalled for over 50 ms and longer than their control: switching views in C (54.1 ms, control 48.6) and resizing in Python (74.3 ms, control 55.4). In other rows the control was the worse one, up to 95.7 ms for resizing in C++, and no step of the engine took over 13.7 ms. That suggests chance, but does not show it.
+- **Items 8 and 9 could not be decided** on that commit. The bench did not note which method a command met, and two stalls over 50 ms were longer than their control.
 
-The bench now aims at a named method, notes how much of each stall the graph used, and no longer gives the cold start to graph-on. The next run uses 20 window rounds for each arm.
+The bench then aimed at a named method, noted how much of each stall the graph used, and no longer gave the cold start to graph-on. Second run, on `18898c4`, 30 forced attempts for each method and server and 20 window rounds for each arm instead of 3:
+
+| Forced contention, ms added | C | C++ | Python |
+| --- | --- | --- | --- |
+| Definition, p95 / most | 20.5 / 39.3 | 15.9 / 21.5 | 27.1 / 27.7 |
+| References | 21.4 / 36.1 | 40.5 / 66.1 | not asked |
+| Prepare call hierarchy | 20.7 / 35.7 | 21.8 / 23.2 | 28.5 / 42.1 |
+| Incoming calls | 20.8 / 27.0 | 8.5 / 20.0 | 29.2 / 39.8 |
+| Outgoing calls | 25.0 / 34.9 | 26.2 / 49.1 | 40.1 / 43.7 |
+
+**Item 8: met** on that commit. 420 attempts met a request of the method, 5 more did not and are not counted. None lost its result, and the most that one added is 66.1 ms of the 500 allowed.
+
+| Stalls over 50 ms, off / on | C | C++ | Python |
+| --- | --- | --- | --- |
+| Pan and zoom | 0 / 2 | 0 / 0 | 0 / 0 |
+| Resize | 17 / 17 | 21 / 23 | 18 / 17 |
+| Switch views | 0 / 0 | 0 / 1 | 0 / 0 |
+| Open file | 4 / 0 | 6 / 1 | 11 / 4 |
+| Typing | 0 / 0 | 0 / 0 | 0 / 0 |
+| Longest | 69.8 / 114.1 | 83.5 / 84.9 | 95.8 / 82.0 |
+
+**Item 9: still not met as written.** It compares the longest stall of each arm. If both arms stall now and then, graph-on has the longer one half of the time, whatever the graph does.
+
+- **What speaks against the graph as the cause:** over all steps, 77 such stalls with it off and 65 with it on. In none of the steps above did the graph use more than 0.1 ms inside of a stall over 20 ms. The most anywhere was 5.1 ms.
+- **What this does not cover:** painting the list of reports is not counted as work of the graph.
+- **Resizing stalls for over 50 ms without discovery too.** That is a matter of M8.2, not of the server work.
+- **For the operator:** a rule that can be decided would be "no stall over 50 ms in which the graph used more than 10 ms, and not clearly more such stalls than in graph-off". The contract has not been changed.
 
 ## Test results of the first checkpoint
 
@@ -131,16 +156,37 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
 6. **The UI stalls of item 9**, see above. The semantic probe no longer moves in steps of five and keeps what it confirmed. That compiles, but has not been run.
-7. The exit condition of M8.3b: a subset of direct uses that is validated, for each server. At present nothing is validated.
+7. **The exit condition of M8.3b** asks for validated uses for each server. C has them. C++ needs the syntax tree and Python every binding of a name, both as in the strict check. Until then nothing is validated there.
 
-## Next: the first validated subset
+## Validated uses in C
 
-Section 4 of the [architecture](M8_ARCHITECTURE.md#4-graph-contract) allows simple bindings inside of one document as a start. The strict check of M8.3a (`tests/lazarus/SemanticProof.pas`) let no false edge pass in ten small projects, but it is test code that waits for each answer. The plan:
+"This function names that one", never "it calls it". Only in an analysis that the user started, only inside of one open `.c` file. `SpiderDiscovery.pas` compares the answers, `SpiderProof.pas` reads the text, and the text can only refuse. All of this must hold:
 
-1. **Only direct uses**, never calls. The place, the function around it and the target are in one open file, and no header is unsaved.
-2. **C first.** Outgoing calls of the caller and the definition at the place must name the same single target, the server must find the same symbol at the target itself, and the place must be in the body and not in the head. C++ also needs the syntax tree, because a template can call another function. Python also needs every binding of the name.
-3. **The check decides from collected answers** and asks nothing itself. The engine asks through the same broker, one request at a time, only for an analysis that the user started. A missing answer leaves the report as it is.
-4. **Tests:** the check in the engine must refuse whatever the strict check refuses, on all fixtures, also the ones made to deceive. Until then the product keeps saying "not validated".
+1. The outgoing calls of the function name the target at the place, in an answer that is whole.
+2. The definition at the place is that target and nothing else.
+3. The server finds the same symbol, with the same number, at the target itself.
+4. The outline of the current text has the function around the place, and the target once with a body.
+5. The text has the target's name at the place, outside of the head of the function. Neither name is a macro of the file, and none of the three places is inside of `#if`.
+6. No open header is unsaved, and no text has changed since the analysis began.
+
+Two more questions for each place, at most 64 places in one analysis. What fails stays a report. Each analysis withdraws what the last one validated.
+
+| Real clangd | True uses inside of one file | Validated | False | Refused by the strict check of M8.3a |
+| --- | --- | --- | --- | --- |
+| C | 31 | 30 | **0** | 0 |
+| C, made to deceive | 19 | 18 | **0** | 0 |
+| C, blind once | 39 | 35 | **0** | 0 |
+| C++ and Python | | 0 | **0** | |
+
+- **The six that are not validated:** functions made or named by a macro, one in an attribute, one under `#if`, and two in a function that returns a pointer to a function.
+- **The fixtures are small,** and the last version was written after all three had been seen once. The faults it corrected were lost uses, not false ones.
+- **Tests that the check itself works:** each of ten safeguards was switched off in turn, and a test failed every time.
+- **Two faults found on the way:** a use stayed validated after a later analysis had refused it, and in a second file nothing was validated.
+
+**What it does not cover:**
+
+- It holds for the settings that clangd uses for the file. Whether they are those of the build is not checked.
+- A header that another program changes is only known when clangd reads it again.
 
 ## Before production
 

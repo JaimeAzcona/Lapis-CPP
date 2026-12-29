@@ -5,6 +5,8 @@
 // The other fixtures were never used to correct the engine. What the servers get wrong
 // in them is printed and is no failure. Everywhere a failure is: a report that claims to
 // be more than one, a function missing in the outline, a question that does not end.
+// What the engine validates must be true, also in those fixtures, and must pass the strict
+// check of M8.3a (SemanticProof), which asks a server of its own afterwards.
 // Shows no window.
 //   DiscoveryLive <fixtures> <work folder> [c,cpp,py,...]
 // LAPIS_CLANGD, LAPIS_ISO_NODE and LAPIS_ISO_PYRIGHT name the servers.
@@ -14,7 +16,7 @@ program DiscoveryLive;
 
 uses
   Windows, Interfaces, Classes, SysUtils, StrUtils, Forms, Generics.Collections, FpcFiles, fpjson, LspClient, LspSession, LspManager,
-  LspDocuments, LspLifecycle, ClangdSupport, PyrightSupport, SpiderGraph, SpiderDiscovery, IsolationMethods, SemanticTruth;
+  LspDocuments, LspLifecycle, ClangdSupport, PyrightSupport, SpiderGraph, SpiderDiscovery, IsolationMethods, SemanticTruth, SemanticProof;
 
 type
   TRun = class
@@ -24,6 +26,10 @@ type
     Names: TArray<String>;
     D: TSpiderDiscovery;
     Native: Boolean;
+    Claims: TDictionary<String, TEdgeClaim>; // validated by the engine
+    function IsUnsaved(const Path: String): Boolean;
+    procedure NoteValidated;
+    procedure CheckValidated;
     constructor Create(const Name: String);
     destructor Destroy; override;
     procedure Setup(S: TLspSession);
@@ -95,6 +101,8 @@ begin
   if S.State <> csReady then raise Exception.Create('no server');
   D := TSpiderDiscovery.Create(Manager, Paths, Permit, False);
   D.Broker.Limits.QuietMs := 50;
+  D.OnUnsaved := IsUnsaved;
+  Claims := TDictionary<String, TEdgeClaim>.Create;
   D.Visible := True;
 end;
 
@@ -103,6 +111,7 @@ var T: QWord;
 begin
   D.Free;
   Manager.Free;
+  Claims.Free;
   Text.Free;
   Truth.Free;
   T := GetTickCount64 + 9000;
@@ -154,6 +163,7 @@ begin
       for Why in D.Gaps do if Reasons.IndexOf(Why) < 0 then Reasons.Add(Why);
     end;
   else Fail(ALabel + ' does not end: ' + D.Status) end;
+  NoteValidated;
 end;
 
 // The place of a node is that of its name.
@@ -170,12 +180,86 @@ begin
   Result := S;
 end;
 
+function TRun.IsUnsaved(const Path: String): Boolean; begin Result := False end; // they come from the disk
+
+function PlaceOfNode(const N: TWebNode): TPlace;
+var I: Integer;
+begin
+  Result.Path := N.Source;
+  I := Pos(':', N.Binding);
+  Result.Line := StrToInt(Copy(N.Binding, 1, I - 1));
+  Result.Col := StrToInt(Copy(N.Binding, I + 1, MaxInt));
+end;
+
+procedure TRun.NoteValidated;
+var I, C: Integer; F: TWebFact; Claim: TEdgeClaim; S: String;
+begin
+  for I := 0 to D.Graph.FactCount - 1 do begin
+    F := D.Graph.Observation(I);
+    if F.Grade <> wgValidated then Continue;
+    if (F.Method <> ValidatedMethod) or (F.Kind <> wrReferences) then Fail('validated without the check: ' + F.Method);
+    Claim := Default(TEdgeClaim);
+    Claim.FromName := D.Graph.Nodes[F.Src].Qualified;
+    Claim.TargetName := D.Graph.Nodes[F.Dst].Qualified;
+    Claim.From := PlaceOfNode(D.Graph.Nodes[F.Src]);
+    Claim.Target := PlaceOfNode(D.Graph.Nodes[F.Dst]);
+    S := F.Site.OriginalRange;
+    C := Pos(':', S);
+    Claim.Site.Path := F.Site.Source;
+    Claim.Site.Line := StrToInt(Copy(S, 1, C - 1));
+    Claim.Site.Col := StrToInt(Copy(S, C + 1, Pos('-', S) - C - 1));
+    Claims.AddOrSetValue(EdgeKey(LabelOf(F.Src), LabelOf(F.Dst), Truth.LabelAt(Claim.Site)), Claim);
+  end;
+end;
+
+// Every one must be in the truth, and pass the strict check with another server.
+procedure TRun.CheckValidated;
+var Key, Path, Why: String; E: TTruthEdge; Claim: TEdgeClaim; R: TMethodRunner; P: TProver; Wanted, Strictly: Integer; T: QWord;
+begin
+  Wanted := 0;
+  for E in Truth.Edges do
+    if Native and MatchStr(E.Kind, ['call', 'use']) and (Truth.Functions.IndexOf(E.Target) >= 0) and (E.From <> '-') and
+       SameText(ExtractFileExt(Truth.Place(E.Site).Path), '.c') and SameFileName(Truth.Place(E.Site).Path, Truth.Place(E.Target).Path) then begin
+      Inc(Wanted);
+      if not Claims.ContainsKey(E.Key) then WriteLn('  not validated: ', E.Key);
+    end;
+  Strictly := 0;
+  if Claims.Count > 0 then begin
+    FreeAndNil(D);
+    FreeAndNil(Manager);
+    T := GetTickCount64 + 9000;
+    while (PendingLspShutdowns <> 0) and (GetTickCount64 < T) do begin Application.ProcessMessages; CheckSynchronize(1) end;
+    R := TMethodRunner.Create(Truth.Root);
+    try
+      R.ClangdPath := GetEnvironmentVariable('LAPIS_CLANGD');
+      R.Index := True;
+      for Path in Names do R.Open(Path);
+      P := TProver.Create(R);
+      try
+        P.Sources := Truth.Files.ToStringArray;
+        for Key in Claims.Keys do begin
+          if not Truth.Find(Key, E) then Fail('validated, but not true: ' + Key);
+          Claim := Claims[Key];
+          Claim.Whole := True;
+          Claim.Revision := R.Revision;
+          Claim.Texts := P.TextsOf(Claim.From, Claim.Target);
+          if P.Prove(Claim, Why) in Shown then Inc(Strictly)
+          else Fail('validated, but the strict check refuses: ' + Key + ', ' + Why);
+        end;
+      finally P.Free end;
+    finally R.Free end;
+  end;
+  WriteLn('  validated uses: ', Claims.Count, ' of ', Wanted, ' true ones inside of one C file, ', Strictly, ' pass the strict check');
+  if (Wanted = 0) and (Claims.Count > 0) then Fail('only C is validated');
+end;
+
 // 'from > target @ site' of the current analysis.
 procedure TRun.Collect(const Method, Site, Target: String; Into: TStrings);
 var I, C: Integer; F: TWebFact; P: TPlace; Key, At: String; E: TTruthEdge; From: String;
 begin
   for I := 0 to D.Graph.FactCount - 1 do begin
     F := D.Graph.Observation(I);
+    if F.Method = ValidatedMethod then Continue; // see NoteValidated
     if (F.Support <> wsReport) or (F.Proof <> '') then Fail('more than a report');
     if (F.Method <> Method) or (F.Fence < D.Graph.Fence) then Continue;
     P.Path := F.Site.Source;
@@ -359,6 +443,7 @@ begin
         R.Callers;
         WriteLn(Format('  %d analyses complete, %d incomplete, longest step %.1f ms (%s)', [Complete, Incomplete, R.D.LongestUs / 1000, R.D.LongestKind]));
         for List in Reasons do WriteLn('    ', List);
+        R.CheckValidated;
       finally R.Free end;
     except
       on E: Exception do begin

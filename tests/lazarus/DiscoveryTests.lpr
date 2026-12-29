@@ -7,7 +7,7 @@ program DiscoveryTests;
 
 uses
   Windows, Interfaces, Classes, SysUtils, Forms, Generics.Collections, LspClient, LspSession, LspManager, LspDocuments,
-  SpiderGraph, SpiderBroker, SpiderDiscovery, DiscoveryPeer;
+  SpiderGraph, SpiderBroker, SpiderDiscovery, SpiderProof, DiscoveryPeer;
 
 var Checks: Integer; Files, Control: String; Skew: QWord;
 
@@ -45,6 +45,8 @@ type
     Order: TArray<String>;
     D: TTestDiscovery;
     Located: Integer;
+    Unsaved: String; // a file
+    function IsUnsaved(const Path: String): Boolean;
     constructor Create(Open: Boolean = True);
     destructor Destroy; override;
     procedure Setup(S: TLspSession);
@@ -62,6 +64,7 @@ type
     // 'kind source target file line column', sorted, one in each line
     function Found(AnalysisOnly: Boolean; Outdated: Boolean = False): String;
     procedure Sound; // no fact is ever more than a report
+    function Validated: String; // 'source target line column', one in each line
   end;
 
 var Missing: String; // what the server says that it leaves out
@@ -263,6 +266,28 @@ begin
     Check((F.Support = wsReport) and (F.Grade in [wgUncertain, wgExcluded]), 'nothing is validated or a candidate');
     Check(F.Proof = '', 'and nothing has a proof');
   end;
+end;
+
+function TBench.IsUnsaved(const Path: String): Boolean; begin Result := SameFileName(ExtractFileName(Path), Unsaved) end;
+
+function TBench.Validated: String;
+var I: Integer; F: TWebFact; R: TSpiderReport; Facts: Integer; S: TStringList;
+begin
+  Facts := 0;
+  for I := 0 to D.Graph.FactCount - 1 do begin
+    F := D.Graph.Observation(I);
+    if F.Grade = wgValidated then Check((F.Kind = wrReferences) and (F.Support = wsProof), 'only uses are validated');
+    if (F.Support = wsProof) and (F.Grade = wgValidated) then Inc(Facts);
+  end;
+  S := TStringList.Create;
+  try
+    S.Sorted := True;
+    S.LineBreak := #10;
+    for R in D.Reports(False) do
+      if R.Validated then S.Add(Format('%s %s %d %d', [R.Source, R.Target, R.Line, R.Column]));
+    Check(S.Count = Facts, 'the user sees what is stored');
+    Result := S.Text;
+  finally S.Free end;
 end;
 
 { Parts }
@@ -775,13 +800,160 @@ begin
   finally B.Free end;
 end;
 
+const
+  // 😀 is two units of UTF-16, so wrong columns would show.
+  Plain =
+    'int leaf()'#10 +             // 1
+    '{'#10'}'#10 +
+    'int caller()'#10 +           // 4
+    '{'#10 +
+    '  leaf(); /* 😀é */ leaf();'#10 + // 6
+    '  far(); caller();'#10 +     // 7
+    '}'#10;
+  Uses_ = 'caller caller 7 10'#10'caller leaf 6 21'#10'caller leaf 6 3'#10;
+
+procedure TestText;
+
+  // | marks caller, target and site, in the order of the text: target, caller, site.
+  function Refused(const Marked: String): Boolean;
+  var Text: String; At: array[0..2] of Integer; I, N: Integer; T: TCText;
+  begin
+    Text := '';
+    N := 0;
+    for I := 1 to Length(Marked) do
+      if Marked[I] = '|' then begin At[N] := Length(Text) + 1; Inc(N) end else Text := Text + Marked[I];
+    Check(N = 3, 'three marks');
+    T := TCText.Create(Text);
+    try Result := T.Refusal('g', 'f', At[1], At[0], At[2]) <> '' finally T.Free end;
+  end;
+
+  procedure Fine(const Marked, What: String); begin Check(not Refused(Marked), 'not refused: ' + What) end;
+  procedure Bad(const Marked, What: String); begin Check(Refused(Marked), 'refused: ' + What) end;
+
+begin
+  Fine('int |f(void){} int |g(int a[2]) { return |f(); }', 'plain');
+  Fine('#include <x.h>'#13#10'#define A 1 // it''s'#13#10'int |f(){}'#13#10'int |g(){ |f(); }', 'other directives');
+  Fine('#if A'#10'int b;'#10'#endif'#10'int |f(){}'#10'int |g(){ |f(); }', 'after a condition');
+  Fine('/*'#10'#if A'#10'*/ int |f(){} int |g(){ |f(); }', 'a directive in a comment');
+  Fine('char *s = "\"#if";'#10'int |f(){} int |g(){ char c = ''"''; |f(); }', 'texts');
+  Fine('#define A(x) \'#10'  #x'#10'int |f(){} int |g(){ |f(); }', 'a directive of two lines');
+  Bad('int |f(){} int |g(){ |ff(); }', 'another name');
+  Bad('int |f(){} int |g(){ h|f(); }', 'the end of a name');
+  Bad('int |e(){} int |g(){ |f(); }', 'another target');
+  Bad('#define f h'#10'int |f(){} int |g(){ |f(); }', 'a macro of that name');
+  Bad('int |f(){} int |g(){ |f(); }'#10'  #  undef f', 'a macro that is removed');
+  Bad('#define X "/*"'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'a comment that is none');
+  Bad('#define X // /*'#10'#define f h'#10'int |f(){} int |g(){ |f(); }', 'a comment in a comment');
+  Bad('/* */ #define f h'#10'int |f(){} int |g(){ |f(); }', 'a directive after a comment');
+  Bad('#define /**/ f h'#10'int |f(){} int |g(){ |f(); }', 'a comment before the name');
+  Bad('%:define f h'#10'int |f(){} int |g(){ |f(); }', 'another spelling of #');
+  Bad('??=define f h'#10'int |f(){} int |g(){ |f(); }', 'and one more');
+  Bad('#if A'#10'int |f(){}'#10'#else'#10'int f(){}'#10'#endif'#10'int |g(){ |f(); }', 'a target under a condition');
+  Bad('int |f(){} int |g(){'#10'#ifdef A'#10'|f();'#10'#endif'#10'}', 'a place under a condition');
+  Bad('int |f(){}'#10'#if A'#10'int |g(){ |f(); }'#10'#endif', 'a caller under a condition');
+  Bad('int |f(){} int |g(){ |f(); }'#10'#endif', 'conditions that do not match');
+  Bad('int |f(){} int |g(int a[sizeof(|f())]) { }', 'in the head');
+  Bad('int |f(){} int (|g)(void) { |f(); }', 'a name in brackets');
+  Bad('int |f(){} int |g(a) int a; { |f(); }', 'an old head');
+  Bad('int |f(){} int |g(/* { */) { |f(); }', 'a comment in the head');
+  Bad('int |f(){} int |g(){ |f(); } /*', 'a comment without an end');
+end;
+
+procedure TestValidated;
+var B: TBench; Why: String;
+
+  procedure Ask(const What, Wanted: String; const Name: String = 'one\use.c'; Line: Integer = 4);
+  var Got: String;
+  begin
+    B.Start(Name, Line, 6);
+    Check(B.Await([asComplete, asIncomplete]), What + ' ends');
+    Got := B.Validated;
+    Check(Got = Wanted, What + ': '#10 + Got);
+    Check((B.D.Validated > 0) = (Wanted <> ''), What + ', counted');
+  end;
+
+  procedure Misled(const What, Words: String; const Wanted: String = '');
+  begin
+    Command(Words);
+    Ask(What, Wanted);
+    Command('');
+  end;
+
+  procedure Changed(const What, Text, Wanted: String; Line: Integer = 4);
+  begin
+    B.Edit('one\use.c', Text);
+    Ask(What, Wanted, 'one\use.c', Line);
+  end;
+
+begin
+  B := TBench.Create(False);
+  try
+    B.Open('one\use.c', Plain);
+    B.Open('one\far.c', 'int far()'#10'{'#10'}'#10);
+    B.Open('one\api.h', ''#10);
+    B.Settle('the outlines');
+    Ask('nobody knows whether a header is unsaved', '');
+    B.D.OnUnsaved := B.IsUnsaved;
+    // far is in another file.
+    Ask('plain', Uses_);
+    Check(Pos('3 uses are validated', B.D.Status) > 0, 'and it says so: ' + B.D.Status);
+    Check(B.Validated = Uses_, 'they stay');
+    // A change makes them outdated at once, also in another file.
+    B.Edit('one\far.c', 'int far()'#10'{'#10#10'}'#10);
+    B.Tick;
+    Check(B.Validated = '', 'nothing stays validated after an edit');
+    Ask('again', Uses_);
+    B.Unsaved := 'api.h';
+    Ask('an unsaved header', '');
+    B.Unsaved := 'far.c';
+    Ask('another unsaved source', Uses_);
+    Misled('the target has another number', PrepareMethod + '|number');
+    Misled('the target is there twice', PrepareMethod + '|twice');
+    Misled('the definition is elsewhere', DefinitionMethod + '|shift');
+    // Only one of the names, so that there is something to compare.
+    Misled('leaf has another number', PrepareMethod + '|number|leaf', 'caller caller 7 10'#10);
+    Misled('leaf is defined elsewhere', DefinitionMethod + '|shift|leaf', 'caller caller 7 10'#10);
+    Misled('two definitions', DefinitionMethod + '|twice');
+    Misled('no definition', DefinitionMethod + '|error');
+    Misled('an answer that cannot be read', DefinitionMethod + '|broken');
+    Misled('calls that are not whole', OutgoingMethod + '|outside');
+    Misled('calls without places', OutgoingMethod + '|nowhere');
+    Ask('and well again', Uses_);
+    Changed('a condition', '#if A'#10 + Plain + '#endif'#10, '', 5);
+    Changed('a macro', '#define leaf leaf'#10 + Plain, 'caller caller 8 10'#10, 5);
+    Changed('a second body', Plain + 'int leaf()'#10'{'#10'}'#10, 'caller caller 7 10'#10);
+    Changed('no body', StringReplace(Plain, '{'#10'}'#10, '', []), 'caller caller 5 10'#10, 2);
+    Changed('plain again', Plain, Uses_);
+    // Interrupted, cancelled and resumed.
+    Command('*|delay|60');
+    B.Start('one\use.c', 4, 6);
+    B.Run(400);
+    B.D.Cancel;
+    B.Run(300);
+    Check(B.Validated = '', 'nothing while it is cancelled');
+    B.D.Resume;
+    Check(B.Await([asComplete, asIncomplete]) and (B.Validated = Uses_), 'resumed: '#10 + B.Validated);
+    Command('');
+    // In another file, and nothing is left without a reason.
+    B.Open('one\second.c', StringReplace(StringReplace(Plain, 'leaf', 'bud', [rfReplaceAll]), 'caller', 'taker', [rfReplaceAll]));
+    Ask('another file', 'taker bud 6 20'#10'taker bud 6 3'#10'taker taker 7 10'#10, 'one\second.c');
+    for Why in B.D.Gaps do Check(Copy(Why, Length(Why) - 1, 2) <> ': ', 'a gap without a reason: ' + Why);
+    Check(Pos('check', String.Join(' ', B.D.Gaps)) = 0, 'no check is missing');
+    Ask('and back', Uses_);
+    // C++ would need more than this.
+    B.Open('one\use.cpp', StringReplace(StringReplace(Plain, 'leaf', 'twig', [rfReplaceAll]), 'caller', 'user', [rfReplaceAll]));
+    Ask('C++', '', 'one\use.cpp');
+  finally B.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..14] of TPart = (
+const Parts: array[0..16] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
   (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
-  (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles));
+  (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
+  (Name: 'text'; Run: TestText), (Name: 'validated'; Run: TestValidated));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

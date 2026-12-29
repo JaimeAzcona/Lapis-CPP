@@ -268,6 +268,7 @@ type
     procedure ReleaseSpiderweb;
     {$IFDEF LAPIS_SPIDER_SEMANTICS}
     function DiscoveryFiles: TArray<String>;
+    function IsUnsaved(const Path: String): Boolean;
     procedure ReportsShown(Sender: TObject);
     procedure AnalyzeSymbol(Sender: TObject);
     procedure OpenReport(const Path: String; Line, Column: Integer; Encoding: TLspEncoding);
@@ -1812,6 +1813,7 @@ begin
       {$IFDEF LAPIS_SPIDER_SEMANTICS}
       if Assigned(FLanguage) then begin
         FDiscovery := TSpiderDiscovery.Create(FLanguage.Servers, DiscoveryFiles);
+        FDiscovery.OnUnsaved := IsUnsaved;
         FSpiderReports := TSpiderReports.Create(Self, FSpiderHost.Surface, FDiscovery, FSpiderPane.ControlsShown);
         FSpiderReports.OnReveal := ReportsShown;
         FSpiderReports.OnAnalyze := AnalyzeSymbol;
@@ -1901,6 +1903,16 @@ begin
   for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
     E := TEditor(EditorPageControlLeft.Pages[I]);
     if (E <> Editor) and (E.FileName <> '') then Result := Result + [E.FileName];
+  end;
+end;
+
+function TMainForm.IsUnsaved(const Path: String): Boolean;
+var I: Integer; E: TEditor;
+begin
+  Result := False;
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if SameFileName(E.FileName, Path) then Result := Result or E.Text.Modified;
   end;
 end;
 

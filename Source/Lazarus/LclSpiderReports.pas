@@ -54,7 +54,7 @@ type
 
 implementation
 
-uses Windows, LCLType, Generics.Collections;
+uses Windows, StrUtils, LCLType, Generics.Collections;
 
 const RefreshMs = 200;
 
@@ -186,20 +186,24 @@ begin
   FStatus.Tag := 1;
 end;
 
-// Several answers can report the same use. The user sees it once.
+// Several answers can report the same use. The user sees it once, and validated if one
+// of them is.
 function Distinct(const All: TArray<TSpiderReport>): TArray<TSpiderReport>;
-var Known: TDictionary<String, Boolean>; R: TSpiderReport; Key: String; Count: Integer;
+var Known: TDictionary<String, Integer>; R: TSpiderReport; Key: String; Count, Row: Integer;
 begin
   Result := nil;
   SetLength(Result, Length(All));
   Count := 0;
-  Known := TDictionary<String, Boolean>.Create;
+  Known := TDictionary<String, Integer>.Create;
   try
     for R in All do begin
       Key := Format('%d|%s|%d:%d|%s|%s|%s|%d:%d|%d', [Ord(R.Relation), R.Path, R.Line, R.Column, R.Source, R.Target,
         R.TargetPath, R.TargetLine, R.TargetColumn, Ord(R.Outdated)]);
-      if Known.ContainsKey(Key) then Continue;
-      Known.Add(Key, True);
+      if Known.TryGetValue(Key, Row) then begin
+        if R.Validated then Result[Row] := R;
+        Continue;
+      end;
+      Known.Add(Key, Count);
       Result[Count] := R;
       Inc(Count);
     end;
@@ -257,7 +261,7 @@ begin
       Item.SubItems.Add(RelationText(Relation));
       Item.SubItems.Add(Target);
       Item.SubItems.Add(Format('%s:%d', [ExtractFileName(Path), Line]));
-      Item.SubItems.Add(Format('%s: %s, not validated', [Provider, Reason]));
+      Item.SubItems.Add(Format('%s: %s, %s', [Provider, Reason, IfThen(Validated, 'validated', 'not validated')]));
     end
   else if I - Length(FRows) <= High(FGaps) then begin
     Item.Caption := 'Not fully known';

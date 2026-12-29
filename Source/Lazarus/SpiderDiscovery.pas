@@ -4,7 +4,11 @@
 // By itself it asks for the outlines of open files and for the definitions of what they
 // call. When the user asks about one symbol, it also asks for references and possible
 // calls. Everything is stored as a report of the server with its place in the text.
-// Nothing here proves a relationship, so nothing here is ever shown as validated.
+//
+// One kind of relationship is validated: in an analysis, that a function of a C file
+// names another function of the same open file. For that the calls of the first, the
+// definition at the place and the symbol at the target must agree on one function, and
+// the text must raise no doubt, see SpiderProof. It never says that a call happens.
 //
 // An analysis that the user started ends when it is done or when the user cancels it.
 // The editor, typing and a hidden graph only make it wait. A change of any text makes
@@ -31,11 +35,14 @@ const
   AnalysisAttempts = 3;      // of one question that fails
   StoringMs = 5;             // in one tick
   AnalysisWaits = 12;        // for a server that does not answer, 5 s each
+  AnalysisChecks = 64;       // uses that one analysis tries to validate
   DiscoveryStore = 24 * 1024 * 1024;
 
 type
   // Open files, the active one first.
   TDiscoveryFiles = function: TArray<String> of object;
+  // Whether this open file differs from the one on disk.
+  TUnsavedCheck = function(const Path: String): Boolean of object;
 
   TAnalysisState = (asNone, asRunning, asCancelled, asComplete, asIncomplete);
 
@@ -56,12 +63,13 @@ type
     TargetPath: String;
     TargetLine, TargetColumn: Integer;
     Encoding: TLspEncoding; // of both columns
-    Outdated: Boolean;
+    Outdated, Validated: Boolean;
   end;
 
   TSpiderDiscovery = class
   private type
-    TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing);
+    // qkSite, qkTarget: for a check. qkVerdict: asks nobody, it compares the answers.
+    TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget, qkVerdict);
     TQuestion = class
       Kind: TQuestionKind;
       Explicit: Boolean;
@@ -92,6 +100,16 @@ type
       Line, Column, Size: Integer;
       Ordinal, Total: Integer; // among the places of this name in the file
     end;
+    TWitness = (wtMissing, wtAgrees, wtRefuses);
+    // A reported call inside of one C file that may become a validated use.
+    TCheck = class
+      Caller, Target, Symbol: String; // Symbol: the number that the server gives the target
+      Path, FromPath: String;         // of the place, and whose server was asked
+      Src, Dst: Integer;
+      CallerLine, CallerColumn, TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer;
+      Definition, Present: TWitness;
+      Judged: Boolean;
+    end;
     // How far the first of FStoring has come.
     TProgress = record
       Phase, Next: Integer;
@@ -100,6 +118,7 @@ type
       Places: TLspLocations;
       Facts, Uses_: TArray<TWebFact>; // Uses_: what a call hierarchy says about others than functions
       Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Placeless, Lost, Src, Dst: Integer;
+      Checks: Integer; // how many there were before this answer
       Cut: Boolean;
     end;
   private
@@ -123,6 +142,10 @@ type
     FScopes: TDictionary<String, Boolean>; // of the analysis
     FSkipped: Integer; // open files beyond the limit
     FLost: Boolean; // the symbol of the analysis is not found again
+    FChecks: TObjectList<TCheck>;
+    FUnchecked, FValidated: Integer; // calls beyond the limit, and validated uses
+    FOnUnsaved: TUnsavedCheck;
+    FVerdict: String; // the scope of the validated uses
     FTarget: Integer; // what the name of the analysis stands for, by its definition
     FAnswered: TDictionary<String, Boolean>; // names asked by itself, in this epoch
     FEnabled, FVisible, FTicking: Boolean;
@@ -164,6 +187,14 @@ type
     function ReferencesStep(Question: TQuestion): Boolean;
     function PrepareStep(Question: TQuestion): Boolean;
     function CallsStep(Question: TQuestion): Boolean;
+    procedure NoteCheck(Question: TQuestion; const Fact: TWebFact; const Target, Path, Symbol: String;
+      TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer);
+    procedure AskChecks(Question: TQuestion; First: Integer);
+    function WitnessStep(Question: TQuestion): Boolean;
+    function VerdictStep(Question: TQuestion): Boolean;
+    function UnsavedHeader: Boolean;
+    function OneBody(F: TFile; Check: TCheck): Boolean;
+    function StartVerdict: Boolean;
     procedure SeekNames(F: TFile);
     function FileNode(const Path: String): Integer;
     function NewNode(const Path, Name: String; Kind: TNodeKind; Line, Column: Integer): Integer;
@@ -174,6 +205,7 @@ type
     procedure ReadLines(const Path: String);
     procedure DropLines;
     function LineText(Line: Integer; out Text: String): Boolean; // from 0
+    function Offset(Line, Column: Integer; out Value: Integer): Boolean; // from 1, in FText
     function ScopeOf(Question: TQuestion): String;
     function SeedNode: Integer;
     function NewFact(Question: TQuestion; Relation: TRelation; Src, Dst: Integer; const Path: String;
@@ -228,6 +260,9 @@ type
     property Work: Int64 read FWork;
     procedure NoteWork(Began: Int64);
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
+    // Without it nothing is validated: an unsaved header may change what a name means.
+    property OnUnsaved: TUnsavedCheck read FOnUnsaved write FOnUnsaved;
+    property Validated: Integer read FValidated; // uses, of the analysis
   end;
 
 const
@@ -237,6 +272,7 @@ const
   PrepareMethod = 'textDocument/prepareCallHierarchy';
   IncomingMethod = 'callHierarchy/incomingCalls';
   OutgoingMethod = 'callHierarchy/outgoingCalls';
+  ValidatedMethod = 'direct use'; // of a validated fact, in place of a request
 
 // Which methods the graph may use with which server. Nothing while the gate is closed.
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
@@ -249,19 +285,22 @@ function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
 
 implementation
 
-uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments;
+uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, SpiderProof;
 
 const
   LongestText = 262144; // read for names, and outlined without the user
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
   MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
-    (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod);
+    (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod,
+     DefinitionMethod, PrepareMethod, ValidatedMethod);
   FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
-    (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy);
+    (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy,
+     lfDefinition, lfCallHierarchy, lfDefinition);
   RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
-    (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls);
+    (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences);
   TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
-    ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls');
+    ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls',
+     'check of a use', 'check of a use', 'check of a use');
 
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
 begin
@@ -519,6 +558,7 @@ begin
   FAsked := TQuestions.Create;
   FFailed := TQuestions.Create;
   FStoring := TQuestions.Create;
+  FChecks := TObjectList<TCheck>.Create;
   FScopes := TDictionary<String, Boolean>.Create;
   FAnswered := TDictionary<String, Boolean>.Create;
   FTarget := -1;
@@ -545,6 +585,7 @@ begin
   FPassive.Free;
   FFailed.Free;
   FStoring.Free;
+  FChecks.Free;
   FScopes.Free;
   FAnswered.Free;
   FOpen.Free;
@@ -846,6 +887,9 @@ var F: TFile; Session: TLspSession;
 
 begin
   ForgetAnalysis;
+  // Only the last analysis validates. What it refuses must not stay from an earlier one.
+  if FVerdict <> '' then FGraph.RemoveOrigin(FVerdict);
+  FVerdict := '';
   FScopes.Clear;
   FLost := False;
   FQuestionCount := 0;
@@ -888,6 +932,9 @@ begin
     end;
   FFrontier.Clear;
   FFailed.Clear;
+  FChecks.Clear;
+  FUnchecked := 0;
+  FValidated := 0;
 end;
 
 procedure TSpiderDiscovery.RestartAnalysis;
@@ -951,6 +998,7 @@ begin
     if FQuestionCount < AnalysisQuestions then Exit;
     FProblem := 'It stopped after ' + IntToStr(AnalysisQuestions) + ' questions.';
   end;
+  if StartVerdict then Exit;
   if (FGaps > 0) or (FFrontier.Count > 0) then FState := asIncomplete else FState := asComplete;
   Changed;
 end;
@@ -1172,7 +1220,7 @@ begin
   if not Done then Exit;
   DropLines;
   FProgress := Default(TProgress);
-  if Q.Explicit then begin
+  if Q.Explicit and (Q.Kind <> qkVerdict) then begin
     Inc(FDone);
     if Q.Skipped > 0 then Inc(FGaps);
   end;
@@ -1188,6 +1236,8 @@ begin
     qkDefinition: Result := DefinitionStep(Question);
     qkReferences: Result := ReferencesStep(Question);
     qkPrepare: Result := PrepareStep(Question);
+    qkSite, qkTarget: Result := WitnessStep(Question);
+    qkVerdict: Result := VerdictStep(Question);
   else Result := CallsStep(Question) end;
 end;
 
@@ -1313,17 +1363,17 @@ begin
   Text := Copy(FText, FLines[Line], Last - FLines[Line] + 1);
 end;
 
+function TSpiderDiscovery.Offset(Line, Column: Integer; out Value: Integer): Boolean;
+var Text: String;
+begin
+  Result := LineText(Line, Text) and TryEditorColumn(Text, Column, Value, FSession.Encoding);
+  if Result then Inc(Value, FLines[Line] - 1);
+end;
+
 // A report, and never more. Grade then gives "uncertain" at best, since nobody has
 // checked the binding or what else it depends on.
 function TSpiderDiscovery.NewFact(Question: TQuestion; Relation: TRelation; Src, Dst: Integer; const Path: String;
   Line, Column, EndLine, EndColumn: Integer; out Fact: TWebFact): Boolean;
-
-  function Offset(L, C: Integer; out Value: Integer): Boolean;
-  var Text: String;
-  begin
-    Result := LineText(L, Text) and TryEditorColumn(Text, C, Value, FSession.Encoding);
-    if Result then Inc(Value, FLines[L] - 2);
-  end;
 
 var F: TFile; Known: Boolean;
 begin
@@ -1336,6 +1386,8 @@ begin
     ReadLines(F.Path);
     // A place outside the text cannot belong to it.
     Known := Offset(Line, Column, Fact.Site.First) and Offset(EndLine, EndColumn, Fact.Site.Limit);
+    Dec(Fact.Site.First); // from 0
+    Dec(Fact.Site.Limit);
     if not Known then Exit(False);
   end;
   Fact.Src := Src;
@@ -1372,7 +1424,10 @@ end;
 function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
 begin
   Result := TitleOf[Question.Kind];
-  if Question.Kind in [qkIncoming, qkOutgoing] then
+  if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path);
+  if Question.Kind in [qkSite, qkTarget] then
+    Result := Result + '|' + IntToStr(Ord(Question.Kind)) + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
+  else if Question.Kind in [qkIncoming, qkOutgoing] then
     Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
   else if Question.Explicit and (Question.Kind <> qkOutline) then
     Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(FSeed.Ordinal)
@@ -1771,7 +1826,7 @@ end;
 
 // Possible calls. That a call happens, or that it reaches this function, is not known.
 function TSpiderDiscovery.CallsStep(Question: TQuestion): Boolean;
-var Path, Member, Reason: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Any: Boolean;
+var Path, Member, Reason, Symbol: String; V, Ranges: TJSONData; P: TReportedPlace; Fact: TWebFact; Any: Boolean;
   Node, I, L1, C1, L2, C2: Integer; Wrapped: TJSONObject;
 begin
   Result := False;
@@ -1779,6 +1834,7 @@ begin
     if Phase = 0 then begin
       SetLength(Facts, AnalysisSites);
       SetLength(Uses_, AnalysisSites);
+      Checks := FChecks.Count;
       Phase := 1;
     end;
     if (Next < Length(Question.Items)) and (FactCount + UseCount < AnalysisSites) then begin
@@ -1816,6 +1872,9 @@ begin
               Facts[FactCount] := Fact;
               Inc(FactCount);
               if not Any then Inc(Mapped);
+              Symbol := '';
+              if TJSONObject(V).FindPath('to.data') is TJSONString then Symbol := TJSONObject(V).FindPath('to.data').AsString;
+              NoteCheck(Question, Fact, P.Name, P.Path, Symbol, P.NameLine, P.NameColumn, L1, C1, L2, C2);
             end else begin
               if not NewFact(Question, wrReferences, Src, Dst, Path, L1, C1, L2, C2, Fact) then begin Inc(Lost); Continue end;
               Uses_[UseCount] := Fact;
@@ -1836,7 +1895,210 @@ begin
       Store(Question, wrReferences, 'uses|' + ScopeOf(Question), Uses_, UseMapped, UseMapped, False);
     Reason := '';
     if Placeless > 0 then Reason := 'the server reports ' + Several(Placeless, 'call', 'calls') + ' without a place';
+    // From an answer that is not whole nothing is validated.
+    if Cut or (Question.Skipped > 0) or (Question.Limits <> '') then
+      while FChecks.Count > Checks do FChecks.Delete(FChecks.Count - 1)
+    else AskChecks(Question, Checks);
     Store(Question, wrCalls, ScopeOf(Question), Facts, Question.Seen - UseMapped, Mapped, Cut or (Question.Skipped > 0), Reason);
+  end;
+  Result := True;
+end;
+
+{ Validated uses }
+
+procedure TSpiderDiscovery.NoteCheck(Question: TQuestion; const Fact: TWebFact; const Target, Path, Symbol: String;
+  TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer);
+var C: TCheck;
+begin
+  if not Assigned(FOnUnsaved) or (Question.Kind <> qkOutgoing) or (Symbol = '') then Exit;
+  if (FSession.ServerName <> 'clangd') or not SameText(ExtractFileExt(Path), '.c') then Exit;
+  if not SameFileName(Path, Fact.Site.Source) or not InContext(FileOf(Path)) then Exit;
+  if FChecks.Count >= AnalysisChecks then begin Inc(FUnchecked); Exit end;
+  C := TCheck.Create;
+  FChecks.Add(C);
+  C.Caller := PlainName(Question.Name);
+  C.CallerLine := Question.Line;
+  C.CallerColumn := Question.Column;
+  C.Target := PlainName(Target);
+  C.TargetLine := TargetLine;
+  C.TargetColumn := TargetColumn;
+  C.Symbol := Symbol;
+  C.Path := FileOf(Path).Path;
+  C.Src := Fact.Src;
+  C.Dst := Fact.Dst;
+  C.Line := Line;
+  C.Column := Column;
+  C.EndLine := EndLine;
+  C.EndColumn := EndColumn;
+end;
+
+// Two questions for each check of this answer, but none twice.
+procedure TSpiderDiscovery.AskChecks(Question: TQuestion; First: Integer);
+var I: Integer; Known: TDictionary<String, Boolean>; C: TCheck;
+
+  procedure Add(Kind: TQuestionKind; Line, Column: Integer);
+  var Q: TQuestion; Key: String;
+  begin
+    Key := Format('%d|%d:%d|%s', [Ord(Kind), Line, Column, LowerCase(C.Path)]);
+    if Known.ContainsKey(Key) then Exit;
+    Known.Add(Key, True);
+    Q := TQuestion.Create;
+    Q.Kind := Kind;
+    Q.Explicit := True;
+    Q.Path := C.Path;
+    Q.Name := C.Target;
+    Q.Line := Line;
+    Q.Column := Column;
+    Q.Owner := -1;
+    Q.Epoch := FEpoch;
+    FFrontier.Add(Q);
+  end;
+
+begin
+  Known := TDictionary<String, Boolean>.Create;
+  try
+    for I := First to FChecks.Count - 1 do begin
+      C := FChecks[I];
+      Add(qkSite, C.Line, C.Column);
+      Add(qkTarget, C.TargetLine, C.TargetColumn);
+    end;
+  finally Known.Free end;
+end;
+
+// One answer can serve several checks. Anything but one clear answer refuses.
+function TSpiderDiscovery.WitnessStep(Question: TQuestion): Boolean;
+var C: TCheck; V: TJSONData; P: TReportedPlace; Clear: Boolean; Symbol: String;
+
+  function Verdict(Good: Boolean): TWitness;
+  begin
+    if Clear and Good then Result := wtAgrees else Result := wtRefuses;
+  end;
+
+begin
+  Result := True;
+  Symbol := '';
+  P := Default(TReportedPlace);
+  Clear := (Question.Seen = 1) and (Question.Skipped = 0) and (Length(Question.Items) = 1);
+  if Clear then begin
+    V := ParseItem(Question.Items[0]);
+    try
+      Clear := ReadPlace(V, '', P);
+      if Clear and (V.FindPath('data') is TJSONString) then Symbol := V.FindPath('data').AsString;
+    finally V.Free end;
+  end;
+  for C in FChecks do begin
+    if not SameFileName(C.Path, Question.Path) then Continue;
+    if (Question.Kind = qkSite) and (C.Line = Question.Line) and (C.Column = Question.Column) then
+      C.Definition := Verdict(SameFileName(P.Path, C.Path) and (P.NameLine = C.TargetLine) and (P.NameColumn = C.TargetColumn))
+    else if (Question.Kind = qkTarget) and (C.TargetLine = Question.Line) and (C.TargetColumn = Question.Column) then
+      // Another function can stand where an old index has this one.
+      C.Present := Verdict(SameFileName(P.Path, C.Path) and (P.NameLine = C.TargetLine) and (P.NameColumn = C.TargetColumn) and
+        (PlainName(P.Name) = C.Target) and (Symbol = C.Symbol));
+  end;
+end;
+
+function TSpiderDiscovery.UnsavedHeader: Boolean;
+var Path: String;
+begin
+  Result := True;
+  if not Assigned(FOnUnsaved) then Exit;
+  for Path in FFiles() do
+    if not MatchText(ExtractFileExt(Path), ['.c', '.cpp', '.cc', '.cxx', '.py', '.pyw', '.pyi']) and FOnUnsaved(Path) then Exit;
+  Result := False;
+end;
+
+// The outline of the current text must have the caller around the place, and the target
+// once, with a body. What else has its name may only be a declaration, or a field, whose
+// names are apart from others in C.
+function TSpiderDiscovery.OneBody(F: TFile; Check: TCheck): Boolean;
+var I, K, First, Last, Around: Integer; Body: Boolean;
+
+begin
+  Result := False;
+  Around := -1;
+  Body := False;
+  for I := 0 to High(F.Outline) do
+    with F.Outline[I] do begin
+      if (Kind = nkCallable) and Within(Check.Line, Check.Column, F.Outline[I]) then Around := I;
+      if (Plain <> Check.Target) or (Kind = nkMember) then Continue;
+      if (Kind <> nkCallable) or not Offset(Line, Column, First) or not Offset(EndLine, EndColumn, Last) then Exit;
+      K := PosEx('{', FText, First);
+      if (K > 0) and (K < Last) then begin
+        // A second one, or one at another place.
+        if Body or (NameLine <> Check.TargetLine) or (NameColumn <> Check.TargetColumn) then Exit;
+        Body := True;
+      end;
+    end;
+  Result := Body and (Around >= 0) and (F.Outline[Around].Plain = Check.Caller) and
+    (F.Outline[Around].NameLine = Check.CallerLine) and (F.Outline[Around].NameColumn = Check.CallerColumn);
+end;
+
+// When everything is answered. True if there is something to compare.
+function TSpiderDiscovery.StartVerdict: Boolean;
+var C: TCheck; Q: TQuestion;
+begin
+  Result := False;
+  if FAnalysisEpoch <> FEpoch then Exit;
+  for C in FChecks do
+    Result := Result or (not C.Judged and (C.Definition = wtAgrees) and (C.Present = wtAgrees));
+  if not Result then Exit;
+  Q := TQuestion.Create;
+  Q.Kind := qkVerdict;
+  Q.Explicit := True;
+  Q.Path := FChecks[0].Path;
+  Q.Epoch := FEpoch;
+  Q.Owner := -1;
+  FStoring.Add(Q);
+end;
+
+// One check in each step. All facts are stored together at the end.
+function TSpiderDiscovery.VerdictStep(Question: TQuestion): Boolean;
+var C, Other: TCheck; F: TFile; Proof: TCText; Good: Boolean; Caller, Target, Site: Integer;
+
+begin
+  Result := False;
+  with FProgress do begin
+    if Phase = 0 then begin
+      SetLength(Facts, FChecks.Count);
+      Phase := 1;
+      if UnsavedHeader then Next := FChecks.Count;
+    end;
+    if Next < FChecks.Count then begin
+      C := FChecks[Next];
+      Inc(Next);
+      C.Judged := True;
+      F := FileOf(C.Path);
+      Good := (C.Definition = wtAgrees) and (C.Present = wtAgrees) and (F <> nil) and (F.Outlined = FEpoch) and InContext(F) and
+        (FSession.DocumentSnapshotBytes(F.Path) <= LongestText);
+      for Other in FChecks do
+        Good := Good and ((Other.Line <> C.Line) or (Other.Column <> C.Column) or (Other.Path <> C.Path) or
+          ((Other.TargetLine = C.TargetLine) and (Other.TargetColumn = C.TargetColumn)));
+      if not Good then Exit;
+      ReadLines(F.Path);
+      if not OneBody(F, C) or not Offset(C.CallerLine, C.CallerColumn, Caller) or
+         not Offset(C.TargetLine, C.TargetColumn, Target) or not Offset(C.Line, C.Column, Site) then Exit;
+      Proof := TCText.Create(FText);
+      try
+        if Proof.Refusal(C.Caller, C.Target, Caller, Target, Site) <> '' then Exit;
+      finally Proof.Free end;
+      if not NewFact(Question, wrReferences, C.Src, C.Dst, C.Path, C.Line, C.Column, C.EndLine, C.EndColumn, Facts[Mapped]) then Exit;
+      Facts[Mapped].Support := wsProof;
+      Facts[Mapped].Proof := 'calls, definition and target agree in the current text';
+      Facts[Mapped].ProofFence := FGraph.Fence;
+      Facts[Mapped].InputState := wfMatched;
+      SetLength(Facts[Mapped].Inputs, 1);
+      Facts[Mapped].Inputs[0].Key := C.Path;
+      Facts[Mapped].Inputs[0].Fingerprint := Facts[Mapped].Site.Incarnation;
+      Inc(Mapped);
+      Exit;
+    end;
+    for C in FChecks do C.Judged := True;
+    SetLength(Facts, Mapped);
+    FValidated := Mapped;
+    if Mapped > 0 then begin
+      FVerdict := ScopeOf(Question);
+      Store(Question, wrReferences, FVerdict, Facts, Mapped, Mapped, False);
+    end;
   end;
   Result := True;
 end;
@@ -1875,8 +2137,12 @@ begin
   case FState of
     asRunning: Exit(Format('Asking about %s: %d answered, %d to go.', [FSeed.Name, FDone, Left]) + Pause);
     asCancelled: Exit(Format('Cancelled: %s, %d answered, %d not asked. Resume goes on from here.', [FSeed.Name, FDone, Left]));
-    asComplete: Exit(FSeed.Name + ': every question was answered. These are reports of the language server, ' +
-      'which may not know all files. Nothing here is validated.');
+    asComplete: begin
+      Result := FSeed.Name + ': every question was answered. These are reports of the language server, ' +
+        'which may not know all files. ';
+      if FValidated = 0 then Exit(Result + 'Nothing here is validated.');
+      Exit(Result + Several(FValidated, 'use is', 'uses are') + ' validated.');
+    end;
     asIncomplete: begin
       if (FAnalysisEpoch <> FEpoch) and not FLost then
         Exit('A text or a language server has changed since ' + FSeed.Name + ' was analyzed. Resume asks again.');
@@ -1970,7 +2236,9 @@ begin
     R.Provider := F.Provider;
     R.Encoding := EncodingOf(F.Session);
     R.Outdated := Outdated;
+    R.Validated := not R.Outdated and (F.Support = wsProof) and (F.Grade = wgValidated);
     if R.Outdated then R.Reason := 'from before the last change'
+    else if R.Validated then R.Reason := 'direct use'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'
     else R.Reason := 'reported use';
@@ -1988,6 +2256,8 @@ begin
   Left := 0;
   if FSkipped > 0 then
     Result := ['outline: ' + Several(FSkipped, 'open file is', 'open files are') + ' beyond the limit of ' + IntToStr(DiscoveryFileLimit)];
+  if (FState <> asNone) and (FUnchecked > 0) then
+    Result := Result + ['check of a use: ' + Several(FUnchecked, 'use was', 'uses were') + ' not checked, there are too many'];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
     if not C.Gap or ((FState <> asNone) and not FScopes.ContainsKey(C.Scope)) then Continue;

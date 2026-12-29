@@ -58,12 +58,15 @@ $source = "#include `"helper.h`"`r`n`r`nint twice(int a) { return add(a, a); }`r
 [IO.File]::WriteAllText("$demo\helper.cpp", "#include `"helper.h`"`r`n`r`nint add(int a, int b) { return a + b; }`r`n")
 [IO.File]::WriteAllText("$demo\helper.h", "#pragma once`r`nint add(int a, int b);`r`n")
 [IO.File]::WriteAllText("$demo\tool.py", "def leaf():`n    return 1`n`n`ndef branch():`n    return leaf()`n")
+[IO.File]::WriteAllText("$demo\pair.h", "#pragma once`r`nstatic int small(void) { return 1; }`r`nstatic int big(void) { return small(); }`r`n")
+$body = 'caller(int a) { return leaf(a) + big(); }'
+[IO.File]::WriteAllText("$demo\pair.c", "#include `"pair.h`"`r`nint leaf(int a) { return a; }`r`nint $body`r`n")
 [IO.File]::WriteAllLines("$demo\Reports.dev", @('[Project]', 'Name=Reports', 'UnitCount=3', 'Type=1',
     '[Unit1]', 'FileName=main.cpp', '[Unit2]', 'FileName=helper.cpp', '[Unit3]', 'FileName=helper.h'))
 [IO.File]::WriteAllLines("$profile_\devcpp.ini", @('[Options]', 'UseClangd=1', 'UseCMake=0', "ClangdPath=$Clangd", 'Dark=1', 'Style=10',
     '[Python]', 'UsePyright=1', "NodePath=$PythonTools\node.exe", "PyrightPath=$PythonTools\package\langserver.index.js"))
 
-$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Reports.dev`" `"$demo\helper.cpp`" `"$demo\tool.py`" `"$demo\main.cpp`"" -WorkingDirectory $demo -PassThru
+$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Reports.dev`" `"$demo\helper.cpp`" `"$demo\tool.py`" `"$demo\pair.h`" `"$demo\pair.c`" `"$demo\main.cpp`"" -WorkingDirectory $demo -PassThru
 $children = @()
 try {
     $null = $p.Handle
@@ -166,6 +169,45 @@ try {
     Press-Button 'Resume'
     Check (Wait-For { Ended } 60000) "Resume finishes it: $said"
     Check ([bool]((Rows) -match 'main.*may call.*add')) 'with its results'
+
+    # A validated use, only in C and only while no header is unsaved. An analysis shows
+    # its own reports, so the way to another file is its tab.
+    function Show-File([string]$name) {
+        Press-Button '&Source'; Start-Sleep -Milliseconds 300
+        for ($i = 0; $i -lt 8 -and (File-Name) -ne $name; $i++) { [IdeInput]::Key($main, 0x09, $true, $false, $false); Start-Sleep -Milliseconds 250 }
+        Check ((File-Name) -eq $name) "$name is shown"
+    }
+    Show-File 'pair.c'
+    Put-Caret 3 $body.Length
+    Invoke-IdeMenu $main 'Analyze Symbol in Spiderweb$' | Out-Null
+    Check (Wait-For { (Ended) -and $said -match '^caller' } 60000) "the analysis in C ends: $said"
+    Start-Sleep -Milliseconds 300
+    $rows = Rows
+    $rows | ForEach-Object { "     $_" }
+    [IdeInput]::Save($main, "$OutputDir\validated.png")
+    Check (@($rows -match 'caller \| uses \| leaf \| pair\.c:3 \| clangd: direct use, validated$').Count -eq 1) 'the use of leaf is validated'
+    Check (@($rows -match '(?<!not )validated$').Count -eq 1) 'and nothing else, not the call and not what the header has'
+    Show-File 'pair.h'
+    [IdeInput]::Key($main, 0x23, $true, $false, $false) # the end of the file
+    [IdeInput]::Type($main, ' ')
+    Check (Wait-For { [IdeInput]::Children($main) | Where-Object { [IdeInput]::Class($_) -eq 'SysTabControl32' -and @([LapisIde]::TabCaptions($_)) -contains 'pair.h *' } }) 'pair.h is not saved'
+    Show-File 'pair.c'
+    Put-Caret 3 $body.Length
+    Invoke-IdeMenu $main 'Analyze Symbol in Spiderweb$' | Out-Null
+    # The status can still be that of the last analysis, so wait for the reports of this one.
+    Start-Sleep -Milliseconds 500
+    Check (Wait-For { (Ended) -and $said -match '^caller' -and ((Rows) -match 'may call') } 60000) "the analysis ends again: $said"
+    Start-Sleep -Milliseconds 500
+    $rows = Rows
+    $rows | ForEach-Object { "     $_" }
+    Check ([bool]($rows -match 'caller.*may call.*leaf.*not validated') -and !($rows -match '(?<!not )validated$')) 'with an unsaved header nothing is validated'
+    Show-File 'pair.h'
+    [IdeInput]::Key($main, 0x5A, $true, $false, $false)
+    Show-File 'main.cpp'
+    Put-Caret 6 10
+    Press-Button 'Spider&web'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    Check (Wait-For { Windows 'Analyze symbol at cursor' 'Button' } 5000) "the reports are shown again after $($watch.ElapsedMilliseconds) ms"
 
     # Exit during an analysis, while the server hangs.
     [void][Lapis.Pause]::NtSuspendProcess($clangd_.Handle)

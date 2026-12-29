@@ -5,7 +5,8 @@
 // "method|word|number" in each line, "*" for every method. Words: delay, mute, error,
 // huge, twice (every item two times), nowhere (calls without places), alias (a symbol
 // of the call hierarchy is called a module), closed (the same, in a file that is not
-// open), outside (one more call at a place that the text does not have), broken (one more
+// open), number (the server gives a symbol another number), shift (definitions are a line
+// too low), both only for one name if it stands in place of the number, outside (one more call at a place that the text does not have), broken (one more
 // item with a number that is none) and crash (once, then the line is ignored).
 unit DiscoveryPeer;
 
@@ -17,7 +18,7 @@ procedure RunDiscoveryPeer;
 
 implementation
 
-uses Windows, Classes, SysUtils, Generics.Collections, fpjson, jsonparser, LspClient;
+uses Windows, Classes, SysUtils, StrUtils, Generics.Collections, fpjson, jsonparser, LspClient;
 
 type
   TFunction = record Uri: String; Name: UnicodeString; Line, Last, LastSize: Integer end;
@@ -26,6 +27,7 @@ type
 var
   Input, Output: THandle;
   Nowhere, Alias, Closed, Outside: Boolean;
+  Number, Shift: String; // a name, or * for all
   Texts: TDictionary<String, String>;
   Functions: TArray<TFunction>;
   Places: TArray<TPlace>;
@@ -128,6 +130,9 @@ begin
     'selectionRange', Span(F.Line, 4, F.Line, 4 + Length(F.Name)), 'data', 'opaque-' + IntToStr(F.Line)]);
 end;
 
+function Means(const Word: String; const Name: UnicodeString): Boolean;
+begin Result := (Word = '*') or ((Word <> '') and (Word = UTF8Encode(Name))) end;
+
 function Answer(const Method: String; Params: TJSONObject): TJSONData;
 var List, Ranges: TJSONArray; F: TFunction; P: TPlace; Name: UnicodeString; Uri: String; I, Line, Column: Integer;
 begin
@@ -156,7 +161,8 @@ begin
   if Name = '' then Exit;
   if Method = 'textDocument/definition' then begin
     for P in Places do
-      if P.Declared and (P.Name = Name) then List.Add(TJSONObject.Create(['uri', P.Uri, 'range', NameSpan(P)]));
+      if P.Declared and (P.Name = Name) then
+        List.Add(TJSONObject.Create(['uri', P.Uri, 'range', Span(P.Line + Ord(Means(Shift, Name)), P.First, P.Line + Ord(Means(Shift, Name)), P.First + Length(P.Name))]));
   end else if Method = 'textDocument/references' then begin
     for P in Places do
       if not P.Declared and (P.Name = Name) then List.Add(TJSONObject.Create(['uri', P.Uri, 'range', NameSpan(P)]));
@@ -165,6 +171,7 @@ begin
       if F.Name = Name then begin
         List.Add(Item(F));
         if Closed then TJSONObject(List.Items[List.Count - 1]).Strings['uri'] := StringReplace(F.Uri, 'main.cpp', 'closed.cpp', []);
+        if Means(Number, Name) then TJSONObject(List.Items[List.Count - 1]).Strings['data'] := 'opaque-another';
         if Alias or Closed then TJSONObject(List.Items[List.Count - 1]).Integers['kind'] := 2;
       end;
   end else
@@ -247,6 +254,8 @@ begin
       Alias := False;
       Closed := False;
       Outside := False;
+      Number := '';
+      Shift := '';
       Broken := False;
       Read(Control);
       for I := 0 to Lines.Count - 1 do begin
@@ -259,6 +268,8 @@ begin
         else if Word = 'alias' then Alias := True
         else if Word = 'closed' then Closed := True
         else if Word = 'outside' then Outside := True
+        else if Word = 'number' then Number := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
+        else if Word = 'shift' then Shift := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
         else if Word = 'broken' then Broken := True
         else if Word = 'mute' then Handled := True
         else if (Word = 'crash') and not FileExists(Mark) then begin
