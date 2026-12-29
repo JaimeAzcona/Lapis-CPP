@@ -3305,23 +3305,14 @@ begin
   D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1);
   try
     if D.ShowModal <> mrOK then Exit;
-    Inc(FProjectNumber);
-    if D.MakeDefault and (FPrefs.DefCpp <> D.UseCpp) then begin
-      FPrefs.DefCpp := D.UseCpp;
-      FPrefs.Save(FSettings);
-    end;
-    if Assigned(FProject) then begin
+    if Assigned(FProject) and not D.SourceOnly then begin
       if MessageDlg(Format('Close %s and start new project?', [ExtractFileName(FProject.FileName)]),
         mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
       if not CloseProject then Exit;
     end;
     S := TSaveDialog.Create(Self);
     try
-      S.Title := 'Save New Project';
-      S.Filter := 'Dev-C++ project (*.dev)|*.dev';
-      S.DefaultExt := 'dev';
-      S.FileName := D.ProjectName + '.dev';
-      S.Options := S.Options + [ofOverwritePrompt, ofPathMustExist, ofNoReadOnlyReturn];
+      D.ConfigureDestination(S);
       if not S.Execute then Exit;
       Path := ExpandFileName(S.FileName);
     finally S.Free end;
@@ -3332,15 +3323,25 @@ begin
     Created := TStringList.Create;
     try
       try
-        CreateProjectFromTemplate(D.Template.FileName, Path, D.ProjectName, D.UseCpp, Settings, Created);
+        CreateNewProject(D.Template.FileName, Path, D.ProjectName, D.UseCpp, Settings, Created, D.SourceOnly);
       except on E: Exception do begin
         MessageDlg(E.Message, mtError, [mbOK], 0);
         Statusbar.SimpleText := 'No project created.';
         Exit;
       end end;
     finally Created.Free end;
+    Inc(FProjectNumber);
     OpenFile(Path);
     Statusbar.SimpleText := 'Created ' + Path;
+    if D.MakeDefault and (FPrefs.DefCpp <> D.UseCpp) then begin
+      FPrefs.DefCpp := D.UseCpp;
+      try
+        FPrefs.Save(FSettings);
+      except on E: Exception do begin
+        FPrefs.DefCpp := not D.UseCpp;
+        MessageDlg('Project created. Could not save the default language. ' + E.Message, mtWarning, [mbOK], 0);
+      end end;
+    end;
   finally D.Free end;
 end;
 
