@@ -2,7 +2,7 @@
 
 Semantic discovery behind the closed production gate. The rules are in the [acceptance contract](M8_ACCEPTANCE.md). M8.3a is closed, but it was never qualified for performance, see the [closure record](M8_3A_CLOSURE.md).
 
-**State on 2026-12-29:** a first kind of relationship is validated, direct uses inside of one C file. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
+**State on 2026-12-29:** one kind of relationship is validated, direct uses inside of one C, C++ or Python file. The code for C++ and Python is new, and its independent review is not finished. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
 
 ## Defects of the audit
 
@@ -193,10 +193,19 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 2. **Pyright without pauses.** With neither the pause nor the rest rule it gave no diagnostics within 10 s. The product always uses both. The old starvation control was judged machine-dependent, but the effect is real.
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
-5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
+5. **`semantics-c`: accepted by the operator as a limit of clangd,** see below. No longer a failure.
 6. **The UI stalls of item 9**, with one unexplained tick of 63.4 ms, see above.
-7. **Old diagnostics after a header is saved.** The first two cases below should also leave old diagnostics in the editor, because clangd is not told of the change. That follows from the code and has not been tried. It is older than this work and not corrected.
-8. **The exit condition of M8.3b** asks for validated uses for each server. C has them. C++ needs the syntax tree and Python every binding of a name, both as in the strict check. Until then nothing is validated there.
+7. **Old diagnostics after a header is saved.** An analysis that has something to validate now makes clangd read the file again, and then they are new. Without one, the first two cases below should also leave old diagnostics in the editor, because clangd is not told of the change. That follows from the code and has not been tried. It is older than this work and not corrected.
+8. **Python has few validated uses,** see the table below. Most methods belong to an object that is known only at run time.
+9. **One test of many open files** (`many`) once did not end in its 30 s while other measurements ran on the machine. Alone it passed three times, in about 9 s.
+
+## The limit of clangd in `semantics-c`
+
+Reproduced on 2026-12-29: `two.start > two.report @ t1` was not confirmed as a call while the index was on and the file of the target closed. The message was "undecided, a closed file, so its places may be old".
+
+- **It is missing coverage, not a false relationship.** In that condition the strict check tried 1,143 false relationships: 1,085 rejected, 58 undecided, **none passed**. In no other condition did one pass.
+- **How it is recorded:** one line in `tests/lazarus/semantics/c/truth.txt`, for this edge, this condition and this relation only. Any other difference and any false relationship still fails the suite. The suite passes with it, 24 checks.
+- **What the user sees:** such a call goes to another file, so the product never validates it. Whenever clangd names something in another file, the list now ends with a notice that clangd takes functions with the same name in two programs for one and can name the wrong one there.
 
 ## The corrected semantic probe
 
@@ -205,29 +214,46 @@ Run once with real Pyright, 17 attempts and 3 to warm up: **all 20 places confir
 - **The field `unique_confirmed` of a row is still 0,** because it counts only while the attempt is timed, and the answers came before. The list in `qual_fixture_lines` is the one to read.
 - **It says nothing about variety.** All 20 places name the same method. The fixtures in `tests/lazarus/semantics` are for that.
 
-## Validated uses in C
+## Validated uses in C, C++ and Python
 
-"This function names that one", never "it calls it". Only in an analysis that the user started, only inside of one open `.c` file. `SpiderDiscovery.pas` compares the answers, `SpiderProof.pas` reads the text, and the text can only refuse. All of this must hold:
+"This function names that one", never "it calls it". Only in an analysis that the user started, only inside of one open file. `SpiderDiscovery.pas` compares the answers, `SpiderProof.pas` reads the text, and the text can only refuse. All of this must hold:
 
 1. The outgoing calls of the function name the target at the place, in an answer that is whole.
 2. The definition at the place is that target and nothing else.
 3. The server finds the same symbol, with the same number, at the target itself.
 4. The outline of the current text has the function around the place, and the target once with a body.
 5. The text has the target's name at the place, outside of the head of the function. Neither name is a macro of the file, and none of the three places is inside of `#if`, a comment, a text or a directive.
-6. No other file has changed on disk since the server was given this one, no other open file is unsaved, Python files aside, and no text has changed since the analysis began.
+6. For C and C++: no other file has changed on disk since the server was given this one, no other open file is unsaved, Python files aside, and no text has changed since the analysis began.
 
-Two more questions for each place, at most 64 places in one analysis. What fails stays a report. Each analysis withdraws what the last one validated.
+**C++ needs a third witness.** clangd's syntax tree must have an expression at exactly this name that names a function. That refuses constructors, operators and names in templates that are settled only when the template is used. Overloads are told apart by clangd's number. A virtual method means the one of the static type.
 
-| Real clangd | True uses inside of one file | Validated | False | Refused by the strict check of M8.3a |
+**Python has no numbers,** so rules 3 and 4 are weaker there and these come instead:
+
+- Pyright's marks for the target must cover every place of its name in the file, and none may bind it again. Code that Pyright takes for unreachable has no marks, so a binding there is refused, too.
+- Refused as well: a decorated target, `import *`, and files with `globals`, `setattr`, `exec` and the like.
+- A method counts only as `self.name()` in a method of the class that defines it.
+- What other files replace at run time is not looked at. The status line says so.
+
+Two or three more questions for each place, at most 64 places in one analysis. What fails stays a report, and the list names how many were refused and why the first one was. Each analysis withdraws what the last one validated.
+
+**A C or C++ file no longer has to be closed and opened again** after another file was saved. When an analysis finds something to validate in a file that the server read before that change, it closes and opens the file for the server only, with the text of the editor, and begins anew. This happens at most three times for one command, only when the server owes no answer, and not if it could not help, as with an unsaved header. Otherwise the use is refused with the reason, as before.
+
+| Real servers | True uses inside of one file | Validated | False | Refused by the strict check of M8.3a |
 | --- | --- | --- | --- | --- |
 | C | 31 | 30 | **0** | 0 |
 | C, made to deceive | 19 | 18 | **0** | 0 |
 | C, blind once | 39 | 35 | **0** | 0 |
-| C++ and Python | | 0 | **0** | |
+| C++ | 19 | 18 | **0** | 0 |
+| C++, made to deceive | 25 | 20 | **0** | 0 |
+| C++, blind once | 34 | 28 | **0** | 0 |
+| Python | 8 | 2 | **0** | 0 |
+| Python, made to deceive | 11 | 0 | **0** | 0 |
+| Python, blind once | 16 | 5 | **0** | 2 left open |
+| Python, the same with changes | 16 | 6 | **0** | 0 |
 
-These files did not change during the test, see below.
+The two left open are true. The strict check stops there because another file sets an attribute with the same name. These files did not change during the test, see below. The rows for C and C++ were measured shortly before the last changes, which concern Python and the texts of the list. The final candidate runs all of them again.
 
-- **The six that are not validated:** functions made or named by a macro, one in an attribute, one under `#if`, and two in a function that returns a pointer to a function.
+- **The six that are not validated in C:** functions made or named by a macro, one in an attribute, one under `#if`, and two in a function that returns a pointer to a function.
 - **The fixtures are small,** and the last version was written after all three had been seen once. The faults it corrected were lost uses, not false ones.
 - **Tests that the check itself works:** each of 15 safeguards was switched off in turn, and a test failed every time.
 - **Two faults found on the way:** a use stayed validated after a later analysis had refused it, and in a second file nothing was validated.
@@ -246,7 +272,6 @@ All answers of the server agree in these cases, because all are old. So rule 6 d
 
 **What it does not cover:**
 
-- **It refuses often.** Once any other file is saved, a file has to be closed and opened again before its uses are validated. The list says so. clangd can report when it is idle (`clangdFileStatus`), which may allow more. That has not been tried.
 - **It holds for the settings that clangd uses** for the file, and the list says "with its settings". Whether they are those of the build is not checked.
 - **A file that another program changes outside of the project's folder** is not noticed.
 
@@ -256,7 +281,7 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 
 | Item | State |
 | --- | --- |
-| 1 Regression | All but `semantics-c`, which is known and needs a decision. The campaign tool passed only after a correction of its test |
+| 1 Regression | All but `semantics-c`, since accepted. The campaign tool passed only after a correction of its test |
 | 2 Right build | Shown by the IDE test and the search for names in the ordinary build |
 | 3 Semantics | No false validated use. Not every expected definition is found; those missing have a listed reason |
 | 4 Freshness | Covered by the scripted server and the cases of the review. Not run as one list |
@@ -264,9 +289,9 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 | 6 Resources | **Open.** The memory after 20 rounds has not been measured |
 | 7 Natural latency | Met |
 | 8 Forced contention | Met |
-| 9 UI | **Not met as written** |
+| 9 UI | **Open.** The rule was revised on 2026-12-29, before measuring. The deciding run is still to come |
 | 10 Progress | **Open.** The probe confirms 20 of 20 places, but all name the same method |
 | 11 Shutdown | **Open.** Tested, but not 20 times for each state |
-| 12 Endurance | **Open.** Not begun |
+| 12 Endurance | **Open.** Not begun. The week of ordinary use is for the operator |
 
 Related: [branch reconciliation plan](BRANCH_RECONCILIATION.md).

@@ -1,6 +1,6 @@
 # Branch reconciliation plan
 
-**A plan only. No branch was merged and the release branch was not changed.** Every step below needs the operator's approval. Compared on 2026-12-28: `m8-wip` at `b2829c2` and `lapis-release-engineering` at `78ca264`. They parted at `ac1027b`.
+**Step 1 is done since 2026-12-29, with the operator's approval. No branch was merged and the release branch was not changed.** Every other step still needs approval. Compared on 2026-12-28: `m8-wip` at `b2829c2` and `lapis-release-engineering` at `78ca264`. They parted at `ac1027b`.
 
 ## Result
 
@@ -30,17 +30,31 @@ The release branch still carries the broker of phase 1. It is not used, so it do
 | `a109514` `6ca84c9` `22e3f73` `88c51c2` `ceeb188` `55105ed` | Settings folders, settings pages, toolchain setup, first launch, icons | Not needed for M8 | each other | They edit `LclMain.pas`, as M8.3b does |
 | `57e42df` `8157f20` `243e6f4` `2754715` `78ca264` | Packaging and its records | No | – | – |
 
-The defects were read from the source of both branches. They were not reproduced on `m8-wip`.
+The defects were first only read from the source. Those of step 1 were reproduced later, see below.
+
+## Step 1, as done
+
+| Commit on `m8-wip` | Content |
+| --- | --- |
+| `8171a2b` | `dc21478`, unchanged |
+| `fd85129` | From `ceeb188`, only the part that connects the starter destinations to the main window. This plan had missed that `dc21478` needs it: without it the choice "single source file" had no effect. |
+| `7893e6c` | `829dcb2`. The starter tests for Python were left out, since they need `6e8455e`. |
+| `5b5bfae` | New: hand-written `lib<name>.def` files are kept, and tests for every kind of file that a build or *Clean* could overwrite. |
+
+- **The losses were real.** The new checks fail 19 times on the build code of `065f826`: manifest, resource script, header, `Makefile.win` and definition file.
+- **Now they pass:** 77 checks without a toolchain, 73 with WinLibs and 69 with LLVM. Core, editor, recovery, project and IDE build tests passed as well.
+- **The release branch still overwrites a hand-written `lib<name>.def`.** `5b5bfae` belongs there, too.
+- **Not covered on either branch:** an archive of somebody else named `lib<name>.a` that is not part of the project is still replaced by the build.
 
 ## Proposed order
 
-1. **Move the build fixes to `m8-wip`:** `dc21478`, then `829dcb2`, as cherry-picks with `-x`. Leave out changes of the starters if they need later commits. Check with `ReleaseProjectTests`, the project part of the IDE tests and one build with each toolchain.
+1. **Done. Move the build fixes to `m8-wip`:** `dc21478`, then `829dcb2`, as cherry-picks with `-x`. Leave out changes of the starters if they need later commits. Check with `ReleaseProjectTests`, the project part of the IDE tests and one build with each toolchain.
 2. **Then `6e8455e`**, with the Python project tests.
 3. **Then the debugger's data folder** from `6f69503`, as a small change of its own, with the debugger tests.
 4. **Leave settings, icons and packaging where they are.** They meet M8 when the milestone is integrated.
 5. **Bring M8 to the release branch only after M8.3b is accepted**, as one reviewed integration with the production gate closed. Run both regression matrices on the result.
 
-Steps 1–3 come before wider use of builds from `m8-wip`, because step 1 concerns the user's files. They do not block M8.3b.
+Steps 2 and 3 should come before wider use of builds from `m8-wip`. They do not block M8.3b.
 
 ## What can go wrong
 
