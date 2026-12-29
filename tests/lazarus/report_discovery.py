@@ -67,8 +67,10 @@ def item9(rows):
     finished = {arm: {r[2] for r in rows if r[0] == 'round' and r[1] == arm} for arm in ('on', 'off')}
     rounds = sorted(finished['on'] & finished['off'])
     result = judge(waits, rounds)
+    without = sum(w[0] == 'off' and w[3] > STALL and w[4] > SHARE for w in waits)
     print(f'\nItem 9, {len(rounds)} rounds in each arm: {result["verdict"]}')
-    print(f'  1. Stalls over {STALL} ms with more than {SHARE} ms of discovery: {len(result["guilty"])}, allowed 0')
+    print(f'  1. Stalls over {STALL} ms with more than {SHARE} ms of discovery: {len(result["guilty"])}, allowed 0. '
+          f'With discovery off, where the report pane is there too: {without}')
     print(f'  2. Stalls over {STALL} ms in the rounds: {result["off"]} off, {result["on"]} on. By chance in '
           f'{result["chance"]:.1%} of the cases. {"A" if result["more"] else "No"} material increase')
     print(f'  {"Step":24}{"20-50 ms off":>13}{"on":>5}{">50 ms off":>12}{"on":>5}{"longest off":>13}{"on":>7}{"most of discovery":>19}')

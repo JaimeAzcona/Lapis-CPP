@@ -21,7 +21,7 @@ type
     FAnalyze, FCancel, FResume, FOpenPlace, FOpenTarget: TButton;
     FList: TListView;
     FTimer: TTimer;
-    FRows: TArray<TSpiderReport>;
+    FAll, FRows: TArray<TSpiderReport>; // as given, and each only once
     FGaps: TArray<String>;
     FDirty: Boolean;
     FReady: TReadyCheck;
@@ -211,16 +211,43 @@ begin
   SetLength(Result, Count);
 end;
 
+function SameRows(const A, B: TArray<TSpiderReport>): Boolean;
+var I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  I := 0;
+  while Result and (I < Length(A)) do begin
+    Result := (A[I].Line = B[I].Line) and (A[I].Column = B[I].Column) and (A[I].Relation = B[I].Relation) and
+      (A[I].TargetLine = B[I].TargetLine) and (A[I].TargetColumn = B[I].TargetColumn) and (A[I].Encoding = B[I].Encoding) and
+      (A[I].Validated = B[I].Validated) and (A[I].Outdated = B[I].Outdated) and (A[I].Source = B[I].Source) and
+      (A[I].Target = B[I].Target) and (A[I].Path = B[I].Path) and (A[I].TargetPath = B[I].TargetPath) and
+      (A[I].Provider = B[I].Provider) and (A[I].Reason = B[I].Reason);
+    Inc(I);
+  end;
+end;
+
+function SameTexts(const A, B: TArray<String>): Boolean;
+var I: Integer;
+begin
+  Result := Length(A) = Length(B);
+  for I := 0 to High(A) do Result := Result and (A[I] = B[I]);
+end;
+
 procedure TSpiderReports.UpdateList;
 const Shown = 1000;
-var Was: TSpiderReport; I, Index, Left: Integer; Had: Boolean;
+var Was: TSpiderReport; All: TArray<TSpiderReport>; Gaps: TArray<String>; I, Index, Left: Integer; Had: Boolean;
 begin
+  All := FDiscovery.Reports(FDiscovery.State <> asNone, Shown, Left);
+  Gaps := FDiscovery.Gaps;
+  if Left > 0 then Gaps := [Format('%d more reports are not shown', [Left])] + Gaps;
+  // Most changes are only progress. Then the list is not painted again.
+  if SameRows(All, FAll) and SameTexts(Gaps, FGaps) then Exit;
   Index := FList.ItemIndex;
   Had := (Index >= 0) and (Index <= High(FRows));
   if Had then Was := FRows[Index];
-  FRows := Distinct(FDiscovery.Reports(FDiscovery.State <> asNone, Shown, Left));
-  FGaps := FDiscovery.Gaps;
-  if Left > 0 then FGaps := [Format('%d more reports are not shown', [Left])] + FGaps;
+  FAll := All;
+  FRows := Distinct(All);
+  FGaps := Gaps;
   FList.Items.Count := Length(FRows) + Length(FGaps);
   // The selection stays with its report, not with its number.
   Index := -1;
