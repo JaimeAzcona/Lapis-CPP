@@ -5,10 +5,12 @@
 // call. When the user asks about one symbol, it also asks for references and possible
 // calls. Everything is stored as a report of the server with its place in the text.
 //
-// One kind of relationship is validated: in an analysis, that a function of a C file
-// names another function of the same open file. For that the calls of the first, the
-// definition at the place and the symbol at the target must agree on one function, and
-// the text must raise no doubt, see SpiderProof. It never says that a call happens.
+// One kind of relationship is validated: in an analysis, that a function of a C, C++ or
+// Python file names another function of the same open file. For that the calls of the
+// first, the definition at the place and the symbol at the target must agree on one
+// function, and the text must raise no doubt, see SpiderProof. In C++ the syntax tree must
+// have the name of a function there, too, and in Python no place of the file may bind the
+// name again. It never says that a call happens.
 //
 // An analysis that the user started ends when it is done or when the user cancels it.
 // The editor, typing and a hidden graph only make it wait. A change of any text makes
@@ -19,7 +21,7 @@ unit SpiderDiscovery;
 
 interface
 
-uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, EditorPositions, SpiderGraph, SpiderBroker, SpiderProof;
+uses Classes, SysUtils, Types, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, EditorPositions, SpiderGraph, SpiderBroker, SpiderProof;
 
 const
   // The production gate, see docs/milestones/M8_ACCEPTANCE.md. Only a test build opens
@@ -36,6 +38,8 @@ const
   StoringMs = 5;             // in one tick
   AnalysisWaits = 12;        // for a server that does not answer, 5 s each
   AnalysisChecks = 64;       // uses that one analysis tries to validate
+  AnalysisRenewals = 3;      // files given to the server again, for one command of the user
+  RenewalMs = 5000;          // to wait until that is possible
   DiscoveryStore = 24 * 1024 * 1024;
 
 type
@@ -68,8 +72,10 @@ type
 
   TSpiderDiscovery = class
   private type
-    // qkSite, qkTarget: for a check. qkVerdict: asks nobody, it compares the answers.
-    TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget, qkVerdict);
+    // qkSite, qkTarget, qkSyntax (C++) and qkMarks (Python): for a check. qkVerdict: asks
+    // nobody, it compares the answers.
+    TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget,
+      qkSyntax, qkMarks, qkVerdict);
     TQuestion = class
       Kind: TQuestionKind;
       Explicit: Boolean;
@@ -101,13 +107,16 @@ type
       Ordinal, Total: Integer; // among the places of this name in the file
     end;
     TWitness = (wtMissing, wtAgrees, wtRefuses);
-    // A reported call inside of one C file that may become a validated use.
+    TCheckedLanguage = (clNone, clC, clCpp, clPython);
+    // A reported call inside of one file that may become a validated use.
     TCheck = class
+      Language: TCheckedLanguage;
       Caller, Target, Symbol: String; // Symbol: the number that the server gives the target
       Path, FromPath: String;         // of the place, and whose server was asked
       Src, Dst: Integer;
       CallerLine, CallerColumn, TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer;
-      Definition, Present: TWitness;
+      Definition, Present, Third: TWitness; // Third: qkSyntax or qkMarks, C needs none
+      Marks: TArray<TPoint>; // the places of the target in this file, X is the column
       Judged, Good: Boolean;
     end;
     // How far the first of FStoring has come.
@@ -147,8 +156,15 @@ type
     FOnUnsaved: TUnsavedCheck;
     FVerdict: String; // the scope of the validated uses
     FRefusal: String; // why the last analysis validates none of a file
+    FAcross: Boolean; // clangd names something in another file
+    FDenied: Integer; // uses that were checked and stay reports
+    FDenial: String; // the first of them, and why
     FNextLook: QWord;
-    FProof: TCText; // of FText
+    FProof: TCText; // of FText, or the next one
+    FPyProof: TPyText;
+    FRenew: String; // a file that the server has to read again first
+    FRenewUntil: QWord;
+    FRenewals: Integer; // since the last command of the user
     FTarget: Integer; // what the name of the analysis stands for, by its definition
     FAnswered: TDictionary<String, Boolean>; // names asked by itself, in this epoch
     FEnabled, FVisible, FTicking: Boolean;
@@ -195,7 +211,10 @@ type
     procedure AskChecks(Question: TQuestion; First: Integer);
     function WitnessStep(Question: TQuestion): Boolean;
     function VerdictStep(Question: TQuestion): Boolean;
-    function Doubt(const Path: String): String;
+    function Doubt(const Path: String; Included: Boolean = True): String;
+    class function CheckedLanguage(Session: TLspSession; const Path: String): TCheckedLanguage; static;
+    procedure WantFresh(const Path: String);
+    procedure Renew;
     procedure LookAgain;
     function OneBody(F: TFile; Check: TCheck): Boolean;
     function StartVerdict: Boolean;
@@ -276,6 +295,8 @@ const
   PrepareMethod = 'textDocument/prepareCallHierarchy';
   IncomingMethod = 'callHierarchy/incomingCalls';
   OutgoingMethod = 'callHierarchy/outgoingCalls';
+  SyntaxMethod = 'textDocument/ast'; // of clangd
+  MarksMethod = 'textDocument/documentHighlight';
   ValidatedMethod = 'direct use'; // of a validated fact, in place of a request
 
 // Which methods the graph may use with which server. Nothing while the gate is closed.
@@ -296,22 +317,24 @@ const
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
   MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
     (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod,
-     DefinitionMethod, PrepareMethod, ValidatedMethod);
+     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod);
   FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
     (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy,
-     lfDefinition, lfCallHierarchy, lfDefinition);
+     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition);
   RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
-    (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences);
+    (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences,
+     wrReferences, wrReferences);
   TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
     ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls',
-     'check of a use', 'check of a use', 'check of a use');
+     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use');
 
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
 begin
   Result := SemanticDiscoveryAdmitted and
     (SameText(Session.ServerName, 'clangd') or SameText(Session.ServerName, 'Pyright')) and
     ((Method = OutlineMethod) or (Method = DefinitionMethod) or (Method = ReferencesMethod) or
-     (Method = PrepareMethod) or (Method = IncomingMethod) or (Method = OutgoingMethod));
+     (Method = PrepareMethod) or (Method = IncomingMethod) or (Method = OutgoingMethod) or
+     (Method = SyntaxMethod) or (Method = MarksMethod));
 end;
 
 { Text }
@@ -785,6 +808,7 @@ begin
     Refresh;
     if FValidated > 0 then LookAgain;
     Digest;
+    if FRenew <> '' then Renew;
     if FVisible then begin
       PumpAnalysis;
       PumpPassive;
@@ -868,6 +892,7 @@ begin
   if not TextOf(Path, Text) or not Place(Path, Text, Line, Column, Seed) then Exit('There is no name at the cursor.');
   Cancel;
   FSeed := Seed;
+  FRenewals := 0;
   BeginAnalysis;
   Result := '';
 end;
@@ -942,6 +967,10 @@ begin
   FUnchecked := 0;
   FValidated := 0;
   FRefusal := '';
+  FAcross := False;
+  FDenied := 0;
+  FDenial := '';
+  FRenew := '';
 end;
 
 procedure TSpiderDiscovery.RestartAnalysis;
@@ -982,6 +1011,7 @@ begin
   FState := asRunning;
   FProblem := '';
   FQuestionCount := 0;
+  FRenewals := 0;
   while FFailed.Count > 0 do begin
     Q := FFailed.Extract(FFailed[0]);
     Q.Attempts := 0;
@@ -1028,7 +1058,10 @@ begin
   if Question.Item <> '' then I.Params := '{"item":' + Question.Item + '}'
   else begin
     I.Params := '{"textDocument":{"uri":"' + PathToUri(Question.Path) + '"}';
-    if Question.Kind <> qkOutline then I.Params := I.Params + ',"position":' + Position(Question.Line, Question.Column);
+    if Question.Kind = qkSyntax then
+      I.Params := I.Params + ',"range":{"start":' + Position(Question.Line, Question.Column) +
+        ',"end":' + Position(Question.Line, Question.Column + Question.Size) + '}'
+    else if Question.Kind <> qkOutline then I.Params := I.Params + ',"position":' + Position(Question.Line, Question.Column);
     if Question.Kind = qkReferences then I.Params := I.Params + ',"context":{"includeDeclaration":false}';
     I.Params := I.Params + '}';
   end;
@@ -1052,7 +1085,7 @@ end;
 procedure TSpiderDiscovery.PumpAnalysis;
 var I, Out_: Integer; Q: TQuestion; Outlines: Boolean;
 begin
-  if FState <> asRunning then Exit;
+  if (FState <> asRunning) or (FRenew <> '') then Exit;
   Out_ := 0;
   Outlines := False;
   for Q in FAsked do
@@ -1243,7 +1276,7 @@ begin
     qkDefinition: Result := DefinitionStep(Question);
     qkReferences: Result := ReferencesStep(Question);
     qkPrepare: Result := PrepareStep(Question);
-    qkSite, qkTarget: Result := WitnessStep(Question);
+    qkSite, qkTarget, qkSyntax, qkMarks: Result := WitnessStep(Question);
     qkVerdict: Result := VerdictStep(Question);
   else Result := CallsStep(Question) end;
 end;
@@ -1338,6 +1371,7 @@ var I, Count: Integer;
 begin
   if SameFileName(FTextPath, Path) then Exit;
   FreeAndNil(FProof);
+  FreeAndNil(FPyProof);
   FTextPath := Path;
   FLines := nil;
   if not TextOf(Path, FText) then Exit;
@@ -1356,6 +1390,7 @@ end;
 procedure TSpiderDiscovery.DropLines;
 begin
   FreeAndNil(FProof);
+  FreeAndNil(FPyProof);
   FText := '';
   FTextPath := '';
   FLines := nil;
@@ -1420,6 +1455,7 @@ begin
   if Fact.Site.Limit <= Fact.Site.First then Fact.Site.Limit := Fact.Site.First + 1;
   Fact.Site.OriginalRange := Format('%d:%d-%d:%d', [Line, Column, EndLine, EndColumn]);
   Fact.Provider := FSession.ServerName;
+  if Question.Explicit and (Fact.Provider = 'clangd') and not SameFileName(FGraph.Nodes[Dst].Source, Path) then FAcross := True;
   Fact.Method := MethodOf[Question.Kind];
   Fact.Session := QWord(FSession.Lease);
   Fact.Support := wsReport;
@@ -1434,7 +1470,7 @@ function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
 begin
   Result := TitleOf[Question.Kind];
   if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path);
-  if Question.Kind in [qkSite, qkTarget] then
+  if Question.Kind in [qkSite, qkTarget, qkSyntax, qkMarks] then
     Result := Result + '|' + IntToStr(Ord(Question.Kind)) + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
   else if Question.Kind in [qkIncoming, qkOutgoing] then
     Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
@@ -1905,9 +1941,13 @@ begin
     Reason := '';
     if Placeless > 0 then Reason := 'the server reports ' + Several(Placeless, 'call', 'calls') + ' without a place';
     // From an answer that is not whole nothing is validated.
-    if Cut or (Question.Skipped > 0) or (Question.Limits <> '') then
+    // What Pyright always leaves out says nothing against what it has.
+    if Cut or (Question.Skipped > 0) or (Lost > 0) or
+       ((Question.Limits <> '') and
+        ((FSession.ServerName <> 'Pyright') or (Question.Limits <> FSession.AnswerScope(OutgoingMethod)))) then
       while FChecks.Count > Checks do FChecks.Delete(FChecks.Count - 1)
     else AskChecks(Question, Checks);
+    if FChecks.Count > Checks then WantFresh(FChecks[Checks].Path);
     Store(Question, wrCalls, ScopeOf(Question), Facts, Question.Seen - UseMapped, Mapped, Cut or (Question.Skipped > 0), Reason);
   end;
   Result := True;
@@ -1917,14 +1957,17 @@ end;
 
 procedure TSpiderDiscovery.NoteCheck(Question: TQuestion; const Fact: TWebFact; const Target, Path, Symbol: String;
   TargetLine, TargetColumn, Line, Column, EndLine, EndColumn: Integer);
-var C: TCheck;
+var C: TCheck; Language: TCheckedLanguage;
 begin
-  if not Assigned(FOnUnsaved) or (Question.Kind <> qkOutgoing) or (Symbol = '') then Exit;
-  if (FSession.ServerName <> 'clangd') or not SameText(ExtractFileExt(Path), '.c') then Exit;
+  if not Assigned(FOnUnsaved) or (Question.Kind <> qkOutgoing) then Exit;
+  Language := CheckedLanguage(FSession, Path);
+  // Pyright gives no numbers.
+  if (Language = clNone) or ((Language <> clPython) and (Symbol = '')) then Exit;
   if not SameFileName(Path, Fact.Site.Source) or not InContext(FileOf(Path)) then Exit;
   if FChecks.Count >= AnalysisChecks then begin Inc(FUnchecked); Exit end;
   C := TCheck.Create;
   FChecks.Add(C);
+  C.Language := Language;
   C.Caller := PlainName(Question.Name);
   C.CallerLine := Question.Line;
   C.CallerColumn := Question.Column;
@@ -1941,11 +1984,11 @@ begin
   C.EndColumn := EndColumn;
 end;
 
-// Two questions for each check of this answer, but none twice.
+// Two or three questions for each check of this answer, but none twice.
 procedure TSpiderDiscovery.AskChecks(Question: TQuestion; First: Integer);
 var I: Integer; Known: TDictionary<String, Boolean>; C: TCheck;
 
-  procedure Add(Kind: TQuestionKind; Line, Column: Integer);
+  procedure Add(Kind: TQuestionKind; Line, Column: Integer; Size: Integer = 0);
   var Q: TQuestion; Key: String;
   begin
     Key := Format('%d|%d:%d|%s', [Ord(Kind), Line, Column, LowerCase(C.Path)]);
@@ -1958,6 +2001,7 @@ var I: Integer; Known: TDictionary<String, Boolean>; C: TCheck;
     Q.Name := C.Target;
     Q.Line := Line;
     Q.Column := Column;
+    Q.Size := Size;
     Q.Owner := -1;
     Q.Epoch := FEpoch;
     FFrontier.Add(Q);
@@ -1970,13 +2014,44 @@ begin
       C := FChecks[I];
       Add(qkSite, C.Line, C.Column);
       Add(qkTarget, C.TargetLine, C.TargetColumn);
+      if C.Language = clCpp then Add(qkSyntax, C.Line, C.Column, C.EndColumn - C.Column);
+      if C.Language = clPython then Add(qkMarks, C.TargetLine, C.TargetColumn);
     end;
   finally Known.Free end;
 end;
 
 // One answer can serve several checks. Anything but one clear answer refuses.
 function TSpiderDiscovery.WitnessStep(Question: TQuestion): Boolean;
-var C: TCheck; V: TJSONData; P: TReportedPlace; Clear: Boolean; Symbol: String;
+var C: TCheck; V: TJSONData; P: TReportedPlace; Clear: Boolean; Symbol: String; Marks: TArray<TPoint>;
+
+  // The name itself is an expression that names a function. In a template it can also be
+  // one that nobody can look up yet.
+  function Named(Check: TCheck): Boolean;
+  var L1, C1, L2, C2: Integer; T: TJSONObject;
+  begin
+    Result := (V is TJSONObject) and ReadRange(V, 'range', L1, C1, L2, C2) and
+      (Check.EndLine = L2) and (Check.EndColumn = C2);
+    if not Result then Exit;
+    T := TJSONObject(V);
+    Result := (T.Get('role', '') = 'expression') and MatchStr(T.Get('kind', ''), ['DeclRef', 'Member']) and
+      (T.Get('detail', '') = Check.Target) and (Pos('contains-errors', T.Get('arcana', '')) = 0);
+  end;
+
+  // Every place of the target in the file. False if one of them binds the name again.
+  function ReadMarks: Boolean;
+  var I, L2, C2: Integer; Data: TJSONData;
+  begin
+    Result := (Question.Skipped = 0) and (Question.Seen = Length(Question.Items)) and (Question.Seen > 0);
+    SetLength(Marks, Length(Question.Items));
+    for I := 0 to High(Marks) do begin
+      if not Result then Exit;
+      Data := ParseItem(Question.Items[I]);
+      try
+        Result := (Data is TJSONObject) and ReadRange(Data, 'range', Marks[I].Y, Marks[I].X, L2, C2) and
+          (TJSONObject(Data).Get('kind', 1) <> 3);
+      finally Data.Free end;
+    end;
+  end;
 
   function Verdict(Good: Boolean): TWitness;
   begin
@@ -1986,6 +2061,28 @@ var C: TCheck; V: TJSONData; P: TReportedPlace; Clear: Boolean; Symbol: String;
 begin
   Result := True;
   Symbol := '';
+  Marks := nil;
+  if Question.Kind in [qkSyntax, qkMarks] then begin
+    V := nil;
+    Clear := (Question.Kind = qkMarks) and ReadMarks;
+    try
+      if (Question.Kind = qkSyntax) and (Question.Seen = 1) and (Length(Question.Items) = 1) then begin
+        V := ParseItem(Question.Items[0]);
+        Clear := True;
+      end;
+      for C in FChecks do begin
+        if not SameFileName(C.Path, Question.Path) then Continue;
+        if (Question.Kind = qkSyntax) and (C.Language = clCpp) and (C.Line = Question.Line) and (C.Column = Question.Column) then
+          C.Third := Verdict(Clear and Named(C))
+        else if (Question.Kind = qkMarks) and (C.Language = clPython) and (C.TargetLine = Question.Line) and
+          (C.TargetColumn = Question.Column) then begin
+          C.Third := Verdict(True);
+          C.Marks := Marks;
+        end;
+      end;
+    finally V.Free end;
+    Exit;
+  end;
   P := Default(TReportedPlace);
   Clear := (Question.Seen = 1) and (Question.Skipped = 0) and (Length(Question.Items) = 1);
   if Clear then begin
@@ -2009,20 +2106,61 @@ end;
 // Why the server may not know what the file includes, or ''. All its answers can agree and
 // still be about old headers: it goes on answering from them while it reads the new ones,
 // and it is not told of every file. So only what it read when it opened this file counts.
-function TSpiderDiscovery.Doubt(const Path: String): String;
+// Included: without it only what a renewal cannot help.
+function TSpiderDiscovery.Doubt(const Path: String; Included: Boolean): String;
 var Other: String; Session: TLspSession; I: Integer;
 begin
   Result := '';
   Session := FServers.Find(Path);
   if not Assigned(FOnUnsaved) or (Session = nil) then Exit('it is not known which files are saved');
-  if Session.OthersChanged(Path) then
-    Exit('another file has changed since ' + ExtractFileName(Path) + ' was opened. Close it and open it again to have its uses checked');
+  // Which function of the same file a Python name stands for, no other file says. One
+  // with "import *" is refused by its text.
+  if CheckedLanguage(Session, Path) = clPython then Exit;
+  if Included and Session.OthersChanged(Path) then
+    Exit('another file has changed since the language server read ' + ExtractFileName(Path) + '. Start the analysis again to have its uses checked');
   for I := 0 to FServers.Count - 1 do
     if (FServers.Items[I] <> Session) and FServers.Items[I].FilesUnsettled then Exit('files are changing on the disk');
   // Any name can be included. Python files are the exception.
   for Other in FFiles() do
     if not SameFileName(Other, Path) and not MatchText(ExtractFileExt(Other), ['.py', '.pyw', '.pyi']) and FOnUnsaved(Other) then
       Exit(ExtractFileName(Other) + ' is not saved, and the language server may read it from the disk');
+end;
+
+class function TSpiderDiscovery.CheckedLanguage(Session: TLspSession; const Path: String): TCheckedLanguage;
+var Ext: String;
+begin
+  Result := clNone;
+  if Session = nil then Exit;
+  Ext := ExtractFileExt(Path);
+  if Session.ServerName = 'Pyright' then begin
+    if MatchText(Ext, ['.py', '.pyw']) then Result := clPython;
+  end else if Session.ServerName = 'clangd' then
+    // clang takes ".C" for C++.
+    if Ext = '.c' then Result := clC
+    else if MatchText(Ext, ['.c', '.cpp', '.cc', '.cxx', '.c++']) then Result := clCpp;
+end;
+
+// There is something to validate in this file, but another one has changed since the
+// server read it. Then the server gets it again, and the analysis begins anew.
+procedure TSpiderDiscovery.WantFresh(const Path: String);
+begin
+  if (FRenewals >= AnalysisRenewals) or (CheckedLanguage(FSession, Path) = clPython) or
+     not FSession.OthersChanged(Path) or (Doubt(Path, False) <> '') then Exit;
+  FRenew := Path;
+  FRenewUntil := Clock + RenewalMs;
+end;
+
+// Nothing else is asked until this is done or given up. Then the check says why not.
+procedure TSpiderDiscovery.Renew;
+var Session: TLspSession;
+begin
+  Session := FServers.Find(FRenew);
+  if (FState <> asRunning) or (Session = nil) or not Session.OthersChanged(FRenew) then FRenew := ''
+  else if not FVisible then FRenewUntil := Clock + RenewalMs
+  else if Session.Renew(FRenew) then begin
+    Inc(FRenewals);
+    FRenew := '';
+  end else if Clock >= FRenewUntil then FRenew := '';
 end;
 
 // Not every change of a file that could be included is counted as one.
@@ -2048,10 +2186,27 @@ begin
 end;
 
 // The outline of the current text must have the caller around the place, and the target
-// once, with a body. What else has its name may only be a declaration, or a field, whose
-// names are apart from others in C.
+// once, with a body. What else has its name in C may only be a declaration, or a field,
+// whose names are apart from others. In C++ and Python several functions can have one name,
+// and the other witnesses tell them apart.
 function TSpiderDiscovery.OneBody(F: TFile; Check: TCheck): Boolean;
-var I, K, First, Last, Around: Integer; Body: Boolean;
+var I, K, First, Last, Around: Integer; Body, Here: Boolean;
+
+  // Of functions with the same name Pyright lists only the last one. The code of another
+  // one would then seem to belong to the function around it.
+  function Hidden: Boolean;
+  var At, Caller, Site, Start: Integer; Listed: Boolean; S: TOutlineSymbol;
+  begin
+    Result := True;
+    if not Offset(Check.CallerLine, Check.CallerColumn, Caller) or not Offset(Check.Line, Check.Column, Site) then Exit;
+    for At in FPyProof.Functions(Caller, Site) do begin
+      Listed := False;
+      for S in F.Outline do
+        if (S.Kind = nkCallable) and Offset(S.NameLine, S.NameColumn, Start) and (Start = At) then begin Listed := True; Break end;
+      if not Listed then Exit;
+    end;
+    Result := False;
+  end;
 
 begin
   Result := False;
@@ -2060,17 +2215,20 @@ begin
   for I := 0 to High(F.Outline) do
     with F.Outline[I] do begin
       if (Kind = nkCallable) and Within(Check.Line, Check.Column, F.Outline[I]) then Around := I;
-      if (Plain <> Check.Target) or (Kind = nkMember) then Continue;
+      Here := (NameLine = Check.TargetLine) and (NameColumn = Check.TargetColumn);
+      if (Plain <> Check.Target) or ((Kind = nkMember) and (Check.Language = clC)) or
+         ((Check.Language <> clC) and not Here) then Continue;
       if (Kind <> nkCallable) or not Offset(Line, Column, First) or not Offset(EndLine, EndColumn, Last) then Exit;
       K := PosEx('{', FText, First);
-      if (K > 0) and (K < Last) then begin
+      if (Check.Language = clPython) or ((K > 0) and (K < Last)) then begin
         // A second one, or one at another place.
-        if Body or (NameLine <> Check.TargetLine) or (NameColumn <> Check.TargetColumn) then Exit;
+        if Body or not Here then Exit;
         Body := True;
       end;
     end;
   Result := Body and (Around >= 0) and (F.Outline[Around].Plain = Check.Caller) and
-    (F.Outline[Around].NameLine = Check.CallerLine) and (F.Outline[Around].NameColumn = Check.CallerColumn);
+    (F.Outline[Around].NameLine = Check.CallerLine) and (F.Outline[Around].NameColumn = Check.CallerColumn) and
+    ((Check.Language <> clPython) or not Hidden);
 end;
 
 // When everything is answered. True if there is something to compare.
@@ -2079,8 +2237,7 @@ var C: TCheck; Q: TQuestion;
 begin
   Result := False;
   if FAnalysisEpoch <> FEpoch then Exit;
-  for C in FChecks do
-    Result := Result or (not C.Judged and (C.Definition = wtAgrees) and (C.Present = wtAgrees));
+  for C in FChecks do Result := Result or not C.Judged;
   if not Result then Exit;
   Q := TQuestion.Create;
   Q.Kind := qkVerdict;
@@ -2093,7 +2250,23 @@ end;
 
 // One check in each step. All facts are stored together at the end.
 function TSpiderDiscovery.VerdictStep(Question: TQuestion): Boolean;
-var C, Other: TCheck; F: TFile; Good: Boolean; Caller, Target, Site: Integer; Why: String;
+var C, Other: TCheck; F: TFile; Good: Boolean; Caller, Target, Site: Integer; Why: String; Marks: TArray<Integer>;
+
+  procedure Deny(const Reason: String);
+  begin
+    Inc(FDenied);
+    if FDenial = '' then FDenial := Format('%s in line %d: %s', [C.Target, C.Line + 1, Reason]);
+  end;
+
+  function MarkedPlaces(Check: TCheck; out List: TArray<Integer>): Boolean;
+  var I: Integer;
+  begin
+    List := nil;
+    SetLength(List, Length(Check.Marks));
+    Result := True;
+    for I := 0 to High(List) do Result := Result and Offset(Check.Marks[I].Y, Check.Marks[I].X, List[I]);
+    TArrayHelper<Integer>.Sort(List);
+  end;
 
 begin
   Result := False;
@@ -2107,19 +2280,35 @@ begin
       Inc(Next);
       C.Judged := True;
       F := FileOf(C.Path);
-      Good := (C.Definition = wtAgrees) and (C.Present = wtAgrees) and (F <> nil) and (F.Outlined = FEpoch) and InContext(F) and
-        (FSession.DocumentSnapshotBytes(F.Path) <= LongestText);
+      if (C.Definition = wtMissing) or (C.Present = wtMissing) or ((C.Language <> clC) and (C.Third = wtMissing)) then begin
+        Deny('the language server did not answer');
+        Exit;
+      end;
+      Good := (C.Definition = wtAgrees) and (C.Present = wtAgrees);
       for Other in FChecks do
         Good := Good and ((Other.Line <> C.Line) or (Other.Column <> C.Column) or (Other.Path <> C.Path) or
           ((Other.TargetLine = C.TargetLine) and (Other.TargetColumn = C.TargetColumn)));
-      if not Good then Exit;
+      if not Good then begin Deny('the answers of the language server name different functions'); Exit end;
+      if (C.Language = clCpp) and (C.Third = wtRefuses) then begin Deny('no plain name of a function stands there'); Exit end;
+      if (C.Language = clPython) and (C.Third = wtRefuses) then begin Deny('the name is bound again in this file'); Exit end;
+      if (F = nil) or (F.Outlined <> FEpoch) or not InContext(F) or (FSession.DocumentSnapshotBytes(F.Path) > LongestText) then begin
+        Deny('the file is too large or has no outline');
+        Exit;
+      end;
       Why := Doubt(C.Path);
       if Why <> '' then begin FRefusal := Why; Exit end;
       ReadLines(F.Path);
+      if (C.Language = clPython) and (FPyProof = nil) then FPyProof := TPyText.Create(FText);
+      if (C.Language <> clPython) and (FProof = nil) then FProof := TCText.Create(FText, C.Language = clCpp);
       if not OneBody(F, C) or not Offset(C.CallerLine, C.CallerColumn, Caller) or
-         not Offset(C.TargetLine, C.TargetColumn, Target) or not Offset(C.Line, C.Column, Site) then Exit;
-      if FProof = nil then FProof := TCText.Create(FText);
-      if FProof.Refusal(C.Caller, C.Target, Caller, Target, Site) <> '' then Exit;
+         not Offset(C.TargetLine, C.TargetColumn, Target) or not Offset(C.Line, C.Column, Site) then begin
+        Deny('the outline does not have both functions clearly');
+        Exit;
+      end;
+      if C.Language <> clPython then Why := FProof.Refusal(C.Caller, C.Target, Caller, Target, Site)
+      else if MarkedPlaces(C, Marks) then Why := FPyProof.Refusal(C.Caller, C.Target, Caller, Target, Site, Marks)
+      else Why := 'a place is not in the text';
+      if Why <> '' then begin Deny(Why); Exit end;
       if not NewFact(Question, wrReferences, C.Src, C.Dst, C.Path, C.Line, C.Column, C.EndLine, C.EndColumn, Facts[Mapped]) then Exit;
       Facts[Mapped].Support := wsProof;
       Facts[Mapped].Proof := 'calls, definition and target agree in the current text';
@@ -2181,7 +2370,10 @@ begin
       Result := FSeed.Name + ': every question was answered. These are reports of the language server, ' +
         'which may not know all files. ';
       if FValidated = 0 then Exit(Result + 'Nothing here is validated.');
-      Exit(Result + Several(FValidated, 'use is', 'uses are') + ' validated.');
+      Result := Result + Several(FValidated, 'use is', 'uses are') + ' validated.';
+      if CheckedLanguage(FServers.Find(FSeed.Path), FSeed.Path) = clPython then
+        Result := Result + ' What a program replaces at run time is not looked at.';
+      Exit;
     end;
     asIncomplete: begin
       if (FAnalysisEpoch <> FEpoch) and not FLost then
@@ -2299,6 +2491,8 @@ begin
   if (FState <> asNone) and (FUnchecked > 0) then
     Result := Result + ['check of a use: ' + Several(FUnchecked, 'use was', 'uses were') + ' not checked, there are too many'];
   if (FState <> asNone) and (FRefusal <> '') then Result := Result + ['check of a use: ' + FRefusal];
+  if (FState <> asNone) and (FDenied > 0) then
+    Result := Result + ['check of a use: ' + Several(FDenied, 'use stays a report', 'uses stay reports') + ', such as ' + FDenial];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
     if not C.Gap or ((FState <> asNone) and not FScopes.ContainsKey(C.Scope)) then Continue;
@@ -2315,6 +2509,9 @@ begin
     Result := Result + [What + ': ' + S];
   end;
   if Left > 0 then Result := Result + [Several(Left, 'more gap is', 'more gaps are') + ' not shown'];
+  // Seen in the fixture semantics/c, in both directions.
+  if (FState <> asNone) and FAcross then
+    Result := Result + ['other files: clangd takes functions with the same name in two programs for one, so it can name the wrong one there'];
 end;
 
 end.

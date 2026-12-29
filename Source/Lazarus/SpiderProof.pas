@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// What the text of a C file has to look like before Spiderweb shows a use of a function
-// as validated. The answers of the language server are compared in SpiderDiscovery. Here
+// What the text of a C, C++ or Python file has to look like before Spiderweb shows a use
+// of a function as validated. The answers of the language server are compared in SpiderDiscovery. Here
 // the text only ever refuses: that names look alike proves nothing.
 //
 // Whoever is not sure refuses. A use that is refused stays a report of the server.
@@ -24,12 +24,12 @@ type
     FAside: TArray<TRange>; // comments, texts and directives
     FAsides: Integer;
     FNames: TDictionary<String, Boolean>; // of macros that this text sets or removes
-    FUnclear: Boolean;
+    FUnclear, FCpp: Boolean;
     procedure Read;
     function Conditional(At: Integer): Boolean;
     function Aside(At: Integer): Boolean;
   public
-    constructor Create(const Text: String);
+    constructor Create(const Text: String; Cpp: Boolean = False);
     destructor Destroy; override;
     function NameAt(At: Integer): String;
     // Whether the place comes after the head of the function whose name is at NameAt.
@@ -38,14 +38,54 @@ type
     function Refusal(const Caller, Target: String; CallerAt, TargetAt, Site: Integer): String;
   end;
 
+  // The same for Python. What a name stands for there can change while the program runs.
+  // So the server must have marked every place of the name in this file, and none of them
+  // may bind it again. What other files do to this one at run time is not looked at.
+  TPyText = class
+  private type
+    TWord = record
+      First, Size: Integer;
+      Before, After: Char; // the next characters of code, #0 for none
+      Line: Integer;       // the statement, by its number
+      Depth: Integer;      // of brackets
+    end;
+    TStatement = record
+      First, Colon: Integer; // Colon: the first one outside of brackets
+      Word: Integer;         // the first word, if it begins with one
+      Indent: Integer;       // spaces, -1: not at the beginning of a line, -2: tabs
+    end;
+  private
+    FText: String;
+    FWords: TArray<TWord>;
+    FCount: Integer;
+    FStatements: TArray<TStatement>;
+    FUnclear: Boolean;
+    FDynamic: String; // what can bind any name without writing it
+    procedure Read;
+    function WordAt(At: Integer): Integer;
+    function Spelled(Index: Integer): String;
+    function Defined(Index: Integer): Boolean; // after "def"
+    function InBody(Index, Site: Integer): Boolean;
+    function Decorated(Index: Integer): Boolean;
+    function ClassOf(Index: Integer): Integer; // the statement, or -1 if it is no plain method
+    function OwnMethod(Caller, Target, Site: Integer): Boolean;
+  public
+    constructor Create(const Text: String);
+    // Where the names of the functions stand that are defined between two places.
+    function Functions(First, Last: Integer): TArray<Integer>;
+    // Marks: where the server says that the same symbol is, in ascending order.
+    function Refusal(const Caller, Target: String; CallerAt, TargetAt, Site: Integer; const Marks: TArray<Integer>): String;
+  end;
+
 implementation
 
 const Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', '$', #128..#255];
 
-constructor TCText.Create(const Text: String);
+constructor TCText.Create(const Text: String; Cpp: Boolean);
 begin
   inherited Create;
   FText := Text;
+  FCpp := Cpp;
   FNames := TDictionary<String, Boolean>.Create;
   Read;
 end;
@@ -88,6 +128,15 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
     end;
   end;
 
+  // Whether the quote at At begins a raw string of C++.
+  function RawAt(At: Integer): Boolean;
+  var First: Integer;
+  begin
+    First := At;
+    while (First > 1) and (FText[First - 1] in Letters) do Dec(First);
+    Result := (FText[At] = '"') and MatchStr(Copy(FText, First, At - First), ['R', 'LR', 'uR', 'UR', 'u8R']);
+  end;
+
   // To the end of a directive, with joined lines and comments, which can have several.
   procedure Line;
   var Quote: Char;
@@ -103,7 +152,10 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
         else if FText[I] = Quote then Quote := #0
         // A single apostrophe, as in #error, or a text? Only the end tells.
         else if (FText[I] = '/') and (I < Size) and (FText[I + 1] in ['*', '/']) and (Quote = '''') then FUnclear := True;
-      end else if FText[I] in ['"', ''''] then Quote := FText[I]
+      end else if FText[I] in ['"', ''''] then begin
+        Quote := FText[I];
+        if RawAt(I) then FUnclear := True;
+      end
       else if (FText[I] = '/') and (I < Size) and (FText[I + 1] in ['*', '/']) then begin
         Comment;
         Continue;
@@ -151,8 +203,18 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
   end;
 
   procedure Quoted;
-  var Quote: Char;
+  var Quote: Char; Mark: String; K: Integer;
   begin
+    if RawAt(I) then begin
+      // Nothing is special up to its own end. C has none of these.
+      K := I + 1;
+      while (K <= Size) and (K - I <= 17) and not (FText[K] in ['(', ')', '\', ' ', #9, #10, #13]) do Inc(K);
+      if not FCpp or (K > Size) or (FText[K] <> '(') then begin FUnclear := True; I := Size + 1; Exit end;
+      Mark := ')' + Copy(FText, I + 1, K - I - 1) + '"';
+      K := PosEx(Mark, FText, K);
+      if K = 0 then begin FUnclear := True; I := Size + 1 end else I := K + Length(Mark);
+      Exit;
+    end;
     Quote := FText[I];
     Inc(I);
     while (I <= Size) and not (FText[I] in [Quote, #10]) do begin
@@ -192,6 +254,14 @@ begin
         Skipped(Start);
       end;
       '\': begin FUnclear := True; Inc(I) end;
+      '0'..'9': begin
+        Fresh := False;
+        // 1'000 is one number and begins no text.
+        if (I = 1) or not (FText[I - 1] in Letters) then
+          while (I < Size) and ((FText[I] in Letters + ['.']) or ((FText[I] = '''') and (FText[I + 1] in Letters))) do Inc(I)
+        else Inc(I);
+        if (I = Size) and (FText[I] in Letters) then Inc(I);
+      end;
     else begin Fresh := False; Inc(I) end end;
   end;
   if Depth <> 0 then FUnclear := True;
@@ -248,6 +318,8 @@ begin
       '{': if Depth = 0 then Exit(Closed);
       '}', ';': if Depth = 0 then Exit;
       '"', '''', '#', '/': Exit; // not read here
+      // A condition of C++ can have braces of its own.
+      'r': if NameAt(I) = 'requires' then Exit;
     end;
   end;
 end;
@@ -262,6 +334,298 @@ begin
   if Conditional(Site) or Conditional(TargetAt) or Conditional(CallerAt) then
     Exit('it depends on a condition of the preprocessor');
   if not InBody(Caller, CallerAt, Site) then Exit('it may be in the head of the function');
+  Result := '';
+end;
+
+{ Python }
+
+constructor TPyText.Create(const Text: String);
+begin
+  inherited Create;
+  FText := Text;
+  Read;
+end;
+
+// Finds the names in the code and where statements begin. Names in texts do not count,
+// but those that an f-string computes do.
+procedure TPyText.Read;
+var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
+
+  // A character of code.
+  procedure Seen(C: Char; At: Integer);
+  var K: Integer;
+  begin
+    if Fresh then begin
+      Inc(Line);
+      if Line = Length(FStatements) then SetLength(FStatements, Line * 2 + 64);
+      K := At - 1;
+      while (K >= 1) and (FText[K] = ' ') do Dec(K);
+      FStatements[Line].First := At;
+      FStatements[Line].Word := FCount;
+      if (K < 1) or (FText[K] = #10) or ((K = 3) and (FText[1] = #$EF)) then FStatements[Line].Indent := At - 1 - K
+      else if FText[K] in [#9, #12] then FStatements[Line].Indent := -2
+      else FStatements[Line].Indent := -1;
+      Fresh := False;
+      Pending := FCount;
+    end;
+    if (Pending < FCount) and (FCount > 0) then begin
+      FWords[FCount - 1].After := C;
+      Pending := FCount;
+    end;
+    Last := C;
+  end;
+
+  procedure Code(Computed: Boolean); forward;
+
+  procedure Quoted;
+  var Quote: Char; Long, Raw, Computed: Boolean; First: Integer; Prefix: String;
+  begin
+    First := I;
+    while (First > 1) and (FText[First - 1] in Letters) do Dec(First);
+    Prefix := LowerCase(Copy(FText, First, I - First));
+    Raw := Pos('r', Prefix) > 0;
+    // t: the templates of Python 3.14 compute as well.
+    Computed := (Prefix <> '') and (Length(Prefix) <= 2) and ((Pos('f', Prefix) > 0) or (Pos('t', Prefix) > 0));
+    Quote := FText[I];
+    Long := (I + 2 <= Size) and (FText[I + 1] = Quote) and (FText[I + 2] = Quote);
+    if Long then Inc(I, 3) else Inc(I);
+    while I <= Size do begin
+      if FText[I] = '\' then begin
+        // Also in a raw text a quote after it does not end it.
+        if (I + 2 <= Size) and (FText[I + 1] = #13) and (FText[I + 2] = #10) then Inc(I);
+        // \N{...} is a character, and braces there compute nothing.
+        if Computed and not Raw and (I < Size) and (FText[I + 1] = 'N') then FUnclear := True;
+        if Computed and (I < Size) and (FText[I + 1] in ['{', '}']) then Inc(I) else Inc(I, 2);
+        Continue;
+      end;
+      if FText[I] = Quote then begin
+        if not Long then begin Inc(I); Exit end;
+        if (I + 2 <= Size) and (FText[I + 1] = Quote) and (FText[I + 2] = Quote) then begin Inc(I, 3); Exit end;
+      end;
+      if (FText[I] = #10) and not Long then Break;
+      if Computed and (FText[I] = '{') then begin
+        if (I < Size) and (FText[I + 1] = '{') then begin Inc(I, 2); Continue end;
+        Inc(I);
+        Code(True);
+        Continue;
+      end;
+      Inc(I);
+    end;
+    FUnclear := True; // it has no end
+  end;
+
+  // Up to the end, or behind the brace that ends a part of an f-string.
+  procedure Code(Computed: Boolean);
+  var Depth, First, K: Integer; W: TWord;
+  begin
+    Depth := 0;
+    while I <= Size do
+      case FText[I] of
+        #10: begin
+          if (Depth = 0) and not Computed then Fresh := True;
+          Inc(I);
+        end;
+        ' ', #9, #12: Inc(I);
+        #13: begin
+          if (I = Size) or (FText[I + 1] <> #10) then FUnclear := True; // the server may count another line
+          Inc(I);
+        end;
+        '#': while (I <= Size) and (FText[I] <> #10) do Inc(I);
+        ':': begin
+          Seen(':', I);
+          if (Depth = 0) and not Computed and (FStatements[Line].Colon = 0) then FStatements[Line].Colon := I;
+          Inc(I);
+          // How a value is written is no code, but can have braces with some.
+          if (Depth = 0) and Computed then
+            while (I <= Size) and (FText[I] <> '}') do
+              if FText[I] = '{' then begin Inc(I); Code(True) end
+              else begin FUnclear := FUnclear or (FText[I] = #10); Inc(I) end;
+        end;
+        '\': begin
+          Inc(I);
+          if (I <= Size) and (FText[I] = #13) then Inc(I);
+          if (I > Size) or (FText[I] <> #10) then FUnclear := True;
+          Inc(I);
+        end;
+        '"', '''': begin
+          // The letters before it belong to the text.
+          Seen('"', I);
+          Quoted;
+        end;
+        '(', '[', '{': begin Seen(FText[I], I); Inc(Depth); Inc(I) end;
+        ')', ']', '}': begin
+          Dec(Depth);
+          if Depth < 0 then begin
+            Inc(I);
+            if Computed and (FText[I - 1] = '}') then Exit;
+            FUnclear := True;
+            Depth := 0;
+            Continue;
+          end;
+          Seen(FText[I], I);
+          Inc(I);
+        end;
+        ';': begin
+          Seen(';', I);
+          if Depth = 0 then Fresh := True;
+          Inc(I);
+        end;
+      else
+        if not (FText[I] in Letters) then begin Seen(FText[I], I); Inc(I); Continue end;
+        First := I;
+        while (I <= Size) and (FText[I] in Letters) do Inc(I);
+        if (I <= Size) and (FText[I] in ['"', '''']) and (I - First <= 2) and
+          MatchText(Copy(FText, First, I - First), ['r', 'b', 'u', 'f', 't', 'br', 'rb', 'fr', 'rf', 'tr', 'rt']) then Continue;
+        for K := First to I - 1 do FUnclear := FUnclear or (FText[K] >= #128); // Python takes several spellings for one name
+        W := Default(TWord);
+        W.First := First;
+        W.Size := I - First;
+        W.Before := Last;
+        W.Depth := Depth + Ord(Computed);
+        if Fresh then W.Before := #0;
+        Seen(FText[First], First);
+        W.Line := Line;
+        if FCount = Length(FWords) then SetLength(FWords, FCount * 2 + 256);
+        FWords[FCount] := W;
+        Inc(FCount);
+      end;
+    if Computed or (Depth <> 0) then FUnclear := True;
+  end;
+
+  procedure LookFor;
+  const Names: array[0..16] of String = ('globals', 'locals', 'vars', 'exec', 'eval', 'setattr', 'delattr', '__dict__',
+    '__globals__', '__builtins__', '__setattr__', '__delattr__', '__code__', '__import__', 'f_globals', 'f_locals', '__getattribute__');
+  var K: Integer;
+  begin
+    for K := 0 to FCount - 1 do begin
+      if (FWords[K].Size = 6) and (FWords[K].After = '*') and (Spelled(K) = 'import') then FDynamic := 'import *'
+      else if (FWords[K].Size in [4..16]) and MatchStr(Spelled(K), Names) then FDynamic := Spelled(K);
+      if FDynamic <> '' then Exit;
+    end;
+  end;
+
+begin
+  Size := Length(FText);
+  FUnclear := Pos(#0, FText) > 0;
+  Line := -1;
+  Pending := 0;
+  Last := #0;
+  Fresh := True;
+  I := 1;
+  if Copy(FText, 1, 3) = #$EF#$BB#$BF then I := 4;
+  Code(False);
+  LookFor;
+end;
+
+function TPyText.WordAt(At: Integer): Integer;
+var Low, High, Middle: Integer;
+begin
+  Low := 0;
+  High := FCount - 1;
+  while Low <= High do begin
+    Middle := (Low + High) div 2;
+    if FWords[Middle].First < At then Low := Middle + 1
+    else if FWords[Middle].First > At then High := Middle - 1
+    else Exit(Middle);
+  end;
+  Result := -1;
+end;
+
+function TPyText.Spelled(Index: Integer): String;
+begin
+  Result := Copy(FText, FWords[Index].First, FWords[Index].Size);
+end;
+
+function TPyText.Defined(Index: Integer): Boolean;
+begin
+  Result := (Index > 0) and (FWords[Index - 1].Line = FWords[Index].Line) and (Spelled(Index - 1) = 'def') and
+    (Trim(Copy(FText, FWords[Index - 1].First + 3, FWords[Index].First - FWords[Index - 1].First - 3)) = '');
+end;
+
+function TPyText.Functions(First, Last: Integer): TArray<Integer>;
+var I: Integer;
+begin
+  Result := nil;
+  for I := 1 to FCount - 1 do begin
+    if FWords[I].First >= Last then Break;
+    if (FWords[I].First > First) and (Spelled(I - 1) = 'def') then Result := Result + [FWords[I].First];
+  end;
+end;
+
+// After the colon that ends the head. Default values are computed by whoever defines it.
+function TPyText.InBody(Index, Site: Integer): Boolean;
+var Line, Colon: Integer;
+begin
+  Line := FWords[Index].Line;
+  Colon := FStatements[Line].Colon;
+  Result := (Colon > 0) and (Site > Colon);
+  // The first colon may be that of a lambda.
+  while Result and (Index < FCount) and (FWords[Index].First < Colon) do begin
+    Result := (FWords[Index].Depth > 0) or (Spelled(Index) <> 'lambda');
+    Inc(Index);
+  end;
+end;
+
+function TPyText.Decorated(Index: Integer): Boolean;
+var Line: Integer;
+begin
+  Line := FWords[Index].Line;
+  Result := (Line > 0) and (FText[FStatements[Line - 1].First] = '@');
+end;
+
+function TPyText.ClassOf(Index: Integer): Integer;
+var Indent, Word: Integer;
+begin
+  Result := FWords[Index].Line;
+  Indent := FStatements[Result].Indent;
+  if Indent <= 0 then Exit(-1);
+  repeat
+    Dec(Result);
+    if (Result < 0) or (FStatements[Result].Indent = -2) then Exit(-1);
+  until (FStatements[Result].Indent >= 0) and (FStatements[Result].Indent < Indent);
+  Word := FStatements[Result].Word;
+  if (FWords[Word].First <> FStatements[Result].First) or (Spelled(Word) <> 'class') then Result := -1;
+end;
+
+// self.target() in a method of the class that defines target. A class derived from it can
+// have another one, as with the virtual methods of C++: the code names this one.
+function TPyText.OwnMethod(Caller, Target, Site: Integer): Boolean;
+var K: Integer;
+begin
+  Result := (Site > 1) and (ClassOf(Caller) >= 0) and (ClassOf(Caller) = ClassOf(Target)) and not Decorated(Caller);
+  if not Result then Exit;
+  // The first parameter, and nothing else before the point.
+  Result := (FWords[Caller + 1].Before = '(') and (FWords[Caller + 1].Depth = 1) and (FWords[Caller + 1].Line = FWords[Caller].Line) and
+    (Spelled(Site - 1) = Spelled(Caller + 1)) and (FWords[Site - 1].Before <> '.') and (FWords[Site - 1].After = '.') and
+    (FWords[Site - 1].Line = FWords[Site].Line);
+  for K := FWords[Site - 1].First + FWords[Site - 1].Size to FWords[Site].First - 1 do
+    Result := Result and (FText[K] in ['.', ' ']);
+end;
+
+function TPyText.Refusal(const Caller, Target: String; CallerAt, TargetAt, Site: Integer; const Marks: TArray<Integer>): String;
+var C, T, S, I, M: Integer; Good: Boolean;
+begin
+  if FUnclear then Exit('the text is not understood well enough');
+  if FDynamic <> '' then Exit('the file has "' + FDynamic + '", which can bind any name');
+  C := WordAt(CallerAt);
+  T := WordAt(TargetAt);
+  S := WordAt(Site);
+  if (S < 0) or (T < 0) or (C < 0) then Exit('it is in a comment or a text');
+  if (Spelled(S) <> Target) or (Spelled(T) <> Target) or (Spelled(C) <> Caller) then Exit('another name stands there');
+  if (FWords[S].Before = '.') and not OwnMethod(C, T, S) then Exit('only an object at run time says whose method it is');
+  if not Defined(T) or not Defined(C) then Exit('it is no plain function');
+  if Decorated(T) then Exit('a decorator can put something else in its place');
+  if not InBody(C, Site) then Exit('it may be in the head of the function');
+  // Code that the server takes for unreachable has no marks, and may bind the name.
+  M := 0;
+  for I := 0 to FCount - 1 do begin
+    if (FWords[I].Size <> Length(Target)) or (Spelled(I) <> Target) then Continue;
+    while (M < Length(Marks)) and (Marks[M] < FWords[I].First) do Inc(M);
+    Good := (M < Length(Marks)) and (Marks[M] = FWords[I].First);
+    // The method of an object that is called there. Nothing is bound by that.
+    if not Good and ((I = S) or (I = T) or (FWords[I].Before <> '.') or (FWords[I].After <> '(')) then
+      Exit('the name also stands for something else in this file');
+  end;
   Result := '';
 end;
 

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A language server for DiscoveryTests. Its language has functions that begin with
-// "int name(" in the first column and end with "}" there, and calls "name(" in them. So
-// a test knows every true relationship. A control file says how it misbehaves:
+// "int name(" in the first column and end with "}" there, and calls "name(" in them. With
+// "def name(" they end with the last line that is indented. So a test knows every true
+// relationship. A control file says how it misbehaves:
 // "method|word|number" in each line, "*" for every method. Words: delay, mute, error,
 // huge, twice (every item two times), nowhere (calls without places), alias (a symbol
 // of the call hierarchy is called a module), closed (the same, in a file that is not
 // open), number (the server gives a symbol another number), shift (definitions are a line
 // too low), both only for one name if it stands in place of the number, outside (one more call at a place that the text does not have), broken (one more
-// item with a number that is none) and crash (once, then the line is ignored).
+// item with a number that is none), dependent (the syntax tree has no function at the
+// place), bound (one mark binds the name), unmarked (a mark is missing) and crash (once, then the line is ignored).
 unit DiscoveryPeer;
 
 {$mode delphi}{$H+}
@@ -26,7 +28,7 @@ type
 
 var
   Input, Output: THandle;
-  Nowhere, Alias, Closed, Outside: Boolean;
+  Nowhere, Alias, Closed, Outside, Dependent, Bound, Unmarked: Boolean;
   Number, Shift: String; // a name, or * for all
   Texts: TDictionary<String, String>;
   Functions: TArray<TFunction>;
@@ -78,7 +80,10 @@ begin
       Current := -1;
       for L := 0 to Lines.Count - 1 do begin
         S := UTF8Decode(Lines[L]);
-        if Copy(S, 1, 4) = 'int ' then begin
+        if (Current >= 0) and (Copy(UTF8Decode(Lines[Functions[Current].Line]), 1, 4) = 'def ') and (S <> '') then
+          if S[1] <> ' ' then Current := -1
+          else begin Functions[Current].Last := L; Functions[Current].LastSize := Length(S) end;
+        if (Copy(S, 1, 4) = 'int ') or (Copy(S, 1, 4) = 'def ') then begin
           F := Default(TFunction);
           F.Uri := Uri;
           F.Name := Copy(S, 5, Pos('(', S) - 5);
@@ -98,7 +103,7 @@ begin
             P.First := Start - 1;
             P.Name := Copy(S, Start, C - Start);
             P.Owner := Current;
-            P.Declared := (Start = 5) and (Copy(S, 1, 4) = 'int ');
+            P.Declared := (Start = 5) and ((Copy(S, 1, 4) = 'int ') or (Copy(S, 1, 4) = 'def '));
             Places := Places + [P];
           end;
           if C = Start then Inc(C);
@@ -153,6 +158,15 @@ begin
             'location', TJSONObject.Create(['uri', F.Uri, 'range', Span(F.Line, 0, F.Last, F.LastSize)])]));
       Exit;
     end;
+    if Method = 'textDocument/ast' then begin
+      // One node, for exactly the name that is asked for.
+      List.Free;
+      for P in Places do
+        if (P.Uri = Uri) and (Params.GetPath('range').AsJSON = NameSpan(P).AsJSON) then
+          Exit(TJSONObject.Create(['role', 'expression', 'kind', IfThen(Dependent, 'UnresolvedLookup', 'DeclRef'),
+            'detail', UTF8Encode(P.Name), 'arcana', 'DeclRefExpr', 'range', NameSpan(P)]));
+      Exit(TJSONNull.Create);
+    end;
     Line := Params.GetPath('position.line').AsInteger;
     Column := Params.GetPath('position.character').AsInteger;
     for P in Places do
@@ -163,6 +177,11 @@ begin
     for P in Places do
       if P.Declared and (P.Name = Name) then
         List.Add(TJSONObject.Create(['uri', P.Uri, 'range', Span(P.Line + Ord(Means(Shift, Name)), P.First, P.Line + Ord(Means(Shift, Name)), P.First + Length(P.Name))]));
+  end else if Method = 'textDocument/documentHighlight' then begin
+    for P in Places do
+      if (P.Uri = Uri) and (P.Name = Name) then
+        List.Add(TJSONObject.Create(['range', NameSpan(P), 'kind', 2 + Ord(Bound and (List.Count = 1))]));
+    if Unmarked and (List.Count > 0) then List.Delete(List.Count - 1);
   end else if Method = 'textDocument/references' then begin
     for P in Places do
       if not P.Declared and (P.Name = Name) then List.Add(TJSONObject.Create(['uri', P.Uri, 'range', NameSpan(P)]));
@@ -194,8 +213,27 @@ begin
 end;
 
 procedure RunDiscoveryPeer;
-var Msg, P: TJSONObject; Method, Control, Mark, Word, Log: String; Lines, Parts: TStringList; Id, I, K, Count: Integer; Handled, Broken: Boolean;
-  Value: TJSONData; Stream: TFileStream;
+var Log: String;
+
+  procedure Note(const Method: String);
+  var Stream: TFileStream; Line: String;
+  begin
+    Stream := nil;
+    try
+      try
+        if FileExists(Log) then Stream := TFileStream.Create(Log, fmOpenReadWrite or fmShareDenyNone)
+        else Stream := TFileStream.Create(Log, fmCreate or fmShareDenyNone);
+        Stream.Seek(0, soEnd);
+        Line := Method + #10;
+        Stream.Write(Line[1], Length(Line));
+      except
+        on Exception do ;
+      end;
+    finally Stream.Free end;
+  end;
+
+var Msg, P: TJSONObject; Method, Control, Mark, Word: String; Lines, Parts: TStringList; Id, I, K, Count: Integer; Handled, Broken: Boolean;
+  Value: TJSONData;
 
   function Read(const Name: String): Boolean;
   begin
@@ -230,30 +268,26 @@ begin
       Texts.AddOrSetValue(P.GetPath('textDocument.uri').AsString, P.GetPath('textDocument.text').AsString)
     else if Method = 'textDocument/didChange' then
       Texts.AddOrSetValue(P.GetPath('textDocument.uri').AsString, P.GetPath('contentChanges[0].text').AsString)
-    else if Method = 'textDocument/didClose' then Texts.Remove(P.GetPath('textDocument.uri').AsString)
+    else if Method = 'textDocument/didClose' then begin
+      Texts.Remove(P.GetPath('textDocument.uri').AsString);
+      Note(Method);
+    end
     else if Method = 'initialize' then
       Send(TJSONObject.Create(['jsonrpc', '2.0', 'id', Id, 'result', TJSONObject.Create(['capabilities', TJSONObject.Create([
         'definitionProvider', True, 'referencesProvider', True, 'documentSymbolProvider', True, 'callHierarchyProvider', True,
+        'astProvider', True, 'documentHighlightProvider', True,
         'textDocumentSync', TJSONObject.Create(['openClose', True, 'change', 1, 'save', True])])])]))
     else if (Id <> 0) and (P <> nil) and ((P.Find('textDocument') <> nil) or (P.Find('item') <> nil)) then begin
-      Stream := nil;
-      try
-        try
-          if FileExists(Log) then Stream := TFileStream.Create(Log, fmOpenReadWrite or fmShareDenyNone)
-          else Stream := TFileStream.Create(Log, fmCreate or fmShareDenyNone);
-          Stream.Seek(0, soEnd);
-          Word := Method + #10;
-          Stream.Write(Word[1], Length(Word));
-        except
-          on Exception do ;
-        end;
-      finally Stream.Free end;
+      Note(Method);
       Handled := False;
       Count := 1;
       Nowhere := False;
       Alias := False;
       Closed := False;
       Outside := False;
+      Dependent := False;
+      Bound := False;
+      Unmarked := False;
       Number := '';
       Shift := '';
       Broken := False;
@@ -268,6 +302,9 @@ begin
         else if Word = 'alias' then Alias := True
         else if Word = 'closed' then Closed := True
         else if Word = 'outside' then Outside := True
+        else if Word = 'dependent' then Dependent := True
+        else if Word = 'bound' then Bound := True
+        else if Word = 'unmarked' then Unmarked := True
         else if Word = 'number' then Number := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
         else if Word = 'shift' then Shift := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
         else if Word = 'broken' then Broken := True
@@ -285,13 +322,13 @@ begin
       end;
       if not Handled then begin
         Value := Answer(Method, P);
-        if Broken and (Value.Count > 0) then begin
+        if Broken and (Value is TJSONArray) and (Value.Count > 0) then begin
           TJSONArray(Value).Add(Value.Items[0].Clone);
           if Value.Items[Value.Count - 1].FindPath('location.range.start') <> nil then
             TJSONObject(Value.Items[Value.Count - 1].FindPath('location.range.start')).Floats['line'] := 1e300
           else TJSONObject(Value.Items[Value.Count - 1].FindPath('range.start')).Floats['line'] := 1e300;
         end;
-        if Count = 2 then
+        if (Count = 2) and (Value is TJSONArray) then
           for K := 0 to Value.Count - 1 do TJSONArray(Value).Add(Value.Items[K].Clone);
         Send(TJSONObject.Create(['jsonrpc', '2.0', 'id', Id, 'result', Value]));
       end;

@@ -29,6 +29,13 @@ type
     function AnswerScope(const Method: String): String; override;
   end;
 
+  TPythonPeer = class(TPeerSession)
+  public
+    class function LanguageId(const FileName: String): String; override;
+    class function ServerName: String; override;
+    function AnswerScope(const Method: String): String; override;
+  end;
+
   TSkewBroker = class(TGraphBroker)
     function Clock: QWord; override;
   end;
@@ -81,6 +88,13 @@ begin
 end;
 class function TPeerSession.ServerName: String; begin Result := 'clangd' end;
 class function TPeerSession.LanguageId(const FileName: String): String; begin Result := 'cpp' end;
+class function TPythonPeer.ServerName: String; begin Result := 'Pyright' end;
+class function TPythonPeer.LanguageId(const FileName: String): String; begin Result := 'python' end;
+function TPythonPeer.AnswerScope(const Method: String): String;
+begin
+  Result := '';
+  if Method = OutgoingMethod then Result := 'It always leaves something out.';
+end;
 function TSkewBroker.Clock: QWord; begin Result := inherited Clock + Skew end;
 function TTestDiscovery.Clock: QWord; begin Result := inherited Clock + Skew end;
 function TTestDiscovery.NewBroker(Permit: TGraphPermit): TGraphBroker;
@@ -171,11 +185,13 @@ begin Result := Text.TryGetValue(LowerCase(FileName), Value) end;
 procedure TBench.Place(const FileName: String; Line, Char: Integer); begin Inc(Located) end;
 
 function TBench.Open(const Name, Value: String): TLspSession;
-var T: QWord;
+var T: QWord; Kind: TLspSessionClass;
 begin
+  Kind := TPeerSession;
+  if ExtractFileExt(Name) = '.py' then Kind := TPythonPeer;
   Text.AddOrSetValue(LowerCase(Files + Name), Value);
   Order := Order + [Files + Name];
-  Result := Manager.Bind(Files + Name, Files + Copy(Name, 1, Pos('\', Name) - 1), TPeerSession);
+  Result := Manager.Bind(Files + Name, Files + Copy(Name, 1, Pos('\', Name) - 1), Kind);
   T := GetTickCount64 + 10000;
   while (Result.State <> csReady) and (GetTickCount64 < T) do begin Application.ProcessMessages; CheckSynchronize(5) end;
   Check(Result.State = csReady, 'the peer is ready');
@@ -566,7 +582,7 @@ begin
     B.Start('one\main.cpp', 1, 6);
     Check(B.Await([asIncomplete]), 'one refusal');
     Check(Pos('call middle leaf', B.Found(True)) > 0, 'does not keep back the rest');
-    Check(Length(B.D.Gaps) = 1, 'and is named');
+    Check((Length(B.D.Gaps) = 2) and (Pos('two programs', B.D.Gaps[1]) > 0), 'and is named, before the notice that always comes with other files');
     Check(Pos('made to fail', B.D.Gaps[0]) > 0, 'with its reason: ' + B.D.Gaps[0]);
     Check(not B.D.CanResume, 'asking again would not help');
     Command('textDocument/references|huge');
@@ -819,7 +835,16 @@ const
     '}'#10;
   Uses_ = 'caller caller 7 10'#10'caller leaf 6 21'#10'caller leaf 6 3'#10;
 
+  PyPlain =
+    'def leaf():'#10 +            // 1
+    '    return 1'#10 +
+    'def caller():'#10 +          // 3
+    '    leaf(); "😀é"; leaf()'#10 + // 4
+    '    far(); caller()'#10;     // 5
+  PyUses = 'caller caller 5 12'#10'caller leaf 4 20'#10'caller leaf 4 5'#10;
+
 procedure TestText;
+var Cpp: Boolean;
 
   // | marks caller, target and site, in the order of the text: target, caller, site.
   function Refused(const Marked: String): String;
@@ -830,7 +855,7 @@ procedure TestText;
     for I := 1 to Length(Marked) do
       if Marked[I] = '|' then begin At[N] := Length(Text) + 1; Inc(N) end else Text := Text + Marked[I];
     Check(N = 3, 'three marks');
-    T := TCText.Create(Text);
+    T := TCText.Create(Text, Cpp);
     try Result := T.Refusal('g', 'f', At[1], At[0], At[2]) finally T.Free end;
   end;
 
@@ -846,6 +871,7 @@ procedure TestText;
   end;
 
 begin
+  Cpp := False;
   Fine('int |f(void){} int |g(int a[2]) { return |f(); }', 'plain');
   Fine('#include <x.h>'#13#10'#define A 1 // it''s'#13#10'int |f(){}'#13#10'int |g(){ |f(); }', 'other directives');
   Fine('#if A'#10'int b;'#10'#endif'#10'int |f(){}'#10'int |g(){ |f(); }', 'after a condition');
@@ -885,6 +911,97 @@ begin
   Bad('#unknown'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'an unknown directive');
   Fine('#define X 1 /* a'#10'#if b */'#10'int |f(){} int |g(){ /* f */ |f(); /* f */ }', 'comments around');
   Bad('int |f(){} int |g(){ |f(); } /*', 'not understood', 'a comment without an end');
+  Bad('char *s = R"(a)"; int |f(){} int |g(){ |f(); }', 'not understood', 'C has no raw texts');
+  Cpp := True;
+  Fine('auto s = R"x(" #if )" )x"; int |f(){} int |g(){ |f(); }', 'a raw text');
+  Fine('auto s = u8R"(//)"; int |f(){} int |g() const noexcept { |f(); }', 'a raw text with a prefix');
+  Fine('int n = 1''000''000; char c = u8''x''; int |f(){} int |g(){ |f(); }', 'long numbers');
+  Fine('int |f(){} struct g { int a, b; |g() : a(1), b{2} { |f(); } };', 'a constructor');
+  Bad('int |f(){} int |g(){ return h(R"(|f)"); }', 'in a comment', 'a place in a raw text');
+  Bad('int |f(){} int |g(){ |f(); } auto s = R"x( )"; ', 'not understood', 'a raw text without an end');
+  Bad('#define X R"(a'#10')"'#10'int |f(){} int |g(){ |f(); }', 'not understood', 'a raw text in a directive');
+  Bad('int |f(){} int |g() requires requires { |f(); } { }', 'in the head', 'a condition in the head');
+  Bad('int |f(){} int |g() requires B<int{}> { |f(); }', 'in the head', 'another one');
+  Bad('int |f(){} struct g { int a; |g() : a(|f()) { } };', 'in the head', 'what a constructor sets first');
+end;
+
+procedure TestPythonText;
+
+  // | marks target, caller and site, in the order of the text, and ^ other places that the
+  // server has marked.
+  function Refused(const Marked: String): String;
+  var Text: String; At: array[0..2] of Integer; I, N: Integer; T: TPyText; Marks: TArray<Integer>;
+  begin
+    Text := '';
+    N := 0;
+    Marks := nil;
+    for I := 1 to Length(Marked) do
+      if Marked[I] = '|' then begin
+        At[N] := Length(Text) + 1;
+        if N <> 1 then Marks := Marks + [At[N]];
+        Inc(N);
+      end else if Marked[I] = '^' then Marks := Marks + [Length(Text) + 1]
+      else Text := Text + Marked[I];
+    Check(N = 3, 'three marks');
+    T := TPyText.Create(Text);
+    try Result := T.Refusal('g', 'f', At[1], At[0], At[2], Marks) finally T.Free end;
+  end;
+
+  procedure Fine(const Marked, What: String);
+  begin
+    Check(Refused(Marked) = '', 'not refused: ' + What + ': ' + Refused(Marked));
+  end;
+
+  procedure Bad(const Marked, Why, What: String);
+  begin
+    Check(Pos(Why, Refused(Marked)) > 0, 'refused: ' + What + ': ' + Refused(Marked));
+  end;
+
+const F = 'def |f():'#10' return 1'#10;
+begin
+  Fine(F + 'def |g():'#10' return |f()', 'plain');
+  Fine(#$EF#$BB#$BF + F + 'async def |g(a=1, b="x:y", *, key=lambda x: x) -> "int":'#13#10'  return |f()', 'a long head');
+  Fine(F + 'def |g(): return |f() + ^f()', 'one line');
+  Fine(F + '# f'#10'"f f"; """ f'#10'"f" """; r"\\"; b"f"'#10'def |g():'#10' return |f()', 'comments and texts');
+  Fine(F + 'def |g():'#10' return f"f{{f}} {^f()!r:>{^f()}} {1:#x} {2:%H:%M}" + str(|f())', 'an f-string');
+  Fine(F + 'def |g():'#10' return f"{|f()}"', 'in an f-string');
+  Fine(F + 'def |g(x):'#10' return x.f() + x . f (1) + |f()', 'methods of the same name');
+  Fine(F + 'x = [1,'#10'2]; y = (3 +\'#10'4)'#10'def |g():'#10' return |f()', 'joined lines');
+  Fine('@w'#10'def h(): pass'#10 + F + 'def |g():'#10' return |f()', 'another one is decorated');
+  Bad(F + 'def |g(x=|f()):'#10' return 1', 'in the head', 'a default value');
+  Bad(F + 'def |g() -> |f():'#10' return 1', 'in the head', 'the type of the result');
+  Bad(F + 'def |g() -> lambda: |f():'#10' return 1', 'in the head', 'a function in the head');
+  Bad(F + 'def |g(self):'#10' return self.|f()', 'at run time', 'a method');
+  Fine('class A(B):'#10' x = 1; y = 2'#10' def |f(self): return 1'#10#10' def |g(self, x=1):'#10'  return self.|f() + x.f()', 'a method of the same class');
+  Bad('class A:'#10' def |f(self): return 1'#10'class B(A):'#10' def |g(self):'#10'  return self.|f()', 'at run time', 'one of another class');
+  Bad('class A:'#10' def |f(self): return 1'#10' def |g(self, x):'#10'  return x.|f()', 'at run time', 'one of another object');
+  Bad('class A:'#10' def |f(self): return 1'#10' def |g(self):'#10'  return x.self.|f()', 'at run time', 'one of an attribute');
+  Bad('class A:'#10' def |f(self): return 1'#10' def |g(self):'#10'  return self().|f()', 'at run time', 'one of a result');
+  Bad('class A:'#10' def |f(self): return 1'#10' @staticmethod'#10' def |g(self):'#10'  return self.|f()', 'at run time', 'a caller without an object');
+  Bad('class A:'#10' def |f(self): return 1'#10' if x:'#10'  def |g(self):'#10'   return self.|f()', 'at run time', 'a method under a condition');
+  Bad('class A:'#10' def |f(self): return 1'#10' def |g(self):'#10'  return self.|f()'#10'class B(A):'#10' def f(self): return 2', 'something else', 'one that another class overrides');
+  Bad('class A:'#10#9'def |f(self): return 1'#10#9'def |g(self):'#10#9#9'return self.|f()', 'at run time', 'tabs');
+  Bad(F + 'def |g(self):'#10' return (self. # x'#10' |f())', 'at run time', 'a method in the next line');
+  Bad(F + 'def |g(self):'#10' return self.\'#10' |f()', 'at run time', 'one in a joined line');
+  Bad(F + 'def |g():'#10' return "|f()"', 'in a comment', 'in a text');
+  Bad(F + 'def |g():'#10' pass # |f()', 'in a comment', 'in a comment');
+  Bad(F + 'def |g():'#10' return f"{{|f()}}"', 'in a comment', 'braces that compute nothing');
+  Bad('@w'#10 + F + 'def |g():'#10' return |f()', 'decorator', 'a decorator');
+  Bad('@w(1,'#10' 2) # x'#10#10'async ' + F + 'def |g():'#10' return |f()', 'decorator', 'a decorator with more lines');
+  Bad('|f = 1'#10'def |g():'#10' return |f()', 'no plain function', 'no function');
+  Bad(F + 'if False:'#10' f = 2'#10'def |g():'#10' return |f()', 'something else', 'a place without a mark');
+  Bad(F + 'def h(f): pass'#10'def |g():'#10' return |f()', 'something else', 'a parameter');
+  Bad(F + 'me.f = 2'#10'def |g():'#10' return |f()', 'something else', 'an attribute that is set');
+  Bad(F + 'del me.f'#10'(1)'#10'def |g():'#10' return |f()', 'something else', 'a bracket in the next line');
+  Bad(F + 'x = f"{f}"'#10'def |g():'#10' return |f()', 'something else', 'one that an f-string computes');
+  Bad(F + 'from x import *'#10'def |g():'#10' return |f()', 'import *', 'all names of another file');
+  Bad(F + 'globals()["f"] = 2'#10'def |g():'#10' return |f()', 'globals', 'the table of the names');
+  Bad(F + 'exec("f = 2")'#10'def |g():'#10' return |f()', 'exec', 'code in a text');
+  Bad(F + 'ｆ = 2'#10'def |g():'#10' return |f()', 'not understood', 'another spelling');
+  Bad(F + 'x = "'#10'def |g():'#10' return |f()', 'not understood', 'a text without an end');
+  Bad(F + 'x = """'#10'def |g():'#10' return |f()', 'not understood', 'a long one');
+  Bad(F + 'x = (1'#10'def |g():'#10' return |f()', 'not understood', 'a bracket without an end');
+  Bad(F + 'x = 1 \ '#10'def |g():'#10' return |f()', 'not understood', 'a backslash that joins nothing');
 end;
 
 procedure TestValidated;
@@ -911,6 +1028,34 @@ var B: TBench; Why: String;
   begin
     B.Edit('one\use.c', Text);
     Ask(What, Wanted, 'one\use.c', Line);
+  end;
+
+  // Whether the server got the file again.
+  procedure Renewed(const What: String; Times: Integer; const Wanted: String = Uses_);
+  var Before: Integer;
+  begin
+    Before := Asked('textDocument/didClose');
+    Ask(What, Wanted);
+    Check(Asked('textDocument/didClose') - Before = Times, Format('%s: given again %d times', [What, Asked('textDocument/didClose') - Before]));
+  end;
+
+  // Another file changes each time that this one was given again.
+  procedure Restless;
+  var T: QWord; Before, I: Integer;
+  begin
+    LspFilesChanged(Files + 'one\conf.tbl');
+    Before := Asked('textDocument/didClose');
+    B.Start('one\use.c', 4, 6);
+    for I := 1 to AnalysisRenewals do begin
+      T := GetTickCount64 + 20000;
+      while (Asked('textDocument/didClose') - Before < I) and (GetTickCount64 < T) do B.Tick;
+      Check(Asked('textDocument/didClose') - Before = I, 'given again');
+      LspFilesChanged(Files + 'one\conf.tbl');
+    end;
+    Check(B.Await([asComplete, asIncomplete]), 'it ends');
+    Check(Asked('textDocument/didClose') - Before = AnalysisRenewals, 'not given again without an end');
+    Check(B.Validated = '', 'nothing from before a change');
+    Check(Pos('since the language server read use.c', String.Join(' ', B.D.Gaps)) > 0, 'and says so: ' + String.Join(' ', B.D.Gaps));
   end;
 
 begin
@@ -944,25 +1089,29 @@ begin
     B.Unsaved := 'api.h';
     B.Run(600);
     Check((B.Validated = '') and (B.D.Validated = 0), 'withdrawn when a file gets unsaved');
+    Check(Pos('two programs', String.Join(' ', B.D.Gaps)) > 0, 'far is in another file, which clangd may confuse');
     for Why in B.D.Gaps do Check(Copy(Why, Length(Why) - 1, 2) <> ': ', 'withdrawn with a reason: ' + Why);
     B.Unsaved := '';
     Ask('saved again', Uses_);
     // The disk. The server does not say when it has read it.
     LspFilesChanged(Files + 'one\use.c');
-    Ask('the file itself was saved', Uses_);
+    Renewed('the file itself was saved', 0);
     LspFilesChanged(Files + 'one\conf.tbl');
-    Ask('another file was saved', '');
-    Check(Pos('since use.c was opened', String.Join(' ', B.D.Gaps)) > 0, 'and says so');
+    Renewed('another file was saved', 1);
+    Renewed('and nothing since', 0);
+    LspFilesChanged(Files + 'one\conf.tbl');
     LspFilesChanged(Files + 'one\use.c');
-    Ask('then the file itself', '');
-    B.Reopen('one\use.c');
-    Ask('opened again', Uses_);
+    Renewed('then the file itself', 1);
     LspFilesChanged;
-    Ask('any file may have changed', '');
-    B.Reopen('one\use.c');
-    Ask('opened once more', Uses_);
+    Renewed('any file may have changed', 1);
     LspChangesTaken;
-    Ask('only files that no server includes', Uses_);
+    Renewed('only files that no server includes', 0);
+    LspFilesChanged(Files + 'one\conf.tbl');
+    B.Unsaved := 'api.h';
+    Renewed('it would not help', 0, '');
+    B.Unsaved := '';
+    Restless;
+    Ask('quiet again', Uses_);
     Misled('the target has another number', PrepareMethod + '|number');
     Misled('the target is there twice', PrepareMethod + '|twice');
     Misled('the definition is elsewhere', DefinitionMethod + '|shift');
@@ -996,20 +1145,66 @@ begin
     for Why in B.D.Gaps do Check(Copy(Why, Length(Why) - 1, 2) <> ': ', 'a gap without a reason: ' + Why);
     Check(Pos('check', String.Join(' ', B.D.Gaps)) = 0, 'no check is missing');
     Ask('and back', Uses_);
-    // C++ would need more than this.
+    // C++ has a third witness.
     B.Open('one\use.cpp', StringReplace(StringReplace(Plain, 'leaf', 'twig', [rfReplaceAll]), 'caller', 'user', [rfReplaceAll]));
-    Ask('C++', '', 'one\use.cpp');
+    Ask('C++', 'user twig 6 21'#10'user twig 6 3'#10'user user 7 10'#10, 'one\use.cpp');
+    Command(SyntaxMethod + '|dependent');
+    Ask('a name that only a template settles', '', 'one\use.cpp');
+    Command(SyntaxMethod + '|error');
+    Ask('no syntax tree', '', 'one\use.cpp');
+    Command('');
+    Check(Pos('did not answer', String.Join(' ', B.D.Gaps)) > 0, 'and says so');
+  finally B.Free end;
+end;
+
+procedure TestPython;
+var B: TBench;
+
+  procedure Ask(const What, Wanted: String; const Words: String = '');
+  begin
+    Command(Words);
+    B.Start('one\use.py', 3, 6);
+    Check(B.Await([asComplete, asIncomplete]), What + ' ends');
+    Check(B.Validated = Wanted, What + ': '#10 + B.Validated + String.Join(#10, B.D.Gaps));
+    Command('');
+  end;
+
+begin
+  B := TBench.Create(False);
+  try
+    B.Open('one\use.py', PyPlain);
+    B.Open('one\far.py', 'def far():'#10'    return 1'#10);
+    B.D.OnUnsaved := B.IsUnsaved;
+    Ask('plain', PyUses);
+    // No other file has a say in this.
+    LspFilesChanged(Files + 'one\far.py');
+    B.Unsaved := 'far.py';
+    Ask('another file has changed', PyUses);
+    Ask('a mark that binds the name', '', MarksMethod + '|bound');
+    Check(Pos('bound again', String.Join(' ', B.D.Gaps)) > 0, 'and says so');
+    Ask('a place without a mark', '', MarksMethod + '|unmarked');
+    Ask('no marks', '', MarksMethod + '|error');
+    Ask('marks that cannot be read', '', MarksMethod + '|broken');
+    Ask('two definitions', '', DefinitionMethod + '|twice');
+    Ask('the target is there twice', '', PrepareMethod + '|twice');
+    Ask('calls that are not whole', '', OutgoingMethod + '|outside');
+    Ask('and well again', PyUses);
+    B.Edit('one\use.py', 'def leaf():'#10'    return 1'#10'def caller():'#10'    def other():'#10'        leaf()'#10'    leaf()'#10);
+    Ask('the outline does not have the inner function', '');
+    B.Edit('one\use.py', PyPlain);
+    Ask('plain again', PyUses);
   finally B.Free end;
 end;
 
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..16] of TPart = (
+const Parts: array[0..18] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
   (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
   (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
-  (Name: 'text'; Run: TestText), (Name: 'validated'; Run: TestValidated));
+  (Name: 'text'; Run: TestText), (Name: 'pytext'; Run: TestPythonText), (Name: 'validated'; Run: TestValidated),
+  (Name: 'python'; Run: TestPython));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

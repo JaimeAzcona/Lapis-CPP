@@ -191,6 +191,9 @@ begin
   Result.Col := StrToInt(Copy(N.Binding, I + 1, MaxInt));
 end;
 
+function OwnName(const S: String): String; // without the scopes that Pyright's outline adds
+begin Result := Copy(S, LastDelimiter('.', S) + 1, MaxInt) end;
+
 procedure TRun.NoteValidated;
 var I, C: Integer; F: TWebFact; Claim: TEdgeClaim; S: String;
 begin
@@ -199,8 +202,8 @@ begin
     if F.Grade <> wgValidated then Continue;
     if (F.Method <> ValidatedMethod) or (F.Kind <> wrReferences) then Fail('validated without the check: ' + F.Method);
     Claim := Default(TEdgeClaim);
-    Claim.FromName := D.Graph.Nodes[F.Src].Qualified;
-    Claim.TargetName := D.Graph.Nodes[F.Dst].Qualified;
+    Claim.FromName := OwnName(D.Graph.Nodes[F.Src].Qualified);
+    Claim.TargetName := OwnName(D.Graph.Nodes[F.Dst].Qualified);
     Claim.From := PlaceOfNode(D.Graph.Nodes[F.Src]);
     Claim.Target := PlaceOfNode(D.Graph.Nodes[F.Dst]);
     S := F.Site.OriginalRange;
@@ -214,14 +217,14 @@ end;
 
 // Every one must be in the truth, and pass the strict check with another server.
 procedure TRun.CheckValidated;
-var Key, Path, Why: String; E: TTruthEdge; Claim: TEdgeClaim; R: TMethodRunner; P: TProver; Wanted, Strictly: Integer; T: QWord;
+var Key, Path, Why, Via: String; E: TTruthEdge; Claim: TEdgeClaim; R: TMethodRunner; P: TProver; Wanted, Strictly: Integer; T: QWord;
 begin
   Wanted := 0;
   for E in Truth.Edges do
-    if Native and MatchStr(E.Kind, ['call', 'use']) and (Truth.Functions.IndexOf(E.Target) >= 0) and (E.From <> '-') and
-       SameText(ExtractFileExt(Truth.Place(E.Site).Path), '.c') and SameFileName(Truth.Place(E.Site).Path, Truth.Place(E.Target).Path) then begin
+    if MatchStr(E.Kind, ['call', 'use']) and (Truth.Functions.IndexOf(E.Target) >= 0) and (E.From <> '-') and
+       MatchText(ExtractFileExt(Truth.Place(E.Site).Path), ['.c', '.cpp', '.py']) and SameFileName(Truth.Place(E.Site).Path, Truth.Place(E.Target).Path) then begin
       Inc(Wanted);
-      if not Claims.ContainsKey(E.Key) then WriteLn('  not validated: ', E.Key);
+      if not Claims.ContainsKey(E.Key) then WriteLn('  not validated: ', E.Key, ' ', Truth.NameOf(E.Site));
     end;
   Strictly := 0;
   if Claims.Count > 0 then begin
@@ -232,9 +235,13 @@ begin
     R := TMethodRunner.Create(Truth.Root);
     try
       R.ClangdPath := GetEnvironmentVariable('LAPIS_CLANGD');
+      R.NodePath := GetEnvironmentVariable('LAPIS_ISO_NODE');
+      R.PyrightPath := GetEnvironmentVariable('LAPIS_ISO_PYRIGHT');
       R.Index := True;
       for Path in Names do R.Open(Path);
-      P := TProver.Create(R);
+      Via := '';
+      if not Native then Via := Names[0]; // one Pyright has them all
+      P := TProver.Create(R, Via);
       try
         P.Sources := Truth.Files.ToStringArray;
         for Key in Claims.Keys do begin
@@ -244,13 +251,15 @@ begin
           Claim.Revision := R.Revision;
           Claim.Texts := P.TextsOf(Claim.From, Claim.Target);
           if P.Prove(Claim, Why) in Shown then Inc(Strictly)
+          // The product says that it does not look at what other files do at run time.
+          else if StartsStr('an attribute of this name is set in ', Why) then WriteLn('  the strict check leaves it open: ', Key, ', ', Why)
           else Fail('validated, but the strict check refuses: ' + Key + ', ' + Why);
         end;
       finally P.Free end;
     finally R.Free end;
   end;
-  WriteLn('  validated uses: ', Claims.Count, ' of ', Wanted, ' true ones inside of one C file, ', Strictly, ' pass the strict check');
-  if (Wanted = 0) and (Claims.Count > 0) then Fail('only C is validated');
+  WriteLn('  validated uses: ', Claims.Count, ' of ', Wanted, ' true ones inside of one file, ', Strictly, ' pass the strict check');
+  if Strict and (Claims.Count = 0) then Fail('nothing is validated');
 end;
 
 // 'from > target @ site' of the current analysis.

@@ -238,6 +238,9 @@ type
     function Pending: Integer; // editor requests without an answer
     function DocumentRevision(const FileName: String): Int64;
     function OthersChanged(const FileName: String): Boolean;
+    // Lets the server read what this document includes from the disk again. Nothing else
+    // makes sure of that. False if it is not possible now, since a request is under way.
+    function Renew(const FileName: String): Boolean;
     // A change on disk that nobody has looked at yet.
     function FilesUnsettled: Boolean;
     function DocumentSnapshotBytes(const FileName: String): Integer;
@@ -511,6 +514,15 @@ end;
 function TLspSession.OthersChanged(const FileName: String): Boolean;
 begin
   Result := fDocuments.OthersChanged(FileName);
+end;
+
+function TLspSession.Renew(const FileName: String): Boolean;
+begin
+  Result := (fState = csReady) and Quiet and Synchronized and (SideOwed = 0) and (fDocuments.VersionOf(FileName) > 0);
+  if not Result then Exit;
+  fDocuments.Renew(FileName);
+  fDiags.Remove(Key(FileName)); // new ones come
+  Changed(FileName);
 end;
 
 function TLspSession.FilesUnsettled: Boolean;

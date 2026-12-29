@@ -80,6 +80,9 @@ type
     // Whether another file has changed on disk since the server was given this document.
     // The server may have included it, and nothing says when it has read it again.
     function OthersChanged(const Path: String): Boolean;
+    // Closes this document for the server and opens it again with its current text. The
+    // server then reads what it includes from the disk.
+    procedure Renew(const Path: String);
     // One that the server has open, or ''.
     function AnyOpen: String;
     {$ENDIF}
@@ -453,6 +456,14 @@ var D: TDocument;
 begin
   if not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit(True);
   if Key(Path) = LatestFile then Result := OtherChange > D.Opened else Result := LatestChange > D.Opened;
+end;
+
+procedure TLspDocuments.Renew(const Path: String);
+var D: TDocument;
+begin
+  if (FClient = nil) or not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
+  SendClose(D);
+  SendOpen(D);
 end;
 
 function TLspDocuments.AnyOpen: String;

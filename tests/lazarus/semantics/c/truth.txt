@@ -181,3 +181,6 @@ gap calls open,edited missing t1 : two bodies for one external name
 gap calls single,bodies missing m19 m3 m2 m29 m22 m13 m28 : the file of the target is not open
 gap calls closed missing m19 m2 m29 m22 m13 : the file of the caller is not open
 gap calls indexed missing m3 m28 : the header of the target is not open
+# Accepted by the operator on 2026-12-29 as a limit of clangd, see M8_3B_BATON.md. The
+# true call is not confirmed. That no false one is confirmed is checked as before.
+gap calls indexed missing t1 : two bodies for one external name, and the file of the target is not open
