@@ -126,7 +126,7 @@ try {
         }
         if (!$useCMake) {
             $db = Join-Path $out 'compile_commands.json'
-            $entries = Get-Content -LiteralPath $db -Raw | ConvertFrom-Json
+            $entries = Get-Content -LiteralPath $db -Raw -Encoding UTF8 | ConvertFrom-Json
             $count = if ($Fixture -eq 'Dev') { 3 } else { 1 }
             if (@($entries).Count -ne $count) { throw 'Wrong unit count' }
             foreach ($entry in $entries) {

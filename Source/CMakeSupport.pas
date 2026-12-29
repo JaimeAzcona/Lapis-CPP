@@ -155,8 +155,8 @@ var
   I: integer;
   Dir: String;
   PortableDirs: array[0..1] of String;
-  Buf: array[0..MAX_PATH] of Char;
-  FilePart: PChar;
+  Name, Buf: UnicodeString;
+  Size, Count: DWORD;
 begin
   if (Configured <> '') and FileExists(Configured) then
     Exit(Configured);
@@ -170,8 +170,16 @@ begin
   for Dir in PortableDirs do
     if FileExists(ExtractFilePath(ParamStr(0)) + Dir + ExeName) then
       Exit(ExtractFilePath(ParamStr(0)) + Dir + ExeName);
-  if SearchPath(nil, PChar(ExeName), nil, MAX_PATH, Buf, {$IFDEF FPC}@{$ENDIF}FilePart) > 0 then
-    Exit(Buf);
+  {$IFDEF FPC}Name := UTF8Decode(ExeName);{$ELSE}Name := ExeName;{$ENDIF}
+  Size := SearchPathW(nil, PWideChar(Name), nil, 0, nil, nil);
+  if Size <> 0 then begin
+    SetLength(Buf, Size);
+    Count := SearchPathW(nil, PWideChar(Name), nil, Size, PWideChar(Buf), nil);
+    if (Count > 0) and (Count < Size) then begin
+      SetLength(Buf, Count);
+      Exit({$IFDEF FPC}UTF8Encode(Buf){$ELSE}Buf{$ENDIF});
+    end;
+  end;
   Result := '';
 end;
 

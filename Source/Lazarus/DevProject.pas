@@ -93,6 +93,7 @@ procedure RemoveVirtualFolder(Folders: TStrings; var Units: TArray<TUnitInfo>; c
 // Use an existing DOS alias only for programs that lose UTF-8 paths.
 function BuildDirectory(const Dir: String): String;
 function BuildProgram(const Path: String): String;
+function BuildDriverOption(const Path: String; Clang: Boolean): String;
 function BuildDriver(const Path: String; Clang: Boolean): String;
 
 implementation
@@ -105,15 +106,20 @@ begin
 end;
 
 function BuildDirectory(const Dir: String): String;
-var Alias: UnicodeString; N: DWORD;
+var Alias, Prefix: UnicodeString; I: Integer; N: DWORD;
 begin
   Result := Dir;
   if Length(Dir) = Length(UTF8Decode(Dir)) then Exit;
-  SetLength(Alias, Length(Dir) + MAX_PATH);
-  N := GetShortPathNameW(PWideChar(UTF8Decode(Dir)), PWideChar(Alias), Length(Alias));
+  // Keep the ASCII suffix, including tool and resource directory names.
+  I := Length(Dir);
+  while Ord(Dir[I]) < 128 do Dec(I);
+  while (I < Length(Dir)) and not IsPathDelimiter(Dir, I + 1) do Inc(I);
+  Prefix := UTF8Decode(Copy(Dir, 1, I));
+  SetLength(Alias, Length(Prefix) + MAX_PATH);
+  N := GetShortPathNameW(PWideChar(Prefix), PWideChar(Alias), Length(Alias));
   if (N = 0) or (N >= DWORD(Length(Alias))) then Exit;
   SetLength(Alias, N);
-  Result := UTF8Encode(Alias);
+  Result := UTF8Encode(Alias) + Copy(Dir, I + 1, MaxInt);
 end;
 
 function BuildProgram(const Path: String): String;
@@ -125,12 +131,20 @@ begin
   Result := IncludeTrailingPathDelimiter(BuildDirectory(Dir)) + ExtractFileName(Path);
 end;
 
-function BuildDriver(const Path: String; Clang: Boolean): String;
+function BuildDriverOption(const Path: String; Clang: Boolean): String;
 begin
-  Result := Quote(BuildProgram(Path));
+  Result := '';
   // Without this GCC expands the alias before passing its plugin path
   // to collect2, which then cannot find ld or liblto_plugin.dll.
-  if not Clang and (Length(Path) <> Length(UTF8Decode(Path))) then Result := Result + ' -no-canonical-prefixes';
+  if not Clang and (Length(Path) <> Length(UTF8Decode(Path))) then Result := '-no-canonical-prefixes';
+end;
+
+function BuildDriver(const Path: String; Clang: Boolean): String;
+var Option: String;
+begin
+  Result := Quote(BuildProgram(Path));
+  Option := BuildDriverOption(Path, Clang);
+  if Option <> '' then Result := Result + ' ' + Option;
 end;
 
 function TDevProject.Resolve(const Name: String): String;

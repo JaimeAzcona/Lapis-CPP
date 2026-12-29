@@ -80,6 +80,16 @@ begin
   Result := '"' + S + '"';
 end;
 
+function CMakeCompiler(const Driver: String; Clang: Boolean): String;
+var Option: String;
+begin
+  Result := Driver;
+  Option := BuildDriverOption(Driver, Clang);
+  // CMake accepts a list containing the compiler and its required arguments.
+  // This keeps the GNU option on both ABI probes and ordinary builds.
+  if Option <> '' then Result := BuildProgram(Driver) + ';' + Option;
+end;
+
 constructor TBuild.Create(const Tools: String; Log: TRunLineEvent; Done: TRunDoneEvent);
 begin
   inherited Create;
@@ -309,7 +319,8 @@ begin
   Ninja := FindCMakeTool('ninja.exe', FTools + 'ninja\ninja.exe', Profile);
   if (FCMake = '') or (Ninja = '') then raise Exception.Create('CMake and Ninja are required.');
   Configure := Q(FCMake) + ' -S ' + Q(FRoot) + ' -B ' + Q(FBuild) + ' -G Ninja ' +
-    Q('-DCMAKE_C_COMPILER=' + Profile.CC) + ' ' + Q('-DCMAKE_CXX_COMPILER=' + Profile.CXX) +
+    Q('-DCMAKE_C_COMPILER=' + CMakeCompiler(Profile.CC, Profile.IsClang)) + ' ' +
+    Q('-DCMAKE_CXX_COMPILER=' + CMakeCompiler(Profile.CXX, Profile.IsClang)) +
     ' ' + Q('-DCMAKE_MAKE_PROGRAM=' + Ninja) + ' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON';
   if FileExists(FRoot + '\' + VCPKG_MANIFEST) then begin
     Vcpkg := VcpkgRoot;
