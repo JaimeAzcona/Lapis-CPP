@@ -916,6 +916,7 @@ begin
   Fine('auto s = R"x(" #if )" )x"; int |f(){} int |g(){ |f(); }', 'a raw text');
   Fine('auto s = u8R"(//)"; int |f(){} int |g() const noexcept { |f(); }', 'a raw text with a prefix');
   Fine('int n = 1''000''000; char c = u8''x''; int |f(){} int |g(){ |f(); }', 'long numbers');
+  Fine('int n = 1''000; int |f(){} int |g(){ |f(); }', 'a number with one mark');
   Fine('int |f(){} struct g { int a, b; |g() : a(1), b{2} { |f(); } };', 'a constructor');
   Bad('int |f(){} int |g(){ return h(R"(|f)"); }', 'in a comment', 'a place in a raw text');
   Bad('int |f(){} int |g(){ |f(); } auto s = R"x( )"; ', 'not understood', 'a raw text without an end');
@@ -981,6 +982,7 @@ begin
   Bad('class A:'#10' def |f(self): return 1'#10' if x:'#10'  def |g(self):'#10'   return self.|f()', 'at run time', 'a method under a condition');
   Bad('class A:'#10' def |f(self): return 1'#10' def |g(self):'#10'  return self.|f()'#10'class B(A):'#10' def f(self): return 2', 'something else', 'one that another class overrides');
   Bad('class A:'#10#9'def |f(self): return 1'#10#9'def |g(self):'#10#9#9'return self.|f()', 'at run time', 'tabs');
+  Bad('class A:'#10#9' def |f(self): return 1'#10#9' def |g(self):'#10#9#9' return self.|f()', 'at run time', 'tabs and spaces');
   Bad(F + 'def |g(self):'#10' return (self. # x'#10' |f())', 'at run time', 'a method in the next line');
   Bad(F + 'def |g(self):'#10' return self.\'#10' |f()', 'at run time', 'one in a joined line');
   Bad(F + 'def |g():'#10' return "|f()"', 'in a comment', 'in a text');
