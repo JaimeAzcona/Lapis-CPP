@@ -183,9 +183,9 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 | Discovery in the IDE | Passed |
 | Ordinary IDE | Contains no broker, lane or discovery code |
 | Methods | **Failed**, only `semantics-c`, see Open 5 |
-| Campaign tool | **Failed**, then passed after a correction of its test, see below |
+| Campaign tool | **Failed**, see below |
 
-The campaign tool has copied the logs of the regressions since 2026-12-28, before this work. The stand-in for the regressions in its test wrote none. It does now.
+**The test of the campaign tool is out of date.** On 2026-12-28, before this work, the tool began to copy the logs of the regressions and to call two more scripts. The small repository of its test has neither, so the test stops at the first campaign. This is a fault of the test and does not concern the product. The [contract](M8_ACCEPTANCE.md) no longer uses this tool. `94aa2f9` said here that the test passed after a correction. That was wrong.
 
 ## Open
 
@@ -256,7 +256,7 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 
 | Item | State |
 | --- | --- |
-| 1 Regression | All but `semantics-c`, which is known and needs a decision |
+| 1 Regression | All but `semantics-c`, which is known and needs a decision, and the campaign tool |
 | 2 Right build | Shown by the IDE test and the search for names in the ordinary build |
 | 3 Semantics | No false validated use. Not every expected definition is found; those missing have a listed reason |
 | 4 Freshness | Covered by the scripted server and the cases of the review. Not run as one list |
