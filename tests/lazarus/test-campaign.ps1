@@ -108,7 +108,11 @@ function New-Repository {
     }
     Save "$here\measure-isolation.ps1" $fake
     Save "$here\measure-files.ps1" $fakeFiles
-    Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`nmkdir -p third_party/out/`$1 && echo pass > third_party/out/`$1/part.log`necho ALL PASSED`n"
+    # The real campaign wants the log of each of them.
+    $suites = 'Isolation Core IDE editor documents spider-host spider-python language-guards test-python test-recovery test-diagnostics test-spider-debug test-ide-views locations file-watch transport methods pyright-pauses campaign verify-preparation verify-relationships verify-native-delivery native-evidence qualify-passive qualification-plan verify-gates native-scopes native-gates planned-arms'
+    Save "$here\test-all.sh" "[ -f third_party/switch/regressions ] && { echo SOMETHING FAILED; exit 1; }`nmkdir -p third_party/out/`$1`nfor n in $suites; do echo pass > third_party/out/`$1/`$n.log; done`necho ALL PASSED`n"
+    Save "$here\collect-gate-artifacts.ps1" 'param([string]$Preparation, [string]$Hidden) if (!(Test-Path -LiteralPath "$Preparation\regressions\Core.log")) { exit 1 }'
+    Save "$here\verify_preparation.py" '# has tests of its own'
     Save "$repo\scripts\build.ps1" '# nothing'
     Save "$repo\Source\Main.pas" 'the control'
     Save "$repo\.gitignore" "third_party/`n"
@@ -251,26 +255,27 @@ try {
         (Get-FileHash -LiteralPath "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe").Hash -eq $from.benches.candidate -and
         (Get-FileHash -LiteralPath "$third\out\qualification-build-$slot\FileLoadGate\m7\FileLoadBench.exe").Hash -eq $from.benches.'files-m7') 'another preparation leaves these campaign programs usable'
     Set-Switch 'regressions'
+    Check ((Invoke-Campaign 'no-hashes' @('-After',"$place\prepared")).text -match 'Supply independently recorded') 'no real campaign without the hashes of its preparation'
     $prepLog = "$place\prepared\logs\0-regressions.log"
     $prepText = [IO.File]::ReadAllText($prepLog)
     Save $prepLog ("FAIL a regression" + [Environment]::NewLine + $prepText)
-    Check ((Invoke-Campaign 'tampered-prep' @('-After',"$place\prepared")).text -match '0-regressions.log is missing, changed or absent') 'no preparation with a changed regression log'
+    Check ((Invoke-Campaign 'tampered-prep' @('-After',"$place\prepared",'-Trial')).text -match '0-regressions.log is missing, changed or absent') 'no preparation with a changed regression log'
     Save $prepLog $prepText
     $prepTrace = "$place\prepared\trace-off.txt"
     $traceText = [IO.File]::ReadAllText($prepTrace)
     Save $prepTrace 'another trace'
-    Check ((Invoke-Campaign 'tampered-trace' @('-After',"$place\prepared")).text -match 'trace-off.txt is missing, changed or absent') 'no preparation with a changed trace'
+    Check ((Invoke-Campaign 'tampered-trace' @('-After',"$place\prepared",'-Trial')).text -match 'trace-off.txt is missing, changed or absent') 'no preparation with a changed trace'
     Save $prepTrace $traceText
     $prepCommit = "$(Invoke-Git rev-parse HEAD)"
     Invoke-Git commit -q --allow-empty -m 'same trees, different commit'
-    Check ((Invoke-Campaign 'wrong-commit' @('-After',"$place\prepared")).text -match 'another commit') 'no preparation from a different commit with the same trees'
+    Check ((Invoke-Campaign 'wrong-commit' @('-After',"$place\prepared",'-Trial')).text -match 'another commit') 'no preparation from a different commit with the same trees'
     Invoke-Git switch -q --detach $prepCommit
     $r = Invoke-Campaign 'one' @('-With',"$place\files")
     Check ($r.code -eq 1 -and (Get-Content "$place\one\overall.md" -Raw) -match '# Overall verdict\s+(?s:.*)Result 1: the main campaign ended with 1, the one for changed files with 1') 'the overall verdict judges both folders'
     Check ((Invoke-Campaign 'files' @('-Repeat','peer')).text -match 'Only lanes of the main campaign') 'no more rounds for changed files'
     $file = "$third\out\IsolationGate-$slot-candidate\IsolationBench.exe"; $old = [IO.File]::ReadAllBytes($file)
     [IO.File]::WriteAllBytes($file, $old + [byte]32)
-    Check ((Invoke-Campaign 'other' @('-After',"$place\prepared")).text -match 'Another program') 'no preparation of other programs'
+    Check ((Invoke-Campaign 'other' @('-After',"$place\prepared",'-Trial')).text -match 'Another program') 'no preparation of other programs'
     [IO.File]::WriteAllBytes($file, $old)
     Check ((Invoke-Campaign 'other2' @('-After',$place)).text -match 'No complete preparation') 'nor one that did not end'
     Clear-Switch 'regressions'; Set-Switch 'result' '3'

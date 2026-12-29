@@ -183,9 +183,9 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 | Discovery in the IDE | Passed |
 | Ordinary IDE | Contains no broker, lane or discovery code |
 | Methods | **Failed**, only `semantics-c`, see Open 5 |
-| Campaign tool | **Failed**, see below |
+| Campaign tool | **Failed** in this run. Its test was corrected afterwards: 61 checks passed, run alone |
 
-**The test of the campaign tool is out of date.** On 2026-12-28, before this work, the tool began to copy the logs of the regressions and to call two more scripts. The small repository of its test has neither, so the test stops at the first campaign. This is a fault of the test and does not concern the product. The [contract](M8_ACCEPTANCE.md) no longer uses this tool. `94aa2f9` said here that the test passed after a correction. That was wrong.
+**The test of the campaign tool was out of date.** On 2026-12-28, before this work, the tool began to copy the logs of the regressions, to call two more scripts and to ask for the hashes of a preparation. The small repository of its test knew nothing of that. Only the test was changed. The two scripts are replaced by stand-ins there, and the verifier has tests of its own. The [contract](M8_ACCEPTANCE.md) no longer uses this tool. `94aa2f9` said here that the test had passed when it had not.
 
 ## Open
 
@@ -256,7 +256,7 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 
 | Item | State |
 | --- | --- |
-| 1 Regression | All but `semantics-c`, which is known and needs a decision, and the campaign tool |
+| 1 Regression | All but `semantics-c`, which is known and needs a decision. The campaign tool passed only after a correction of its test |
 | 2 Right build | Shown by the IDE test and the search for names in the ordinary build |
 | 3 Semantics | No false validated use. Not every expected definition is found; those missing have a listed reason |
 | 4 Freshness | Covered by the scripted server and the cases of the review. Not run as one list |
