@@ -136,8 +136,10 @@ type
     FOnChange: TNotifyEvent;
     FLongestUs: Int64;
     FLongestKind: String;
+    FWork: Int64;
     procedure Timer(Sender: TObject);
     procedure Changed;
+    procedure NoteStep(Began: Int64; const Kind: String);
     function Leases: Int64;
     function LostServer: Boolean;
     function FileOf(const Path: String): TFile;
@@ -221,6 +223,10 @@ type
     property Broker: TGraphBroker read FBroker;
     property LongestUs: Int64 read FLongestUs; // of one tick or answer. Measurement only
     property LongestKind: String read FLongestKind;
+    // Performance counter ticks spent in Tick and in showing the reports. Receiving is
+    // part of the broker's own time. Measurement only.
+    property Work: Int64 read FWork;
+    procedure NoteWork(Began: Int64);
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
 
@@ -707,8 +713,24 @@ begin
   Changed;
 end;
 
+procedure TSpiderDiscovery.NoteStep(Began: Int64; const Kind: String);
+var Ended, Rate: Int64;
+begin
+  QueryPerformanceCounter(Ended);
+  QueryPerformanceFrequency(Rate);
+  Ended := (Ended - Began) * 1000000 div Rate;
+  if Ended > FLongestUs then begin FLongestUs := Ended; FLongestKind := Kind end;
+end;
+
+procedure TSpiderDiscovery.NoteWork(Began: Int64);
+var Ended: Int64;
+begin
+  QueryPerformanceCounter(Ended);
+  Inc(FWork, Ended - Began);
+end;
+
 procedure TSpiderDiscovery.Tick;
-var Began, Ended, Rate: Int64;
+var Began: Int64;
 begin
   if FTicking then Exit;
   FTicking := True;
@@ -721,10 +743,8 @@ begin
       PumpPassive;
     end;
   finally FTicking := False end;
-  QueryPerformanceCounter(Ended);
-  QueryPerformanceFrequency(Rate);
-  Ended := (Ended - Began) * 1000000 div Rate;
-  if Ended > FLongestUs then begin FLongestUs := Ended; FLongestKind := 'tick' end;
+  NoteStep(Began, 'tick');
+  NoteWork(Began);
 end;
 
 { The analysis }
@@ -1040,7 +1060,7 @@ begin
 end;
 
 procedure TSpiderDiscovery.Receive(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
-var Q, Each: TQuestion; Began, Ended, Rate: Int64; Error, Kind: String;
+var Q, Each: TQuestion; Began: Int64; Error, Kind: String;
 begin
   Q := nil;
   for Each in FAsked do if Each.Ticket = Ticket then Q := Each;
@@ -1077,10 +1097,7 @@ begin
   end;
   Conclude;
   Changed;
-  QueryPerformanceCounter(Ended);
-  QueryPerformanceFrequency(Rate);
-  Ended := (Ended - Began) * 1000000 div Rate;
-  if Ended > FLongestUs then begin FLongestUs := Ended; FLongestKind := Kind end;
+  NoteStep(Began, Kind);
 end;
 
 procedure TSpiderDiscovery.Failed(Question: TQuestion; Outcome: TGraphOutcome; const Error: String);

@@ -2,15 +2,16 @@
 // What semantic discovery costs the editor: the real main form, editor, engine and
 // language servers. Both arms run in one process with the same files and servers. In
 // graph-off Spiderweb is open in the same way, but discovery is switched off.
-//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced pairs> <seed>
+//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced attempts> <seed> <window rounds>
 // Natural: the user edits, looks at the graph, asks about a symbol, goes back after a
 // random time and gives a command. Forced: discovery goes on behind the source, which the
-// product never does, and the command is given right after a graph request was sent. See docs/milestones/M8_ACCEPTANCE.md, items 7 to 9.
+// product never does, and the command is given right after a request of the named method was sent. See docs/milestones/M8_ACCEPTANCE.md, items 7 to 9.
 program DiscoveryBench;
 
 {$mode delphi}{$H+}{$codepage utf8}
 
 {$IFNDEF LAPIS_SPIDER_SEMANTICS}{$FATAL This measures nothing without the engine.}{$ENDIF}
+{$IFNDEF LAPIS_QUAL_TICKS}{$FATAL The broker does not add up its time.}{$ENDIF}
 
 uses
   Interfaces, Windows, SysUtils, StrUtils, Classes, Math, Forms, Controls, StdCtrls, Menus, LCLType, SynEditKeyCmds,
@@ -46,6 +47,11 @@ var
   Target: TPoint; // the symbol of the analysis
   Collided: Boolean;
 
+// What the graph has used of the UI thread so far, without painting. Read by the other
+// thread while it changes, which is exact enough: nothing here is a String.
+function GraphWork: Int64;
+begin Result := MainForm.Discovery.Work + Int64(MainForm.Discovery.Broker.Stats.TickWallTicks) end;
+
 function Counter: Int64;
 begin QueryPerformanceCounter(Result) end;
 
@@ -63,15 +69,16 @@ begin
 end;
 
 procedure TWatch.Execute;
-var Start: Int64; Took: Double; Answer: PtrUInt; Was: String;
+var Start, Work: Int64; Took: Double; Answer: PtrUInt; Was: String;
 begin
   while not Terminated do begin
     Was := StrPas(Phase);
+    Work := GraphWork;
     Start := Counter;
     Answer := 0;
     SendMessageTimeout(Window, WM_NULL, 0, 0, SMTO_NORMAL, TimeoutMs, Answer);
     Took := Ms(Counter - Start);
-    if Took >= 10 then Csv.Add(Format('wait,%s,%.1f,%.3f', [Was, Ms(Start - Began), Took]));
+    if Took >= 3 then Csv.Add(Format('wait,%s,%.1f,%.3f,%.3f', [Was, Ms(Start - Began), Took, Ms(GraphWork - Work)]));
     Sleep(1);
   end;
 end;
@@ -216,21 +223,23 @@ begin
 end;
 
 // From the command to its result in the editor. A missing one counts as the timeout.
-function Perform(Action: TActionKind; Request: Integer): Double;
+function Perform(Action: TActionKind; const Method: String): Double;
 var Start: Int64; Line: Integer; Name: String; Done: Boolean;
 
-  // Waits for this request of the analysis, from 1. 0: nothing to wait for.
+  // Waits until a request of this method is sent. '': nothing to wait for.
   procedure Collide;
   var T, First: Int64;
   begin
-    if Request = 0 then Exit;
+    if Method = '' then Exit;
     First := MainForm.Discovery.Broker.Stats.Started;
     MainForm.Discovery.Visible := True;
     MainForm.Discovery.Analyze(MainFile, Target.Y, Target.X);
     T := Counter;
-    while ((Session.SideOwed = 0) or (MainForm.Discovery.Broker.Stats.Started - First < Request)) and
-      (Ms(Counter - T) < 8000) do Spin;
-    Collided := Session.SideOwed > 0;
+    repeat
+      Spin;
+      Collided := (Session.SideOwed > 0) and (MainForm.Discovery.Broker.Stats.Started > First) and
+        (MainForm.Discovery.Broker.LastMethod = Method);
+    until Collided or (Ms(Counter - T) > 8000);
   end;
 
 begin
@@ -286,9 +295,10 @@ begin
   Editor;
 end;
 
-procedure Attempt(Arm: TArm; Forced: Boolean; Pair, First: Integer; Action: TActionKind; Wait, Symbol: Integer);
-var Before: Int64; Took: Double; Line: Integer; Why: String;
+procedure Attempt(Arm: TArm; const Method: String; Pair, First: Integer; Action: TActionKind; Wait, Symbol: Integer);
+var Before: Int64; Took: Double; Line: Integer; Why: String; Forced: Boolean;
 begin
+  Forced := Method <> '';
   SetPhase(Arm, 'between');
   Choose(Arm);
   // An edit, so that what was known before is outdated.
@@ -314,27 +324,49 @@ begin
   ShowSource;
   SetPhase(Arm, ActionName[Action]);
   Collided := Session.SideOwed > 0;
-  Took := Perform(Action, IfThen(Forced and (Arm = arOn), 1 + Pair mod 5));
+  Took := Perform(Action, IfThen(Arm = arOn, Method));
   MainForm.Discovery.Visible := False;
   SetPhase(Arm, 'between');
   Inc(Sent, MainForm.Discovery.Broker.Stats.Started - Before);
   if Arm = arOff then Need(MainForm.Discovery.Broker.Stats.Started = Before, 'graph-off sent a request');
   if Collided then Inc(Overlaps);
-  Csv.Add(Format('%s,%s,%s,%d,%d,%d,%d,%.3f', [IfThen(Forced, 'forced', 'natural'), ArmName[Arm], ActionName[Action],
-    Pair, First, Wait, Ord(Collided), Took]));
+  Csv.Add(Format('%s,%s,%s,%d,%d,%d,%d,%.3f,%s', [IfThen(Forced, 'forced', 'natural'), ArmName[Arm], ActionName[Action],
+    Pair, First, Wait, Ord(Collided), Took, Method]));
 end;
 
-procedure Pairs(Forced: Boolean; Count: Integer);
-var I, Wait, Symbol: Integer; Action: TActionKind; First: TArm;
+procedure Pair(const Method: String; Action: TActionKind; Number: Integer);
+var Wait, Symbol: Integer; First: TArm;
+begin
+  Wait := 50 + Random(1500);
+  Symbol := Random(Functions);
+  First := TArm(Number and 1);
+  Attempt(First, Method, Number, 1, Action, Wait, Symbol);
+  Attempt(TArm(1 - Ord(First)), Method, Number, 2, Action, Wait, Symbol);
+end;
+
+procedure Natural(Count: Integer);
+var I: Integer; Action: TActionKind;
 begin
   for Action := Low(Action) to High(Action) do
-    for I := 1 to Count do begin
-      Wait := 50 + Random(1500);
-      Symbol := Random(Functions);
-      First := TArm(I and 1);
-      Attempt(First, Forced, I, 1, Action, Wait, Symbol);
-      Attempt(TArm(1 - Ord(First)), Forced, I, 2, Action, Wait, Symbol);
+    for I := 1 to Count do Pair('', Action, I);
+end;
+
+// This many attempts that did meet a request of the method, for each method.
+procedure Forced(Count: Integer);
+var I, Met: Integer; Before: Int64; Method: String;
+begin
+  for Method in TArray<String>.Create(DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod) do begin
+    if not SemanticPermit(Session, Method) or not Session.SideAllowed(Method) then begin WriteLn('not asked: ', Method); Continue end;
+    I := 0;
+    Met := 0;
+    while (Met < Count) and (I < 2 * Count) do begin
+      Inc(I);
+      Before := Overlaps;
+      Pair(Method, TActionKind(I mod 3), I);
+      Inc(Met, Ord(Overlaps > Before));
     end;
+    Need(Met >= Count, Format('only %d of %d attempts met %s', [Met, I, Method]));
+  end;
 end;
 
 // What the user does with the window while discovery works.
@@ -412,15 +444,17 @@ begin
     Watch.Csv := TStringList.Create;
     Watch.Priority := tpHighest;
     Watch.Start;
-    for I := 1 to 6 do Window(TArm(I and 1));
-    Pairs(False, StrToInt(ParamStr(6)));
-    Pairs(True, StrToInt(ParamStr(7)));
+    // on, off, off, on: neither arm has the cold start, or always follows the other.
+    for I := 0 to 2 * StrToInt(ParamStr(9)) - 1 do Window(TArm(Ord((I and 3) in [0, 3])));
+    Natural(StrToInt(ParamStr(6)));
+    Forced(StrToInt(ParamStr(7)));
     Watch.Terminate;
     while not Watch.Finished do Spin; // it may wait for an answer of this thread
     Watch.WaitFor;
     Csv.AddStrings(Watch.Csv);
     Need(Sent > 0, 'graph-on sent no request');
-    Csv.Add(Format('total,requests,%d,overlaps,%d,longest engine step ms,%.1f,%s', [Sent, Overlaps, MainForm.Discovery.LongestUs / 1000, MainForm.Discovery.LongestKind]));
+    Need(GraphWork > 0, 'the time of the graph is not counted');
+    Csv.Add(Format('total,requests,%d,overlaps,%d,longest engine step ms,%.1f,%s,all graph work ms,%.0f', [Sent, Overlaps, MainForm.Discovery.LongestUs / 1000, MainForm.Discovery.LongestKind, Ms(GraphWork)]));
     Csv.SaveToFile(ParamStr(5));
     WriteLn('DONE ', Kind, ', ', Sent, ' graph requests, ', Overlaps, ' commands while one was owed');
     Flush(Output);

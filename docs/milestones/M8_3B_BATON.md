@@ -89,6 +89,23 @@ A reviewer who had not written the code read all of it and reported 12 findings.
 | 11 | Cancelled requests can add to the two in all | Intended, see above. Now written down |
 | 12 | A call outside of the text was dropped without a word | A gap |
 
+## What it costs the editor
+
+`tests/lazarus/measure-discovery.ps1` runs the real main form with the real servers, discovery on and off in pairs. Measured on `7c893e0`, 97 counted natural pairs and 30 forced attempts for each row.
+
+| Added by discovery, p95 in ms | C | C++ | Python | Limit |
+| --- | --- | --- | --- | --- |
+| Definition | +0.5 | -0.8 | -5.6 | 20 |
+| Completion | +3.0 | -1.5 | -11.3 | 20 |
+| Diagnostics after an edit | -0.1 | -0.8 | +0.5 | 20 |
+| Most that one forced attempt added | 44.4 | 29.8 | 58.9 | 500 |
+
+- **Item 7, natural latency: met** on that commit. Only 1 to 3 of 97 commands in a row met a graph request, so this says little about collisions. Differences of a few milliseconds mean nothing.
+- **Item 8, forced contention: not decided.** All 270 commands met a request and none lost its result, but the bench did not note which method. The contract asks for 30 of each.
+- **Item 9, UI stalls: not met as written.** Two steps stalled for over 50 ms and longer than their control: switching views in C (54.1 ms, control 48.6) and resizing in Python (74.3 ms, control 55.4). In other rows the control was the worse one, up to 95.7 ms for resizing in C++, and no step of the engine took over 13.7 ms. That suggests chance, but does not show it.
+
+The bench now aims at a named method, notes how much of each stall the graph used, and no longer gives the cold start to graph-on. The next run uses 20 window rounds for each arm.
+
 ## Test results of the first checkpoint
 
 | Suite | Result |
@@ -113,8 +130,17 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
-6. The performance comparison in the IDE. The semantic probe no longer moves in steps of five and keeps what it confirmed. That compiles, but has not been run.
+6. **The UI stalls of item 9**, see above. The semantic probe no longer moves in steps of five and keeps what it confirmed. That compiles, but has not been run.
 7. The exit condition of M8.3b: a subset of direct uses that is validated, for each server. At present nothing is validated.
+
+## Next: the first validated subset
+
+Section 4 of the [architecture](M8_ARCHITECTURE.md#4-graph-contract) allows simple bindings inside of one document as a start. The strict check of M8.3a (`tests/lazarus/SemanticProof.pas`) let no false edge pass in ten small projects, but it is test code that waits for each answer. The plan:
+
+1. **Only direct uses**, never calls. The place, the function around it and the target are in one open file, and no header is unsaved.
+2. **C first.** Outgoing calls of the caller and the definition at the place must name the same single target, the server must find the same symbol at the target itself, and the place must be in the body and not in the head. C++ also needs the syntax tree, because a template can call another function. Python also needs every binding of the name.
+3. **The check decides from collected answers** and asks nothing itself. The engine asks through the same broker, one request at a time, only for an analysis that the user started. A missing answer leaves the report as it is.
+4. **Tests:** the check in the engine must refuse whatever the strict check refuses, on all fixtures, also the ones made to deceive. Until then the product keeps saying "not validated".
 
 ## Before production
 

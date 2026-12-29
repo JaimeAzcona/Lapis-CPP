@@ -54,7 +54,7 @@ type
 
 implementation
 
-uses LCLType, Generics.Collections;
+uses Windows, LCLType, Generics.Collections;
 
 const RefreshMs = 200;
 
@@ -154,13 +154,17 @@ begin
 end;
 
 procedure TSpiderReports.Timer(Sender: TObject);
+var Began: Int64;
 begin
   if not Visible then begin
     if not FReady() then Exit;
     Visible := True;
     if Assigned(FOnReveal) then FOnReveal(Self);
   end;
-  if FDiscovery.Visible then Update;
+  if not FDiscovery.Visible then Exit;
+  QueryPerformanceCounter(Began);
+  Update;
+  FDiscovery.NoteWork(Began);
 end;
 
 procedure TSpiderReports.Update;

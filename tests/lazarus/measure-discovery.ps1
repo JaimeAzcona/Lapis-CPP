@@ -2,8 +2,8 @@
 # latency of definition, completion and diagnostics with discovery on and off in pairs,
 # and how long the UI thread does not answer. See docs/milestones/M8_ACCEPTANCE.md, items
 # 7 to 9. The window is on a hidden desktop. Do nothing else on the machine meanwhile.
-#   powershell -File tests/lazarus/measure-discovery.ps1 [-Kinds cpp] [-Natural 100] [-Forced 30]
-param([string[]]$Kinds = @('c','cpp','py'), [int]$Natural = 100, [int]$Forced = 30, [int]$Seed = 1,
+#   powershell -File tests/lazarus/measure-discovery.ps1 [-Kinds cpp] [-Natural 100] [-Forced 30] [-Rounds 4]
+param([string[]]$Kinds = @('c','cpp','py'), [int]$Natural = 100, [int]$Forced = 30, [int]$Rounds = 4, [int]$Seed = 1,
     [string]$OutputDir, [string]$Clangd, [string]$PythonTools, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -25,7 +25,7 @@ try {
         $env:Path = "$bin;$sdk;$oldPath"
         $packages = 'components\lazutils\lib','lcl\units','components\synedit\units','components\lazcontrols\lib','components\freetype\lib','components\datetimectrls\lib' |
             ForEach-Object { "-Fu$sdk\$_\x86_64-win64"; "-Fu$sdk\$_\x86_64-win64\win32" }
-        & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -O2 -gl -vw-n-h- -dLAPIS_SPIDER_SEMANTICS -FuSource -FuSource\Lazarus -FiSource -Futests\lazarus $packages "-FU$target\units" "-FE$target" tests\lazarus\DiscoveryBench.lpr > "$target\build.log"
+        & "$bin\fpc.exe" -Mdelphi -FcUTF8 -B -O2 -gl -vw-n-h- -dLAPIS_SPIDER_SEMANTICS -dLAPIS_QUAL_TICKS -FuSource -FuSource\Lazarus -FiSource -Futests\lazarus $packages "-FU$target\units" "-FE$target" tests\lazarus\DiscoveryBench.lpr > "$target\build.log"
         $code = $LASTEXITCODE
         Select-String "$target\build.log" -Pattern 'Error|Fatal|lines compiled' | ForEach-Object Line
         if ($code) { throw "DiscoveryBench does not compile, see $target\build.log" }
@@ -38,8 +38,8 @@ try {
         [void][IO.Directory]::CreateDirectory($profile_)
         [IO.File]::WriteAllLines("$profile_\devcpp.ini", @('[Options]', 'UseClangd=1', 'UseCMake=0', "ClangdPath=$Clangd",
             '[Python]', 'UsePyright=1', "NodePath=$PythonTools\node.exe", "PyrightPath=$PythonTools\package\langserver.index.js"))
-        $seconds = 300 + 14 * 3 * ($Natural + 2 * $Forced)
-        & $runner $seconds "`"$target\DiscoveryBench.exe`" $kind -c `"$profile_`" `"$OutputDir\$kind-work`" `"$OutputDir\$kind.csv`" $Natural $Forced $Seed"
+        $seconds = 300 + 14 * (3 * $Natural + 10 * $Forced) + 60 * $Rounds
+        & $runner $seconds "`"$target\DiscoveryBench.exe`" $kind -c `"$profile_`" `"$OutputDir\$kind-work`" `"$OutputDir\$kind.csv`" $Natural $Forced $Seed $Rounds"
         if ($LASTEXITCODE) { $failed = $true; "FAIL $kind" }
     }
     & python -I -B tests\lazarus\report_discovery.py $OutputDir

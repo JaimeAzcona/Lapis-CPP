@@ -208,6 +208,7 @@ type
     FTicking, FVisible, FGone: Boolean;
     FAlive: PBoolean;
     FStats: TGraphStats;
+    FLastMethod: String;
     procedure Timer(Sender: TObject);
     // Around everything that calls receivers: any of them may free the broker,
     // raise, or come back in. Unguard may run when the broker is gone.
@@ -266,6 +267,7 @@ type
     function InFlight: Integer;
     property Visible: Boolean read FVisible write SetVisible;
     property Stats: TGraphStats read GetStats;
+    property LastMethod: String read FLastMethod; // of the last request sent. Measurement only
     property Stored: IGraphMeter read FMeter;
     // Frees decoder threads that have ended, without waiting for the others.
     class procedure ReapRetired; static;
@@ -1353,6 +1355,7 @@ begin
   Work.Sent := True;
   Work.Deadline := Now + QWord(Limits.RequestMs);
   Inc(FStats.Started);
+  FLastMethod := Work.Intent.Method;
 end;
 
 function TGraphBroker.Hold: TGraphHold;
