@@ -2,7 +2,7 @@
 
 Semantic discovery behind the closed production gate. The rules are in the [acceptance contract](M8_ACCEPTANCE.md). M8.3a is closed, but it was never qualified for performance, see the [closure record](M8_3A_CLOSURE.md).
 
-**State on 2026-12-28:** the broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. The IDE does not use it yet. The gate is closed.
+**State on 2026-12-28:** the broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
 
 ## Defects of the audit
 
@@ -62,6 +62,14 @@ The six attack and blind fixtures were not used to correct the engine. The engin
 - Calls that a server reports without a place were dropped without the right reason.
 - **An answer that covers only a part of the project counted as complete**, for example without a project index. It is now a gap, also if the index is finished while the question runs. For Pyright it is always one: it does not report calls by another name of the function.
 
+## In the IDE
+
+Only in a build with `LAPIS_SPIDER_SEMANTICS`. A list below the graph shows the reports with their places and what is not fully known. *Analyze symbol at cursor*, *Cancel*, *Resume*, *Go to place* and *Go to target* work on it. Each row says that it is not validated. An analysis stays when the user goes to the source and back.
+
+`tests/lazarus/test-ide-discovery.ps1` builds this IDE and drives it on a hidden desktop with both real servers. It passed five times in a row. With clangd suspended, typing went on after 62–105 ms (time until the test saw the change), Cancel worked, and the IDE closed within 150 ms and left no server.
+
+It found that the status said "done" while the last answers were still missing. That is corrected.
+
 ## Test results of the first checkpoint
 
 | Suite | Result |
@@ -86,7 +94,7 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`** in `test-methods.ps1` fails with "differences in indexed: calls", `two.start > two.report`. It did so on 2026-12-26 and 27 too, before this work. A true call is not confirmed, because clangd merges two programs. No false one passes.
-6. The IDE integration, the semantic probe and the performance comparison.
+6. The performance comparison in the IDE. The semantic probe no longer moves in steps of five and keeps what it confirmed. That compiles, but has not been run.
 7. The exit condition of M8.3b: a subset of direct uses that is validated, for each server. At present nothing is validated.
 
 ## Before production

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The part of Spiderweb that shows what the language servers report: progress, the
+// reports with their places, and what is not known. It exists only in builds whose
+// production gate is open, see SpiderDiscovery.
+unit LclSpiderReports;
+
+{$mode delphi}{$H+}
+
+interface
+
+uses Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, EditorPositions, SpiderGraph, SpiderDiscovery;
+
+type
+  TReadyCheck = function: Boolean of object;
+  TReportNavigate = procedure(const Path: String; Line, Column: Integer; Encoding: TLspEncoding) of object;
+
+  TSpiderReports = class(TPanel)
+  private
+    FDiscovery: TSpiderDiscovery;
+    FStatus: TStaticText; // a window of its own, so that a screen reader finds it
+    FAnalyze, FCancel, FResume, FOpenPlace, FOpenTarget: TButton;
+    FList: TListView;
+    FTimer: TTimer;
+    FRows: TArray<TSpiderReport>;
+    FGaps: TArray<String>;
+    FDirty: Boolean;
+    FReady: TReadyCheck;
+    FOnAnalyze, FOnReveal: TNotifyEvent;
+    FOnNavigate: TReportNavigate;
+    procedure Changed(Sender: TObject);
+    procedure Timer(Sender: TObject);
+    procedure RowData(Sender: TObject; Item: TListItem);
+    procedure Selected(Sender: TObject; Item: TListItem; Now: Boolean);
+    procedure Pressed(Sender: TObject);
+    procedure Opened(Sender: TObject);
+    procedure KeyPressed(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure Open(Target: Boolean);
+    procedure UpdateList;
+    procedure UpdateButtons;
+  public
+    // Stays hidden until Ready, so that the graph is painted before these native
+    // controls are made.
+    constructor Create(AOwner: TComponent; Container: TWinControl; Discovery: TSpiderDiscovery;
+      Ready: TReadyCheck); reintroduce;
+    destructor Destroy; override;
+    procedure Update; reintroduce;
+    procedure Say(const Text: String); // until something changes
+    property OnAnalyze: TNotifyEvent read FOnAnalyze write FOnAnalyze;
+    property OnReveal: TNotifyEvent read FOnReveal write FOnReveal;
+    property OnNavigate: TReportNavigate read FOnNavigate write FOnNavigate;
+    property List: TListView read FList;
+    property Status: TStaticText read FStatus;
+  end;
+
+implementation
+
+uses LCLType, Generics.Collections;
+
+const RefreshMs = 200;
+
+function RelationText(Kind: TRelation): String;
+begin
+  if Kind = wrCalls then Result := 'may call' else Result := 'uses';
+end;
+
+constructor TSpiderReports.Create(AOwner: TComponent; Container: TWinControl; Discovery: TSpiderDiscovery;
+  Ready: TReadyCheck);
+var Tools: TFlowPanel;
+
+  function Button(const AName, Title: String): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Name := AName;
+    Result.Parent := Tools;
+    Result.AutoSize := True;
+    Result.Caption := Title;
+    Result.OnClick := Pressed;
+  end;
+
+  procedure Column(const Title: String; Size: Integer);
+  begin
+    with FList.Columns.Add do begin
+      Caption := Title;
+      Width := Scale96ToForm(Size);
+    end;
+  end;
+
+begin
+  inherited Create(AOwner);
+  FDiscovery := Discovery;
+  FReady := Ready;
+  Name := 'SpiderwebReports';
+  Caption := '';
+  Visible := False;
+  Parent := Container;
+  Align := alBottom;
+  Height := Scale96ToForm(190);
+  BevelOuter := bvNone;
+  Tools := TFlowPanel.Create(Self);
+  Tools.Parent := Self;
+  Tools.Align := alTop;
+  Tools.BevelOuter := bvNone;
+  Tools.AutoSize := True;
+  FAnalyze := Button('SpiderwebAnalyze', 'Analyze symbol at cursor');
+  FCancel := Button('SpiderwebCancel', 'Cancel');
+  FResume := Button('SpiderwebResume', 'Resume');
+  FOpenPlace := Button('SpiderwebOpenPlace', 'Go to place');
+  FOpenTarget := Button('SpiderwebOpenTarget', 'Go to target');
+  FStatus := TStaticText.Create(Self);
+  FStatus.Parent := Self;
+  FStatus.Top := Tools.Top + Tools.Height;
+  FStatus.Align := alTop;
+  FStatus.AutoSize := False;
+  FStatus.Height := Scale96ToForm(34);
+  FStatus.ShowAccelChar := False; // a name can contain &
+  FStatus.BorderSpacing.Around := Scale96ToForm(3);
+  FList := TListView.Create(Self);
+  FList.Name := 'SpiderwebReportList';
+  FList.OwnerData := True;
+  FList.ViewStyle := vsReport;
+  FList.ReadOnly := True;
+  FList.RowSelect := True;
+  FList.HideSelection := False;
+  FList.AccessibleName := 'Reports of the language servers';
+  FList.OnData := RowData;
+  FList.OnSelectItem := Selected;
+  FList.OnDblClick := Opened;
+  FList.OnKeyDown := KeyPressed;
+  FList.Parent := Self;
+  FList.Align := alClient;
+  Column('From', 200);
+  Column('Relationship', 90);
+  Column('To', 200);
+  Column('Place', 190);
+  Column('Evidence', 620);
+  FDiscovery.OnChange := Changed;
+  FDirty := True;
+  FTimer := TTimer.Create(Self);
+  FTimer.Interval := RefreshMs;
+  FTimer.OnTimer := Timer;
+end;
+
+destructor TSpiderReports.Destroy;
+begin
+  if FTimer <> nil then FTimer.Enabled := False;
+  if FList <> nil then FList.OnData := nil;
+  FDiscovery.OnChange := nil;
+  inherited Destroy;
+end;
+
+procedure TSpiderReports.Changed(Sender: TObject);
+begin
+  FDirty := True; // the timer shows many changes at once
+end;
+
+procedure TSpiderReports.Timer(Sender: TObject);
+begin
+  if not Visible then begin
+    if not FReady() then Exit;
+    Visible := True;
+    if Assigned(FOnReveal) then FOnReveal(Self);
+  end;
+  if FDiscovery.Visible then Update;
+end;
+
+procedure TSpiderReports.Update;
+begin
+  // A pause begins and ends without a report.
+  if (FStatus.Tag = 0) and (FStatus.Caption <> FDiscovery.Status) then FStatus.Caption := FDiscovery.Status;
+  if FDirty then begin
+    FDirty := False;
+    FStatus.Tag := 0;
+    if FStatus.Caption <> FDiscovery.Status then FStatus.Caption := FDiscovery.Status;
+    UpdateList;
+  end;
+  UpdateButtons;
+end;
+
+procedure TSpiderReports.Say(const Text: String);
+begin
+  FStatus.Caption := Text;
+  FStatus.Tag := 1;
+end;
+
+// Several answers can report the same use. The user sees it once.
+function Distinct(const All: TArray<TSpiderReport>): TArray<TSpiderReport>;
+var Known: TDictionary<String, Boolean>; R: TSpiderReport; Key: String; Count: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(All));
+  Count := 0;
+  Known := TDictionary<String, Boolean>.Create;
+  try
+    for R in All do begin
+      Key := Format('%d|%s|%d:%d|%s|%s|%s|%d:%d|%d', [Ord(R.Relation), R.Path, R.Line, R.Column, R.Source, R.Target,
+        R.TargetPath, R.TargetLine, R.TargetColumn, Ord(R.Outdated)]);
+      if Known.ContainsKey(Key) then Continue;
+      Known.Add(Key, True);
+      Result[Count] := R;
+      Inc(Count);
+    end;
+  finally Known.Free end;
+  SetLength(Result, Count);
+end;
+
+procedure TSpiderReports.UpdateList;
+var Was: TSpiderReport; I, Index: Integer; Had: Boolean;
+begin
+  Index := FList.ItemIndex;
+  Had := (Index >= 0) and (Index <= High(FRows));
+  if Had then Was := FRows[Index];
+  FRows := Distinct(FDiscovery.Reports(FDiscovery.State <> asNone));
+  FGaps := FDiscovery.Gaps;
+  FList.Items.Count := Length(FRows) + Length(FGaps);
+  // The selection stays with its report, not with its number.
+  Index := -1;
+  if Had then
+    for I := 0 to High(FRows) do
+      if (FRows[I].Relation = Was.Relation) and (FRows[I].Line = Was.Line) and (FRows[I].Column = Was.Column) and
+         (FRows[I].Path = Was.Path) and (FRows[I].Target = Was.Target) then begin Index := I; Break end;
+  if FList.ItemIndex <> Index then FList.ItemIndex := Index;
+  FList.Invalidate;
+end;
+
+procedure TSpiderReports.UpdateButtons;
+
+  procedure Enable(Control: TControl; Value: Boolean);
+  begin
+    if Control.Enabled <> Value then Control.Enabled := Value;
+  end;
+
+var Row: Boolean;
+begin
+  Row := (FList.ItemIndex >= 0) and (FList.ItemIndex <= High(FRows));
+  Enable(FCancel, FDiscovery.State = asRunning);
+  Enable(FResume, FDiscovery.CanResume);
+  Enable(FOpenPlace, Row);
+  Enable(FOpenTarget, Row and (FRows[FList.ItemIndex].TargetPath <> ''));
+end;
+
+procedure TSpiderReports.RowData(Sender: TObject; Item: TListItem);
+var I: Integer;
+begin
+  I := Item.Index;
+  Item.Caption := '';
+  Item.SubItems.Clear;
+  if I < 0 then Exit;
+  if I <= High(FRows) then
+    with FRows[I] do begin
+      Item.Caption := Source;
+      Item.SubItems.Add(RelationText(Relation));
+      Item.SubItems.Add(Target);
+      Item.SubItems.Add(Format('%s:%d', [ExtractFileName(Path), Line]));
+      Item.SubItems.Add(Format('%s: %s, not validated', [Provider, Reason]));
+    end
+  else if I - Length(FRows) <= High(FGaps) then begin
+    Item.Caption := 'Not fully known';
+    Item.SubItems.Add('');
+    Item.SubItems.Add('');
+    Item.SubItems.Add('');
+    Item.SubItems.Add(FGaps[I - Length(FRows)]);
+  end;
+end;
+
+procedure TSpiderReports.Selected(Sender: TObject; Item: TListItem; Now: Boolean);
+begin
+  UpdateButtons;
+end;
+
+procedure TSpiderReports.Pressed(Sender: TObject);
+begin
+  if Sender = FAnalyze then begin
+    if Assigned(FOnAnalyze) then FOnAnalyze(Self);
+  end else if Sender = FCancel then FDiscovery.Cancel
+  else if Sender = FResume then FDiscovery.Resume
+  else begin
+    Open(Sender = FOpenTarget); // it can hide this panel
+    Exit;
+  end;
+  Update;
+end;
+
+procedure TSpiderReports.Opened(Sender: TObject);
+begin
+  Open(False);
+end;
+
+procedure TSpiderReports.KeyPressed(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key <> VK_RETURN then Exit;
+  Key := 0;
+  Open(ssCtrl in Shift);
+end;
+
+procedure TSpiderReports.Open(Target: Boolean);
+var R: TSpiderReport;
+begin
+  if (FList.ItemIndex < 0) or (FList.ItemIndex > High(FRows)) or not Assigned(FOnNavigate) then Exit;
+  R := FRows[FList.ItemIndex];
+  if not Target then FOnNavigate(R.Path, R.Line, R.Column, R.Encoding)
+  else if R.TargetPath <> '' then FOnNavigate(R.TargetPath, R.TargetLine, R.TargetColumn, R.Encoding);
+end;
+
+end.

@@ -306,11 +306,17 @@ begin
 end;
 
 procedure TestPassive;
-var B: TBench; Was: Integer;
+var B: TBench; Was: Integer; T: QWord; Early: String;
 begin
   B := TBench.Create;
   try
+    // It says that it is done only when no answer is missing any more.
+    T := GetTickCount64 + 20000;
+    repeat B.Tick until ((B.D.Outlined = 2) and (Pos('to go', B.D.Status) = 0) and (Pos('Looking', B.D.Status) = 0)) or (GetTickCount64 > T);
+    Check(B.D.Broker.InFlight = 0, 'done with an answer missing: ' + B.D.Status);
+    Early := B.Found(False);
     B.Settle('discovery ends by itself');
+    Check(Early = B.Found(False), 'done too early');
     Check(B.D.Outlined = 2, 'both outlines');
     // Each name once for each function. "nowhere" has no definition.
     Check(B.Found(False) = 'use middle leaf main.cpp 6 3'#10'use other leaf other.cpp 3 3'#10 +

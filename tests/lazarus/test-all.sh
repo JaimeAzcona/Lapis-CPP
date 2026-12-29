@@ -31,6 +31,7 @@ grep -a "^  FAIL" $O/transport.log
 $PS tests/lazarus/test-methods.ps1 -Seconds 14400 -Out "$1-methods" > $O/methods.log 2>&1; told methods $?
 $PS tests/lazarus/test-discovery.ps1 > $O/discovery.log 2>&1; told discovery $?
 $PS tests/lazarus/test-discovery-live.ps1 > $O/discovery-live.log 2>&1; told discovery-live $?
+$PS tests/lazarus/test-ide-discovery.ps1 > $O/ide-discovery.log 2>&1; told ide-discovery $?
 $PS tests/lazarus/test-pyright-pauses.ps1 -Out "$1-pauses" > $O/pyright-pauses.log 2>&1; told pyright-pauses $?
 $PS tests/lazarus/test-campaign.ps1 > $O/campaign.log 2>&1; told campaign $?
 python -B tests/lazarus/test_verify_preparation.py > $O/verify-preparation.log 2>&1; told verify-preparation $?

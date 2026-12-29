@@ -9,6 +9,7 @@ interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
   Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, LclResultList, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}, SpiderDiscovery, LclSpiderReports, EditorPositions{$ENDIF}
   {$IFDEF SPIDER_MEMORY_AUDIT}, LMessages{$ENDIF};
 
 type
@@ -88,6 +89,12 @@ type
     FFullItem: TMenuItem;
     FSpiderHost: TSpiderHost;
     FSpiderPane: TSpiderPane;
+    {$IFDEF LAPIS_SPIDER_SEMANTICS}
+    // Test builds only, see docs/milestones/M8_ACCEPTANCE.md. The ordinary program
+    // does not even contain these units.
+    FDiscovery: TSpiderDiscovery;
+    FSpiderReports: TSpiderReports;
+    {$ENDIF}
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
     FShortcuts: TShortcutManager;
@@ -258,6 +265,12 @@ type
     function FindEditor(const Path: String): TEditor;
     procedure OpenFile(const Path: String);
     procedure ReleaseSpiderweb;
+    {$IFDEF LAPIS_SPIDER_SEMANTICS}
+    function DiscoveryFiles: TArray<String>;
+    procedure ReportsShown(Sender: TObject);
+    procedure AnalyzeSymbol(Sender: TObject);
+    procedure OpenReport(const Path: String; Line, Column: Integer; Encoding: TLspEncoding);
+    {$ENDIF}
     // One bounded step of the structural inventory capture that Spiderweb runs on
     // its timer. It reads existing IDE records only; tests drive it to a manifest.
     function CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
@@ -450,6 +463,7 @@ begin
   Category('&View');
   Item('&Spiderweb', '', 0, ShowSpiderweb);
   Item('Show File in Spiderweb', '', 0, ShowFileInSpiderweb);
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}Item('Analyze Symbol in Spiderweb', '', 0, AnalyzeSymbol);{$ENDIF}
   Item('&Full Screen', 'Shift+F11', 0, FullScreenAction);
   FFullItem := Group.Items[Group.Count - 1];
   Item('Integrated Terminal', '', 0, TerminalAction);
@@ -1794,6 +1808,15 @@ begin
       FSpiderPane := TSpiderPane.Create(Self, FSpiderHost.Surface, CaptureSpiderStep, OpenSpiderSource);
       FSpiderPane.OnReveal := ThemeSpiderPart;
       FSpiderPane.OnSelector := ShowSpiderSelector;
+      {$IFDEF LAPIS_SPIDER_SEMANTICS}
+      if Assigned(FLanguage) then begin
+        FDiscovery := TSpiderDiscovery.Create(FLanguage.Servers, DiscoveryFiles);
+        FSpiderReports := TSpiderReports.Create(Self, FSpiderHost.Surface, FDiscovery, FSpiderPane.ControlsShown);
+        FSpiderReports.OnReveal := ReportsShown;
+        FSpiderReports.OnAnalyze := AnalyzeSymbol;
+        FSpiderReports.OnNavigate := OpenReport;
+      end;
+      {$ENDIF}
     end;
     FSpiderHost.SwitchToGraph(True);
   finally
@@ -1803,6 +1826,7 @@ begin
   if Fresh then ThemeControls(FSpiderHost, FPrefs.InterfaceStyle);
   if Assigned(FLanguage) then FLanguage.SourceHidden;
   FSpiderPane.SetActive(True);
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}if FDiscovery <> nil then FDiscovery.Visible := True;{$ENDIF}
   GateSourceCommands;
   if not KeepTerminalFocus then FSpiderPane.FocusCanvas;
 end;
@@ -1825,6 +1849,8 @@ begin
   if (FSpiderHost = nil) or not FSpiderHost.ShowingGraph then Exit;
   {$IFDEF SPIDER_MEMORY_AUDIT}TraceSpiderMemory('reveal_source');{$ENDIF}
   FSpiderPane.SetActive(False);
+  // An analysis waits, and goes on when the graph is shown again.
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}if FDiscovery <> nil then FDiscovery.Visible := False;{$ENDIF}
   FSpiderHost.SwitchToGraph(False);
   // Source can return before the pane reached this part.
   ShowSpiderSelector(nil);
@@ -1857,9 +1883,52 @@ begin
   {$IFDEF SPIDER_MEMORY_AUDIT}
   if FSpiderPane <> nil then TraceSpiderMemory('tab_detaching');
   {$ENDIF}
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}
+  FreeAndNil(FSpiderReports);
+  FreeAndNil(FDiscovery);
+  {$ENDIF}
   FreeAndNil(FSpiderPane);
   FreeAndNil(FSpiderHost);
 end;
+
+{$IFDEF LAPIS_SPIDER_SEMANTICS}
+function TMainForm.DiscoveryFiles: TArray<String>;
+var I: Integer; E: TEditor;
+begin
+  Result := nil;
+  if (Editor <> nil) and (Editor.FileName <> '') then Result := [Editor.FileName];
+  for I := 0 to EditorPageControlLeft.PageCount - 1 do begin
+    E := TEditor(EditorPageControlLeft.Pages[I]);
+    if (E <> Editor) and (E.FileName <> '') then Result := Result + [E.FileName];
+  end;
+end;
+
+// They take a part of the height just after the graph was opened.
+procedure TMainForm.ReportsShown(Sender: TObject);
+begin
+  ThemeSpiderPart(Sender);
+  FSpiderPane.ShowAll;
+end;
+
+// The symbol at the caret of the active editor, which the graph may hide.
+procedure TMainForm.AnalyzeSymbol(Sender: TObject);
+var Why: String; P: TPoint;
+begin
+  if not ShowingGraph then ShowSpiderweb(Sender);
+  if FDiscovery = nil then Exit;
+  if (Editor = nil) or (Editor.FileName = '') then Why := 'Open and save a source file first.'
+  else begin
+    P := Editor.Text.LogicalCaretXY;
+    Why := FDiscovery.Analyze(Editor.FileName, P.Y, P.X);
+  end;
+  if Why <> '' then FSpiderReports.Say(Why);
+end;
+
+procedure TMainForm.OpenReport(const Path: String; Line, Column: Integer; Encoding: TLspEncoding);
+begin
+  FLanguage.OpenLocation(Path, Line, Column, Encoding, True);
+end;
+{$ENDIF}
 
 function TMainForm.CaptureSpiderStep(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean;
 var R: TSpiderRoot; Item: TSpiderItem; P: TPythonFolder; E: TEditor; U: TUnitInfo;

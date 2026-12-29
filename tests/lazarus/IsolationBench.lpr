@@ -803,6 +803,7 @@ begin
     with Bench.Session(Bench.MainFile).Load do WriteLn(Format('load inbox_peak=%d inbox_most=%d frame_peak=%d out_peak=%d side_out_peak=%d waits=%d skipped=%d',
       [InboxPeak, InboxMost, FramePeak, OutPeak, SideOutPeak, Waits, Skipped]));
     Bench.Broker.Free;
+    Bench.QualUnique.Free;
     {$ENDIF}
     WritePeaks;
     WriteLn('rows ', Bench.RowCount);

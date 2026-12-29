@@ -193,6 +193,7 @@ type
     procedure SetActive(Value: Boolean);
     function PartMs(Part: Integer): Double;
     function ControlsShown: Boolean;
+    procedure ShowAll;
     procedure InventoryChanged;
     procedure Locate(const Source: String);
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
@@ -957,6 +958,11 @@ begin
   Result := FPartMs[Part];
 end;
 
+procedure TSpiderPane.ShowAll;
+begin
+  FCanvas.Fit(False);
+end;
+
 function TSpiderPane.ControlsShown: Boolean;
 begin
   Result := FPart > LastPart;
@@ -1203,7 +1209,8 @@ begin
   if FScene.Preview then S := S + ' · inventory in progress';
   if FScene.NodesHidden > 0 then S := S + Format(' · %d hidden branches', [FScene.NodesHidden]);
   if FView.Search <> '' then S := S + Format(' · %d/%d search results', [Length(FScene.Hits),FScene.Matches]);
-  FCoverage.Caption := S + LineEnding + 'Structural membership · semantic relationships unavailable';
+  FCoverage.Caption := S + LineEnding + {$IFDEF LAPIS_SPIDER_SEMANTICS}'Structural membership · reported relationships are listed below'
+    {$ELSE}'Structural membership · semantic relationships unavailable'{$ENDIF};
   if (FScene.RootCount = 0) and not FScene.Preview then
     FCoverage.Caption := FCoverage.Caption + LineEnding +
       'Open a project, a Python folder or a file to see its structure here.';

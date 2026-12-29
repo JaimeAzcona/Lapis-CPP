@@ -402,7 +402,6 @@ function LspPollMs: Cardinal;
 
 // When the editor last asked a server for something or changed a document.
 function LspActivity: QWord;
-function LspActivityGeneration: Int64;
 procedure NoteLspActivity;
 {$ENDIF}
 
@@ -410,7 +409,6 @@ implementation
 
 {$IFDEF FPC}
 var
-  ActivityGeneration: Int64;
   LastActivity: QWord;
   Connected: Integer; // clients whose threads may still run. UI thread
 
@@ -419,15 +417,9 @@ begin
   Result := LastActivity;
 end;
 
-function LspActivityGeneration: Int64;
-begin
-  Result := InterlockedExchangeAdd64(ActivityGeneration, 0);
-end;
-
 procedure NoteLspActivity;
 begin
   LastActivity := GetTickCount64;
-  InterlockedIncrement64(ActivityGeneration);
 end;
 
 function LspPollMs: Cardinal;

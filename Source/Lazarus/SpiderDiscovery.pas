@@ -15,7 +15,7 @@ unit SpiderDiscovery;
 
 interface
 
-uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, SpiderGraph, SpiderBroker;
+uses Classes, SysUtils, ExtCtrls, Generics.Collections, LspSession, LspManager, LspCapabilities, LspLocations, EditorPositions, SpiderGraph, SpiderBroker;
 
 const
   // The production gate, see docs/milestones/M8_ACCEPTANCE.md. Only a test build opens
@@ -54,6 +54,7 @@ type
     Line, Column: Integer; // from 1, Column in the units of the server
     TargetPath: String;
     TargetLine, TargetColumn: Integer;
+    Encoding: TLspEncoding; // of both columns
     Outdated: Boolean;
   end;
 
@@ -173,6 +174,7 @@ type
     procedure Store(Question: TQuestion; Relation: TRelation; const Scope: String; const Facts: TArray<TWebFact>;
       Count, Mapped: Integer; Capped: Boolean; const Reason: String = '');
     procedure Gap(Question: TQuestion; Answer: TAnswer; const Reason: String);
+    function EncodingOf(Lease: QWord): TLspEncoding;
     function Place(const Path, Text: String; Line, Column: Integer; out Seed: TSeed): Boolean;
     function SeedMoved: Boolean;
   protected
@@ -233,7 +235,7 @@ function CalledNames(const Text: String; Python: Boolean): TArray<TNamePlace>;
 
 implementation
 
-uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments, EditorPositions;
+uses Windows, StrUtils, Generics.Defaults, fpjson, jsonparser, FpcJsonAccess, LspClient, LspDocuments;
 
 const
   LongestText = 262144; // read for names, and outlined without the user
@@ -1777,7 +1779,7 @@ begin
 end;
 
 function TSpiderDiscovery.Status: String;
-var F: TFile; Left, Unasked: Integer; Q: TQuestion; Waits: Boolean;
+var F: TFile; Left, Unasked: Integer; Q: TQuestion; Waits, Seeks: Boolean;
 
   function Pause: String;
   begin
@@ -1810,14 +1812,21 @@ begin
       Exit;
     end;
   end;
+  if FOpen.Count = 0 then Exit('No language server is running for an open file.');
   Unasked := 0;
-  for F in FOpen do Inc(Unasked, F.Unasked);
-  Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count, 'open file', 'open files')]);
-  if FPassive.Count + FStoring.Count > 0 then begin
-    if FPassiveCount >= DiscoveryQuestions then
-      Result := Result + ' ' + Several(FPassive.Count, 'name was', 'names were') + ' not asked, there are too many.'
-    else Result := Result + ' ' + Several(FPassive.Count + FStoring.Count, 'question', 'questions') + ' to go.' + Pause;
+  Seeks := False;
+  for F in FOpen do begin
+    Inc(Unasked, F.Unasked);
+    Seeks := Seeks or (F.Seek and (F.Outlined = FEpoch));
   end;
+  Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count, 'open file', 'open files')]);
+  // What was sent is not known yet either.
+  Left := FPassive.Count + FStoring.Count + FAsked.Count;
+  if Left > 0 then begin
+    if (FPassiveCount >= DiscoveryQuestions) and (Left = FPassive.Count) then
+      Result := Result + ' ' + Several(FPassive.Count, 'name was', 'names were') + ' not asked, there are too many.'
+    else Result := Result + ' ' + Several(Left, 'question', 'questions') + ' to go.' + Pause;
+  end else if Seeks then Result := Result + ' Looking for the names that they use.';
   if Unasked > 0 then Result := Result + ' ' + Several(Unasked, 'more place was', 'more places were') + ' left out.';
 end;
 
@@ -1830,6 +1839,15 @@ begin
   while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Line := Line * 10 + Ord(S[I]) - 48; Inc(I) end;
   Inc(I);
   while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Column := Column * 10 + Ord(S[I]) - 48; Inc(I) end;
+end;
+
+// What is not known any more is counted as most servers do.
+function TSpiderDiscovery.EncodingOf(Lease: QWord): TLspEncoding;
+var I: Integer;
+begin
+  Result := lpeUtf16;
+  for I := 0 to FServers.Count - 1 do
+    if QWord(FServers.Items[I].Lease) = Lease then Result := FServers.Items[I].Encoding;
 end;
 
 function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer): TArray<TSpiderReport>;
@@ -1856,6 +1874,7 @@ begin
     R.TargetLine := L + 1;
     R.TargetColumn := C + 1;
     R.Provider := F.Provider;
+    R.Encoding := EncodingOf(F.Session);
     R.Outdated := (F.Fence < FGraph.Fence) or (F.SiteState = wfStale);
     if R.Outdated then R.Reason := 'from before the last change'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that is not open'
@@ -1869,7 +1888,7 @@ begin
 end;
 
 function TSpiderDiscovery.Gaps(Limit: Integer): TArray<String>;
-var I: Integer; C: TCoverage; S: String;
+var I: Integer; C: TCoverage; S, What: String; K: TQuestionKind;
 begin
   Result := nil;
   for I := 0 to FGraph.CoverageCount - 1 do begin
@@ -1882,7 +1901,9 @@ begin
     if C.Stale then S := 'not asked again since the last change'
     else if C.Capped or (C.AdmissionLoss <> alNone) then S := 'cut off, there is more'
     else if (S = '') and (C.Unmaterialized > 0) then S := Several(C.Unmaterialized, 'item was', 'items were') + ' not understood';
-    Result := Result + [Copy(C.Scope, 1, Pos('|', C.Scope + '|') - 1) + ': ' + S];
+    What := Copy(C.Scope, 1, Pos('|', C.Scope + '|') - 1);
+    for K := Low(K) to High(K) do if What = MethodOf[K] then What := TitleOf[K];
+    Result := Result + [What + ': ' + S];
   end;
 end;
 

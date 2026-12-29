@@ -85,14 +85,16 @@ begin
       Line := StreamLine + Asked mod 20;
     if (GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
        (GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1') then begin
-      // Avoid repeating confirmed or still-pending sites in this exploratory probe.
+      // Always the first site that is neither confirmed nor pending. A place that
+      // moved with each request made steps of five when an edit took back the four
+      // that waited, and five steps through twenty sites reach only four of them.
       Found := False;
       for J := 0 to 19 do begin
-        Line := StreamLine + (Asked + J) mod 20;
+        Line := StreamLine + J;
         Busy := QualUnique.ContainsKey(Line);
         if not Busy then for Pending in QualLines.Values do
           if Pending.Line = Line then begin Busy := True; Break end;
-        if not Busy then begin Inc(Asked, J); Found := True; Break end;
+        if not Busy then begin Found := True; Break end;
       end;
       if not Found then Exit;
     end;
@@ -241,8 +243,12 @@ begin
     Need(GraphTickTracking, 'qualification tick tracking requires -dLAPIS_QUAL_TICKS');
     CheckFixtureParser;
     QualLines := TDictionary<Int64, TQualAttempt>.Create;
-    QualUnique := TDictionary<Integer, Boolean>.Create;
-    QualRejected := 0;
+    // What is confirmed stays so from one attempt to the next. Each ends with an
+    // undo, so the sites have the same text again.
+    if QualUnique = nil then begin
+      QualUnique := TDictionary<Integer, Boolean>.Create;
+      QualRejected := 0;
+    end;
   end;
   if GetEnvironmentVariable('LAPIS_QUAL_FAIR_20') = '1' then begin
     Need((GetEnvironmentVariable('LAPIS_QUAL_RELATIONSHIPS') = '1') and
@@ -271,7 +277,6 @@ begin
   Streaming := False;
   Broker.CancelAll;
   FreeAndNil(QualLines);
-  FreeAndNil(QualUnique);
   Broker.Limits := Harsh;
   Broker.BeginBatch(MaxInt);
 end;
