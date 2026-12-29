@@ -1016,6 +1016,27 @@ begin
   finally Inputs.Free end;
 end;
 
+// A definition file that somebody wrote. The linker gives every export a number, and it
+// writes nothing else into this section. Without one it is not the linker's.
+function OwnDefinitions(const Path: String): Boolean;
+var Line, S: String; InExports: Boolean; I: Integer;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  InExports := True; // text before any section
+  for Line in TFile.ReadAllText(Path).Split([#10]) do begin
+    S := Trim(Line);
+    if (S = '') or (S[1] = ';') then Continue;
+    if MatchText(S, ['EXPORTS']) then begin InExports := True; Continue end;
+    if MatchText(Copy(S, 1, Pos(' ', S + ' ') - 1), ['LIBRARY', 'NAME', 'DESCRIPTION', 'STACKSIZE', 'HEAPSIZE', 'VERSION', 'SECTIONS', 'IMPORTS']) then begin
+      InExports := False;
+      Continue;
+    end;
+    I := Pos(' @', S);
+    if InExports and ((I = 0) or (I + 2 > Length(S)) or not (S[I + 2] in ['0'..'9'])) then Exit(True);
+  end;
+end;
+
 function TDevProject.OutputPaths(Profile: TdevCompilerSet; const Settings: TCompilerFlags;
   Clean, UseMake: Boolean; out Rc: String): TArray<String>;
 var U: TUnitInfo; ObjDir, LibBase: String; Index, Count: Integer;
@@ -1044,7 +1065,9 @@ begin
     Add(FTarget);
     if FOptions.typ = dptDyn then begin
       LibBase := ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget);
-      Add(ChangeFileExt(LibBase, '.def'));
+      if not OwnDefinitions(ChangeFileExt(LibBase, '.def')) then Add(ChangeFileExt(LibBase, '.def'))
+      else if not Clean then
+        raise Exception.Create('Existing project file would be overwritten: ' + ChangeFileExt(LibBase, '.def'));
       Add(ChangeFileExt(LibBase, '.a'));
     end;
   end;

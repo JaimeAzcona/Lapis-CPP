@@ -20,6 +20,7 @@ told() {
 }
 echo "at $(git log --oneline -1)"
 for t in Isolation "Core -Toolchains" IDE; do n=${t%% *}; $PS scripts/build-lazarus.ps1 -Target $t > $O/$n.log 2>&1; told $n $?; done
+$PS tests/lazarus/test-release-projects.ps1 -Toolchains > $O/projects.log 2>&1; told projects $?
 "$H" 1700 "$PS $W\\scripts\\build-lazarus.ps1 -Target EditorTests -Toolchains" > $O/editor.log 2>&1; told editor $?
 for m in documents spider-host spider-python language-guards; do mkdir -p $O/cfg-$m; "$H" 900 "\"$E\" --$m -c \"$WO\\cfg-$m\"" > $O/$m.log 2>&1; told $m $?; done
 for s in test-python test-recovery test-diagnostics test-spider-debug; do "$H" 1900 "$PS $W\\tests\\lazarus\\$s.ps1" > $O/$s.log 2>&1; told $s $?; done

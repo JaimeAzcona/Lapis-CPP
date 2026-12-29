@@ -3302,7 +3302,7 @@ begin
     Statusbar.SimpleText := 'Wait until building and debugging finish.';
     Exit;
   end;
-  D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1);
+  D := TNewProjectDialog.CreateFor(TemplateDirectory, FPrefs.DefCpp, FProjectNumber + 1, cmbCompilers.Text);
   try
     if D.ShowModal <> mrOK then Exit;
     if Assigned(FProject) and not D.SourceOnly then begin

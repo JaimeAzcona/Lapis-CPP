@@ -102,7 +102,7 @@ begin
   Compiler.AutoSize := False;
   Compiler.SetBounds(12, 400, 536, 26);
   Compiler.ShowAccelChar := False;
-  if CompilerName = '' then Compiler.Caption := 'Before building, choose a compiler in Tools > Toolchain Setup.'
+  if CompilerName = '' then Compiler.Caption := 'No compiler is selected. Choose one in the toolbar before building.'
   else Compiler.Caption := 'Active compiler: ' + CompilerName;
   Compiler.Hint := Compiler.Caption;
   Compiler.ShowHint := True;

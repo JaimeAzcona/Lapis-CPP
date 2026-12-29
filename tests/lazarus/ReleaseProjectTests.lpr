@@ -278,6 +278,66 @@ begin
   Check(Failures = 0, IntToStr(Failures) + ' compatibility checks failed');
 end;
 
+// Files that a user wrote by hand under the names that a build or a clean uses. Whatever
+// the action does or refuses, their text stays.
+procedure Handwritten(Profile: TdevCompilerSet);
+const Mine = 'written by hand';
+var Folder: String; Failures, Number: Integer;
+  procedure Test(const Options, Unit_, FileName: String; Built: Boolean);
+  var Action: TBuildAction; P: TDevProject; B: TBuild; Log: TBuildLog; Deadline: QWord; Refused: String; Ok: Boolean;
+  begin
+    for Action in [baCompile, baRebuild, baClean, baDebug] do begin
+      Inc(Number);
+      Folder := Root + 'Hand ' + IntToStr(Number) + '\';
+      ForceDirectories(Folder);
+      TFile.WriteAllText(Folder + 'main.c', 'int two(void){return 2;}'#10'int main(void){return 0;}'#10);
+      TFile.WriteAllText(Folder + 'app.dev', '[Project]'#13#10'Ver=2'#13#10'IsCpp=0'#13#10 + Options + #13#10 +
+        'UnitCount=1'#13#10'[Unit1]'#13#10'FileName=main.c'#13#10 + Unit_);
+      TFile.WriteAllText(Folder + FileName, Mine);
+      Refused := '';
+      P := TDevProject.Create(Folder + 'app.dev');
+      Log := TBuildLog.Create;
+      B := TBuild.Create('', Log.Line, Log.Finish);
+      try
+        B.CaptureOutput := True;
+        try
+          B.Start(Profile, P.Source, Action, P);
+          Deadline := GetTickCount64 + 45000;
+          while not Log.Done and (GetTickCount64 < Deadline) do CheckSynchronize(10);
+          if not Log.Done then begin
+            B.Cancel;
+            while not Log.Done do CheckSynchronize(10);
+            Refused := 'Timeout';
+          end;
+        except on E: Exception do Refused := E.Message end;
+        Ok := FileExists(Folder + FileName) and (TFile.ReadAllText(Folder + FileName) = Mine);
+        // A refusal names the file. Otherwise the action has to work next to it.
+        if Refused <> '' then Ok := Ok and (Pos(FileName, Refused) > 0) and not Built
+        else Ok := Ok and (Log.Success or not Built);
+        Inc(Checks);
+        if not Ok then begin
+          Inc(Failures);
+          WriteLn('[FAIL] hand-written ', FileName, ' ', Action, ' ', Options.Replace(#13#10, ' '), ' ', Refused, LineEnding, Log.Output);
+        end;
+      finally B.Free; Log.Free; P.Free end;
+    end;
+  end;
+const Version = 'Type=1'#13#10'IncludeVersionInfo=1';
+begin
+  Failures := 0;
+  Number := 0;
+  Test(Version, '', 'app.exe.Manifest', True);
+  Test(Version + #13#10'SupportXPThemes=1', '', 'app.exe.Manifest', False);
+  Test(Version, '', 'app_private.rc', False);
+  Test(Version, '', 'app_private.h', False);
+  Test('Type=1', '', 'Makefile.win', True);
+  Test('Type=1', 'OverrideBuildCmd=1'#13#10'BuildCmd=$(CC) -c main.c -o main.o'#13#10, 'Makefile.win', False);
+  Test('Type=1', '', 'app.def', True);
+  Test('Type=3', '', 'libapp.def', False);
+  Check(Failures = 0, IntToStr(Failures) + ' hand-written files were not safe');
+  WriteLn('[PASS] hand-written files');
+end;
+
 var Profile: TdevCompilerSet; Cpp: Boolean;
 begin
   SetMultiByteConversionCodePage(CP_UTF8);
@@ -305,6 +365,7 @@ begin
           Build(Cpp, True, Profile);
           Build(Cpp, False, Profile);
         end;
+        Handwritten(Profile);
         Compatibility(Profile);
       finally Profile.Free end;
     end;
