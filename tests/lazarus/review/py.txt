@@ -1,0 +1,960 @@
+### basic
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return @{>t<c}t() + len("ü日本😀") + @{>t<c}t()
+class K:
+    def @{m}m(self): return 1
+    def @{n}n(self): return self.@{>m<n}m() + @{>t<n}t()
+### import-same-name
+--- a.py
+def @{t}t(): return 1
+import t
+def @{c}c(): return @{!}t()
+### import-same-dotted
+--- a.py
+def @{t}t(): return 1
+import t.sub
+def @{c}c(): return @{!}t()
+### import-exists
+--- a.py
+def @{t}t(): return 1
+import t
+def @{c}c(): return @{!}t()
+--- t.py
+x = 1
+### import-in-function
+--- a.py
+def @{t}t(): return 1
+def @{c}c():
+    import t
+    return @{!}t()
+def @{d}d():
+    global t
+    import t
+def @{e}e(): return @{!}t()
+### class-import
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    import t
+    def @{c}c(self): return self.@{!}t()
+### class-import-dotted
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    import t.sub
+    def @{c}c(self): return self.@{!}t()
+### class-import-exists
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    import t
+    def @{c}c(self): return self.@{!}t()
+--- t.py
+x = 1
+### class-from
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    from os import getcwd as t
+    def @{c}c(self): return self.@{!}t()
+### class-match
+--- a.py
+import os
+class K:
+    def @{t}t(self): return 1
+    match os.environ:
+        case t: pass
+    def @{c}c(self): return self.@{!}t()
+### class-match-star
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    match sys.argv:
+        case [_, *t]: pass
+    def @{c}c(self): return self.@{!}t()
+### class-match-double-star
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    match {"a": 1}:
+        case {"a": 1, **t}: pass
+    def @{c}c(self): return self.@{!}t()
+### class-match-as
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    match sys.argv:
+        case list() as t: pass
+    def @{c}c(self): return self.@{!}t()
+### class-match-class
+--- a.py
+import sys
+class P:
+    __match_args__ = ("x",)
+    x = 5
+class K:
+    def @{t}t(self): return 1
+    match P():
+        case P(t): pass
+    def @{c}c(self): return self.@{!}t()
+### module-match
+--- a.py
+import sys
+def @{t}t(): return 1
+match sys.argv:
+    case [_, *t]: pass
+def @{c}c(): return @{!}t()
+### function-match
+--- a.py
+import sys
+def @{t}t(): return 1
+def @{c}c():
+    match sys.argv:
+        case [_, *t]: pass
+    return @{!}t()
+def @{d}d():
+    global t
+    match sys.argv:
+        case t: pass
+### class-for
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    for t in (1, 2): pass
+    def @{c}c(self): return self.@{!}t()
+### class-with
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    with open("x") as t: pass
+    def @{c}c(self): return self.@{!}t()
+### class-with-tuple
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    with open("x") as (t, u): pass
+    def @{c}c(self): return self.@{!}t()
+### class-except
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    try: pass
+    except Exception as t: pass
+    def @{c}c(self): return self.@{!}t()
+### class-del
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    del t
+    def @{c}c(self): return self.@{!}t()
+### class-del-tuple
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def u(self): return 1
+    del (u, t)
+    def @{c}c(self): return self.@{!}t()
+### class-walrus
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    print(t := 5)
+    def @{c}c(self): return self.@{!}t()
+### class-type
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    type t = int
+    def @{c}c(self): return self.@{!}t()
+### class-inner-class
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    class t: pass
+    def @{c}c(self): return self.@{!}t()
+### class-twice
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{t2}t(self): return 2
+    def @{c}c(self): return self.@{>t2<c}t()
+### class-conditional
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    if len(sys.argv) > 1:
+        def @{t2}t(self): return 2
+    def @{c}c(self): return self.@{!}t()
+### class-conditional-else
+--- a.py
+import sys
+class K:
+    if len(sys.argv) > 1:
+        def @{t2}t(self): return 2
+    else:
+        def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+### class-except-def
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    try: import nothing
+    except ImportError:
+        def @{t2}t(self): return 2
+    def @{c}c(self): return self.@{!}t()
+### class-annotated
+--- a.py
+from typing import Callable
+class K:
+    t: Callable[[], int]
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+### class-annotated-later
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def __init__(self):
+        self.t = lambda: 5
+### class-annotated-set
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def __init__(self):
+        self.t: object = lambda: 5
+### class-self-tuple
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def __init__(self):
+        (self.t, self.u) = (1, 2)
+        [self.t, *self.t] = (1, 2)
+### class-self-for
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def __init__(self):
+        for self.t in (1, 2): pass
+### class-self-with
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def __init__(self):
+        with open("x") as self.t: pass
+### class-self-del
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+del K.t
+### class-set-outside
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+K.t = lambda self: 2
+### class-set-outside-comprehension
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+[0 for K.t in (lambda self: 2,)]
+### class-set-instance
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+k = K()
+k.t = lambda: 2
+k.t += 1
+### mangled
+--- a.py
+class K:
+    def @{t}__t(self): return 1
+    def @{c}c(self): return self.@{>t<c}__t()
+### mangled-set
+--- a.py
+class K:
+    def @{t}__t(self): return 1
+    def @{c}c(self): return self.@{!}__t()
+K._K__t = lambda self: 2
+### mangled-set-inside
+--- a.py
+class K:
+    def @{t}__t(self): return 1
+    def @{c}c(self): return self.@{!}__t()
+    def _K__t(self): return 2
+### mangled-self
+--- a.py
+class K:
+    def @{t}__t(self): return 1
+    def __init__(self): self._K__t = lambda: 3
+    def @{c}c(self): return self.@{!}__t()
+### mangled-global
+--- a.py
+def @{t}__t(): return 1
+class K:
+    def @{c}c(self): return @{!}__t()
+def @{d}d(): return @{>t<d}__t()
+### mangled-global-two
+--- a.py
+def @{t}__t(): return 1
+def @{u}_K__t(): return 2
+class K:
+    def @{c}c(self): return @{!}__t()
+### mangled-local
+--- a.py
+class K:
+    def @{c}c(self):
+        def @{t}__t(): return 1
+        return @{>t<c}__t()
+### self-rebound
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self, o):
+        self = o
+        return self.@{!}t()
+### self-rebound-annotated
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self: "K", o):
+        self = o
+        return self.@{!}t()
+### self-rebound-annotated-any
+--- a.py
+from typing import Any
+import json
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self: "K"):
+        self = json.loads("1")
+        return self.@{!}t()
+### self-rebound-loop
+--- a.py
+class K:
+    next: "K"
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        while self.@{>t<c}t(): self = self.next
+        for self in [K()]: self.@{>t<c}t()
+### self-not-first
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(x): return x.@{!}t()
+    c = staticmethod(c)
+### self-static-later
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+    d = staticmethod(c)
+### self-lambda
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        f = lambda self: self.@{!}t()
+        return f(1), [self.@{!}t() for self in [1, 2]]
+### self-inner
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        def @{i}i(self): return self.@{!}t()
+        def @{j}j(): return self.t()
+        class L:
+            def @{x}t(self): return 5
+            def @{y}y(self): return self.@{>x<y}t()
+        return @{>i<c}i(1)
+### self-class-reassigned
+--- a.py
+class M:
+    def @{x}t(self): return 5
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        self.__class__ = M
+        return self.@{!}t()
+### base-in-file
+--- a.py
+class A:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+class B(A):
+    def @{d}d(self): return self.t()
+### base-property
+--- a.py
+class A:
+    @property
+    def @{t}t(self): return lambda: 1
+    def @{c}c(self): return self.@{!}t()
+### property-later
+--- a.py
+class A:
+    def @{t}t(self): return lambda: 1
+    t = property(t)
+    def @{c}c(self): return self.@{!}t()
+### property-two-steps
+--- a.py
+class A:
+    def @{t}t(self): return lambda: 1
+    u = property(t)
+    def @{c}c(self): return self.@{>t<c}t()
+### global-in-class
+--- a.py
+class A:
+    global t
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+    def @{d}d(self): return @{>t<d}t(self)
+### class-scope-bare
+--- a.py
+class A:
+    def @{t}t(self=None): return 1
+    def @{c}c(self): return @{!}t()
+### class-scope-outer
+--- a.py
+def @{g}t(): return 0
+class A:
+    def @{t}t(self): return 1
+    def @{c}c(self): return @{>g<c}t() + self.@{>t<c}t()
+### conditional-defs
+--- a.py
+import sys
+if len(sys.argv) > 1:
+    def @{t}t(): return 1
+else:
+    def @{t2}t(): return 2
+def @{c}c(): return @{!}t()
+### try-import
+--- a.py
+try:
+    from fast import t
+except ImportError:
+    def @{t}t(): return 1
+def @{c}c(): return @{!}t()
+### try-import-as
+--- a.py
+try:
+    import fast as t
+except ImportError:
+    def @{t}t(): return 1
+def @{c}c(): return @{!}t()
+### try-import-plain
+--- a.py
+try:
+    import t
+except ImportError:
+    def @{t}t(): return 1
+def @{c}c(): return @{!}t()
+### platform
+--- a.py
+import sys
+if sys.platform == "linux":
+    def @{t}t(): return 1
+else:
+    def @{t2}t(): return 2
+def @{c}c(): return @{!}t()
+### type-checking
+--- a.py
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    def @{t}t(): return 1
+else:
+    from os import getcwd as t
+def @{c}c(): return @{!}t()
+### version
+--- a.py
+import sys
+if sys.version_info >= (3, 0):
+    def @{t}t(): return 1
+else:
+    t = None
+def @{c}c(): return @{!}t()
+### unreachable
+--- a.py
+def @{t}t(): return 1
+def @{d}d():
+    global t
+    return 1
+    t = 5
+def @{c}c():
+    return 1
+    @{!}t()
+### unreachable-match
+--- a.py
+import sys
+def @{t}t(): return 1
+if sys.platform == "linux":
+    match sys.argv:
+        case t: pass
+def @{c}c(): return @{!}t()
+### nested-global-def
+--- a.py
+def @{t}t(): return 1
+def @{d}d():
+    global t
+    def @{t2}t(): return 2
+def @{c}c(): return @{!}t()
+### nested-global-class
+--- a.py
+def @{t}t(): return 1
+def @{d}d():
+    global t
+    class t: pass
+def @{c}c(): return @{!}t()
+### nested-global-import
+--- a.py
+def @{t}t(): return 1
+def @{d}d():
+    global t
+    import t
+def @{c}c(): return @{!}t()
+### nonlocal
+--- a.py
+def @{c}c():
+    def @{t}t(): return 1
+    def @{d}d():
+        nonlocal t
+        t = lambda: 5
+    @{>d<c}d()
+    return @{!}t()
+### nested-order
+--- a.py
+def @{c}c():
+    def @{t}t(): return 1
+    a = @{!}t()
+    def @{t2}t(): return 2
+    return @{>t2<c}t()
+### nested-loop
+--- a.py
+def @{c}c():
+    for i in range(2):
+        def @{t}t(): return 1
+        @{!}t()
+        def @{t2}t(): return 2
+        @{>t2<c}t()
+### nested-del
+--- a.py
+def @{c}c():
+    def @{t}t(): return 1
+    del t
+    return @{!}t()
+### nested-param
+--- a.py
+def @{t}t(): return 1
+def @{c}c(t): return @{!}t()
+def @{d}d(*t): return @{!}t()
+### comprehension-scope
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return [@{!}t() for t in (len, max)] + [@{>t<c}t()]
+### type-params
+--- a.py
+def @{t}t(): return 1
+def @{c}c[t](x: t): return @{!}t()
+class K[t]:
+    def @{d}d(self): return @{!}t()
+### type-params-other
+--- a.py
+def @{t}t(): return 1
+def @{c}c[A](x: A): return @{>t<c}t()
+### type-statement
+--- a.py
+def @{t}t(): return 1
+type t = int
+def @{c}c(): return @{!}t()
+### aug
+--- a.py
+def @{t}t(): return 1
+def @{d}d():
+    global t
+    t += 1
+def @{c}c(): return @{!}t()
+### decorated
+--- a.py
+import functools
+@functools.cache
+def @{t}t(): return 1
+@functools.cache
+def @{c}c(): return @{!}t()
+def @{u}u(): return 1
+@functools.cache
+def @{d}d(): return @{>u<d}u()
+### overloads
+--- a.py
+from typing import overload
+@overload
+def t(x: int) -> int: ...
+@overload
+def t(x: str) -> str: ...
+def @{t}t(x): return x
+def @{c}c(): return @{!}t(1)
+### fstrings
+--- a.py
+def @{t}t(x=0): return 1
+def @{c}c(w=1): return f"{@{>t<c}t()!r:>{@{>t<c}t(w)}} {{t()}} {'t()'} {"t()"} {w=} {w:%H:%M}" + f'{ {"a": @{>t<c}t()}["a"] }' + rf"\{@{>t<c}t()}" + F"""{
+  @{>t<c}t() # t()
+}"""
+### fstring-names
+--- a.py
+def @{t}t(x=0): return 1
+def @{c}c(): return f"\N{BULLET} t() {t()}"
+### fstring-escape
+--- a.py
+def @{t}t(x=0): return 1
+def @{c}c(): return f"\{@{>t<c}t()}" + f"\\{@{>t<c}t()}" + rf"\"{@{>t<c}t()}" + f"{'\"'}{@{>t<c}t()}"
+### prefixes
+--- a.py
+def @{t}t(x=0): return 1
+def @{c}c(x): return @{>t<c}t() if"t()"else @{>t<c}t() or"t()"or B"t()" + Rb"\"t()" + br'''t()''' or u"t()" or not"t()"
+### prefix-hides
+--- a.py
+import sys
+def @{t}t(): return 1
+x = 1 if"{'"else 2
+if sys.platform == "linux": t = 5 #'}"
+def @{c}c(): return @{!}t()
+### prefix-if-brace
+--- a.py
+def @{t}t(): return 1
+x = 1 if"{"else 2
+def @{c}c(): return @{>t<c}t()
+### lines
+--- a.py
+def @{t}t(): return 1
+def \
+  @{c}c(a = (1,
+  2)) \
+  : return @{>t<c}t() + \
+     @{>t<c}t(); @{>t<c}t(); x = """
+t() """; @{>t<c}t()
+### formfeed
+--- a.py
+def @{t}t(): return 1
+
+class K:
+
+    def @{m}m(self): return 1
+
+    def @{c}c(self): return @{>t<c}t() + self.@{>m<c}m()
+### formfeed-real
+--- a.py
+def @{t}t(): return 1
+
+class K:
+    def @{m}m(self): return 1
+    def @{x}x(self): return 1
+    def @{c}c(self): return @{>t<c}t() + self.@{>m<c}m()
+### lines-plain
+--- a.py
+def @{t}t(): return 1
+def @{c}c(a = (1,
+  2)) \
+  : return @{>t<c}t() + \
+     @{>t<c}t(); @{>t<c}t(); x = """
+t() """; @{>t<c}t()
+### tabs
+--- a.py
+class K:
+	def @{t}t(self): return 1
+	def @{c}c(self): return self.@{>t<c}t()
+def @{u}u(): return 1
+def @{d}d():
+	return @{>u<d}u()
+### crlf crlf
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        return self.@{>t<c}t()
+def @{u}u(): return 1
+def @{d}d():
+    return @{>u<d}u() + \
+      @{>u<d}u()
+### cookie
+--- a.py
+# -*- coding: latin-1 -*-
+def @{t}t(): return "é"
+def @{c}c(): return @{>t<c}t()
+### cells
+--- a.py
+# %%
+def @{t}t(): return 1
+# %% second
+def @{c}c(): return @{!}t()
+# %%
+def @{t2}t(): return 2
+### non-ascii-names
+--- a.py
+def @{t}t(): return 1
+größe = 5
+def @{c}c(): return @{!}t()
+### slots
+--- a.py
+class K:
+    __slots__ = ("x",)
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+### metaclass
+--- a.py
+class M(type):
+    def @{t}t(cls): return 1
+    def @{c}c(cls): return cls.@{>t<c}t()
+class K(metaclass=M):
+    def @{u}u(self): return 2
+    def @{d}d(self): return self.@{>u<d}u()
+### classmethods
+--- a.py
+class K:
+    @classmethod
+    def @{t}t(cls): return 1
+    @classmethod
+    def @{c}c(cls): return cls.@{!}t()
+    def @{u}u(self): return 1
+    def __new__(cls): return cls.@{!}u(cls)
+### namedtuple-enum
+--- a.py
+from enum import Enum
+from typing import NamedTuple, Protocol
+class E(Enum):
+    A = 1
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+class P(Protocol):
+    def @{p}p(self): ...
+    def @{d}d(self): return self.@{>p<d}p()
+### keyword-argument
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return max(t=1) + @{!}t()
+### subclass-overrides
+--- a.py
+class A:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+class B(A):
+    t = None
+### subclass-dynamic
+--- a.py
+class A:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+B = type("B", (A,), {"t": 1})
+### caller-twice
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return @{!}t()
+def @{c2}c(): return @{>t<c2}t()
+### caller-in-condition
+--- a.py
+def @{t}t(): return 1
+if t():
+    def @{c}c(): return @{>t<c}t()
+else:
+    def @{d}d(): return @{>t<d}t()
+### property-inside
+--- a.py
+def @{t}t(): return 1
+def @{c}c():
+    class L:
+        @property
+        def p(self): return @{!}t()
+        x = @{>t<c}t()
+    return L().p
+### lambda-default
+--- a.py
+def @{t}t(): return 1
+def @{c}c(f=lambda: @{!}t(), *, g: "int" = @{!}t()) -> (lambda: @{!}t()): return f
+def @{d}d(f=1) -> lambda x: 1: return @{!}t()
+### string-annotations
+--- a.py
+def @{t}t(): return 1
+def @{c}c():
+    x: "t()" = 1
+    y: @{>t<c}t() = 1
+    return x
+### not-called
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return map(t, [1])
+### stub --
+--- a.py
+def @{t}t(): return 1
+def @{c}c(): return @{>t<c}t()
+--- closed-a.pyi
+def t() -> int: ...
+### walrus-comprehension
+--- a.py
+def @{t}t(): return 1
+x = [t := y for y in (1, 2)]
+def @{c}c(): return @{!}t()
+### getattr-builtins
+--- a.py
+def @{t}t(): return 1
+def __getattr__(name): return 5
+def @{c}c(): return @{>t<c}t()
+### except-star
+--- a.py
+def @{t}t(): return 1
+try: pass
+except* ValueError as t: pass
+def @{c}c(): return @{!}t()
+### async
+--- a.py
+async def @{t}t(): return 1
+async def @{c}c():
+    async with open("x") as f: pass
+    return await @{>t<c}t()
+async def @{d}d():
+    global t
+    async for t in @{>c<d}c(): pass
+### async-ok
+--- a.py
+async def @{t}t(): return 1
+async def @{c}c(): return await @{>t<c}t()
+### class-match-dict-value
+--- a.py
+import json
+class K:
+    def @{t}t(self): return 1
+    match json.loads("{}"):
+        case {"a": t}: pass
+        case (t, _) | [t, _, _]: pass
+    def @{c}c(self): return self.@{!}t()
+### class-import-dotted-exists
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    import t.sub
+    def @{c}c(self): return self.@{!}t()
+--- t/__init__.py
+x = 1
+--- t/sub.py
+y = 1
+### class-import-std
+--- a.py
+class K:
+    def @{json}json(self): return 1
+    import json
+    def @{c}c(self): return self.@{!}json()
+### class-from-package
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    from . import t
+    def @{c}c(self): return self.@{!}t()
+--- t.py
+x = 1
+### base-mangled
+--- a.py
+class _K:
+    def @{t}__t(self): return 1
+    def @{c}c(self): return self.@{!}__t()
+    _K__t = 5
+### mangled-dunder
+--- a.py
+class K:
+    def @{t}__t__(self): return 1
+    def @{c}c(self): return self.@{>t<c}__t__()
+### unreachable-import-as
+--- a.py
+import sys
+class K:
+    def @{t}t(self): return 1
+    if sys.version_info < (3, 0):
+        import json as t
+    def @{c}c(self): return self.@{!}t()
+### same-class-twice
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{>t<c}t()
+class K(K):
+    def @{d}d(self): return self.t()
+### class-in-function
+--- a.py
+def outer():
+    class K:
+        def @{t}t(self): return 1
+        def @{c}c(self): return self.@{>t<c}t()
+    return K
+### class-nested
+--- a.py
+class O:
+    class K:
+        def @{t}t(self): return 1
+        def @{c}c(self): return self.@{>t<c}t()
+    def @{t2}t(self): return 2
+    def @{d}d(self): return self.@{>t2<d}t()
+### class-try-import
+--- a.py
+class K:
+    def @{getcwd}getcwd(self): return 1
+    try:
+        from os import getcwd
+    except ImportError: pass
+    def @{c}c(self): return self.@{!}getcwd()
+### property-class-decorator
+--- a.py
+def swap(c):
+    c.t = lambda self: 2
+    return c
+@swap
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self): return self.@{!}t()
+### self-other-type
+--- a.py
+from typing import Any
+class M:
+    def @{x}t(self): return 5
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self: "M"): return self.@{!}t()
+    def @{d}d(self: Any): return self.@{!}t()
+### self-walrus
+--- a.py
+class M:
+    def @{x}t(self): return 5
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self):
+        (self := M()); return self.@{!}t()
+### self-match
+--- a.py
+import json
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self: "K"):
+        match json.loads("1"):
+            case self: return self.@{!}t()
+### self-global-none
+--- a.py
+class K:
+    def @{t}t(self): return 1
+    def @{c}c(self: "K", others):
+        for self in others: self.@{!}t()
+        with others as self: self.@{!}t()
+        try: pass
+        except Exception as self: self.@{!}t()
+        return [self.@{!}t() for self in others]
+### prefix-hides-line
+--- a.py
+import sys
+def @{t}t(): return 1
+def @{c}c(): return @{!}t()
+if sys.version_info < (3, 0): x = 1 if"{'"else 2; t = 5 #'}"

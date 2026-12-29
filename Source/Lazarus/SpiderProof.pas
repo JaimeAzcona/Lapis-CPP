@@ -28,6 +28,7 @@ type
     procedure Read;
     function Conditional(At: Integer): Boolean;
     function Aside(At: Integer): Boolean;
+    function AsideEnd(At: Integer): Integer; // of one that begins there, or 0
   public
     constructor Create(const Text: String; Cpp: Boolean = False);
     destructor Destroy; override;
@@ -69,6 +70,9 @@ type
     function Decorated(Index: Integer): Boolean;
     function ClassOf(Index: Integer): Integer; // the statement, or -1 if it is no plain method
     function OwnMethod(Caller, Target, Site: Integer): Boolean;
+    function SameObject(Caller: Integer): Boolean;
+    function BoundBy(Index: Integer): Boolean;
+    function Mangled(Target, Site: Integer): Boolean;
   public
     constructor Create(const Text: String);
     // Where the names of the functions stand that are defined between two places.
@@ -114,7 +118,7 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
   begin
     if FText[I + 1] = '/' then
       while (I <= Size) and (FText[I] <> #10) do begin
-        if (FText[I] = '\') and (FText[I + 1] <= ' ') then FUnclear := True; // it goes on in the next line
+        if (FText[I] = '\') and (I < Size) and (FText[I + 1] <= ' ') then FUnclear := True; // it goes on in the next line
         Inc(I);
       end
     else begin
@@ -230,7 +234,12 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
 
 begin
   // Other spellings of #.
-  FUnclear := (Pos('%:', FText) > 0) or (Pos('??', FText) > 0) or (Pos(#0, FText) > 0);
+  FUnclear := (Pos('%:', FText) > 0) or (Pos(#0, FText) > 0);
+  I := Pos('??', FText);
+  while (I > 0) and not FUnclear do begin
+    FUnclear := (I + 2 <= Length(FText)) and (FText[I + 2] in ['=', '/', '''', '(', ')', '!', '<', '>', '-']);
+    I := PosEx('??', FText, I + 1);
+  end;
   Size := Length(FText);
   Depth := 0;
   Fresh := True;
@@ -299,28 +308,64 @@ begin
   Result := Copy(FText, At, Last - At);
 end;
 
+function TCText.AsideEnd(At: Integer): Integer;
+var K: Integer;
+begin
+  Result := 0;
+  for K := 0 to FAsides - 1 do
+    if FAside[K].First = At then Exit(FAside[K].Last) else if FAside[K].First > At then Exit;
+end;
+
+// Braces are also in default arguments, in values of members, and in types.
 function TCText.InBody(const Name: String; At, Site: Integer): Boolean;
-var I, Depth: Integer; Closed: Boolean;
+var I, K, Depth, Angles: Integer; Closed, Members: Boolean; Last: Char;
 begin
   Result := False;
   if (At < 1) or (Name = '') or (NameAt(At) <> Name) then Exit;
   Depth := 0;
+  Angles := 0; // behind the parameters, as in the type of the result
   Closed := False; // the parameters
-  for I := At + Length(Name) to Length(FText) do begin
+  Members := False; // the values that a constructor gives them
+  Last := #0;
+  I := At + Length(Name);
+  while I <= Length(FText) do begin
     if I >= Site then Exit;
     case FText[I] of
+      ' ', #9..#13: begin Inc(I); Continue end;
       '(', '[': Inc(Depth);
       ')', ']': begin
         Dec(Depth);
         if Depth < 0 then Exit; // the name itself is in brackets
         if Depth = 0 then Closed := True;
       end;
-      '{': if Depth = 0 then Exit(Closed);
-      '}', ';': if Depth = 0 then Exit;
-      '"', '''', '#', '/': Exit; // not read here
+      '{':
+        if Depth > 0 then Inc(Depth)
+        else if not Closed or (Angles > 0) then Exit
+        else if not Members or (Last in [')', '}']) then Exit(True)
+        else if (Last in Letters) or (Last = '>') then Inc(Depth)
+        else Exit;
+      '}': if Depth = 0 then Exit else Dec(Depth);
+      ';': if Depth = 0 then Exit;
+      '<': if Closed and (Depth = 0) then Inc(Angles);
+      '>': if Closed and (Depth = 0) and (Last <> '-') then Dec(Angles);
+      ':':
+        if (I < Length(FText)) and (FText[I + 1] = ':') then Inc(I)
+        else if Closed and (Depth = 0) then Members := True;
+      '#': Exit; // not read here
+      '"', '''', '/': begin
+        K := AsideEnd(I);
+        if K > 0 then begin
+          if FText[I] <> '/' then Last := FText[I];
+          I := K + 1;
+          Continue;
+        end;
+        if FText[I] <> '/' then Exit;
+      end;
       // A condition of C++ can have braces of its own.
       'r': if NameAt(I) = 'requires' then Exit;
     end;
+    Last := FText[I];
+    Inc(I);
   end;
 end;
 
@@ -385,7 +430,8 @@ var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
     Prefix := LowerCase(Copy(FText, First, I - First));
     Raw := Pos('r', Prefix) > 0;
     // t: the templates of Python 3.14 compute as well.
-    Computed := (Prefix <> '') and (Length(Prefix) <= 2) and ((Pos('f', Prefix) > 0) or (Pos('t', Prefix) > 0));
+    // Not the end of a word, as in: if""
+    Computed := MatchStr(Prefix, ['f', 'fr', 'rf', 't', 'tr', 'rt']);
     Quote := FText[I];
     Long := (I + 2 <= Size) and (FText[I + 1] = Quote) and (FText[I + 2] = Quote);
     if Long then Inc(I, 3) else Inc(I);
@@ -602,6 +648,58 @@ begin
     Result := Result and (FText[K] in ['.', ' ']);
 end;
 
+// Whether the first parameter stays what it was. Only what surely does not bind it counts:
+// self.x, return self, and self as the first argument.
+function TPyText.SameObject(Caller: Integer): Boolean;
+var I: Integer; Own, Name: String;
+begin
+  Result := False;
+  Name := Spelled(Caller);
+  for I := 0 to FCount - 1 do // as in c = staticmethod(c)
+    if (FWords[I].After = '=') and (FWords[I].Depth = 0) and (Spelled(I) = Name) then Exit;
+  Own := Spelled(Caller + 1);
+  for I := Caller + 2 to FCount - 1 do
+    with FStatements[FWords[I].Line] do begin
+      if (FWords[I].Line > FWords[Caller].Line) and (Indent >= 0) and (Indent <= FStatements[FWords[Caller].Line].Indent) then Break;
+      if (Spelled(I) <> Own) or (FWords[I].Before = '.') or (FWords[I].After = '.') then Continue;
+      if (FWords[I].After = #0) and (Spelled(I - 1) = 'return') then Continue;
+      if (FWords[I].Before = '(') and (FWords[I].After in [',', ')']) and (FWords[I - 1].After = '(') and
+        (FWords[I - 1].Line = FWords[I].Line) and (Spelled(Word) <> 'case') and
+        not MatchStr(Spelled(I - 1), ['for', 'as', 'in', 'with', 'if', 'and', 'or', 'not', 'is', 'return', 'yield', 'lambda']) then Continue;
+      Exit;
+    end;
+  Result := True;
+end;
+
+// Statements that bind a name, although the server does not mark all of them so.
+function TPyText.BoundBy(Index: Integer): Boolean;
+var Lead: String;
+begin
+  with FStatements[FWords[Index].Line] do begin
+    if Word >= Index then Exit(False);
+    Lead := Spelled(Word);
+    Result := MatchStr(Lead, ['import', 'from', 'del', 'global', 'nonlocal']) or
+      ((Lead = 'case') and (FWords[Index].First < Colon)) or
+      ((Lead = 'type') and (Index = Word + 1) and (FWords[Index].Before in Letters));
+  end;
+end;
+
+// __name in a class K means _K__name, also where it is no attribute.
+function TPyText.Mangled(Target, Site: Integer): Boolean;
+var I: Integer; Name: String;
+begin
+  Name := Spelled(Target);
+  if Copy(Name, 1, 1) <> '_' then Exit(False);
+  if Copy(Name, 1, 2) <> '__' then Exit(Pos('__', Name) > 0);
+  if EndsStr('__', Name) then Exit(False);
+  Result := True;
+  for I := 0 to FCount - 1 do begin
+    if (FWords[I].Size > Length(Name)) and (FText[FWords[I].First] = '_') and EndsStr(Name, Spelled(I)) then Exit;
+    if (FWords[Site].Before <> '.') and (Spelled(I) = 'class') then Exit;
+  end;
+  Result := False;
+end;
+
 function TPyText.Refusal(const Caller, Target: String; CallerAt, TargetAt, Site: Integer; const Marks: TArray<Integer>): String;
 var C, T, S, I, M: Integer; Good: Boolean;
 begin
@@ -613,6 +711,8 @@ begin
   if (S < 0) or (T < 0) or (C < 0) then Exit('it is in a comment or a text');
   if (Spelled(S) <> Target) or (Spelled(T) <> Target) or (Spelled(C) <> Caller) then Exit('another name stands there');
   if (FWords[S].Before = '.') and not OwnMethod(C, T, S) then Exit('only an object at run time says whose method it is');
+  if (FWords[S].Before = '.') and not SameObject(C) then Exit('the object may be another one there');
+  if Mangled(T, S) then Exit('Python changes such a name inside of a class');
   if not Defined(T) or not Defined(C) then Exit('it is no plain function');
   if Decorated(T) then Exit('a decorator can put something else in its place');
   if not InBody(C, Site) then Exit('it may be in the head of the function');
@@ -622,6 +722,7 @@ begin
     if (FWords[I].Size <> Length(Target)) or (Spelled(I) <> Target) then Continue;
     while (M < Length(Marks)) and (Marks[M] < FWords[I].First) do Inc(M);
     Good := (M < Length(Marks)) and (Marks[M] = FWords[I].First);
+    if (I <> S) and (I <> T) and BoundBy(I) then Exit('the name also stands for something else in this file');
     // The method of an object that is called there. Nothing is bound by that.
     if not Good and ((I = S) or (I = T) or (FWords[I].Before <> '.') or (FWords[I].After <> '(')) then
       Exit('the name also stands for something else in this file');

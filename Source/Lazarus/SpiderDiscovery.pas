@@ -2190,7 +2190,7 @@ end;
 // whose names are apart from others. In C++ and Python several functions can have one name,
 // and the other witnesses tell them apart.
 function TSpiderDiscovery.OneBody(F: TFile; Check: TCheck): Boolean;
-var I, K, First, Last, Around: Integer; Body, Here: Boolean;
+var I, K, First, Last, Around, Begins: Integer; Body, Here: Boolean;
 
   // Of functions with the same name Pyright lists only the last one. The code of another
   // one would then seem to belong to the function around it.
@@ -2219,6 +2219,11 @@ begin
       if (Plain <> Check.Target) or ((Kind = nkMember) and (Check.Language = clC)) or
          ((Check.Language <> clC) and not Here) then Continue;
       if (Kind <> nkCallable) or not Offset(Line, Column, First) or not Offset(EndLine, EndColumn, Last) then Exit;
+      // A brace can also be in the head of one that is only declared here. For another one
+      // any brace counts, since that only refuses.
+      if Here and (Check.Language <> clPython) then begin
+        if not Offset(NameLine, NameColumn, Begins) or not FProof.InBody(Check.Target, Begins, Last) then Exit;
+      end;
       K := PosEx('{', FText, First);
       if (Check.Language = clPython) or ((K > 0) and (K < Last)) then begin
         // A second one, or one at another place.
@@ -2432,9 +2437,25 @@ end;
 // it shows.
 function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
 var I, Count, L, C: Integer; F: TWebFact; N: TWebNode; R: TSpiderReport; Kind: TRelation; Old, Outdated, Wanted: Boolean;
-  Origin, Last: String;
+  Origin, Last, Asked: String; Moved: Boolean;
+
+  function FileOld(const Path: String): Boolean;
+  var S: TLspSession;
+  begin
+    if Path <> Asked then begin
+      Asked := Path;
+      S := FServers.Find(R.Path);
+      if S = nil then S := FServers.Find(R.TargetPath);
+      if S = nil then S := FSession;
+      Moved := (S <> nil) and S.PlacesOld(Path);
+    end;
+    Result := Moved;
+  end;
+
 begin
   Result := nil;
+  Asked := '';
+  Moved := False;
   Count := 0;
   Left := 0;
   Last := '';
@@ -2470,6 +2491,11 @@ begin
     R.Outdated := Outdated;
     R.Validated := not R.Outdated and (F.Support = wsProof) and (F.Grade = wgValidated);
     if R.Outdated then R.Reason := 'from before the last change'
+    else if FileOld(R.Path) or FileOld(R.TargetPath) then begin
+      R.Outdated := True;
+      R.Validated := False;
+      R.Reason := 'its closed file has changed, open it for the new place';
+    end
     else if R.Validated then R.Reason := 'direct use'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'

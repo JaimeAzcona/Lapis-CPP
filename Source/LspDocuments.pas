@@ -28,6 +28,7 @@ type
     end;
   private
     FItems: TObjectDictionary<String, TDocument>;
+    {$IFDEF FPC}FClosed: TDictionary<String, Int64>;{$ENDIF} // the count of changes when it was closed
     FTimer: TTimer;
     FRevision: Int64;
     FClient: TLspClient; // borrowed only between Connect and Disconnect
@@ -83,6 +84,8 @@ type
     // Closes this document for the server and opens it again with its current text. The
     // server then reads what it includes from the disk.
     procedure Renew(const Path: String);
+    // One that is not open and has changed on disk since it was, or at all.
+    function ClosedChanged(const Path: String): Boolean;
     // One that the server has open, or ''.
     function AnyOpen: String;
     {$ENDIF}
@@ -116,6 +119,9 @@ var
   // The last change on disk with its file, and the last one of any other file.
   DiskCount, LatestChange, OtherChange: Int64;
   LatestFile: String;
+  // By file, the count of its last change. Above the limit every file counts as changed.
+  FileChanges: TDictionary<String, Int64>;
+  AnyChange: Int64;
 
 function LspMutations: Int64;
 begin
@@ -158,6 +164,10 @@ begin
   LatestFile := Name;
   LatestChange := DiskCount;
   if Name = '' then OtherChange := DiskCount; // it can be any file
+  if (Name = '') or (FileChanges.Count >= 20000) then begin
+    AnyChange := DiskCount;
+    FileChanges.Clear;
+  end else FileChanges.AddOrSetValue(Name, DiskCount);
 end;
 {$ENDIF}
 
@@ -167,6 +177,7 @@ begin
   FRead := Read;
   FPrepare := Prepare;
   FItems := TObjectDictionary<String, TDocument>.Create([doOwnsValues]);
+  {$IFDEF FPC}FClosed := TDictionary<String, Int64>.Create;{$ENDIF}
   FTimer := TTimer.Create(nil);
   FTimer.Enabled := False;
   FTimer.Interval := 400;
@@ -177,6 +188,7 @@ destructor TLspDocuments.Destroy;
 begin
   FTimer.Free;
   FItems.Free;
+  {$IFDEF FPC}FClosed.Free;{$ENDIF}
   inherited;
 end;
 
@@ -313,6 +325,7 @@ begin
   K := Key(Path);
   if not FItems.TryGetValue(K, D) then Exit;
   SendClose(D);
+  {$IFDEF FPC}FClosed.AddOrSetValue(K, DiskCount);{$ENDIF}
   Inc(FRevision);
   {$IFDEF FPC}Mutated;{$ENDIF}
   FItems.Remove(K);
@@ -459,11 +472,23 @@ begin
 end;
 
 procedure TLspDocuments.Renew(const Path: String);
-var D: TDocument;
+var D: TDocument; Text: String;
 begin
   if (FClient = nil) or not FItems.TryGetValue(Key(Path), D) or (D.Version = 0) then Exit;
+  if not FRead(D.Path, Text) then Exit; // it could not be opened again
   SendClose(D);
   SendOpen(D);
+end;
+
+function TLspDocuments.ClosedChanged(const Path: String): Boolean;
+var K: String; Changed, Closed: Int64;
+begin
+  if (AnyChange = 0) and (FileChanges.Count = 0) then Exit(False);
+  K := Key(Path);
+  if FItems.ContainsKey(K) then Exit(False);
+  if not FileChanges.TryGetValue(K, Changed) then Changed := 0;
+  if not FClosed.TryGetValue(K, Closed) then Closed := 0;
+  Result := (Changed > Closed) or (AnyChange > Closed);
 end;
 
 function TLspDocuments.AnyOpen: String;
@@ -488,4 +513,10 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF FPC}
+initialization
+  FileChanges := TDictionary<String, Int64>.Create;
+finalization
+  FileChanges.Free;
+{$ENDIF}
 end.

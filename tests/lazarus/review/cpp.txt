@@ -1,0 +1,525 @@
+### basic
+--- a.cpp
+int @{t}t() { return 1; }
+int @{c}c() { return @{>t<c}t() + /* ü */ @{>t<c}t(); }
+int u() { const char *s = "日本語😀é"; return s[0] + @{>t}t(); }
+### overloads
+--- a.cpp
+int @{ti}t(int) { return 1; }
+int @{td}t(double) { return 2; }
+int t(const char *);
+int @{tv}t(int, int) { return 3; }
+int @{c}c() { return @{>ti<c}t('c') * @{!}t("x") + @{>td<c}t(1.0) + @{>tv<c}t(1, 2) + @{>td<c}t(2.0f); }
+### declared-only-braces
+--- a.cpp
+struct P { int a, b; };
+int @{t1}t1(P p = P{1, 2});
+int @{t2}t2(int kind /* { 0, 1 } */);
+int @{t3}t3(int a[sizeof(struct { int q; }*)]);
+void @{t4}t4(P p = {}) = delete;
+struct V { virtual int @{t5}t5(P p = {}) = 0; int @{t6}t6() noexcept(noexcept(P{})); V(P p = {}) = default; };
+extern int @{t7}t7(int x = [] { return 1; }());
+int @{c}c(V &v) { return @{!}t1() + @{!}t2(1) + v.@{!}t5() + v.@{!}t6() + @{!}t7(); }
+int @{d}d(V &v) { return @{!}t1() + @{!}t2(1) + v.@{!}t5() + v.@{!}t6() + @{!}t7(); }
+### declared-only-c
+--- a.c
+struct P { int a, b; };
+extern int @{t1}t1(int kind /* { 0, 1 } */);
+int @{t2}t2(int n) __attribute__((annotate("{}")));
+int @{c}c(void) { return @{!}t1(1) + @{!}t2(2); }
+### declared-only-elsewhere
+--- a.cpp
+struct P { int a, b; };
+int @{t1}t1(P p = P{1, 2});
+int @{t2}t2(int kind /* { 0, 1 } */);
+int @{c}c() { return @{!}t1() + @{!}t2(1); }
+--- b.cpp
+struct P { int a, b; };
+int t1(P p) { return p.a; }
+int t2(int k) { return k; }
+### specialization
+--- a.cpp
+template <class T> int @{t}t(T) { return 1; }
+template <> int @{ts}t<int>(int) { return 2; }
+template int t<char>(char);
+int @{c}c() { return @{>ts<c}t(1) + @{>t<c}t('c') + @{>ts<c}t<int>(3) + @{>t<c}t<long>(3); }
+template <class T> int @{d}d(T x) { return @{!}t(x) + @{>ts<d}t(1) + @{>t<d}t(2.0); }
+int use() { return d(1); }
+### specialization-elsewhere
+--- a.cpp
+template <class T> int @{t}t(T) { return 1; }
+template <> int t<int>(int);
+template <> int t<short>(short x /* {} */);
+extern template int t<char>(char);
+int @{c}c() { return @{!}t(1) + @{!}t<int>(3) + @{!}t((short)1) + @{>t<c}t('c'); }
+### class-template
+--- a.cpp
+template <class T> struct S { static int @{t}t() { return 1; } int @{m}m() { return 1; } int @{n}n() { return @{>m}m() + this->@{>m}m() + @{>t}t(); } };
+template <class T> struct S<T *> { static int @{tp}t() { return 2; } int @{mp}m() { return 1; } };
+template <> struct S<int> { static int @{ti}t() { return 3; } int @{mi}m(); };
+template <> int S<long>::@{tl}t() { return 4; }
+int S<int>::m() { return 5; }
+int @{c}c() { S<char> a; S<int *> b; S<long> l; return S<char>::@{>t<c}t() + S<int *>::@{>tp<c}t() + S<int>::@{>ti<c}t() + S<long>::@{>tl<c}t() + a.@{>m<c}m() + b.@{>mp<c}m() + l.@{>tl<c}t(); }
+### adl
+--- a.cpp
+namespace A { struct X {}; int @{ta}t(X) { return 1; } }
+int @{tg}t(int) { return 2; }
+int @{c}c() { return @{>ta<c}t(A::X{}) + @{>tg<c}t(1); }
+template <class T> int @{d}d(T v) { return @{!}t(v); }
+int e() { return d(A::X{}); }
+### using
+--- a.cpp
+namespace A { int @{t}t() { return 1; } namespace B { int @{tb}t() { return 2; } } }
+namespace C = A::B;
+namespace D { using A::t; int @{c}c() { using A::B::t; return @{>tb<c}t() + A::@{>t<c}t() + C::@{>tb<c}t() + D::@{>t<c}t(); } }
+using namespace A::B;
+int @{e}e() { return @{>tb<e}t(); }
+### friends
+--- a.cpp
+struct F { friend int @{t}t(F) { return 1; } int @{t2}t() { return 2; } friend int o(F, int k /* {} */); };
+int @{c}c() { F f; return @{>t<c}t(f) + f.@{>t2<c}t() + @{!}o(f, 1); }
+### defaults-lambdas
+--- a.cpp
+int @{t}t() { return 1; }
+int @{c}c(int x = @{!}t(), int (*p)() = [] { return @{!}t(); }) { auto l = [y = @{>t<c}t()](auto z) { return @{>t<c}t() + z; }; return l(1); }
+auto global = [] { return @{!}t(); };
+struct S { int a = @{!}t(); int b; @{ctor}S() : b(@{!}t()) { a = @{>t}t(); } };
+int @{k}k() { struct L { int m() { return @{!}t(); } int f = @{!}t(); }; return L().m(); }
+int @{e}e() { static int s = @{>t<e}t(); return s; }
+### heads
+--- a.cpp
+template <int N> struct Z { int v; };
+constexpr int @{t}t() { return 1; }
+auto @{c}c() -> Z<int{@{!}t()}> { return {}; }
+Z<@{!}t()> @{d}d() { return {}; }
+int @{e}e() noexcept(@{!}t() == 1) { return 1; }
+struct S { int a; int b; @{s}S() : a{@{!}t()}, b{@{!}t()} {} };
+template <int N = t()> int @{f}f() requires (@{!}t() == 1) { return N; }
+int @{g}g() try { return @{>t<g}t(); } catch (...) { return @{>t<g}t(); }
+### header-macros
+--- closed-m.h
+#define CALL(x) x()
+#define HIDE(x)
+#define SWAP other
+#define BODY { return 0; } int extra()
+#define BEGIN namespace Q {
+#define NAME(n) n##_x
+#define twice(x) x(x)
+#define ID(x) x
+int other();
+--- a.cpp
+#include "closed-m.h"
+int @{t}t() { return 1; }
+int other() { return 1; }
+int NAME(t)() { return 5; }
+BEGIN
+int @{tq}t() { return 7; }
+int @{q}q() { return @{>tq<q}t() + ::@{>t<q}t() + ID(@{>tq<q}t)(); }
+}
+int @{c}c() { HIDE(@{!}t()); return CALL(@{>t<c}t) + @{!}SWAP() + NAME(@{!}t)(); }
+int @{d}d() BODY { return @{!}t(); }
+### header-redefines
+--- closed-m.h
+#define t other
+--- closed-n.h
+#undef t
+--- a.cpp
+int @{t}t() { return 1; }
+int @{o}other() { return 2; }
+#include "closed-m.h"
+int @{c}c() { return @{!}t(); }
+#include "closed-n.h"
+int @{d}d() { return @{>t<d}t(); }
+### header-swaps-function
+--- closed-m.h
+#define t(x) t2(x)
+int t2(int);
+--- a.cpp
+int @{t}t(int x) { return 1; }
+#include "closed-m.h"
+int t2(int x) { return 2; }
+int @{c}c() { return @{!}t(1) + (@{>t<c}t)(2); }
+### include-middle
+--- closed-b.inc
+int t(long) { return 1; }
+#define END }
+namespace X {
+--- a.cpp
+int @{t}t(int) { return 1; }
+#include "closed-b.inc"
+int @{tx}t(int) { return 2; }
+int @{c}c() { return @{>tx<c}t(1) + ::@{>t<c}t(1) + ::@{!}t(1L); }
+}
+int @{d}d() { return @{>t<d}t(1) + @{!}t(1L);
+END
+### line-directive
+--- a.cpp
+int @{t}t() { return 1; }
+#line 1 "other.cpp"
+int @{c}c() { return @{>t<c}t(); }
+#line 1
+int @{t2}t2() { return @{>t<t2}t(); }
+int @{e}e() { return @{>t2<e}t2(); }
+### namespaces
+--- a.cpp
+namespace N { int @{t}t() { return 1; } }
+namespace { int @{ta}ta() { return 1; } }
+namespace N { inline namespace v1 { int @{w}w() { return 1; } } int @{c}c() { return @{>t<c}t() + @{>ta<c}ta() + @{>w<c}w(); } }
+inline namespace v2 { int @{g}t() { return 3; } }
+int @{d}d() { return @{>g<d}t() + N::@{>t<d}t() + N::@{>w<d}w(); }
+### same-name-anonymous
+--- a.cpp
+namespace { int @{t}t() { return 1; } }
+int @{c}c() { return @{>t<c}t(); }
+--- b.cpp
+namespace { int @{u}t() { return 2; } }
+int @{d}d() { return @{>u<d}t(); }
+### raw-strings
+--- a.cpp
+auto s1 = R"(int c() { "" t(); } // /* )"; auto s2 = R"x()" )x";
+auto s3 = u8R"###(
+#if 0
+)" )###"; int big = 1'000'000, hex = 0xF'F, bin = 0b1'0; char q = '\'', w = L'"';
+int @{t}t() { return 1'0; }
+int @{c}c() { return @{>t<c}t() + sizeof(R"(t())") + @{>t<c}t(); }
+#define STR "R\"("
+int @{d}d() { return @{>t<d}t(); }
+### digits
+--- a.cpp
+long double operator""_t(unsigned long long); constexpr int operator""_k(unsigned long long v) { return 1; }
+int @{t}t() { return 1'000_k + 0x1'0 + .5'0 + 1e+1'0; }
+int @{c}c(int k) { switch (k) { case'a': return @{>t<c}t(); case 1'0:; } return 'b'+@{>t<c}t()+'c'; }
+### attributes
+--- a.cpp
+[[nodiscard]] int @{t}t [[gnu::noinline]] () { return 1; }
+[[deprecated("t()")]] int @{c}c [[maybe_unused]] () { [[maybe_unused]] int x = @{>t<c}t(); return x; }
+int @{d}d() __attribute__((enable_if(1, "{"))) { return @{>t<d}t(); }
+int @{e}e() [[gnu::cold]] { return @{>t<e}t(); }
+### extern-c
+--- a.cpp
+extern "C" { int @{t}t() { return 1; } int @{c}c() { return @{>t<c}t(); } }
+extern "C" int @{u}u() { return @{>t<u}t(); }
+### operators
+--- a.cpp
+struct S { int @{call}operator()(int) { return 1; } S @{plus}operator+(S) { return *this; } operator int() { return @{>m}m(); } int @{m}m() { return 1; } ~S() { @{>m}m(); } bool operator==(const S &) const = default; int operator[](int) { return @{>m}m(); } };
+int @{c}c() { S s; return s(1) + (s + s)(2) + s.operator()(3) + s.@{>m<c}m(); }
+### bindings
+--- a.cpp
+struct P { int t, u; };
+int @{t}t() { return 1; }
+int @{c}c() { P p{}; auto [@{!}t, u] = p; return @{!}t + ::@{>t<c}t(); }
+int @{d}d() { int (*@{!}t)() = ::@{>t<d}t; return @{!}t(); }
+int @{e}e(int (*t)()) { return @{!}t(); }
+### concepts
+--- a.cpp
+constexpr int @{t}t() { return 1; }
+template <class T> concept K = requires(T x) { t(); x.t(); };
+template <class T> requires (@{!}t() == 1) int @{c}c(T x) { if constexpr (requires { @{>t<c}t(); x.@{!}t(); }) return @{>t<c}t(); return x.@{!}t(); }
+int @{d}d(auto x) requires K<decltype(x)> { return @{!}t(x); }
+int use() { return c(1); }
+### inherit
+--- a.cpp
+struct A { virtual int @{t}t() { return 1; } int @{h}h() { return 1; } };
+struct B : A { int @{tb}t() override { return 2; } using A::h; int @{c}c() { return @{>tb<c}t() + A::@{>t<c}t() + @{>h<c}h(); } };
+struct C : B { int @{d}d() { return @{>tb<d}t(); } };
+int @{e}e(A &a) { return a.@{>t<e}t(); }
+template <class T> struct D : T { int @{f}f() { return this->@{!}t() + T::@{!}h(); } };
+int g() { return D<A>().f(); }
+### constructors
+--- a.cpp
+struct S { @{s0}S() {} @{s1}S(int) {} explicit @{s2}S(double) : @{!}S() {} };
+S @{c}c() { S a; S b(1); S d = S(2.0); return @{!}S(1); }
+struct T : S { using S::S; @{t0}T(char) : @{!}S(1) {} };
+### errors-nearby
+--- a.cpp
+#include "missing.h"
+int @{t}t() { return 1; }
+int @{u}u(int) { return 1; }
+Unknown broken(;
+int @{c}c() { return @{>t<c}t() + @{!}t(1) + @{!}u() + missing(@{>t<c}t()); }
+int @{d}d() { undefined_type x = @{>t<d}t(); return @{>u<d}u(1); }
+### redefinition
+--- a.cpp
+int @{t}t() { return 1; }
+int @{t2}t() { return 2; }
+int @{c}c() { return t(); }
+struct S { int @{m}m() { return 1; } int @{m2}m() { return 2; } int @{n}n() { return @{>m<n}m(); } };
+### typo
+--- a.cpp
+int @{t}target() { return 1; }
+int @{c}c() { return @{!}targt(); }
+namespace N { int @{n}nested() { return 1; } }
+int @{d}d() { return @{!}nested(); }
+### conditional
+--- a.cpp
+#if 1
+int @{t}t() { return 1; }
+#else
+int t() { return 2; }
+#endif
+int @{u}u() { return 1; }
+int @{c}c() { return @{!}t() +
+#ifdef NO
+ 1 };
+#else
+ @{!}u();
+#endif
+}
+int @{d}d() { return @{>u<d}u(); }
+### crlf crlf
+--- a.cpp
+// a comment \
+int t();
+int @{t}t() { return 1; }
+#define X 1 \
+  + 2
+int @{c}c() { return @{>t<c}t(); }
+### crlf2 crlf
+--- a.cpp
+int @{t}t() { return 1; }
+#define X 1 \
+  + 2
+int @{c}c() { /* ü */ return @{>t<c}t(); }
+### two-programs
+--- a.cpp
+static int @{t}t() { return 1; }
+int @{c}main() { return @{>t<c}t(); }
+--- b.cpp
+static int @{u}t() { return 2; }
+int @{d}main() { return @{>u<d}t(); }
+### included-twice
+--- closed-x.inc
+int run() { return FN(); }
+--- a.cpp
+int @{t}t() { return 1; }
+int @{u}u() { return 1; }
+#define FN t
+namespace A {
+#include "closed-x.inc"
+}
+#undef FN
+#define FN u
+namespace B {
+#include "closed-x.inc"
+}
+int @{c}c() { return @{>t<c}t() + @{!}FN(); }
+### self-include
+--- a.cpp
+#ifndef INNER
+#define INNER
+namespace One { int extra();
+#include "a.cpp"
+}
+#endif
+int @{t}t() { return 1; }
+int @{c}c() { return @{>t<c}t(); }
+### unevaluated
+--- a.cpp
+int @{t}t() { return 1; }
+int @{c}c() { using X = decltype(@{>t<c}t()); return sizeof(@{>t<c}t()) + noexcept(@{>t<c}t()) + (0 ? @{>t<c}t() : 1); }
+template <int (*F)()> int @{w}w() { return F(); }
+int @{d}d() { return @{!}w<@{>t<d}t>(); }
+### digraphs
+--- a.cpp
+int @{t}t() <% return 1; %>
+int @{c}c() <% return @{!}t(); %>
+### macros-own
+--- a.cpp
+#define WRAP(x) (x)
+#define t2 t
+int @{t}t() { return 1; }
+int @{c}c() { return WRAP(@{>t<c}t()) + @{!}t2(); }
+int @{d}d() { return WRAP(WRAP(@{>t<d}t))(); }
+### ucn
+--- a.cpp
+int @{t}t() { return 1; }
+int \u0074x() { return 2; }
+int @{c}c() { return @{!}t(); }
+### trigraph-comment
+--- a.cpp
+// why??
+int @{t}t() { return 1; }
+int @{c}c() { return @{>t<c}t(); }
+### percent-colon
+--- a.cpp
+const char *f = "%d%%: %s";
+int @{t}t() { return 1; }
+int @{c}c() { return @{!}t(); }
+### deduction
+--- a.cpp
+template <class T> struct V { T a; int @{g}get() { return 1; } };
+template <class T> V(T) -> V<T>;
+template <class T> auto @{t}t(T x) { return V{x}; }
+int @{c}c() { return @{>t<c}t(1).@{>g<c}get() + @{>t<c}t(1).a; }
+### variable-template
+--- a.cpp
+int @{t}t() { return 1; }
+template <class T> int v = t();
+template <> int v<int> = t();
+int @{c}c() { return v<int> + [](auto... x) { return (@{>t<c}t() + ... + x); }(1); }
+### coroutine-like
+--- a.cpp
+struct R { int @{b}begin() { return 1; } };
+struct I { int operator*() { return 1; } I &operator++() { return *this; } bool operator!=(const I &) const { return false; } };
+struct Q { I @{qb}begin() { return {}; } I @{qe}end() { return {}; } };
+int @{c}c() { Q q; for (int i : q) return i; return q.@{>qb<c}begin() != q.@{>qe<c}end(); }
+### goto-label
+--- a.cpp
+int @{t}t() { return 1; }
+int @{c}c() { goto @{!}t; @{!}t: return @{>t<c}t(); }
+int @{d}d() { enum t { a }; return ::@{>t<d}t(); }
+### block-extern
+--- a.cpp
+namespace N { int @{t}t() { return 1; } int @{c}c() { int t(); return @{>t<c}t(); } }
+static int @{s}s(int) { return 1; }
+int @{d}d() { extern int s(double); return @{!}s(1); }
+### virtual-pure-elsewhere
+--- a.cpp
+struct A { virtual ~A() {} virtual int @{t}t() = 0; virtual int u() = 0; };
+int A::@{u}u() { return 1; }
+int @{c}c(A &a) { return a.@{!}t() + a.@{>u<c}u(); }
+### declared-closed-noindex noindex
+--- a.cpp
+struct Options { int depth = 1; bool all = false; };
+int @{s}scan(const char *path, Options o = {});
+int @{l}level(int kind /* {0: none, 1: all} */);
+int @{p}plain(int kind);
+int @{c}c() { return @{!}scan("x") + @{!}level(1) + @{!}plain(1); }
+--- closed-b.cpp
+struct Options { int depth = 1; bool all = false; };
+int scan(const char *path, Options o) { return o.depth; }
+int level(int k) { return k; }
+int plain(int k) { return k; }
+### declared-class-noindex noindex
+--- a.cpp
+#include <vector>
+#include <string>
+class Window {
+public:
+  void @{o}open(std::string title = {}, std::vector<int> sizes = std::vector<int>{1, 2});
+  void @{r}run() { @{!}open(); @{>x<r}close(); }
+  void close() noexcept;
+  Window(int x = {}) = delete;
+};
+void Window::@{x}close() noexcept { }
+int @{c}c(Window &w) { w.@{!}open(); w.@{>x<c}close(); return 0; }
+### declared-c-noindex noindex
+--- a.c
+#include <stdio.h>
+int @{h}handle(int event /* one of { DOWN, UP } */, void *data);
+static int @{t}t(void) { return 1; }
+int @{c}c(void) { return @{!}handle(1, 0) + @{>t<c}t(); }
+### heads-more
+--- a.cpp
+template <int N> struct Z { int v; };
+struct Q { int n; constexpr operator int() const { return n; } };
+constexpr int @{t}t() { return 1; }
+auto @{a}a(int x) -> Z<Q{@{!}t()}> { return {@{>t<a}t()}; }
+struct S { auto @{m}m() const -> Z<int{@{!}t()}> { return {}; } };
+auto @{b}b() -> decltype([] { return @{!}t(); }()) { return @{>t<b}t(); }
+auto @{l}l = []() -> Z<int{@{!}t()}> { return {}; };
+### dash-d -Dhidden=other
+--- a.cpp
+int @{o}other() { return 1; }
+int @{t}t() { return 1; }
+int @{c}c() { return @{!}hidden() + @{>t<c}t(); }
+### pointers
+--- a.cpp
+struct S { int @{m}m() { return 1; } static int @{s}s() { return 1; } S *operator->() { return this; } };
+int @{t}t() { return 1; }
+int @{c}c(S x) { int (S::*p)() = &S::@{>m<c}m; int (*q)() = &@{>t<c}t; return x->@{>m<c}m() + (&x)->@{>s<c}s() + (x.*p)() + q() + (*@{>t<c}t)(); }
+### template-overloads
+--- a.cpp
+template <class T> int @{tv}t(T) { return 1; }
+template <class T> int @{tp}t(T *) { return 2; }
+template <class T, int N> int @{ta}t(T (&)[N]) { return 3; }
+int @{ti}t(int) { return 4; }
+int @{c}c() { int x = 1; int a[3]; return @{>ti<c}t(x) + @{>tp<c}t(&x) + @{>tv<c}t(1.0) + @{>tv<c}t<int>(x) + @{!}t(a); }
+### shadow-many
+--- a.cpp
+int @{t}t() { return 1; }
+struct S { int t = 1; int @{c}c() { return @{!}t + ::@{>t<c}t(); } };
+int @{d}d() { struct t { int v; }; return @{!}t{1}.v; }
+int @{e}e() { auto t = [] { return 5; }; return @{!}t(); }
+namespace M { enum { t }; int @{f}f() { return @{!}t; } }
+int @{g}g() { for (int t = 0; t < 1; ++t) { return @{!}t; } { using M::t; return @{!}t; } }
+### header-conditional
+--- closed-m.h
+#ifdef USE
+#define PICK(a, b) a
+#else
+#define PICK(a, b) b
+#endif
+--- a.cpp
+#include "closed-m.h"
+int @{t}t() { return 1; }
+int @{u}u() { return 1; }
+int @{c}c() { return PICK(@{!}t, @{>u<c}u)(); }
+### header-defines-same
+--- closed-m.h
+namespace N { inline int t() { return 1; } }
+using namespace N;
+template <class T> int g(T x) { return t(x); }
+--- a.cpp
+#include "closed-m.h"
+int @{t}t(int) { return 1; }
+int @{c}c() { return @{!}t() + @{>t<c}t(1) + g(1); }
+### long-line
+--- a.cpp
+int @{t}t() { return 1; } /* 😀😀😀 äöü */ int @{c}c() { const char8_t *s = u8"😀"; /* ß */ return @{>t<c}t(); }
+### tag-and-function
+--- a.c
+struct t { int t; };
+static int @{t}t(struct t *p) { return p->t; }
+int @{c}c(void) { struct t v = { .t = 1 }; return @{>t<c}t(&v) + v.@{!}t; }
+int @{d}d(int (*t)(void)) { return @{!}t(); }
+### constrained
+--- a.cpp
+template <class T> concept Small = sizeof(T) == 1;
+template <class T> concept Big = sizeof(T) == 8;
+template <class T> requires Small<T> int @{ts}t(T) { return 1; }
+template <class T> requires Big<T> int @{tb}t(T) { return 2; }
+template <Small T> int @{us}u(T) { return 1; }
+template <Big T> int @{ub}u(T) { return 2; }
+int @{c}c() { return @{>ts<c}t('c') + @{>tb<c}t(1.0) + @{>us<c}u('c') + @{>ub<c}u(1.0); }
+template <class T> requires Small<T> int @{ds}d(T) { return @{>ts<ds}t('c'); }
+template <class T> requires Big<T> int @{db}d(T) { return @{>tb<db}t(1.0); }
+### same-usr
+--- a.cpp
+struct S { int @{l}t() & { return 1; } int @{r}t() && { return 2; } int @{k}t() const & { return 3; } };
+int @{c}c() { S s; const S k; return s.@{>l<c}t() + S().@{>r<c}t() + k.@{>k<c}t(); }
+template <int N> struct A { int v; };
+template <int N> int @{a1}g(A<N + 1> *) { return 1; }
+template <int N> int @{a2}g(A<N + 1 - 1> *) { return 2; }
+int @{d}d() { A<2> x; return @{!}g<1>(&x) + @{>a2<d}g<2>(&x); }
+### macro-names-both
+--- closed-m.h
+#define BOTH(n) (n() + X::n())
+#define FIRST_OTHER(n) (X::n() + n())
+#define PARAM(n) [](int (*n)()) { return n(); }(nullptr)
+#define DECL(n) int n(); return n()
+--- a.cpp
+#include "closed-m.h"
+int @{t}t() { return 1; }
+struct X { static int @{x}t() { return 2; } };
+int @{c}c() { return BOTH(@{!}t); }
+int @{d}d() { return FIRST_OTHER(@{!}t); }
+int @{e}e() { return PARAM(@{!}t); }
+int @{f}f() { DECL(@{>t<f}t); }
+### header-opens-comment
+--- closed-m.h
+#define Q "
+#define L (
+#define R )
+#define BR {
+#define EN }
+--- a.cpp
+#include "closed-m.h"
+int @{t}t() { return 1; }
+int @{c}c() BR return @{>t<c}t(); EN
+int @{d}d L int x R { return @{>t<d}t(); }
+int @{e}e() { struct S { int m() BR return @{!}t(); EN } s; return s.m(); }
+### nested-local-class
+--- a.cpp
+int @{t}t() { return 1; }
+int @{c}c() { struct L { int @{m}m() { return @{>t}t(); } static int s() { return @{>t}t(); } }; return L::s(); }

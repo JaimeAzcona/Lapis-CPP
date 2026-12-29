@@ -27,6 +27,7 @@ type
     class function LanguageId(const FileName: String): String; override;
     class function ServerName: String; override;
     function AnswerScope(const Method: String): String; override;
+    function PlacesOld(const FileName: String): Boolean; override;
   end;
 
   TPythonPeer = class(TPeerSession)
@@ -86,6 +87,11 @@ begin
   Result := '';
   if (Method = 'textDocument/references') or (Method = IncomingMethod) then Result := Missing;
 end;
+function TPeerSession.PlacesOld(const FileName: String): Boolean;
+begin
+  Result := ClosedChanged(FileName);
+end;
+
 class function TPeerSession.ServerName: String; begin Result := 'clangd' end;
 class function TPeerSession.LanguageId(const FileName: String): String; begin Result := 'cpp' end;
 class function TPythonPeer.ServerName: String; begin Result := 'Pyright' end;
@@ -741,6 +747,15 @@ var B: TBench; S: String; I, All, Left: Integer; R: TArray<TSpiderReport>; G: St
     for Each in B.D.Gaps do Result := Result or (Pos(Part, Each) > 0);
   end;
 
+
+  // Whether a report leads to a closed file that is not what the server knows.
+  function Moved: Boolean;
+  var R: TSpiderReport;
+  begin
+    Result := False;
+    for R in B.D.Reports(True) do Result := Result or (R.Outdated and (Pos('closed file has changed', R.Reason) > 0));
+  end;
+
 begin
   B := TBench.Create;
   try
@@ -775,6 +790,18 @@ begin
     B.Start('one\main.cpp', 5, 6);
     Check(B.Await([asComplete, asIncomplete]), 'a module in a closed file');
     Check(Pos('call middle leaf closed.cpp 7 3', B.Found(True)) > 0, 'its calls are kept: '#10 + B.Found(True) + B.D.Status);
+    // Then another program changes that file. A new analysis gets the old places again.
+    Check(not Moved, 'a closed file that is as it was');
+    LspFilesChanged(Files + 'one\other.cpp');
+    B.Start('one\main.cpp', 5, 6);
+    Check(B.Await([asComplete, asIncomplete]) and not Moved, 'an open file is read again');
+    LspFilesChanged(Files + 'one\closed.cpp');
+    B.Start('one\main.cpp', 5, 6);
+    Check(B.Await([asComplete, asIncomplete]) and Moved, 'places in a closed file that has changed are outdated');
+    B.Open('one\closed.cpp', '');
+    Check(not Moved, 'not once it is open');
+    B.Close('one\closed.cpp');
+    Check(not Moved, 'nor when it is closed again as it was');
     // A damaged answer is dropped once, and says so.
     for G in TArray<String>.Create('textDocument/documentSymbol', 'textDocument/definition', 'textDocument/prepareCallHierarchy') do begin
       Command(G + '|broken');
@@ -896,7 +923,7 @@ begin
   Bad('int |f(){} int |g(int a[sizeof(|f())]) { }', 'in the head', 'in the head');
   Bad('int |f(){} int (|g)(void) { |f(); }', 'in the head', 'a name in brackets');
   Bad('int |f(){} int |g(a) int a; { |f(); }', 'in the head', 'an old head');
-  Bad('int |f(){} int |g(/* { */) { |f(); }', 'in the head', 'a comment in the head');
+  Fine('int |f(){} int |g(/* { */) { |f(); }', 'a comment in the head');
   Bad('int |f(){} int |g(){ /* |f(); */ }', 'in a comment', 'a place in a comment');
   Bad('int |f(){} int |g(){ // |f();'#10'}', 'in a comment', 'one in a comment of one line');
   Bad('int |f(){} int |g(){ puts("|f"); }', 'in a comment', 'one in a text');
@@ -917,6 +944,15 @@ begin
   Fine('auto s = u8R"(//)"; int |f(){} int |g() const noexcept { |f(); }', 'a raw text with a prefix');
   Fine('int n = 1''000''000; char c = u8''x''; int |f(){} int |g(){ |f(); }', 'long numbers');
   Fine('int n = 1''000; int |f(){} int |g(){ |f(); }', 'a number with one mark');
+  Fine('int |f(int a /* {0: no} */ = 1, P p = {}) { return 1; } int |g(){ |f(); }', 'a brace in the head');
+  Fine('int |f(){} struct g { |g() : a{1}, b(2), c<int>{3} { |f(); } };', 'values of members');
+  Bad('int |f(){} struct g { |g() : a{|f()} { } };', 'in the head', 'in the value of a member');
+  Bad('int |f(){} struct g { |g() : a(1), b{2}, c{|f()} { } };', 'in the head', 'in the value of the last one');
+  Bad('int |f(){} auto |g() -> Z<int{|f()}> { return {}; }', 'in the head', 'in the type of the result');
+  Fine('int |f(){} auto |g() -> Z<Y<int>> { |f(); }', 'a type of the result');
+  Fine('int |f(){} // why?? how??'#10'int |g(){ |f(); }', 'two question marks');
+  Bad('int |f(){} int a??(2??); int |g(){ |f(); }', 'not understood', 'another spelling of a bracket');
+  Fine('int |f(){} int |g(){ |f(); } // x\', 'the last character');
   Fine('int |f(){} struct g { int a, b; |g() : a(1), b{2} { |f(); } };', 'a constructor');
   Bad('int |f(){} int |g(){ return h(R"(|f)"); }', 'in a comment', 'a place in a raw text');
   Bad('int |f(){} int |g(){ |f(); } auto s = R"x( )"; ', 'not understood', 'a raw text without an end');
@@ -945,7 +981,9 @@ procedure TestPythonText;
       else Text := Text + Marked[I];
     Check(N = 3, 'three marks');
     T := TPyText.Create(Text);
-    try Result := T.Refusal('g', 'f', At[1], At[0], At[2], Marks) finally T.Free end;
+    N := At[0];
+    while Text[N] in ['a'..'z', 'A'..'Z', '_'] do Inc(N);
+    try Result := T.Refusal('g', Copy(Text, At[0], N - At[0]), At[1], At[0], At[2], Marks) finally T.Free end;
   end;
 
   procedure Fine(const Marked, What: String);
@@ -958,7 +996,9 @@ procedure TestPythonText;
     Check(Pos(Why, Refused(Marked)) > 0, 'refused: ' + What + ': ' + Refused(Marked));
   end;
 
-const F = 'def |f():'#10' return 1'#10;
+const
+  F = 'def |f():'#10' return 1'#10;
+  K = 'class K:'#10' def |f(self): return 1'#10;
 begin
   Fine(F + 'def |g():'#10' return |f()', 'plain');
   Fine(#$EF#$BB#$BF + F + 'async def |g(a=1, b="x:y", *, key=lambda x: x) -> "int":'#13#10'  return |f()', 'a long head');
@@ -983,6 +1023,25 @@ begin
   Bad('class A:'#10' def |f(self): return 1'#10' def |g(self):'#10'  return self.|f()'#10'class B(A):'#10' def f(self): return 2', 'something else', 'one that another class overrides');
   Bad('class A:'#10#9'def |f(self): return 1'#10#9'def |g(self):'#10#9#9'return self.|f()', 'at run time', 'tabs');
   Bad('class A:'#10#9' def |f(self): return 1'#10#9' def |g(self):'#10#9#9' return self.|f()', 'at run time', 'tabs and spaces');
+  Fine(K + ' def |g(self, o):'#10'  o.x(self, 1); self.y = o'#10'  return self.|f()'#10' def h(self):'#10'  self = 1', 'the object is only used');
+  Fine(K + ' def |g(self):'#10'  self.|f()'#10'  return self', 'the object is the result');
+  Bad(K + ' def |g(self, o):'#10'  self = o'#10'  return self.|f()', 'another one', 'another object');
+  Bad(K + ' def |g(self, o):'#10'  for self in o: self.|f()', 'another one', 'one of many objects');
+  Bad(K + ' def |g(self, o):'#10'  return [self.|f() for self in o]', 'another one', 'one in brackets');
+  Bad(K + ' def |g(self, o):'#10'  with o as self:'#10'   self.|f()', 'another one', 'one that is opened');
+  Bad(K + ' def |g(self, o):'#10'  (self, x) = o'#10'  self.|f()', 'another one', 'one of two');
+  Bad(K + ' def |g(self, o):'#10'  match o:'#10'   case P(self): self.|f()', 'another one', 'one that matches');
+  Bad(K + ' def |g(x):'#10'  return x.|f()'#10' g = staticmethod(g)', 'another one', 'a method made static later');
+  Bad(K + ' import ^f'#10' def |g(self):'#10'  return self.|f()', 'something else', 'an import in the class');
+  Bad(K + ' import a, ^f.b'#10' def |g(self):'#10'  return self.|f()', 'something else', 'a part of a package');
+  Bad(K + ' match 1:'#10'  case [_, *^f]: pass'#10' def |g(self):'#10'  return self.|f()', 'something else', 'a pattern');
+  Fine(F + 'def |g(x):'#10' match x:'#10'  case 1: return |f()'#10'  case 2: return ^f()', 'uses behind patterns');
+  Bad('class K:'#10' def |__t(self): return 1'#10' def |g(self): return self.|__t()'#10'K._K__t = 2', 'changes such a name', 'the other name of a private one');
+  Bad('def |__t(): return 1'#10'class K:'#10' def |g(self): return |__t()', 'changes such a name', 'a private name in a class');
+  Bad('class K:'#10' def |_K__t(self): return 1'#10' def |g(self): return self.|_K__t()', 'changes such a name', 'the long form');
+  Fine('class K:'#10' def |__t(self): return 1'#10' def |g(self): return self.|__t()', 'a private one');
+  Fine('def |__t__(): return 1'#10'class K:'#10' def |g(self): return |__t__()', 'one with a name of the language');
+  Bad(F + 'x = 1 if"{''"else 2; f = 5 #''}"'#10'def |g():'#10' return |f()', 'something else', 'a word before a text');
   Bad(F + 'def |g(self):'#10' return (self. # x'#10' |f())', 'at run time', 'a method in the next line');
   Bad(F + 'def |g(self):'#10' return self.\'#10' |f()', 'at run time', 'one in a joined line');
   Bad(F + 'def |g():'#10' return "|f()"', 'in a comment', 'in a text');

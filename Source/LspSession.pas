@@ -238,6 +238,10 @@ type
     function Pending: Integer; // editor requests without an answer
     function DocumentRevision(const FileName: String): Int64;
     function OthersChanged(const FileName: String): Boolean;
+    // Whether places in this file can be from before a change, because the server does not
+    // read it again while it is closed.
+    function PlacesOld(const FileName: String): Boolean; virtual;
+    function ClosedChanged(const FileName: String): Boolean;
     // Lets the server read what this document includes from the disk again. Nothing else
     // makes sure of that. False if it is not possible now, since a request is under way.
     function Renew(const FileName: String): Boolean;
@@ -509,6 +513,16 @@ end;
 function TLspSession.DocumentUnsent(const FileName: String): Boolean;
 begin
   Result := fDocuments.Unsent(FileName);
+end;
+
+function TLspSession.PlacesOld(const FileName: String): Boolean;
+begin
+  Result := False;
+end;
+
+function TLspSession.ClosedChanged(const FileName: String): Boolean;
+begin
+  Result := fDocuments.ClosedChanged(FileName);
 end;
 
 function TLspSession.OthersChanged(const FileName: String): Boolean;

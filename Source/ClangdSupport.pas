@@ -66,6 +66,7 @@ type
     function RestartHint: String; override;
     function WantsProgress: Boolean; override;
     class function WatchedFiles: TLspFileFilter; override;
+    function PlacesOld(const FileName: String): Boolean; override;
     procedure TellChanges(const Changes: TLspFileChanges; var News: TLspNews; const Facts: IInterface); override;
     procedure Progress(const Token: String; Value: TJSONValue); override;
     procedure ServerVersion(const Version: String); override;
@@ -223,9 +224,24 @@ begin
   Result := HeaderName(Name) or MatchText(ExtractFileExt(Name), ['.c','.cc','.cpp','.cxx','.c++']);
 end;
 
+// A source can include a file of any name. Left out is what builds and editors write.
+function MayInclude(const Name: String): Boolean;
+begin
+  Result := CppFile(Name) or not MatchText(ExtractFileExt(Name), ['.o', '.obj', '.a', '.lib', '.dll', '.exe', '.so', '.pdb',
+    '.ilk', '.exp', '.res', '.rc', '.d', '.dep', '.depend', '.log', '.tmp', '.bak', '.pch', '.gch', '.pcm', '.idx', '.dev',
+    '.layout', '.win', '.py', '.pyc', '.md', '.png', '.jpg', '.ico', '.zip']);
+end;
+
 class function TClangd.WatchedFiles: TLspFileFilter;
 begin
-  Result := CppFile;
+  Result := MayInclude;
+end;
+
+// Of a closed source file clangd keeps what it had when the file was open. Headers are read
+// again with the files that include them.
+function TClangd.PlacesOld(const FileName: String): Boolean;
+begin
+  Result := CppFile(FileName) and not HeaderName(FileName) and ClosedChanged(FileName);
 end;
 
 // clangd ignores workspace/didChangeWatchedFiles. It looks at the headers of all open
@@ -236,7 +252,7 @@ var C: TLspFileChange; Needed: Boolean;
 begin
   Needed := News <> [];
   News := [];
-  for C in Changes do Needed := Needed or HeaderName(C.Path);
+  for C in Changes do Needed := Needed or HeaderName(C.Path) or not CppFile(C.Path);
   if Needed then RefreshDocuments;
 end;
 
