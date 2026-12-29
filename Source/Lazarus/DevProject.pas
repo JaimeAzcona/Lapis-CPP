@@ -1223,10 +1223,11 @@ begin
       if FOptions.typ = dptDyn then begin
         // CreateDynamicMakeFile: lib<name>.def and lib<name>.a next to the DLL.
         LibBase := ToolPath(ExtractFilePath(FTarget) + 'lib' + ExtractFileName(FTarget));
-        Link := Link + ' -Wl,--output-def,' + Quote(ChangeFileExt(LibBase, '.def')) + ',--out-implib,' +
-          Quote(ChangeFileExt(LibBase, '.a'));
+        // -Wl splits on commas even inside a quoted file name.
+        Link := Link + ' -Xlinker --output-def -Xlinker ' + Quote(ChangeFileExt(LibBase, '.def')) +
+          ' -Xlinker --out-implib -Xlinker ' + Quote(ChangeFileExt(LibBase, '.a'));
         // lld (llvm-mingw) has no --add-stdcall-alias; it only matters for 32-bit stdcall exports.
-        if not Profile.IsClang then Link := Link + ',--add-stdcall-alias';
+        if not Profile.IsClang then Link := Link + ' -Wl,--add-stdcall-alias';
       end;
       Commands.Add(Link);
       Rule(FTarget, '$(OBJ)', Link);

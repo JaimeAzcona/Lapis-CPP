@@ -279,7 +279,7 @@ var Folder: String; Failures: Integer;
     TFile.WriteAllText(Folder + Name + '.dev', '[Project]'#13#10'Ver=2'#13#10'IsCpp=0'#13#10 +
       Options + #13#10'UnitCount=1'#13#10'[Unit1]'#13#10'FileName=' + Source + #13#10);
   end;
-var Original: String;
+var Original: String; LockedArchive: TFileStream; DirCount: Integer;
 begin
   Failures := 0;
   Folder := Root + 'Legacy project 東京\';
@@ -300,6 +300,13 @@ begin
   Test('math', baCompile);
   if FileExists(Folder + 'math.a') then begin
     Original := TFile.ReadAllText(Folder + 'math.a');
+    DirCount := Length(TDirectory.GetDirectories(Folder));
+    LockedArchive := TFileStream.Create(Folder + 'math.a', fmOpenRead or fmShareDenyWrite);
+    try
+      Test('math', baCompile, '', True);
+    finally LockedArchive.Free end;
+    Check((Original = TFile.ReadAllText(Folder + 'math.a')) and
+      (DirCount = Length(TDirectory.GetDirectories(Folder))), 'Publication failure changed the archive or leaked staging');
     TFile.WriteAllText(Folder + 'math.c', '#error forced failure'#10);
     Test('math', baCompile, '', True);
     if not FileExists(Folder + 'math.a') or (Original <> TFile.ReadAllText(Folder + 'math.a')) then begin
@@ -308,11 +315,13 @@ begin
     end;
   end;
   TFile.WriteAllText(Folder + 'add.c', '__declspec(dllexport) int two(void){return 2;}'#10);
-  MakeProject('add', 'Type=3'#13#10'IncludeVersionInfo=1', 'add.c');
+  MakeProject('add', 'Type=3'#13#10'IncludeVersionInfo=1'#13#10'ExeOutput=bin, files\nested', 'add.c');
   Test('add', baCompile);
+  Check(FileExists(Folder + 'bin, files\nested\libadd.def'), 'Missing nested DLL definition');
   TFile.WriteAllText(Folder + 'host.c', '#include <stdio.h>'#10'int answer(void); __declspec(dllimport) int two(void);'#10 +
     'int main(void){printf("%d\n",answer()+two());return 0;}'#10);
-  MakeProject('host', 'Type=1'#13#10'ObjFiles=math.a;libadd.a', 'host.c');
+  MakeProject('host', 'Type=1'#13#10'ExeOutput=bin, files\nested'#13#10 +
+    'ObjFiles=math.a;"bin, files\nested\libadd.a"', 'host.c');
   Test('host', baCompileRun, '42');
   Created.Clear;
   CreateNewProject(Templates + 'WinAnim.template', Folder + 'Bitmap Example.dev', 'Bitmap Example', False, '', Created, False);

@@ -28,6 +28,7 @@ type
     FDone: TRunDoneEvent;
     function LinkOutput: String;
     procedure DiscardStagedExe(Published: Boolean = False);
+    procedure PublishStagedExe;
     procedure StartTool(Stage: TBuildStage; const Command: String);
     procedure StartProcess(Stage: TBuildStage; const Command, PathPrefix: String; const Env: array of String);
     function Paused(const Command: String): String;
@@ -150,6 +151,39 @@ begin
   if not Published then SysUtils.DeleteFile(FStagedExe);
   RemoveDir(ExtractFileDir(FStagedExe));
   FStagedExe := '';
+end;
+
+procedure TBuild.PublishStagedExe;
+var
+  Id: TGUID;
+  Source, Target, CopyDir, CopyPath: UnicodeString;
+  Error: DWORD;
+const
+  MoveFlags = MOVEFILE_REPLACE_EXISTING or $8 {MOVEFILE_WRITE_THROUGH};
+begin
+  Source := UTF8Decode(FStagedExe);
+  Target := UTF8Decode(FExe);
+  if MoveFileExW(PWideChar(Source), PWideChar(Target), MoveFlags) then begin
+    DiscardStagedExe(True);
+    Exit;
+  end;
+  Error := GetLastError;
+  if Error <> ERROR_NOT_SAME_DEVICE then RaiseLastOSError(Error);
+
+  // Copy into a private directory on the destination volume, then rename.
+  // A failed copy or replace must leave the previous build in place.
+  CreateGUID(Id);
+  CopyDir := UTF8Decode(ExtractFilePath(FExe) + 'lapis-' + GUIDToString(Id));
+  if not CreateDirectoryW(PWideChar(CopyDir), nil) then RaiseLastOSError;
+  CopyPath := CopyDir + '\output.tmp';
+  try
+    if not CopyFileW(PWideChar(Source), PWideChar(CopyPath), True) then RaiseLastOSError;
+    if not MoveFileExW(PWideChar(CopyPath), PWideChar(Target), MoveFlags) then RaiseLastOSError;
+  finally
+    DeleteFileW(PWideChar(CopyPath));
+    RemoveDirectoryW(PWideChar(CopyDir));
+  end;
+  DiscardStagedExe;
 end;
 
 procedure TBuild.ProjectBuild;
@@ -479,11 +513,7 @@ begin
         Build;
         Exit;
       end;
-      if (Previous = bsCompile) and (FStagedExe <> '') then begin
-        if not MoveFileExW(PWideChar(UTF8Decode(FStagedExe)), PWideChar(UTF8Decode(FExe)),
-          MOVEFILE_REPLACE_EXISTING or $8 {write through}) then RaiseLastOSError;
-        DiscardStagedExe(True);
-      end;
+      if (Previous = bsCompile) and (FStagedExe <> '') then PublishStagedExe;
       if (Previous = bsCompile) and (FAction in [baCompileRun, baDebug]) then begin
         if FRoot <> '' then FExe := CMakeExecutableFor(FBuild, FFile);
         if FAction = baCompileRun then begin Run; Exit end;
