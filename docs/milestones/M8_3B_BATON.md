@@ -2,7 +2,7 @@
 
 Semantic discovery behind the closed production gate. The rules are in the [acceptance contract](M8_ACCEPTANCE.md). M8.3a is closed, but it was never qualified for performance, see the [closure record](M8_3A_CLOSURE.md).
 
-**State on 2026-12-29:** one kind of relationship is validated, direct uses inside of one C, C++ or Python file. The code for C++ and Python had an independent review, which found real faults. They are corrected, see below. The final acceptance runs on `cb9f5ac` are under way. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
+**State on 2026-12-29:** one kind of relationship is validated, direct uses inside of one C, C++ or Python file. The code for C++ and Python had an independent review, which found real faults. They are corrected, see below. The automated acceptance runs on `cb9f5ac` are finished, see [the final candidate](#the-final-candidate-cb9f5ac). The week of ordinary use has not begun. The broker is simplified and the three defects of the audit are fixed. The discovery engine works against a scripted server and with the real clangd and Pyright. A test build of the IDE shows its reports. The ordinary build contains no part of it. The gate is closed.
 
 ## Defects of the audit
 
@@ -91,7 +91,7 @@ A reviewer who had not written the code read all of it and reported 12 findings.
 
 ## Independent review of `d07e91c`
 
-A second reviewer who had not written the code attacked the validation with the real servers. **It was wrong before:** 22 of 139 validated uses in C and C++ and 23 of 74 in Python were false, in sources written to deceive. Nothing false in ordinary code of the older fixtures had shown this.
+A second reviewer who had not written the code attacked the validation with the real servers. **It was wrong before:** 22 of 139 validated uses in C and C++ and 23 of 74 in Python were false, in sources written to deceive. The older fixtures had not shown this.
 
 | | Finding | Now |
 | --- | --- | --- |
@@ -111,7 +111,46 @@ A second reviewer who had not written the code attacked the validation with the 
 
 The practical test found it: `text.cpp` was closed, another program added four lines, and a new analysis led to the old line as if it were current. clangd keeps what it had when the file was open. Such reports are now shown as outdated, with the advice to open the file. Headers are not affected, since clangd reads them again.
 
-## What it costs the editor
+## The final candidate `cb9f5ac`
+
+Everything below ran on 2026-12-29 on this code, one after another on a quiet machine. Later commits change only documents and one test, which was run again and passed 44 checks.
+
+| Item | Result |
+| --- | --- |
+| 3 Semantics | **0 false validated uses.** Fixtures: 161 of 218 true uses validated. Probe of the second review: 166 uses compared, 0 false. The same probe while files change and are given to the server again: 132 uses, 0 false, on the build just before the correction for closed files |
+| 6 Resources | After 20 rounds +1.22 MiB, at most +2.31 in between, 5 allowed |
+| 7 Natural latency | At most +1.2 ms at p95, 20 allowed. 97 pairs for each of 9 rows. 0 to 6 of the 97 commands met a graph request, so this says little about collisions |
+| 8 Forced contention | 420 of 420 attempts met their request, none lost its result. The most that one added: C 32, C++ 35, Python 72 ms, 500 allowed |
+| 9 UI | Met for all three, see the next table |
+| 10 Progress | 20 of 20 different targets in each language, 60 analyses right. 24 interrupted analyses went on by themselves |
+| 11 Shutdown | 60 of 60 exits, the longest 162 ms, 5,000 allowed, no server left |
+| 12 Endurance | One hour of mixed work: 1,733 actions, 24 servers killed, 170 validated uses looked at, 0 failures. Private memory from 17.7 to 20.8 MiB, handles 465 to 453, the longest wait 140 ms. **The week of ordinary use has not begun** |
+
+| Item 9, 20 rounds in each arm | C | C++ | Python |
+| --- | --- | --- | --- |
+| Stalls over 50 ms with more than 10 ms of discovery, 0 allowed | 0 | 0 | 0 |
+| Stalls over 50 ms, off / on | 39 / 13 | 30 / 17 | 21 / 24 |
+| Longest, off / on, ms | 86.0 / 66.2 | 96.7 / 76.0 | 88.8 / 77.3 |
+
+- **A first run failed.** Before the correction C++ had five such stalls, mostly while resizing. The report pane is now placed once after a resize instead of at every step, and the list is painted only when a report has changed. The rule was not changed after any result.
+- **Not explained:** all 54 stalls over 50 ms with discovery on. Discovery used at most 9.3 ms in any of them. Nearly all come while resizing, and come without discovery as well. That is a matter of the window itself, not of the server work.
+- **The latency run had only one round,** which decides nothing for item 9. All its steps together had 8 stalls over 50 ms with discovery off and 5 with it on, those with at most 6.2 ms of discovery.
+- **The tick of 63.4 ms** did not come again. With 24 busy processes beside it one tick took 89.5 ms for 2.2 ms of computing, so Windows giving the processor to others can produce it. Whether that was the cause then is not known.
+- **Stalls in the older runs below were undercounted:** their watcher slept too long between two looks.
+
+The suites: `test-review-probe.ps1` (Python needs `-Seconds 1800`), `test-practice.ps1 -Mode progress`, `memory` or `endure`, `test-exits.ps1`, `measure-discovery.ps1`.
+
+### All regressions
+
+`test-all.sh`: 31 of 32 suites passed, `methods` failed in two of its parts.
+
+- **`discovery`: the test was out of date.** It expected an explicit request to be given up while the user is active. Since H4 was corrected such a request waits, and it did, for the whole hour that the test pretended. The test now checks that nothing is sent before the user has been idle, and that the answer comes then. Without the idle rule it fails.
+- **`attack-c`: clangd's answer depends on the name of the folder.** Two programs of that fixture have a function `report`, and clangd takes both for one. Which body it names for both changes with the path. The truth lists only one of the two outcomes. The test programs of `60f9fb2` and of today were run in the same five folders: both passed in one and failed in the other four. So it is not a change of this work.
+  - No false relationship passed the strict check in any run. The product never validates such a use, because it goes to another file, and the list warns about it.
+  - **It still counts as failed.** The truth was not changed, since only `semantics-c` was accepted.
+- **This baton was wrong about the run of `60f9fb2`.** It said that only `semantics-c` had failed there. `discovery` had failed too, for the reason above.
+
+## What it costs the editor, earlier runs
 
 `tests/lazarus/measure-discovery.ps1` runs the real main form with the real servers, discovery on and off in pairs. Measured on `7c893e0`, 97 counted natural pairs and 30 forced attempts for each row.
 
@@ -169,7 +208,6 @@ Third run, on `60f9fb2`, the current engine, with the same settings:
 - **One tick of the engine took 63.4 ms,** once in the C run, while an analysis ran and nobody used the window. That is not one of the steps of item 9, but it is time of the graph itself. It did not come again in six more C runs with every part timed, one of them with all window rounds, where no tick took over 6.1 ms. Its cause is unknown.
 - **Stalls over 50 ms in general:** 68 off and 83 on, with the second run 145 and 148. C++ has more with discovery on here, and had about as many in the second run.
 - **Many samples have more than 10 and up to 40 ms of graph work** while the graph is shown, 144 in this run and 8 in the second. They are the update of the report list. In a timed run the slowest took 34 ms for about 1 ms of computing, so the native controls wait. It is not the new code: in four alternating runs of each, the build of `18898c4` had six of them and that of `60f9fb2` none. The run with five of them had about three times as many waits as most others, with discovery off as well.
-- **To decide item 9** the bench should note computing time besides elapsed time. It does not yet.
 
 ## Test results of the first checkpoint
 
@@ -204,7 +242,7 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 | Discovery, real servers, C, C++ and Python | 0 differences without a listed reason. 30 of 31 uses validated in C, none false |
 | Discovery in the IDE | Passed |
 | Ordinary IDE | Contains no broker, lane or discovery code |
-| Methods | **Failed**, only `semantics-c`, see Open 5 |
+| Methods | **Failed**, `semantics-c`, see Open 5, and `discovery`, see [the final candidate](#all-regressions) |
 | Campaign tool | **Failed** in this run. Its test was corrected afterwards: 61 checks passed, run alone |
 
 **The test of the campaign tool was out of date.** On 2026-12-28, before this work, the tool began to copy the logs of the regressions, to call two more scripts and to ask for the hashes of a preparation. The small repository of its test knew nothing of that. Only the test was changed. The two scripts are replaced by stand-ins there, and the verifier has tests of its own. The [contract](M8_ACCEPTANCE.md) no longer uses this tool. `94aa2f9` said here that the test had passed when it had not.
@@ -216,10 +254,15 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 3. **References in Python.** Pyright's `references` cannot be cancelled safely, so it is not asked for and shown as a gap.
 4. **The graph hides the source.** Discovery only runs while the graph is visible, so it seldom meets editor work. Performance tests must force the contention.
 5. **`semantics-c`: accepted by the operator as a limit of clangd,** see below. No longer a failure.
-6. **The UI stalls of item 9**, with one unexplained tick of 63.4 ms, see above.
+6. **Resizing the window stalls for over 50 ms,** with discovery and without. It belongs to the window, M8.2.
 7. **Old diagnostics after a header is saved.** An analysis that has something to validate now makes clangd read the file again, and then they are new. Without one, the first two cases below should also leave old diagnostics in the editor, because clangd is not told of the change. That follows from the code and has not been tried. It is older than this work and not corrected.
 8. **Python has few validated uses,** see the table below. Most methods belong to an object that is known only at run time.
-9. **One test of many open files** (`many`) once did not end in its 30 s while other measurements ran on the machine. Alone it passed three times, in about 9 s.
+9. **Any unsaved C or C++ file** stops validation in all others, since the server may read it. The list says so.
+10. **Go to target into `builtins.pyi`** starts a second Pyright. Go to Implementation sometimes needed a second try in earlier runs, not in the last hour.
+11. **Python names in files with characters beyond ASCII** are never validated, nor are methods of classes indented with tabs.
+12. **Corrections after the second review** had no third review.
+13. **`attack-c` depends on the path of its folder,** see [above](#all-regressions). The operator decides whether both outcomes are accepted.
+14. **One test of many open files** (`many`) once did not end in its 30 s while other measurements ran on the machine. Alone it passed three times, in about 9 s.
 
 ## The limit of clangd in `semantics-c`
 
@@ -267,14 +310,14 @@ Two or three more questions for each place, at most 64 places in one analysis. W
 | C, made to deceive | 19 | 18 | **0** | 0 |
 | C, blind once | 39 | 35 | **0** | 0 |
 | C++ | 19 | 18 | **0** | 0 |
-| C++, made to deceive | 25 | 20 | **0** | 0 |
+| C++, made to deceive | 25 | 19 | **0** | 0 |
 | C++, blind once | 34 | 28 | **0** | 0 |
 | Python | 8 | 2 | **0** | 0 |
 | Python, made to deceive | 11 | 0 | **0** | 0 |
 | Python, blind once | 16 | 5 | **0** | 2 left open |
 | Python, the same with changes | 16 | 6 | **0** | 0 |
 
-The two left open are true. The strict check stops there because another file sets an attribute with the same name. These files did not change during the test, see below. The rows for C and C++ were measured shortly before the last changes, which concern Python and the texts of the list. The final candidate runs all of them again.
+The two left open are true. The strict check stops there because another file sets an attribute with the same name. These files did not change during the test, see below. All rows are from the final candidate. The review cost one true use in C++, which is now a report again.
 
 - **The six that are not validated in C:** functions made or named by a macro, one in an attribute, one under `#if`, and two in a function that returns a pointer to a function.
 - **The fixtures are small,** and the last version was written after all three had been seen once. The faults it corrected were lost uses, not false ones.
@@ -300,21 +343,23 @@ All answers of the server agree in these cases, because all are old. So rule 6 d
 
 ## Before production
 
-Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the operator's approval. On the code of `60f9fb2`:
+Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the operator's approval. On `cb9f5ac`:
 
 | Item | State |
 | --- | --- |
-| 1 Regression | All but `semantics-c`, since accepted. The campaign tool passed only after a correction of its test |
-| 2 Right build | Shown by the IDE test and the search for names in the ordinary build |
-| 3 Semantics | No false validated use. Not every expected definition is found; those missing have a listed reason |
-| 4 Freshness | Covered by the scripted server and the cases of the review. Not run as one list |
-| 5 Faults | Covered by the scripted server, and a suspended clangd in the IDE |
-| 6 Resources | **Open.** The memory after 20 rounds has not been measured |
+| 1 Regression | **Not closed.** All but `attack-c`, where clangd's answer depends on the path of the folder. The other failure was an old test, corrected |
+| 2 Right build | Met. The ordinary build contains no part of it |
+| 3 Semantics | No false validated use. **Not met word for word:** not every expected definition is found; those missing have a listed reason |
+| 4 Freshness | Covered by the scripted server, the live probe with changing files and the hour of mixed work |
+| 5 Faults | Covered by the scripted server, a suspended clangd and 24 killed servers |
+| 6 Resources | Met |
 | 7 Natural latency | Met |
 | 8 Forced contention | Met |
-| 9 UI | **Open.** The rule was revised on 2026-12-29, before measuring. The deciding run is still to come |
-| 10 Progress | **Open.** The probe confirms 20 of 20 places, but all name the same method |
-| 11 Shutdown | **Open.** Tested, but not 20 times for each state |
-| 12 Endurance | **Open.** Not begun. The week of ordinary use is for the operator |
+| 9 UI | Met by the revised rule |
+| 10 Progress | Met |
+| 11 Shutdown | Met |
+| 12 Endurance | The hour passed. **The week is open,** see [the instructions](M8_3B_TRIAL.md) |
+
+**Next:** the operator's week, then the decisions on `attack-c`, item 3 and the gate.
 
 Related: [branch reconciliation plan](BRANCH_RECONCILIATION.md).

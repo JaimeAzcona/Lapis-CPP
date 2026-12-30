@@ -588,7 +588,7 @@ end;
 
 procedure TestDiscovery;
 var R: TMethodRunner; D: TDiscovery; Files: TArray<String>; Calls: TJSONObject; Root, Kind, Text, Key: String; C: TFoundCall;
-  Found, Missed: TStringList; I, Agreed, Before: Integer; Stopper: TStopper; F: String; G: TGap; Method: String; L: TScanLimits; Items: TReplyItems;
+  Found, Missed: TStringList; I, Agreed, Before: Integer; Since: QWord; Stopper: TStopper; F: String; G: TGap; Method: String; L: TScanLimits; Items: TReplyItems;
 begin
   // Callers through candidate files.
   Files := CandidateFiles(0);
@@ -719,10 +719,13 @@ begin
     Check(not R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before) and (Pos('over the limit', F) > 0), 'size limit: ' + F);
     R.Closed.Bytes := Length(Text);
     Check(R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before + 1), 'below the limit: ' + F);
+    // An explicit request does not end while the user is active, it waits.
+    R.Closed.IdleMs := 3000;
     NoteLspActivity;
-    R.Closed.IdleMs := 3600000;
-    R.BatchMs := 400;
-    Check(not R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before + 1) and (F = 'cancelled'), 'not while the user is active: ' + F);
+    Since := GetTickCount64;
+    Check(R.Outline(Root + 'main.py', Root + 'provider.py', F, Items) and (R.Asked = Before + 2), 'answered once the user is idle: ' + F);
+    Since := GetTickCount64 - Since;
+    Check((Since >= 2900) and (Since < 20000), Format('not while the user is active: %d ms', [Since]));
   finally
     Finish(R);
     Found.Free;

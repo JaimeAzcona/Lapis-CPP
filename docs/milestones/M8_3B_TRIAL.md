@@ -38,6 +38,8 @@ Work as usual, with a C, a C++ and a Python project among the three. Several tim
 
 - Validated uses exist only inside of one open file. In Python few are validated, mostly plain functions and `self.name()`.
 - Constructors, operators and names in templates stay reports in C++.
+- While any C or C++ file is unsaved, uses in the others are not validated. Save it and analyze again.
+- Reports into a closed file that another program changed are shown as outdated. Open the file for the new place.
 - Two programs with functions of the same name can confuse clangd across files. The list says so.
 - A library of somebody else named `lib<name>.a` in the output folder of project `<name>` is overwritten by the build. Give it another name.
 
