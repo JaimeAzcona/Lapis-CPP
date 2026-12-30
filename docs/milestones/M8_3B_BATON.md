@@ -147,7 +147,7 @@ The suites: `test-review-probe.ps1` (Python needs `-Seconds 1800`), `test-practi
 - **`discovery`: the test was out of date.** It expected an explicit request to be given up while the user is active. Since H4 was corrected such a request waits, and it did, for the whole hour that the test pretended. The test now checks that nothing is sent before the user has been idle, and that the answer comes then. Without the idle rule it fails.
 - **`attack-c`: clangd's answer depends on the name of the folder.** Two programs of that fixture have a function `report`, and clangd takes both for one. Which body it names for both changes with the path. The truth lists only one of the two outcomes. The test programs of `60f9fb2` and of today were run in the same five folders: both passed in one and failed in the other four. So it is not a change of this work.
   - No false relationship passed the strict check in any run. The product never validates such a use, because it goes to another file, and the list warns about it.
-  - **It still counts as failed.** The truth was not changed, since only `semantics-c` was accepted.
+  - It counted as failed on `cb9f5ac`, since only `semantics-c` was accepted then. **Accepted by the operator on 2026-12-30:** the truth now lists both outcomes, for the two calls `o1` and `t1` and the questions `definition` and `outgoing`, one or the other as a whole. Every other difference still fails.
 - **This baton was wrong about the run of `60f9fb2`.** It said that only `semantics-c` had failed there. `discovery` had failed too, for the reason above.
 
 ## What it costs the editor, earlier runs
@@ -261,7 +261,7 @@ Two tests were corrected because they relied on the old scheduler. Neither corre
 10. **Go to target into `builtins.pyi`** starts a second Pyright. Go to Implementation sometimes needed a second try in earlier runs, not in the last hour.
 11. **Python names in files with characters beyond ASCII** are never validated, nor are methods of classes indented with tabs.
 12. **Corrections after the second review** had no third review.
-13. **`attack-c` depends on the path of its folder,** see [above](#all-regressions). The operator decides whether both outcomes are accepted.
+13. **`attack-c` depends on the path of its folder,** see [above](#all-regressions). The operator accepted both outcomes on 2026-12-30.
 14. **One test of many open files** (`many`) once did not end in its 30 s while other measurements ran on the machine. Alone it passed three times, in about 9 s.
 
 ## The limit of clangd in `semantics-c`
@@ -347,9 +347,9 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 
 | Item | State |
 | --- | --- |
-| 1 Regression | **Not closed.** All but `attack-c`, where clangd's answer depends on the path of the folder. The other failure was an old test, corrected |
+| 1 Regression | All but `attack-c`, where clangd's answer depends on the path of the folder. The operator accepted that on 2026-12-30. The other failure was an old test, corrected |
 | 2 Right build | Met. The ordinary build contains no part of it |
-| 3 Semantics | No false validated use. **Not met word for word:** not every expected definition is found; those missing have a listed reason |
+| 3 Semantics | No false validated use. **Not met word for word:** not every expected definition is found; those missing have a listed reason. The operator accepted this conservative coverage on 2026-12-30: a missing relationship is better than a false one |
 | 4 Freshness | Covered by the scripted server, the live probe with changing files and the hour of mixed work |
 | 5 Faults | Covered by the scripted server, a suspended clangd and 24 killed servers |
 | 6 Resources | Met |
@@ -360,6 +360,6 @@ Every item of the [gate](M8_ACCEPTANCE.md#the-gate) on one commit, then the oper
 | 11 Shutdown | Met |
 | 12 Endurance | The hour passed. **The week is open,** see [the instructions](M8_3B_TRIAL.md) |
 
-**Next:** the operator's week, then the decisions on `attack-c`, item 3 and the gate.
+**Next:** the operator's week, then the decision on the gate. Development goes on in [M8.4](M8_4_BATON.md), which does not change this candidate.
 
 Related: [branch reconciliation plan](BRANCH_RECONCILIATION.md).

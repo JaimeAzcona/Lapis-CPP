@@ -4,7 +4,9 @@
 
 ## Start
 
-Build it once, and again after each new commit:
+**The candidate of M8.3b is already built:** `third_party/out/SpiderPreview-M8.3b/devcpp.exe`, a copy of the preview of `28c411c`, whose program source is that of `cb9f5ac`. SHA-256 `2bc105bef073a0da21e5f1d382b14ed47af81a5231eeedd96b04a99b300ca177`. The original is in `third_party/out/SpiderPreview` until the script below builds there again.
+
+The branch now also contains M8.4. This command builds what is checked out, so today it gives the newer program with the additional views. Note in the record which commit you used:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-spider-preview.ps1 -Start
