@@ -14,6 +14,7 @@ const
   SpiderCaptureLimit = 4 * 1024 * 1024;
   SpiderStoreLimit = 38 * 1024 * 1024;
   SpiderSceneLimit = 300;
+  SpiderLinkLimit = 300;
   SpiderHitLimit = 100;
   SpiderSceneByteLimit = 1280 * 1024;
   SpiderCaptureSlots = 3;
@@ -96,10 +97,25 @@ type
     Document: QWord;
   end;
 
+  // How well a relationship is known. Each one is drawn in its own way.
+  TSpiderLinkStyle = (slValidated, slReported, slApart, slOutdated);
+  // A relationship between two nodes, apart from membership. The arrow goes from the one
+  // that uses to the one that is used. The structure alone has none.
+  TSpiderLink = record
+    Source, Target: Integer;
+    Style: TSpiderLinkStyle;
+    Title: String; // in words
+  end;
+
   TSpiderScene = class
   public
     View: TSpiderView;
     Preview: Boolean;
+    // Symbols and their relationships instead of membership. No node has a parent.
+    Semantic: Boolean;
+    Links: array of TSpiderLink;
+    Details: array of String; // more about each node, or nothing
+    Summary: String;
     Nodes, Hits: array of TSpiderVisual;
     Located: TSpiderVisual;
     HasLocated: Boolean;

@@ -26,6 +26,7 @@ type
     FDirty: Boolean;
     FPlaced: TPoint; // the size that the controls inside have been placed for
     FLate: Boolean;
+    FFilter: TReportFilter;
     FReady: TReadyCheck;
     FOnAnalyze, FOnReveal: TNotifyEvent;
     FOnNavigate: TReportNavigate;
@@ -39,6 +40,7 @@ type
     procedure Open(Target: Boolean);
     procedure UpdateList;
     procedure UpdateButtons;
+    procedure SetFilter(const Value: TReportFilter);
   protected
     procedure AlignControls(AControl: TControl; var RemainingClientRect: TRect); override;
   public
@@ -52,6 +54,8 @@ type
     property OnAnalyze: TNotifyEvent read FOnAnalyze write FOnAnalyze;
     property OnReveal: TNotifyEvent read FOnReveal write FOnReveal;
     property OnNavigate: TReportNavigate read FOnNavigate write FOnNavigate;
+    // Only these reports. An empty one: those of the analysis.
+    property Filter: TReportFilter read FFilter write SetFilter;
     property List: TListView read FList;
     property Status: TStaticText read FStatus;
   end;
@@ -164,6 +168,14 @@ begin
   if Showing then FPlaced := Classes.Point(ClientWidth, ClientHeight);
 end;
 
+procedure TSpiderReports.SetFilter(const Value: TReportFilter);
+begin
+  if (Value.Source = FFilter.Source) and (Value.Target = FFilter.Target) and (Value.Either = FFilter.Either) then Exit;
+  FFilter := Value;
+  UpdateList;
+  UpdateButtons;
+end;
+
 procedure TSpiderReports.Changed(Sender: TObject);
 begin
   FDirty := True; // the timer shows many changes at once
@@ -258,7 +270,8 @@ procedure TSpiderReports.UpdateList;
 const Shown = 1000;
 var Was: TSpiderReport; All: TArray<TSpiderReport>; Gaps: TArray<String>; I, Index, Left: Integer; Had: Boolean;
 begin
-  All := FDiscovery.Reports(FDiscovery.State <> asNone, Shown, Left);
+  if FFilter.Source <> '' then All := FDiscovery.Reports(FFilter, Shown, Left)
+  else All := FDiscovery.Reports(FDiscovery.State <> asNone, Shown, Left);
   Gaps := FDiscovery.Gaps;
   if Left > 0 then Gaps := [Format('%d more reports are not shown', [Left])] + Gaps;
   // Most changes are only progress. Then the list is not painted again.

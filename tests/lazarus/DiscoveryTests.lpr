@@ -6,8 +6,8 @@ program DiscoveryTests;
 {$mode delphi}{$H+}{$codepage utf8}
 
 uses
-  Windows, Interfaces, Classes, SysUtils, Forms, Generics.Collections, LspClient, LspSession, LspManager, LspDocuments,
-  SpiderGraph, SpiderBroker, SpiderDiscovery, SpiderProof, DiscoveryPeer;
+  Windows, Interfaces, Classes, SysUtils, StrUtils, Forms, Generics.Collections, LspClient, LspSession, LspManager, LspDocuments,
+  SpiderGraph, SpiderWalk, SpiderBroker, SpiderDiscovery, SpiderProof, SpiderStructure, SpiderExplore, DiscoveryPeer;
 
 var Checks: Integer; Files, Control: String; Skew: QWord;
 
@@ -1257,15 +1257,538 @@ begin
   finally B.Free end;
 end;
 
+// What the views need: results of several analyses, and symbols that are found again.
+procedure TestKept;
+var B: TBench; F, Caller, Leaf: TSpiderFocus; Why: String; S: TSpiderSketch; R: TArray<TSpiderReport>; Row: TSpiderReport;
+  Filter: TReportFilter; Left, I, Proven, Old: Integer;
+
+  procedure Go(const Focus: TSpiderFocus; const What: String);
+  begin
+    Why := B.D.AnalyzeAt(Focus);
+    Check(Why = '', What + ' starts: ' + Why);
+    Check(B.Await([asComplete, asIncomplete]), What + ' ends');
+  end;
+
+  procedure Count;
+  var W: TWebSketch;
+  begin
+    S := B.D.Sketch;
+    Proven := 0;
+    Old := 0;
+    for W in S.Facts do begin Inc(Proven, Ord(W.Proven and not W.Outdated)); Inc(Old, Ord(W.Outdated)) end;
+  end;
+
+const Second = 'taker bud 6 20'#10'taker bud 6 3'#10'taker taker 7 10'#10;
+begin
+  B := TBench.Create(False);
+  try
+    B.Open('one\use.c', Plain);
+    B.Open('one\second.c', StringReplace(StringReplace(Plain, 'leaf', 'bud', [rfReplaceAll]), 'caller', 'taker', [rfReplaceAll]));
+    B.Open('one\api.h', ''#10);
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Settle('the outlines');
+    Check(not B.D.SubjectFocus(F), 'no subject yet');
+    B.Start('one\use.c', 4, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.Validated = Uses_), 'the first one: '#10 + B.Validated);
+    Check(B.D.SubjectFocus(Caller) and (Caller.Name = 'caller') and Caller.Alone, 'its subject');
+    // At a use, the subject is what is used.
+    B.Start('one\use.c', 6, 4);
+    Check(B.Await([asComplete, asIncomplete]) and B.D.SubjectFocus(Leaf) and (Leaf.Plain = 'leaf'), 'the definition: ' + Leaf.Name);
+    Go(Caller, 'the caller again');
+    Check(Pos(Uses_, B.Validated) > 0, 'its uses: '#10 + B.Validated);
+    F := B.D.FocusOn(Files + 'one\second.c', 'taker', 'taker', nkCallable, 3, 4);
+    Go(F, 'one of another file');
+    Check(B.Validated = Uses_ + Second, 'both stay: '#10 + B.Validated);
+    Count;
+    Check((Proven = 6) and (Old = 0), Format('the copy has them: %d, %d', [Proven, Old]));
+    Check((Length(S.Outlines) = 3) and (S.Files = 3), 'and the outlines');
+    Check(MatchText(Caller.Key, S.Asked) and MatchText(F.Key, S.Asked), 'and what was asked');
+    // Only what the user points at.
+    Filter := Default(TReportFilter);
+    Filter.Source := F.Key;
+    Filter.Either := True;
+    R := B.D.Reports(Filter, 1000, Left);
+    Check(R <> nil, 'reports of one symbol');
+    for Row in R do Check((Row.Source = 'taker') or (Row.Target = 'taker'), 'and of no other: ' + Row.Source + ' ' + Row.Target);
+    Filter.Either := False;
+    Filter.Target := PlaceKey(F.Path, 0, 4, 'bud');
+    R := B.D.Reports(Filter, 1000, Left);
+    Check(R <> nil, 'reports of one relationship');
+    for Row in R do Check((Row.Source = 'taker') and (Row.Target = 'bud'), 'from one to the other');
+    R := B.D.Reports(Filter, 1, Left);
+    Check((Length(R) = 1) and (Left > 0), 'and says how many are left');
+    Filter.Source := FileKey(F.Path);
+    Filter.Target := FileKey(Caller.Path);
+    Check(B.D.Reports(Filter, 1000, Left) = nil, 'nothing between the files');
+    // The same one again replaces its uses, and a refusal takes them back.
+    Go(F, 'again');
+    Check(B.Validated = Uses_ + Second, 'no more and no less: '#10 + B.Validated);
+    Command(DefinitionMethod + '|twice');
+    Go(F, 'refused');
+    Check(B.Validated = Uses_, 'only its own are taken back: '#10 + B.Validated);
+    Command('');
+    Go(F, 'and back');
+    Go(Caller, 'the first is kept');
+    Check(B.Validated = Uses_ + Second, 'both again: '#10 + B.Validated);
+    // A file gets unsaved, without an edit that a server knows of.
+    B.Unsaved := 'api.h';
+    B.Run(600);
+    Check(B.Validated = '', 'kept ones are withdrawn, too: '#10 + B.Validated);
+    Check(not B.D.WasAsked(Caller) and not B.D.WasAsked(F), 'and can be asked about again');
+    B.Unsaved := '';
+    Go(Caller, 'saved');
+    Go(F, 'the other one');
+    Check(B.Validated = Uses_ + Second, 'both after saving: '#10 + B.Validated);
+    // The command of the menu forgets the earlier ones.
+    B.Start('one\second.c', 4, 6);
+    Check(B.Await([asComplete, asIncomplete]) and (B.Validated = Second), 'only the last: '#10 + B.Validated);
+    Check(not B.D.WasAsked(Caller) and B.D.WasAsked(F), 'the others can be asked about again');
+    Go(Caller, 'both once more');
+    Check(B.Validated = Uses_ + Second, 'both once more: '#10 + B.Validated);
+    // An edit ends everything, and the symbol is found where it is now.
+    B.Edit('one\use.c', '// moved'#10 + Plain);
+    B.Tick;
+    Check(B.Validated = '', 'outdated at once');
+    Check(B.D.AnalyzeAt(Caller) <> '', 'an old place is not asked about');
+    Leaf := Caller;
+    Check(B.D.FindFocus(Leaf) = fsWaiting, 'the outline comes first');
+    B.Settle('the new outline');
+    Check((B.D.FindFocus(Leaf) = fsCurrent) and (Leaf.Line = Caller.Line + 1), 'found one line below');
+    Count;
+    Check((Proven = 0) and (Old > 0) and (S.Asked = nil), 'the copy says that all is outdated');
+    Go(Leaf, 'at its new place');
+    Check(B.Validated = 'caller caller 8 10'#10'caller leaf 7 21'#10'caller leaf 7 3'#10, 'only from the new text: '#10 + B.Validated);
+    B.Edit('one\use.c', StringReplace(Plain, 'caller', 'renamed', [rfReplaceAll]));
+    B.Settle('renamed');
+    Check(B.D.FindFocus(Leaf) = fsLost, 'a renamed symbol is not found');
+    B.Edit('one\use.c', Plain + 'int caller()'#10'{'#10'}'#10);
+    B.Settle('twice');
+    F := Caller;
+    Check(B.D.FindFocus(F) = fsLost, 'two of one name are not told apart');
+    F := B.D.FocusOn(Files + 'one\closed.c', 'x', 'x', nkCallable, 1, 1);
+    Check(Pos('not open', B.D.AnalyzeAt(F)) > 0, 'nor is a closed file asked about');
+    F.Kind := nkFile;
+    Check(B.D.AnalyzeAt(F) <> '', 'nor a file');
+    for I := 1 to 3 do begin
+      B.D.AnalyzeAt(B.D.FocusOn(Files + 'one\second.c', 'taker', 'taker', nkCallable, 3, 4));
+      B.Run(30);
+    end;
+    B.D.Cancel;
+    Check(B.D.State in [asCancelled, asComplete, asIncomplete], 'cancelled');
+    // A closed file has its places, unless its text was another one in between.
+    B.Settle('before closing');
+    F := B.D.FocusOn(Files + 'one\second.c', 'taker', 'taker', nkCallable, 3, 4);
+    Leaf := F;
+    B.Close('one\second.c');
+    B.Tick; // with an edit in the same moment nobody knows which file has changed
+    B.Edit('one\use.c', Plain);
+    B.Settle('closed');
+    Check(B.D.FindFocus(Leaf) = fsCurrent, 'closed without a change');
+    B.Open('one\second.c', StringReplace(StringReplace(Plain, 'leaf', 'bud', [rfReplaceAll]), 'caller', 'taker', [rfReplaceAll]));
+    B.Settle('open again');
+    Leaf := B.D.FocusOn(Files + 'one\second.c', 'taker', 'taker', nkCallable, 3, 4);
+    B.Edit('one\second.c', '// moved'#10 + StringReplace(Plain, 'caller', 'taker', [rfReplaceAll]));
+    B.Close('one\second.c');
+    B.Settle('changed and closed');
+    Check(B.D.FindFocus(Leaf) = fsLost, 'a place of another text is not taken');
+    // Nobody asks for the outline of a large file by himself, so nothing may wait for it.
+    Leaf := B.D.FocusOn(Files + 'one\use.c', 'caller', 'caller', nkCallable, 3, 4);
+    B.Edit('one\use.c', Plain + '// ' + StringOfChar('x', 300000) + #10);
+    B.Run(3000);
+    Check(B.D.FindFocus(Leaf) = fsUnread, 'the outline of a large file does not come');
+  finally B.Free end;
+end;
+
+type
+  // Relationships by hand: a file is 'x.c', a symbol 'x.c:name'.
+  TDraft = class
+    S: TSpiderSketch;
+    Names: TStringList;
+    Stop: Integer; // cancels after so many looks
+    constructor Create;
+    destructor Destroy; override;
+    function Node(const Name: String; Open: Boolean = True; Known: Boolean = True): Integer;
+    procedure Link(const Source, Target: String; Proven: Boolean = False; Site: Integer = 0; Old: Boolean = False);
+    function Focus(const Name: String): TSpiderFocus;
+    function Cancelled: Boolean;
+    function View(const Q: TExploreQuery): TExploreView;
+  end;
+
+constructor TDraft.Create;
+begin
+  Names := TStringList.Create;
+  Names.CaseSensitive := True;
+  S.Epoch := 1;
+end;
+
+destructor TDraft.Destroy;
+begin
+  Names.Free;
+end;
+
+function TDraft.Cancelled: Boolean;
+begin
+  Dec(Stop);
+  Result := Stop = 0;
+end;
+
+function TDraft.Node(const Name: String; Open, Known: Boolean): Integer;
+var P, I, At: Integer; O: TSketchOutline; Y: TOutlineSymbol;
+begin
+  Result := Names.IndexOf(Name);
+  if Result >= 0 then Exit;
+  Result := Names.Add(Name);
+  SetLength(S.Nodes, Result + 1);
+  P := Pos(':', Name);
+  S.Nodes[Result] := Default(TSketchNode);
+  with S.Nodes[Result] do begin
+    Root := 'r';
+    Config := 'c';
+    Kind := nkFile;
+  end;
+  S.Nodes[Result].Path := 'C:\p\' + Copy(Name + ':', 1, Pos(':', Name + ':') - 1);
+  S.Nodes[Result].Name := ExtractFileName(S.Nodes[Result].Path);
+  S.Nodes[Result].Open := Open;
+  if P = 0 then Exit;
+  S.Nodes[Result].Name := Copy(Name, P + 1, MaxInt);
+  S.Nodes[Result].Plain := S.Nodes[Result].Name;
+  S.Nodes[Result].Kind := nkCallable;
+  S.Nodes[Result].Line := Result * 10;
+  S.Nodes[Result].Column := 4;
+  if not Open then Exit;
+  At := -1;
+  for I := 0 to High(S.Outlines) do if S.Outlines[I].Path = S.Nodes[Result].Path then At := I;
+  if At < 0 then begin
+    O := Default(TSketchOutline);
+    O.Root := 'r';
+    O.Config := 'c';
+    O.Path := S.Nodes[Result].Path;
+    At := Length(S.Outlines);
+    S.Outlines := S.Outlines + [O];
+    Inc(S.Files);
+  end;
+  if not Known then Exit;
+  Y := Default(TOutlineSymbol);
+  Y.Name := S.Nodes[Result].Name;
+  Y.Plain := Y.Name;
+  Y.Qualified := Y.Name;
+  Y.Kind := nkCallable;
+  Y.Line := Result * 10;
+  Y.NameLine := Y.Line;
+  Y.NameColumn := 4;
+  S.Outlines[At].Symbols := S.Outlines[At].Symbols + [Y];
+end;
+
+procedure TDraft.Link(const Source, Target: String; Proven: Boolean; Site: Integer; Old: Boolean);
+var W: TWebSketch;
+begin
+  W := Default(TWebSketch);
+  W.Src := Node(Source);
+  W.Dst := Node(Target);
+  W.Kind := wrReferences;
+  W.First := Site;
+  if Site = 0 then W.First := 1000 + 10 * Length(S.Facts);
+  W.Limit := W.First + 1;
+  W.Support := wsReport;
+  W.SiteState := wfUnknown;
+  if S.Nodes[W.Src].Open then W.SiteState := wfMatched;
+  W.TargetState := wfUnknown;
+  if S.Nodes[W.Dst].Open then W.TargetState := wfMatched;
+  W.Applies := waApplicable;
+  if Proven then begin
+    W.Support := wsProof;
+    W.InputState := wfMatched;
+    W.IndexState := wfMatched;
+    W.Proven := True;
+  end;
+  W.Outdated := Old;
+  S.Facts := S.Facts + [W];
+end;
+
+function TDraft.Focus(const Name: String): TSpiderFocus;
+var N: TSketchNode;
+begin
+  N := S.Nodes[Node(Name)];
+  Result := Default(TSpiderFocus);
+  Result.Path := N.Path;
+  Result.Name := N.Name;
+  Result.Plain := N.Plain;
+  Result.Kind := N.Kind;
+  Result.Line := N.Line;
+  Result.Column := N.Column;
+  Result.Epoch := 1;
+end;
+
+function TDraft.View(const Q: TExploreQuery): TExploreView;
+begin
+  Result := BuildView(S, Q, Cancelled);
+end;
+
+// The shown names by column, then the links with v, r, a or o for the style.
+function Picture(V: TExploreView): String;
+const Marks: array[TSpiderLinkStyle] of Char = ('v', 'r', 'a', 'o');
+var S: TStringList; I: Integer; L: TSpiderLink;
+begin
+  S := TStringList.Create;
+  try
+    S.UseLocale := False;
+    S.CaseSensitive := True;
+    S.Sorted := True;
+    S.Delimiter := ' ';
+    for I := 0 to High(V.Nodes) do S.Add(IntToStr(V.Layers[I]) + V.Focuses[I].Name);
+    Result := S.DelimitedText + ' |';
+    S.Clear;
+    for L in V.Links do S.Add(V.Focuses[L.Source].Name + Marks[L.Style] + V.Focuses[L.Target].Name);
+    Result := TrimRight(Result + ' ' + S.DelimitedText);
+  finally S.Free end;
+end;
+
+// What no view may ever do.
+procedure WellFormed(V: TExploreView);
+var L: TSpiderLink; I, K: Integer;
+begin
+  Check((Length(V.Nodes) <= SpiderSceneLimit) and (Length(V.Links) <= SpiderLinkLimit), 'the view has a limit');
+  Check((Length(V.Focuses) = Length(V.Nodes)) and (Length(V.Details) = Length(V.Nodes)) and (Length(V.Layers) = Length(V.Nodes)), 'all of one length');
+  Check(V.Center < Length(V.Nodes), 'the centre is a node');
+  for L in V.Links do
+    Check((L.Source >= 0) and (L.Source < Length(V.Nodes)) and (L.Target >= 0) and (L.Target < Length(V.Nodes)) and (L.Title <> ''), 'a link has two ends and words');
+  if Length(V.Nodes) <= 100 then
+    for I := 0 to High(V.Nodes) do
+      for K := I + 1 to High(V.Nodes) do
+        Check((V.Nodes[I].Bounds.Left <> V.Nodes[K].Bounds.Left) or (Abs(V.Nodes[I].Bounds.Top - V.Nodes[K].Bounds.Top) >= 32), 'no two nodes in one place');
+end;
+
+procedure TestViews;
+var D, E: TDraft; Q, P: TExploreQuery; V, M: TExploreView; Print: QWord; I, K: Integer; T: QWord; F: TWebSketch; L: TFileLink;
+
+  procedure Shows(const What, Wanted: String; const Words: String = '');
+  var W, Got: String;
+  begin
+    V.Free;
+    V := nil;
+    V := D.View(Q);
+    Check(V <> nil, What + ' is there');
+    WellFormed(V);
+    Got := Picture(V);
+    if Wanted <> '*' then Check(Got = Wanted, What + ': ' + Got + ' / ' + V.Summary);
+    for W in Words.Split([';']) do if W <> '' then Check(Pos(W, V.Summary) > 0, What + ' says ' + W + ': ' + V.Summary);
+  end;
+
+begin
+  D := TDraft.Create;
+  V := nil;
+  try
+    D.Link('a.c:top', 'a.c:mid', True);
+    D.Link('a.c:mid', 'a.c:low', True);
+    D.Link('b.c:far', 'a.c:mid');
+    D.Link('a.c:low', 'a.c:mid', True); // a cycle
+    D.Node('z.c:shut', False);
+    D.Link('z.c:shut', 'a.c:mid');
+    D.Link('a.c:top', 'z.c:shut');
+    D.Link('b.c:old', 'a.c:mid', False, 0, True);
+    // Two reports of one place that name different symbols.
+    D.Link('a.c:mid', 'b.c:one', False, 500);
+    D.Link('a.c:mid', 'b.c:two', False, 500);
+    D.Link('b.c:one', 'b.c:end', True);
+    D.Node('b.c:gone', True, False);
+    D.Link('b.c:end', 'b.c:gone');
+    D.Link('b.c:gone', 'b.c:last', True);
+
+    Q := ExploreQuery(emExplore);
+    Shows('nothing chosen', ' |', 'Choose a symbol');
+    Q.Center := D.Focus('a.c:mid');
+    Shows('around a symbol', '-1far -1low -1old -1shut -1top 0mid 1one 1two |' +
+      ' farrmid lowvmid midaone midatwo midvlow oldomid shutamid topashut topvmid', 'Around mid. Used by: 2 validated, 1 reported, 1 not followed, 1 outdated. Uses: 1 validated, 2 not followed.;not fully asked');
+    Print := V.Print;
+    Check(V.Focuses[V.Center].Name = 'mid', 'the centre');
+    Check(Copy(V.Nodes[V.Center].Title, 1, 5) = '+ mid', 'the user can ask about it');
+    Shows('again', '*');
+    Check(V.Print = Print, 'the same picture');
+    // The order in which the answers came must not change anything.
+    for I := 0 to High(D.S.Facts) div 2 do begin
+      K := High(D.S.Facts) - I;
+      F := D.S.Facts[I]; D.S.Facts[I] := D.S.Facts[K]; D.S.Facts[K] := F;
+    end;
+    Shows('in another order', '*');
+    Check(V.Print = Print, 'the same picture from another order');
+    Q.Reports := False;
+    Shows('only validated ones', '-1low -1top 0mid | lowvmid midvlow topvmid', '1 unverified relationship was left out;not followed;outdated');
+    Q.Reports := True;
+    Q.InDepth := 0;
+    Q.OutDepth := 0;
+    Shows('no depth', '0mid |');
+    Q.InDepth := 2;
+    Q.Center := D.Focus('a.c:low');
+    Shows('two steps up', '-1mid -2far -2top 0low | farrmid lowvmid midvlow topvmid');
+    Q.InDepth := 0;
+    Q.Expanded := [D.Focus('a.c:mid')];
+    Shows('expanded what is not shown', '0low |');
+    Q.InDepth := 1;
+    Shows('expanded', '-1mid -2far -2old -2shut -2top 0low 0one 0two | farrmid lowvmid midaone midatwo midvlow oldomid shutamid topashut topvmid');
+    Q := ExploreQuery(emExplore);
+    Q.OutDepth := 6;
+    Q.Center := D.Focus('b.c:one');
+    Shows('not through what the outline does not have', '-1mid 0one 1end | midaone onevend');
+    for I := 0 to High(V.Nodes) do
+      if V.Focuses[I].Name = 'end' then Check(Pos('Uses: 1 not followed', V.Details[I]) > 0, 'but it says so: ' + V.Details[I]);
+    D.S.Asked := [Q.Center.Key];
+    D.S.AskedGaps := [2];
+    Shows('asked', '*', '2 questions have no full answer');
+    Check(Copy(V.Nodes[V.Center].Title, 1, 1) <> '+', 'it was asked about');
+    Q.Center := D.Focus('b.c:one');
+    Q.Center.Kind := nkFile;
+    Shows('a file', '*', 'b.c: 6 symbols');
+    D.S.Asked := nil;
+    D.S.AskedGaps := nil;
+
+    Q := ExploreQuery(emTrace);
+    Shows('no ends', ' |', 'Trace from here');
+    Q.Start := D.Focus('a.c:top');
+    Shows('one end', '0top |', 'Trace to here');
+    Q.Finish := D.Focus('a.c:low');
+    Shows('a route', '0top 1mid 2low | midvlow topvmid', 'Validated route of 2 steps: top → mid → low;ever runs this way is not known');
+    Check(V.Found, 'found');
+    Q.Direction := wdReverse;
+    Shows('against the uses', '*', 'No route from top to low;does not show that there is none');
+    Check(not V.Found and (V.Frontier <> nil), 'not found, and what to ask');
+    Print := V.Print;
+    Q.Direction := wdForward;
+    Shows('and along them', '*', 'Validated route');
+    Check(V.Print <> Print, 'other words are another picture');
+    Q.Direction := wdReverse;
+    Q.Start := D.Focus('a.c:low');
+    Q.Finish := D.Focus('a.c:top');
+    Shows('backwards', '0low 1mid 2top | midvlow topvmid', 'low ← mid ← top');
+    Q.Direction := wdForward;
+    Q.Start := D.Focus('b.c:far');
+    Q.Finish := D.Focus('a.c:low');
+    Shows('only through a report', '*', 'No route from far to low;1 unverified relationship was left out');
+    Q.Reports := True;
+    Shows('with reports', '0far 1mid 2low | farrmid midvlow', 'Possible route through unverified reports of 2 steps');
+    Check(V.Links[0].Style <> V.Links[1].Style, 'one of them is validated');
+    Q.Start := D.Focus('a.c:top');
+    Q.Finish := D.Focus('b.c:end');
+    Shows('not through reports that contradict each other', '*', 'No route from top to end;not followed');
+    Q.Start := D.Focus('b.c:far');
+    Q.Finish := D.Focus('a.c:top');
+    Shows('no way back', '*', 'No route from far to top');
+    Q.Direction := wdConnection;
+    Shows('a connection', '0far 1mid 2top | farrmid topvmid', 'far → mid ← top;no dependency');
+    Q.Finish := Q.Start;
+    Shows('both ends the same', '0far |', 'nothing to walk');
+
+    Q := ExploreQuery(emImpact);
+    Shows('no symbol', ' |', 'Choose a symbol');
+    Q.Center := D.Focus('a.c:low');
+    Shows('who depends on it', '-1mid -2top 0low | lowvmid midvlow topvmid',
+      '1 direct, 1 indirect in 1 file (a.c);1 unverified relationship was left out;does not make a change safe;never asked about');
+    Check((V.Direct = 1) and (V.Indirect = 1), 'counted');
+    K := 0;
+    for I := 0 to High(V.Frontier) do Inc(K, Ord(V.Frontier[I].Name = 'far'));
+    Check(K = 1, 'who has only reported to use it can be asked about');
+    Q.Reports := True;
+    Shows('with reports, too', '-1mid -2far -2shut -2top 0low | farrmid lowvmid midvlow shutamid topashut topvmid',
+      '1 direct, 2 indirect in 2 files;1 more use is shown but not counted');
+    Q.ImpactDepth := 1;
+    Shows('one step', '-1mid 0low | lowvmid midvlow', 'beyond the chosen depth');
+    Q.Center := D.Focus('b.c:far');
+    Shows('nobody', '0far |', '0 direct, 0 indirect;does not make a change safe');
+
+    Q.Center := D.Focus('z.c:shut');
+    Shows('in a closed file', '*', '1 symbol is in a file that is not open');
+    Q.Center := D.Focus('a.c:low');
+    D.S.Asked := [Q.Center.Key];
+    D.S.AskedGaps := [1];
+    Shows('without all answers', '*', 'For 1 symbol some questions have no full answer');
+    D.S.Asked := nil;
+    D.S.AskedGaps := nil;
+
+    // The report of a validated use at the same place, and one more place.
+    E := TDraft.Create;
+    try
+      E.Link('p.c:user', 'p.c:used', True, 700);
+      E.Link('p.c:user', 'p.c:used', False, 700);
+      E.Link('p.c:user', 'p.c:used', False, 800);
+      E.Link('p.c:user', 'p.c:used', False, 900, True);
+      E.Link('p.c:user', 'p.c:user', True, 950);
+      P := ExploreQuery(emMap);
+      M := E.View(P);
+      try
+        Check((Length(M.FileLinks) = 1) and (M.FileLinks[0].Sites[slValidated] = 2) and (M.FileLinks[0].Sites[slReported] = 1) and
+          (M.FileLinks[0].Sites[slOutdated] = 1) and (M.FileLinks[0].Sites[slApart] = 0), 'every place counts once');
+      finally M.Free end;
+      P := ExploreQuery(emExplore);
+      P.Center := E.Focus('p.c:user');
+      M := E.View(P);
+      try Check(Pos('Used by: none known. Uses: 1 validated. It also uses itself.', M.Summary) > 0, 'itself is nobody else: ' + M.Summary)
+      finally M.Free end;
+      // More users than fit, of which the last ones are shown as used.
+      for I := 1 to 20 do begin
+        E.Link('p.c:n' + IntToStr(I), 'p.c:used', True);
+        E.Link('p.c:used', 'p.c:n' + IntToStr(I), True);
+      end;
+      P.Center := E.Focus('p.c:used');
+      M := E.View(P);
+      try Check(Length(M.Nodes) + M.Omitted = 22, Format('nobody is left out twice: %d, %d', [Length(M.Nodes), M.Omitted]))
+      finally M.Free end;
+    finally E.Free end;
+
+    Q := ExploreQuery(emMap);
+    Shows('the files', ' |', 'Relationships found in 2 of 2 open files');
+    K := 0;
+    for L in V.FileLinks do Inc(K, L.Total);
+    Check(K = Length(D.S.Facts), 'every place is counted: ' + IntToStr(K));
+    for L in V.FileLinks do
+      if (ExtractFileName(L.Source) = 'z.c') then Check((L.Best = slApart) and (ExtractFileName(L.Target) = 'a.c'), 'a closed file');
+
+    // Cancelled at any time, there is no view.
+    D.Stop := 1;
+    V.Free;
+    V := D.View(Q);
+    Check(V = nil, 'cancelled');
+
+    // Much more than anybody can look at.
+    for I := 1 to 3000 do begin
+      D.Link('h.c:u' + IntToStr(I), 'h.c:hub', I mod 3 = 0);
+      D.Link('h.c:v' + IntToStr(I mod 97), 'h.c:u' + IntToStr(I));
+    end;
+    Q := ExploreQuery(emExplore);
+    Q.Center := D.Focus('h.c:hub');
+    Q.InDepth := 6;
+    T := GetTickCount64;
+    Shows('a hub', '*', 'more symbols are not shown');
+    WriteLn('views: ', Length(D.S.Facts), ' relationships, ', GetTickCount64 - T, ' ms');
+    Check((Length(V.Nodes) <= ViewNodes) and (V.Omitted > 1000), 'a few of many');
+    Check(V.Links[0].Style = slValidated, 'the best ones first');
+    Q.More := True;
+    Shows('more of it', '*');
+    Check((Length(V.Nodes) > ViewHub * 2) and (Length(V.Nodes) <= ViewNodesMore), 'more of many');
+    Q.Mode := emImpact;
+    Q.Reports := True;
+    Q.ImpactDepth := 6;
+    Shows('all that depends on it', '*', 'Potential dependents of hub');
+    Q := ExploreQuery(emExplore);
+    Q.Center := D.Focus('h.c:hub');
+    Q.Center.Kind := nkFile;
+    Shows('its file', '*', 'h.c: ');
+    for I := 1 to 12 do begin
+      D.Stop := I * 7;
+      V.Free;
+      V := D.View(Q);
+      Check(V = nil, 'cancelled in the middle');
+    end;
+  finally V.Free; D.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..18] of TPart = (
+const Parts: array[0..20] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
   (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
   (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
   (Name: 'text'; Run: TestText), (Name: 'pytext'; Run: TestPythonText), (Name: 'validated'; Run: TestValidated),
-  (Name: 'python'; Run: TestPython));
+  (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

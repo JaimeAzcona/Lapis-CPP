@@ -15,6 +15,10 @@
 // An analysis that the user started ends when it is done or when the user cancels it.
 // The editor, typing and a hidden graph only make it wait. A change of any text makes
 // all earlier reports outdated, and the analysis then asks again from its beginning.
+//
+// For the views of SpiderExplore an analysis can keep what earlier ones have found, so the
+// user goes on from one symbol to the next. Validated uses of earlier analyses are kept
+// only as long as no text has changed and nothing speaks against them.
 unit SpiderDiscovery;
 
 {$mode delphi}{$H+}
@@ -41,6 +45,9 @@ const
   AnalysisRenewals = 3;      // files given to the server again, for one command of the user
   RenewalMs = 5000;          // to wait until that is possible
   DiscoveryStore = 24 * 1024 * 1024;
+  KeptAnalyses = 24;         // whose validated uses stay, the last ones
+  SketchFacts = 12000;       // relationships given to a view
+  SketchOld = 1000;          // outdated ones among them
 
 type
   // Open files, the active one first.
@@ -70,6 +77,49 @@ type
     Outdated, Validated: Boolean;
   end;
 
+  // Which reports: with this symbol or file at either end, or from one to the other.
+  // Keys as PlaceKey gives them. A key that ends with | is a whole file.
+  TReportFilter = record
+    Source, Target: String;
+    Either: Boolean; // Source alone, at any end
+  end;
+
+  // A symbol or a file that the user looks at, by its place in the current text.
+  TSpiderFocus = record
+    Path, Name, Plain: String; // Plain: without scopes
+    Kind: TNodeKind;
+    Line, Column: Integer; // of the name, as the server counts, from 0
+    Epoch: Int64;
+    Alone: Boolean; // no other symbol of the file has this name and kind
+    function Key: String;
+    function IsFile: Boolean;
+  end;
+  // fsUnread: the outline that would tell is not asked for by itself.
+  TFocusState = (fsCurrent, fsWaiting, fsUnread, fsLost);
+
+  // A copy of what is known, for a view that is made in another thread.
+  TSketchNode = record
+    Root, Config, Path, Name, Plain: String;
+    Kind: TNodeKind;
+    Line, Column: Integer;
+    Encoding: TLspEncoding;
+    Open, Moved: Boolean; // Moved: closed, and its file has changed since
+  end;
+  TSketchOutline = record
+    Root, Config, Path: String;
+    Encoding: TLspEncoding;
+    Symbols: TArray<TOutlineSymbol>; // never changed once it is here
+  end;
+  TSpiderSketch = record
+    Epoch: Int64;
+    Nodes: TArray<TSketchNode>;
+    Facts: TArray<TWebSketch>; // Src and Dst are numbers of Nodes
+    Outlines: TArray<TSketchOutline>; // the current ones
+    Asked: TArray<String>; // keys of the symbols that were analyzed
+    AskedGaps: TArray<Integer>; // of each, questions without a full answer
+    Left, Files: Integer; // relationships beyond the limit, and open files
+  end;
+
   TSpiderDiscovery = class
   private type
     // qkSite, qkTarget, qkSyntax (C++) and qkMarks (Python): for a check. qkVerdict: asks
@@ -97,6 +147,8 @@ type
       Path: String;
       Revision: Int64;
       Outlined: Int64; // the epoch of the outline, 0 for none
+      Declined: Int64; // the last epoch in which none came
+      Edited: Boolean; // since it was opened
       Outline: TArray<TOutlineSymbol>;
       Seek: Boolean; // its names are still to be read
       Unasked: Integer; // names beyond the limit
@@ -105,6 +157,11 @@ type
       Path, Name, LineText: String;
       Line, Column, Size: Integer;
       Ordinal, Total: Integer; // among the places of this name in the file
+    end;
+    // The validated uses of an earlier analysis.
+    TKept = record
+      Scope, Seed, Subject: String; // Subject: its key in FInquired
+      Paths, Sites: TArray<String>;
     end;
     TWitness = (wtMissing, wtAgrees, wtRefuses);
     TCheckedLanguage = (clNone, clC, clCpp, clPython);
@@ -154,7 +211,12 @@ type
     FChecks: TObjectList<TCheck>;
     FUnchecked, FValidated: Integer; // calls beyond the limit, and validated uses
     FOnUnsaved: TUnsavedCheck;
-    FVerdict: String; // the scope of the validated uses
+    FSubject: String; // of the last finished analysis, its key in FInquired
+    FRewritten: TDictionary<String, Int64>; // when the text of a file was last another one, by FileKey
+    FVerdict, FVerdictSeed: String; // the scope of the validated uses, and what was analyzed
+    FKept: TArray<TKept>;
+    FKeep: Boolean; // the analysis leaves the results of earlier ones
+    FInquired: TDictionary<String, Integer>; // symbols analyzed in this epoch, with their gaps
     FRefusal: String; // why the last analysis validates none of a file
     FAcross: Boolean; // clangd names something in another file
     FDenied: Integer; // uses that were checked and stay reports
@@ -181,6 +243,7 @@ type
     FWork: Int64;
     procedure Timer(Sender: TObject);
     procedure Changed;
+    function ListReports(AnalysisOnly: Boolean; const Filter: TReportFilter; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
     procedure NoteStep(Began: Int64; const Kind: String);
     function Leases: Int64;
     function LostServer: Boolean;
@@ -190,6 +253,11 @@ type
     procedure ForgetPassive;
     procedure RestartAnalysis;
     procedure BeginAnalysis;
+    function SeedKey: String;
+    procedure KeepVerdict;
+    function ServerNear(const Path: String; out Moved: Boolean): TLspSession;
+    procedure Withdraw(Index: Integer);
+    procedure WithdrawFile(const Path: String);
     procedure ForgetAnalysis;
     procedure Conclude;
     function Ask(Question: TQuestion): Boolean;
@@ -252,6 +320,15 @@ type
     procedure Tick;
     // Asks about the symbol at a place of an open file (from 1, bytes). '' or why not.
     function Analyze(const Path: String; Line, Column: Integer): String;
+    // The same for a symbol of a view, and what is known of others stays.
+    function AnalyzeAt(const Focus: TSpiderFocus): String;
+    // What the analysis is about, once that is known.
+    function SubjectFocus(out Focus: TSpiderFocus): Boolean;
+    function FocusOn(const Path, Name, Plain: String; Kind: TNodeKind; Line, Column: Integer): TSpiderFocus;
+    // Finds it in the current text. Another symbol never takes its place.
+    function FindFocus(var Focus: TSpiderFocus): TFocusState;
+    function WasAsked(const Focus: TSpiderFocus): Boolean; // since the last change of a text
+    function Sketch: TSpiderSketch;
     procedure Cancel;
     // Goes on with a cancelled analysis, or asks again what had no answer.
     procedure Resume;
@@ -263,6 +340,7 @@ type
     // the order of the answers. Left: how many are not in the result.
     function Reports(AnalysisOnly: Boolean; Limit: Integer = 1000): TArray<TSpiderReport>; overload;
     function Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>; overload;
+    function Reports(const Filter: TReportFilter; Limit: Integer; out Left: Integer): TArray<TSpiderReport>; overload;
     // Questions without a complete answer, as text.
     function Gaps(Limit: Integer = 100): TArray<String>;
     // Hidden: nothing is asked, and nothing is lost.
@@ -273,6 +351,7 @@ type
     property Enabled: Boolean read FEnabled write SetEnabled;
     property State: TAnalysisState read FState;
     property Subject: String read FSeed.Name;
+    property Epoch: Int64 read FEpoch; // changes when all that is known becomes outdated
     property Done: Integer read FDone;
     property Graph: TWebGraph read FGraph;
     property Broker: TGraphBroker read FBroker;
@@ -301,6 +380,10 @@ const
 
 // Which methods the graph may use with which server. Nothing while the gate is closed.
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
+
+// The same for a symbol wherever it was reported.
+function PlaceKey(const Path: String; Line, Column: Integer; const Plain: String): String;
+function FileKey(const Path: String): String;
 
 type
   TNamePlace = record Name: String; Line, First: Integer end; // both from 1, bytes
@@ -490,6 +573,37 @@ begin
   end;
 end;
 
+function BareName(const Name, Server: String): String;
+var I: Integer;
+begin
+  Result := PlainName(Name);
+  if not SameText(Server, 'Pyright') then Exit;
+  for I := Length(Result) downto 1 do
+    if Result[I] = '.' then Exit(Copy(Result, I + 1, MaxInt));
+end;
+
+function FileKey(const Path: String): String;
+begin
+  Result := LowerCase(Path) + '|';
+end;
+
+function PlaceKey(const Path: String; Line, Column: Integer; const Plain: String): String;
+begin
+  Result := FileKey(Path) + IntToStr(Line) + ':' + IntToStr(Column) + '|' + Plain;
+end;
+
+function TSpiderFocus.IsFile: Boolean;
+begin
+  Result := Kind = nkFile;
+end;
+
+function TSpiderFocus.Key: String;
+begin
+  if Path = '' then Result := ''
+  else if IsFile then Result := FileKey(Path)
+  else Result := PlaceKey(Path, Line, Column, Plain);
+end;
+
 function KindOf(SymbolKind: Integer): TNodeKind;
 begin
   case SymbolKind of
@@ -566,6 +680,17 @@ begin
     ((Line < S.EndLine) or ((Line = S.EndLine) and (Column < S.EndColumn)));
 end;
 
+procedure SplitPlace(const S: String; out Line, Column: Integer); // 'line:column…' from 0
+var I: Integer;
+begin
+  Line := 0;
+  Column := 0;
+  I := 1;
+  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Line := Line * 10 + Ord(S[I]) - 48; Inc(I) end;
+  Inc(I);
+  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Column := Column * 10 + Ord(S[I]) - 48; Inc(I) end;
+end;
+
 { TSpiderDiscovery }
 
 constructor TSpiderDiscovery.Create(Servers: TLspManager; Files: TDiscoveryFiles; Permit: TGraphPermit; WithTimer: Boolean);
@@ -588,6 +713,8 @@ begin
   FChecks := TObjectList<TCheck>.Create;
   FScopes := TDictionary<String, Boolean>.Create;
   FAnswered := TDictionary<String, Boolean>.Create;
+  FInquired := TDictionary<String, Integer>.Create;
+  FRewritten := TDictionary<String, Int64>.Create;
   FTarget := -1;
   FEnabled := True;
   FStamp := -1;
@@ -616,6 +743,8 @@ begin
   FProof.Free;
   FScopes.Free;
   FAnswered.Free;
+  FInquired.Free;
+  FRewritten.Free;
   FOpen.Free;
   FGraph.Free;
   inherited;
@@ -715,12 +844,13 @@ end;
 
 // Looks for changes. Everything that is asked or stored afterwards belongs to FEpoch.
 procedure TSpiderDiscovery.Refresh;
-var Path: String; Paths: TArray<String>; F: TFile; S: TLspSession; Content, Now: Int64; Kept: TObjectList<TFile>; Q: TQuestion; Outdated: Boolean;
+var Path: String; Paths: TArray<String>; F: TFile; S: TLspSession; Content, Happened, Now: Int64; Kept: TObjectList<TFile>; Q: TQuestion; Outdated: Boolean;
 begin
   Now := Leases;
   if (LspMutations = FStamp) and (Now = FLeases) then Exit;
   Content := LspMutations - LspOpenings;
   Outdated := LostServer or (Content <> FContent);
+  Happened := Content - FContent;
   FContent := Content;
   FLeases := Now;
   if Outdated then begin
@@ -732,6 +862,7 @@ begin
     FGraph.Invalidate('');
     FPassiveCount := 0;
     FAnswered.Clear;
+    FInquired.Clear;
     if (FGraph.AccountedBytes > DiscoveryStore div 2) or (FGraph.CoverageCount > 8192) then begin
       FGraph.Free;
       FGraph := TWebGraph.Create(DiscoveryStore);
@@ -753,13 +884,19 @@ begin
         F.Path := Path;
       end else FOpen.Extract(F);
       if F.Revision <> S.DocumentRevision(Path) then begin
+        F.Edited := F.Edited or (F.Revision <> 0);
         F.Revision := S.DocumentRevision(Path);
+        FRewritten.AddOrSetValue(FileKey(Path), FEpoch);
         F.Outline := nil;
         F.Outlined := 0;
       end;
       Kept.Add(F);
     end;
   finally
+    // Closing an edited file can take back what was not saved. If more has happened than the
+    // closing, the text can have changed just before.
+    for F in FOpen do
+      if F.Edited or (Happened > FOpen.Count) then FRewritten.AddOrSetValue(FileKey(F.Path), FEpoch);
     FOpen.Free;
     FOpen := Kept;
   end;
@@ -806,7 +943,7 @@ begin
   QueryPerformanceCounter(Began);
   try
     Refresh;
-    if FValidated > 0 then LookAgain;
+    if (FValidated > 0) or (FKept <> nil) then LookAgain;
     Digest;
     if FRenew <> '' then Renew;
     if FVisible then begin
@@ -893,8 +1030,81 @@ begin
   Cancel;
   FSeed := Seed;
   FRenewals := 0;
+  FKeep := False;
   BeginAnalysis;
   Result := '';
+end;
+
+function TSpiderDiscovery.AnalyzeAt(const Focus: TSpiderFocus): String;
+var Text, S: String; Seed: TSeed; Session: TLspSession; Start, Column: Integer;
+begin
+  Refresh;
+  if Focus.IsFile then Exit(ExtractFileName(Focus.Path) + ' is a file. Choose one of its symbols.');
+  if FileOf(Focus.Path) = nil then
+    Exit(Focus.Name + ' is in ' + ExtractFileName(Focus.Path) + ', which is not open. Open it to ask about this symbol.');
+  Session := FServers.Find(Focus.Path);
+  if (Session = nil) or (Session.Lease = 0) then Exit('The language server for ' + ExtractFileName(Focus.Path) + ' is not ready.');
+  if Focus.Epoch <> FEpoch then Exit('The text has changed since ' + Focus.Name + ' was found.');
+  if not TextOf(Focus.Path, Text) then Exit(ExtractFileName(Focus.Path) + ' could not be read.');
+  S := LineOf(Text, Focus.Line + 1, Start);
+  if (Start = 0) or not TryEditorColumn(S, Focus.Column, Column, Session.Encoding) or
+     not Place(Focus.Path, Text, Focus.Line + 1, Column, Seed) or (Seed.Name <> Focus.Plain) then
+    Exit(Focus.Name + ' has no name of its own in the text, so nothing can be asked about it.');
+  Cancel;
+  FSeed := Seed;
+  FRenewals := 0;
+  FKeep := True;
+  BeginAnalysis;
+  Result := '';
+end;
+
+function TSpiderDiscovery.SeedKey: String;
+begin
+  Result := LowerCase(FSeed.Path) + '|' + FSeed.Name + '|' + IntToStr(FSeed.Ordinal);
+end;
+
+// Its symbol can be asked about again.
+procedure TSpiderDiscovery.Withdraw(Index: Integer);
+begin
+  FGraph.RemoveOrigin(FKept[Index].Scope);
+  FInquired.Remove(FKept[Index].Subject);
+  Delete(FKept, Index, 1);
+end;
+
+procedure TSpiderDiscovery.WithdrawFile(const Path: String);
+var I: Integer; P: String;
+begin
+  for I := High(FKept) downto 0 do
+    for P in FKept[I].Paths do
+      if SameFileName(P, Path) then begin Withdraw(I); Break end;
+end;
+
+// Before the next analysis begins. In a text that has changed nothing is kept.
+procedure TSpiderDiscovery.KeepVerdict;
+var K: TKept; C: TCheck; I: Integer;
+begin
+  if not FKeep or (FAnalysisEpoch <> FEpoch) then begin
+    // What the next one refuses must not stay from an earlier one.
+    for I := High(FKept) downto 0 do Withdraw(I);
+    if FVerdict <> '' then begin
+      FGraph.RemoveOrigin(FVerdict);
+      FInquired.Remove(FSubject);
+    end;
+  end else if FVerdict <> '' then begin
+    K := Default(TKept);
+    K.Scope := FVerdict;
+    K.Seed := FVerdictSeed;
+    K.Subject := FSubject;
+    for C in FChecks do
+      if C.Good then begin
+        K.Sites := K.Sites + [PlaceKey(C.Path, C.Line, C.Column, '')];
+        if (K.Paths = nil) or (K.Paths[High(K.Paths)] <> C.Path) then K.Paths := K.Paths + [C.Path];
+      end;
+    FKept := FKept + [K];
+  end;
+  FVerdict := '';
+  for I := High(FKept) downto 0 do
+    if (FKept[I].Seed = SeedKey) or (I < Length(FKept) - KeptAnalyses) then Withdraw(I);
 end;
 
 procedure TSpiderDiscovery.BeginAnalysis;
@@ -917,10 +1127,9 @@ var F: TFile; Session: TLspSession;
   end;
 
 begin
+  KeepVerdict;
+  FSubject := '';
   ForgetAnalysis;
-  // Only the last analysis validates. What it refuses must not stay from an earlier one.
-  if FVerdict <> '' then FGraph.RemoveOrigin(FVerdict);
-  FVerdict := '';
   FScopes.Clear;
   FLost := False;
   FQuestionCount := 0;
@@ -1026,7 +1235,7 @@ begin
 end;
 
 procedure TSpiderDiscovery.Conclude;
-var Q: TQuestion;
+var Q: TQuestion; F: TSpiderFocus;
 begin
   if FState <> asRunning then Exit;
   for Q in FAsked do if Q.Explicit then Exit;
@@ -1037,6 +1246,10 @@ begin
   end;
   if StartVerdict then Exit;
   if (FGaps > 0) or (FFrontier.Count > 0) then FState := asIncomplete else FState := asComplete;
+  if SubjectFocus(F) then begin
+    FSubject := F.Key;
+    FInquired.AddOrSetValue(FSubject, FGaps + FFrontier.Count);
+  end;
   Changed;
 end;
 
@@ -1225,6 +1438,7 @@ begin
       if Error <> '' then Reason := Reason + ': ' + Copy(Error, 1, 200);
     end;
   else Reason := 'no answer' end;
+  if (Question.Kind = qkOutline) and (FileOf(Question.Path) <> nil) then FileOf(Question.Path).Declined := Question.Epoch;
   Gap(Question, Answer, Reason);
   if not Question.Explicit then begin Question.Free; Exit end;
   Inc(FDone);
@@ -1469,7 +1683,7 @@ end;
 function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
 begin
   Result := TitleOf[Question.Kind];
-  if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path);
+  if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path + '|' + SeedKey);
   if Question.Kind in [qkSite, qkTarget, qkSyntax, qkMarks] then
     Result := Result + '|' + IntToStr(Ord(Question.Kind)) + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
   else if Question.Kind in [qkIncoming, qkOutgoing] then
@@ -2159,16 +2373,29 @@ begin
   else if not FVisible then FRenewUntil := Clock + RenewalMs
   else if Session.Renew(FRenew) then begin
     Inc(FRenewals);
+    WithdrawFile(FRenew);
     FRenew := '';
   end else if Clock >= FRenewUntil then FRenew := '';
 end;
 
 // Not every change of a file that could be included is counted as one.
 procedure TSpiderDiscovery.LookAgain;
-var C: TCheck; Last, Why: String;
+var C: TCheck; Last, Why, P: String; I: Integer;
 begin
   if GetTickCount64 < FNextLook then Exit;
   FNextLook := GetTickCount64 + 250;
+  Last := '';
+  Why := '';
+  for I := High(FKept) downto 0 do
+    for P in FKept[I].Paths do begin
+      if P <> Last then Why := Doubt(P);
+      Last := P;
+      if Why = '' then Continue;
+      Withdraw(I);
+      FRefusal := Why;
+      Changed;
+      Break;
+    end;
   Last := '';
   for C in FChecks do begin
     if not C.Good or (C.Path = Last) then Continue;
@@ -2177,6 +2404,7 @@ begin
     if Why = '' then Continue;
     FGraph.RemoveOrigin(FVerdict);
     FScopes.Remove(FVerdict);
+    FInquired.Remove(FSubject);
     FVerdict := '';
     FValidated := 0;
     FRefusal := Why;
@@ -2255,7 +2483,7 @@ end;
 
 // One check in each step. All facts are stored together at the end.
 function TSpiderDiscovery.VerdictStep(Question: TQuestion): Boolean;
-var C, Other: TCheck; F: TFile; Good: Boolean; Caller, Target, Site: Integer; Why: String; Marks: TArray<Integer>;
+var C, Other: TCheck; F: TFile; Good: Boolean; Caller, Target, Site, I: Integer; Why: String; Marks: TArray<Integer>;
 
   procedure Deny(const Reason: String);
   begin
@@ -2326,11 +2554,19 @@ begin
       Inc(Mapped);
       Exit;
     end;
-    for C in FChecks do C.Judged := True;
+    // An earlier analysis can have validated what this one refuses.
+    for C in FChecks do begin
+      C.Judged := True;
+      if C.Good then Continue;
+      Why := PlaceKey(C.Path, C.Line, C.Column, '');
+      for I := High(FKept) downto 0 do
+        if MatchStr(Why, FKept[I].Sites) then Withdraw(I);
+    end;
     SetLength(Facts, Mapped);
     FValidated := Mapped;
     if Mapped > 0 then begin
       FVerdict := ScopeOf(Question);
+      FVerdictSeed := SeedKey;
       Store(Question, wrReferences, FVerdict, Facts, Mapped, Mapped, False);
     end;
   end;
@@ -2407,17 +2643,6 @@ begin
   if Unasked > 0 then Result := Result + ' ' + Several(Unasked, 'more place was', 'more places were') + ' left out.';
 end;
 
-procedure SplitPlace(const S: String; out Line, Column: Integer); // 'line:column…' from 0
-var I: Integer;
-begin
-  Line := 0;
-  Column := 0;
-  I := 1;
-  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Line := Line * 10 + Ord(S[I]) - 48; Inc(I) end;
-  Inc(I);
-  while (I <= Length(S)) and (S[I] in ['0'..'9']) do begin Column := Column * 10 + Ord(S[I]) - 48; Inc(I) end;
-end;
-
 // What is not known any more is counted as most servers do.
 function TSpiderDiscovery.EncodingOf(Lease: QWord): TLspEncoding;
 var I: Integer;
@@ -2433,11 +2658,232 @@ begin
   Result := Reports(AnalysisOnly, Limit, Left);
 end;
 
+function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
+begin
+  Result := ListReports(AnalysisOnly, Default(TReportFilter), Limit, Left);
+end;
+
+function TSpiderDiscovery.Reports(const Filter: TReportFilter; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
+begin
+  Result := ListReports(False, Filter, Limit, Left);
+end;
+
+{ For the views }
+
+function TSpiderDiscovery.FocusOn(const Path, Name, Plain: String; Kind: TNodeKind; Line, Column: Integer): TSpiderFocus;
+var F: TFile; S: TOutlineSymbol; Same: Integer;
+begin
+  Result := Default(TSpiderFocus);
+  Result.Path := Path;
+  Result.Name := Name;
+  Result.Plain := Plain;
+  Result.Kind := Kind;
+  Result.Line := Line;
+  Result.Column := Column;
+  Result.Epoch := FEpoch;
+  F := FileOf(Path);
+  if (F = nil) or (F.Outlined <> FEpoch) then Exit;
+  Same := 0;
+  for S in F.Outline do Inc(Same, Ord((S.Qualified = Name) and (S.Kind = Kind)));
+  Result.Alone := Same = 1;
+end;
+
+function TSpiderDiscovery.SubjectFocus(out Focus: TSpiderFocus): Boolean;
+var F: TFile; S: TOutlineSymbol; N: TWebNode; L, C: Integer;
+begin
+  Focus := Default(TSpiderFocus);
+  Result := False;
+  if (FState = asNone) or FLost or (FAnalysisEpoch <> FEpoch) then Exit;
+  F := FileOf(FSeed.Path);
+  if (F <> nil) and (F.Outlined = FEpoch) then
+    for S in F.Outline do
+      if (S.NameLine = FSeed.Line) and (S.NameColumn = FSeed.Column) and (S.Plain = FSeed.Name) then begin
+        Focus := FocusOn(F.Path, S.Qualified, S.Plain, S.Kind, S.NameLine, S.NameColumn);
+        Exit(True);
+      end;
+  // The name was used at the place, and the server knows one definition.
+  if FTarget < 0 then Exit;
+  N := FGraph.Nodes[FTarget];
+  SplitPlace(N.Binding, L, C);
+  Focus := FocusOn(N.Source, N.Qualified, BareName(N.Qualified, N.Config), N.Kind, L, C);
+  Result := True;
+end;
+
+// A closed file belongs to no server. Those of the open files of its language know whether
+// its places are still right.
+function TSpiderDiscovery.ServerNear(const Path: String; out Moved: Boolean): TLspSession;
+var F: TFile; S: TLspSession;
+
+  function Python(const Name: String): Boolean;
+  begin Result := MatchText(ExtractFileExt(Name), ['.py', '.pyi', '.pyw']) end;
+
+begin
+  Moved := False;
+  Result := FServers.Find(Path);
+  if Result <> nil then Exit;
+  for F in FOpen do begin
+    if Python(F.Path) <> Python(Path) then Continue;
+    S := FServers.Find(F.Path);
+    if S = nil then Continue;
+    if Result = nil then Result := S;
+    Moved := Moved or S.PlacesOld(Path);
+  end;
+end;
+
+function TSpiderDiscovery.FindFocus(var Focus: TSpiderFocus): TFocusState;
+var F: TFile; S, Found: TOutlineSymbol; Same: Integer; Moved: Boolean; Changed_: Int64;
+begin
+  if (Focus.Path = '') or (Focus.Epoch = FEpoch) then Exit(fsCurrent);
+  F := FileOf(Focus.Path);
+  if Focus.IsFile then begin Focus.Epoch := FEpoch; Exit(fsCurrent) end;
+  if F = nil then begin
+    // A closed file has its places as long as nobody changes it, here or on the disk.
+    if (ServerNear(Focus.Path, Moved) = nil) or Moved or
+       (FRewritten.TryGetValue(FileKey(Focus.Path), Changed_) and (Changed_ > Focus.Epoch)) then Exit(fsLost);
+    Focus.Epoch := FEpoch;
+    Exit(fsCurrent);
+  end;
+  if F.Outlined <> FEpoch then begin
+    if (FState <> asRunning) and ((F.Declined = FEpoch) or (FPassiveCount >= DiscoveryQuestions)) then Exit(fsUnread);
+    Exit(fsWaiting);
+  end;
+  if not Focus.Alone then Exit(fsLost);
+  Same := 0;
+  for S in F.Outline do
+    if (S.Qualified = Focus.Name) and (S.Kind = Focus.Kind) then begin
+      Inc(Same);
+      Found := S;
+    end;
+  if Same <> 1 then Exit(fsLost);
+  Focus.Line := Found.NameLine;
+  Focus.Column := Found.NameColumn;
+  Focus.Epoch := FEpoch;
+  Result := fsCurrent;
+end;
+
+function TSpiderDiscovery.WasAsked(const Focus: TSpiderFocus): Boolean;
+begin
+  Result := (Focus.Epoch = FEpoch) and FInquired.ContainsKey(Focus.Key);
+end;
+
+// Runs in the window's thread, so it takes numbers and leaves everything else to the view.
+function TSpiderDiscovery.Sketch: TSpiderSketch;
+type TPlaceInfo = record Open, Moved: Boolean; Encoding: TLspEncoding end;
+var I, Count, Old, NodeCount: Integer; W: TWebSketch; Known: TArray<Integer>; Info: TDictionary<String, TPlaceInfo>;
+  F: TFile; O: TSketchOutline; Pair: TPair<String, Integer>; Nodes: TArray<TSketchNode>;
+
+  function Number(Node: Integer): Integer;
+  var N: TWebNode; P: TPlaceInfo; S: TLspSession;
+  begin
+    Result := Known[Node] - 1;
+    if Result >= 0 then Exit;
+    N := FGraph.Nodes[Node];
+    if not Info.TryGetValue(N.Source, P) then begin
+      P := Default(TPlaceInfo);
+      P.Open := FileOf(N.Source) <> nil;
+      S := ServerNear(N.Source, P.Moved);
+      P.Encoding := lpeUtf16;
+      if S <> nil then P.Encoding := S.Encoding;
+      Info.Add(N.Source, P);
+    end;
+    if NodeCount = Length(Nodes) then SetLength(Nodes, NodeCount * 2 + 64);
+    Result := NodeCount;
+    Inc(NodeCount);
+    Known[Node] := NodeCount;
+    with Nodes[Result] do begin
+      Root := N.Root;
+      Config := N.Config;
+      Path := N.Source;
+      Name := N.Qualified;
+      Plain := BareName(N.Qualified, N.Config);
+      Kind := N.Kind;
+      SplitPlace(N.Binding, Line, Column);
+      Encoding := P.Encoding;
+      Open := P.Open;
+      Moved := P.Moved;
+    end;
+  end;
+
+begin
+  Result := Default(TSpiderSketch);
+  Result.Epoch := FEpoch;
+  Result.Files := FOpen.Count + FSkipped;
+  Known := nil;
+  Nodes := nil;
+  SetLength(Known, FGraph.NodeCount);
+  SetLength(Result.Facts, Min(FGraph.FactCount, SketchFacts));
+  Count := 0;
+  Old := 0;
+  NodeCount := 0;
+  Info := TDictionary<String, TPlaceInfo>.Create;
+  try
+    // The last ones first: they are what the user has asked for.
+    for I := FGraph.FactCount - 1 downto 0 do begin
+      FGraph.Sketch(I, W);
+      if W.Kind = wrContains then Continue;
+      if (Count = Length(Result.Facts)) or (W.Outdated and (Old >= SketchOld)) then begin Inc(Result.Left); Continue end;
+      Inc(Old, Ord(W.Outdated));
+      W.Src := Number(W.Src);
+      W.Dst := Number(W.Dst);
+      Result.Facts[Count] := W;
+      Inc(Count);
+    end;
+  finally Info.Free end;
+  SetLength(Result.Facts, Count);
+  SetLength(Nodes, NodeCount);
+  Result.Nodes := Nodes;
+  for F in FOpen do
+    if (F.Outlined = FEpoch) and UseContext(F.Path) then begin
+      O.Root := FRoot;
+      O.Config := FConfig;
+      O.Path := F.Path;
+      O.Encoding := FSession.Encoding;
+      O.Symbols := F.Outline;
+      Result.Outlines := Result.Outlines + [O];
+    end;
+  for Pair in FInquired do begin
+    Result.Asked := Result.Asked + [Pair.Key];
+    Result.AskedGaps := Result.AskedGaps + [Pair.Value];
+  end;
+end;
+
 // Runs while the user looks on, over everything that is stored. So it only copies what
 // it shows.
-function TSpiderDiscovery.Reports(AnalysisOnly: Boolean; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
+function TSpiderDiscovery.ListReports(AnalysisOnly: Boolean; const Filter: TReportFilter; Limit: Integer; out Left: Integer): TArray<TSpiderReport>;
 var I, Count, L, C: Integer; F: TWebFact; N: TWebNode; R: TSpiderReport; Kind: TRelation; Old, Outdated, Wanted: Boolean;
-  Origin, Last, Asked: String; Moved: Boolean;
+  Origin, Last, Asked: String; Moved: Boolean; Fits: TArray<Byte>;
+
+  // 1: the source key, 2: the target key. Each node is looked at once.
+  function Fit(Node: Integer): Integer;
+  var N: TWebNode; Key: String; A, B: Integer;
+
+    function Same(const Wanted: String): Boolean;
+    begin
+      if Wanted = '' then Exit(False);
+      if Wanted[Length(Wanted)] = '|' then Result := Wanted = FileKey(N.Source) else Result := Wanted = Key;
+    end;
+
+  begin
+    if Fits[Node] = 0 then begin
+      N := FGraph.Nodes[Node];
+      if N.IsFile then Key := FileKey(N.Source)
+      else begin
+        SplitPlace(N.Binding, A, B);
+        Key := PlaceKey(N.Source, A, B, BareName(N.Qualified, N.Config));
+      end;
+      Fits[Node] := 4 + Ord(Same(Filter.Source)) + 2 * Ord(Same(Filter.Target));
+    end;
+    Result := Fits[Node] and 3;
+  end;
+
+  function Chosen: Boolean;
+  var W: TWebSketch;
+  begin
+    if Filter.Source = '' then Exit(True);
+    FGraph.Sketch(I, W);
+    if Filter.Either then Result := (Fit(W.Src) or Fit(W.Dst)) and 1 <> 0
+    else Result := (Fit(W.Src) and 1 <> 0) and (Fit(W.Dst) and 2 <> 0);
+  end;
 
   function FileOld(const Path: String): Boolean;
   var S: TLspSession;
@@ -2460,6 +2906,8 @@ begin
   Left := 0;
   Last := '';
   Wanted := False;
+  Fits := nil;
+  if Filter.Source <> '' then SetLength(Fits, FGraph.NodeCount);
   for Old := False to True do
   for I := 0 to FGraph.FactCount - 1 do begin
     Origin := FGraph.Glance(I, Kind, Outdated);
@@ -2470,6 +2918,7 @@ begin
       Last := Origin;
       if not Wanted then Continue;
     end;
+    if not Chosen then Continue;
     if Count >= Limit then begin Inc(Left); Continue end;
     F := FGraph.Observation(I);
     R := Default(TSpiderReport);

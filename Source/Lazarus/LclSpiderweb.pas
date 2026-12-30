@@ -39,6 +39,14 @@ type
   end;
   TSpiderCaptureStep = function(Input: TSpiderCapture; var Cursor: TSpiderCursor): Boolean of object;
   TSpiderNavigate = procedure(const Destination: TSpiderVisual) of object;
+  // What the user wants of a scene that is not the structure. saBack and saForward are
+  // offered in the structure, too. False: nothing was done.
+  TSpiderAct = (saOpen, saExpand, saLeave, saBack, saForward);
+  TSpiderActEvent = function(Act: TSpiderAct): Boolean of object;
+  TSpiderFind = procedure(Scene: TSpiderScene; const Text: String) of object;
+  TSpiderCamera = record
+    X, Y, Zoom: Double;
+  end;
   TSpiderPane = class;
 
   TSpiderCanvas = class(TCustomControl)
@@ -46,7 +54,7 @@ type
     FPane: TSpiderPane;
     FGrid: TSpiderGrid;
     FIndexed: Boolean;
-    FHover, FEdge: Integer;
+    FHover, FEdge, FLink: Integer;
     FZoom, FX, FY: Double;
     FPointer, FStart: TPoint;
     FDragging, FMoved: Boolean;
@@ -62,6 +70,10 @@ type
     procedure IndexScene;
     function Provider: ISpiderProvider;
     procedure SelectEdge(Child: Integer);
+    procedure SelectLink(Index: Integer);
+    procedure NextLink(Node: Integer);
+    procedure PaintLinks(Scene: TSpiderScene; const Clip: TRect; SelectedIndex: Integer);
+    function Beside(Index, DX, DY: Integer): Integer;
     function AnyVisible: Boolean;
     procedure Fit(OnlySelection: Boolean);
     procedure Reveal(Index: Integer);
@@ -88,6 +100,7 @@ type
     function Hit(X, Y: Integer; Indexed: Boolean = True): Integer;
     function NodeBox(Index: Integer): TRect;
     property SelectedEdge: Integer read FEdge;
+    property SelectedLink: Integer read FLink; // or -1
     property Paints: QWord read FPaints;
     property PreviewPaints: QWord read FPreviewPaints;
   end;
@@ -95,7 +108,16 @@ type
   TSpiderPane = class(TPanel)
   private
     FView: TSpiderView;
-    FScene: TSpiderScene;
+    FScene: TSpiderScene;     // what is shown: one of these two
+    FStructure: TSpiderScene; // of the worker
+    FSemantic: TSpiderScene;
+    FLeft: record             // the structure as the user has left it
+      Selection: String;
+      Camera: TSpiderCamera;
+    end;
+    FOnAct: TSpiderActEvent;
+    FOnFind: TSpiderFind;
+    FOnSelection, FOnStructure: TNotifyEvent;
     FWorker: TSpiderWorker;
     FInput: TSpiderCapture;
     FCursor: TSpiderCursor;
@@ -174,6 +196,15 @@ type
     procedure SearchKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure Navigate;
     function CurrentScene: TSpiderScene;
+    function StructureCurrent: Boolean;
+    function Act(Which: TSpiderAct): Boolean;
+    function GetCamera: TSpiderCamera;
+    procedure SetCamera(const Value: TSpiderCamera);
+    procedure ShowRows;
+    procedure ShowSummary;
+    procedure SelectionChanged;
+    function LinkKey(Index: Integer): String;
+    procedure KeepLink(const Key: String);
     function IsCurrent: Boolean;
     function Selected: Integer;
     function Selection(out V: TSpiderVisual): Boolean;
@@ -197,6 +228,13 @@ type
     procedure InventoryChanged;
     procedure Locate(const Source: String);
     procedure SelectIndex(Index: Integer; Scroll: Boolean = True);
+    // Shows another scene in place of the structure and owns it. Nil: the structure again.
+    // Whole: the user sees all of it. Otherwise the camera stays where it is.
+    procedure Present(Scene: TSpiderScene; const Selection: String; Whole: Boolean);
+    // Relationships and details for the structure that is shown now.
+    procedure Overlay(const Links: array of TSpiderLink; const Details: array of String);
+    function SelectedLink: Integer;
+    function Structure: TSpiderScene; // if it is shown and complete
     procedure FocusCanvas;
     procedure FocusSearch;
     // Called with a panel after its controls get their native windows.
@@ -206,6 +244,11 @@ type
     property Scene: TSpiderScene read CurrentScene;
     property GraphCanvas: TSpiderCanvas read FCanvas;
     property SelectionKey: String read FSelection;
+    property Camera: TSpiderCamera read GetCamera write SetCamera;
+    property OnAct: TSpiderActEvent read FOnAct write FOnAct;
+    property OnFind: TSpiderFind read FOnFind write FOnFind; // fills Hits
+    property OnSelection: TNotifyEvent read FOnSelection write FOnSelection;
+    property OnStructure: TNotifyEvent read FOnStructure write FOnStructure; // there is a new one
     // The current inventory epoch. A scene is current only when it matches.
     property Epoch: LongInt read FView.Epoch;
     // The longest UI-thread tick (capture slice, scene take and submit) in ms,
@@ -364,6 +407,7 @@ begin
   FDrag := -1;
   FHover := -1;
   FEdge := -1;
+  FLink := -1;
   FGrid := TSpiderGrid.Create;
   AccessibleName := 'Workspace structure';
   Hint := 'Arrows follow membership. Space selects the incoming edge. Enter opens or explores.' + LineEnding +
@@ -438,6 +482,50 @@ begin
   FEdge := Child;
   FPane.UpdateInspector;
   FPane.Announce;
+end;
+
+// The selected node stays, so that Space goes on with its next link.
+procedure TSpiderCanvas.SelectLink(Index: Integer);
+var I: Integer;
+begin
+  if (FPane.Scene = nil) or (Index < 0) or (Index > High(FPane.FScene.Links)) then Exit;
+  I := FPane.Selected;
+  with FPane.FScene.Links[Index] do
+    if (I < 0) or ((I <> Source) and (I <> Target)) then FPane.FSelection := FPane.FScene.Nodes[Source].Key;
+  FEdge := -1;
+  FLink := Index;
+  FPane.SelectionChanged;
+  FPane.Announce;
+  Invalidate;
+end;
+
+procedure TSpiderCanvas.NextLink(Node: Integer);
+var I: Integer;
+begin
+  for I := FLink+1 to High(FPane.FScene.Links) do
+    with FPane.FScene.Links[I] do
+      if (Source = Node) or (Target = Node) then begin SelectLink(I); Exit end;
+  // After the last one, the node itself again.
+  if FLink < 0 then Exit;
+  FPane.SelectIndex(Node,False);
+  FPane.Announce;
+end;
+
+// The nearest node in a direction. What is straight ahead comes before what is aside.
+function TSpiderCanvas.Beside(Index, DX, DY: Integer): Integer;
+var I, Along, Aside, Score, Best: Integer; A, B: TRect;
+begin
+  Result := -1;
+  Best := MaxInt;
+  A := FPane.FScene.Nodes[Index].Bounds;
+  for I := 0 to High(FPane.FScene.Nodes) do begin
+    B := FPane.FScene.Nodes[I].Bounds;
+    Along := (B.Left-A.Left)*DX + (B.Top-A.Top)*DY;
+    Aside := Abs((B.Left-A.Left)*DY) + Abs((B.Top-A.Top)*DX);
+    if (I = Index) or (Along <= 0) or ((DY <> 0) and (Aside > 0)) then Continue;
+    Score := Along*4 + Aside;
+    if Score < Best then begin Best := Score; Result := I end;
+  end;
 end;
 
 function TSpiderCanvas.AnyVisible: Boolean;
@@ -526,6 +614,50 @@ begin
   end;
 end;
 
+// Validated ones are solid with a filled arrow, reports are dashed, and what is not
+// followed or outdated is dotted. No difference is only a colour.
+procedure TSpiderCanvas.PaintLinks(Scene: TSpiderScene; const Clip: TRect; SelectedIndex: Integer);
+var Dashes, Dots: TPenPattern; I, J, D, Size: Integer; P: TSpiderRoute; Bold, Seen: Boolean; Arrow: array[0..2] of TPoint;
+begin
+  Dashes := [6, 4];
+  Dots := [2, 4];
+  Size := Max(3, Min(Scale96ToForm(6), Round(8*Pixels)));
+  Canvas.Pen.Color := FPane.Font.Color;
+  Canvas.Pen.EndCap := pecFlat;
+  Canvas.Pen.Cosmetic := False;
+  for I := 0 to Min(High(Scene.Links), SpiderLinkLimit-1) do begin
+    P := FGrid.LinkRoutes[I];
+    Seen := False;
+    for J := 1 to 3 do
+      Seen := Seen or ((Max(P[J-1].X,P[J].X) >= Clip.Left) and (Min(P[J-1].X,P[J].X) <= Clip.Right) and
+        (Max(P[J-1].Y,P[J].Y) >= Clip.Top) and (Min(P[J-1].Y,P[J].Y) <= Clip.Bottom));
+    if not Seen then Continue;
+    with Scene.Links[I] do Bold := (I = FLink) or (FHover = FirstLink-I) or
+      ((FLink < 0) and (SelectedIndex >= 0) and ((Source = SelectedIndex) or (Target = SelectedIndex)));
+    Canvas.Pen.Width := 1 + Ord(Bold) + Ord(I = FLink);
+    if Scene.Links[I].Style = slValidated then Canvas.Pen.Style := psSolid
+    else begin
+      Canvas.Pen.Style := psPattern;
+      if Scene.Links[I].Style = slReported then Canvas.Pen.SetPattern(Dashes) else Canvas.Pen.SetPattern(Dots);
+    end;
+    Canvas.Polyline(P);
+    // At the end that is used.
+    D := Sign(P[3].X-P[2].X);
+    if D = 0 then Continue;
+    Arrow[0] := Types.Point(P[3].X-D*Size, P[3].Y-Size div 2);
+    Arrow[1] := P[3];
+    Arrow[2] := Types.Point(P[3].X-D*Size, P[3].Y+Size div 2);
+    Canvas.Pen.Style := psSolid;
+    if Scene.Links[I].Style = slValidated then begin
+      Canvas.Brush.Color := FPane.Font.Color;
+      Canvas.Polygon(Arrow);
+    end else Canvas.Polyline(Arrow);
+  end;
+  Canvas.Pen.Style := psSolid;
+  Canvas.Pen.Cosmetic := True;
+  Canvas.Pen.EndCap := pecRound;
+end;
+
 procedure TSpiderCanvas.Paint;
 var I, ParentIndex, SelectedIndex, X, Y, PX, PY: Integer;
     A, B, Clip, DrawRect: TRect; Style: TTextStyle; Scene: TSpiderScene;
@@ -556,6 +688,7 @@ begin
     IndexScene;
     for I := 1 to High(Scene.Nodes) do begin
       ParentIndex := Scene.Nodes[I].Parent;
+      if ParentIndex < 0 then Continue;
       A := FGrid.Boxes[ParentIndex];
       B := FGrid.Boxes[I];
       PX := A.Right;
@@ -570,6 +703,7 @@ begin
       Canvas.Polyline(FGrid.Routes[I]);
       if X-PX > 8 then Canvas.Polyline([Types.Point(X-4,Y-3), Types.Point(X,Y), Types.Point(X-4,Y+3)]);
     end;
+    if Length(Scene.Links) > 0 then PaintLinks(Scene, Clip, SelectedIndex);
     Style := Canvas.TextStyle;
     Style.Layout := tlCenter;
     Style.SingleLine := True;
@@ -620,7 +754,7 @@ begin
   FStart := FPointer;
   FDrag := Hit(X,Y);
   if FDrag < -1 then begin
-    SelectEdge(-FDrag-1);
+    if FDrag <= FirstLink then SelectLink(FirstLink-FDrag) else SelectEdge(-FDrag-1);
     Exit;
   end;
   FDragging := True;
@@ -732,6 +866,22 @@ begin
       Key := 0;
       Exit;
     end;
+    if FPane.FScene.Semantic then
+      case Key of
+        VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN: begin
+          DX := Ord(Key = VK_RIGHT) - Ord(Key = VK_LEFT);
+          DY := Ord(Key = VK_DOWN) - Ord(Key = VK_UP);
+          if I < 0 then FPane.SelectIndex(0)
+          else if Beside(I, DX, DY) >= 0 then FPane.SelectIndex(Beside(I, DX, DY));
+          Key := 0;
+          Exit;
+        end;
+        VK_RETURN: if ssCtrl in Shift then begin
+          if FPane.FExplore.Enabled then FPane.Action(FPane.FExplore);
+          Key := 0;
+          Exit;
+        end;
+      end;
     case Key of
       // Tree moves: Left to the containing group, Right to the first shown
       // member, Up and Down between members of the same group.
@@ -747,7 +897,10 @@ begin
           FPane.SelectIndex(I-1)
         else if FPane.FScene.Nodes[I].Parent >= 0 then FPane.SelectIndex(FPane.FScene.Nodes[I].Parent);
       VK_HOME: Fit(False);
-      VK_SPACE: if Shift = [] then SelectEdge(I);
+      // The line of membership first, then the relationships.
+      VK_SPACE: if (Shift = []) and (I >= 0) then
+        if (FEdge < 0) and (FLink < 0) and (FPane.FScene.Nodes[I].Parent >= 0) then SelectEdge(I)
+        else if Length(FPane.FScene.Links) > 0 then NextLink(I);
       VK_END: Fit(True);
       VK_ADD, VK_OEM_PLUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1.2);
       VK_SUBTRACT, VK_OEM_MINUS: ZoomAt(ClientWidth div 2,ClientHeight div 2,1/1.2);
@@ -980,12 +1133,16 @@ begin
 end;
 
 // The inspector never takes more than a third of the side panel, so results
-// stay visible in a short editor area. Its hint holds the full text.
+// stay visible in a short editor area. Its hint holds the full text. A symbol has more
+// to say, such as what was not asked yet, and gets half.
 procedure TSpiderPane.SideResized(Sender: TObject);
+var Share: Integer;
 begin
+  Share := 3;
+  if FSemantic <> nil then Share := 2;
   // Measuring text here would create every native handle before the layout.
   FInspector.Height := Min(Scale96ToForm(105), Max(Scale96ToForm(18),
-    TWinControl(Sender).ClientHeight div 3));
+    TWinControl(Sender).ClientHeight div Share));
 end;
 
 // One column inside the list needs no horizontal scroll bar. It always leaves
@@ -1045,8 +1202,10 @@ begin
   FNames := nil;
   if FTimer <> nil then FTimer.Enabled := False;
   if FHits <> nil then FHits.OnData := nil;
-  if FWorker <> nil then FWorker.Close(FScene, FInput);
+  FScene := nil;
+  if FWorker <> nil then FWorker.Close(FStructure, FInput);
   FWorker := nil;
+  FreeAndNil(FSemantic);
   inherited Destroy;
 end;
 
@@ -1056,8 +1215,8 @@ begin
   FActive := Value;
   // Hiding the graph drops captures the worker had not built. Without a settled
   // scene of this epoch nothing else would ever deliver one.
-  if Value and ((FStage < 2) or (FScene = nil) or FScene.Preview or
-     (FScene.View.Epoch <> FView.Epoch)) then InventoryChanged;
+  if Value and ((FStage < 2) or (FStructure = nil) or FStructure.Preview or
+     (FStructure.View.Epoch <> FView.Epoch)) then InventoryChanged;
   if FWorker <> nil then FWorker.SetView(FView, Value);
   FTimer.Enabled := Value;
   // The first capture slice starts now, not at the first timer message.
@@ -1075,9 +1234,10 @@ begin
   {$ENDIF}
   if FWorker <> nil then FWorker.SetView(FView, FActive);
   if FActive then begin
-    FCoverage.Caption := 'Collecting workspace inventory…';
+    if FSemantic = nil then FCoverage.Caption := 'Collecting workspace inventory…';
     FTimer.Enabled := True;
   end;
+  if FSemantic <> nil then Exit; // the structure is made again behind it
   FCanvas.FDragging := False;
   FCanvas.MouseCapture := False;
   FCanvas.Invalidate;
@@ -1110,12 +1270,15 @@ begin
   end;
   if FCanvas.HandleAllocated then FWorker.Listener := FCanvas.Handle;
   One := SliceClock;
-  if FWorker.Take(FScene,FView,Busy,ErrorText) then begin
-    UpdateScene;
+  if FWorker.Take(FStructure,FView,Busy,ErrorText) then begin
+    if FSemantic = nil then begin
+      FScene := FStructure;
+      UpdateScene;
+    end;
     FLongestTake := Math.Max(FLongestTake, SliceMs(One));
   end;
   if ErrorText <> '' then begin
-    FCoverage.Caption := 'Structural inventory unavailable. ' + ErrorText;
+    if FSemantic = nil then FCoverage.Caption := 'Structural inventory unavailable. ' + ErrorText;
     FTimer.Enabled := False;
     Exit;
   end;
@@ -1124,7 +1287,7 @@ begin
     FInputReady := False;
   end;
   if FStage >= 2 then begin
-    if (Busy = '') and IsCurrent and not FScene.Preview then FTimer.Enabled := False;
+    if (Busy = '') and StructureCurrent and not FStructure.Preview then FTimer.Enabled := False;
     Exit;
   end;
   if FInput = nil then begin
@@ -1155,12 +1318,140 @@ end;
 function TSpiderPane.CurrentScene: TSpiderScene;
 begin
   Result := nil;
-  if FActive and (FScene <> nil) and (FScene.View.Epoch = FView.Epoch) then Result := FScene;
+  if FActive and (FScene <> nil) and (FScene.Semantic or (FScene.View.Epoch = FView.Epoch)) then Result := FScene;
+end;
+
+function TSpiderPane.StructureCurrent: Boolean;
+begin
+  Result := (FStructure <> nil) and (FStructure.View.Epoch = FView.Epoch) and (FStructure.View.Layout = FView.Layout);
+end;
+
+function TSpiderPane.Structure: TSpiderScene;
+begin
+  Result := nil;
+  if FActive and (FSemantic = nil) and StructureCurrent and not FStructure.Preview then Result := FStructure;
+end;
+
+function TSpiderPane.Act(Which: TSpiderAct): Boolean;
+begin
+  Result := Assigned(FOnAct) and FOnAct(Which);
+end;
+
+function TSpiderPane.GetCamera: TSpiderCamera;
+begin
+  Result.X := FCanvas.FX;
+  Result.Y := FCanvas.FY;
+  Result.Zoom := FCanvas.FZoom;
+end;
+
+procedure TSpiderPane.SetCamera(const Value: TSpiderCamera);
+begin
+  FCanvas.FX := Value.X;
+  FCanvas.FY := Value.Y;
+  FCanvas.FZoom := Value.Zoom;
+  FCanvas.FIndexed := False;
+  FCanvas.Invalidate;
+end;
+
+function TSpiderPane.SelectedLink: Integer;
+begin
+  Result := -1;
+  if (Scene <> nil) and (FCanvas.FLink <= High(FScene.Links)) then Result := FCanvas.FLink;
+end;
+
+procedure TSpiderPane.SelectionChanged;
+begin
+  UpdateInspector;
+  if Assigned(FOnSelection) then FOnSelection(Self);
+end;
+
+function TSpiderPane.LinkKey(Index: Integer): String;
+begin
+  Result := '';
+  if (Index < 0) or (FScene = nil) or (Index > High(FScene.Links)) then Exit;
+  with FScene.Links[Index] do Result := FScene.Nodes[Source].Key + #1 + FScene.Nodes[Target].Key;
+end;
+
+// Answers come in while the user looks at a link. It stays selected.
+procedure TSpiderPane.KeepLink(const Key: String);
+var I: Integer;
+begin
+  FCanvas.FLink := -1;
+  if Key = '' then Exit;
+  for I := 0 to High(FScene.Links) do
+    if LinkKey(I) = Key then begin FCanvas.FLink := I; Exit end;
+end;
+
+procedure TSpiderPane.Present(Scene: TSpiderScene; const Selection: String; Whole: Boolean);
+var Was, Before: TSpiderScene; Link: String;
+begin
+  Was := FSemantic;
+  if (Was = nil) and (Scene = nil) then Exit;
+  Link := '';
+  if (Was <> nil) and (Scene <> nil) and not Whole then Link := LinkKey(FCanvas.FLink);
+  Before := FScene;
+  if Was = nil then begin
+    FLeft.Selection := FSelection;
+    FLeft.Camera := Camera;
+  end;
+  FSemantic := Scene;
+  if Scene <> nil then begin
+    FScene := Scene;
+    FSelection := Selection;
+  end else begin
+    FScene := FStructure;
+    FSelection := FLeft.Selection;
+    Camera := FLeft.Camera;
+  end;
+  if (Was = nil) <> (Scene = nil) then begin
+    FAnchor.Key := '';
+    FGrouping.Enabled := Scene = nil;
+    FMuted := True;
+    try
+      FSearch.TextHint := 'Find files by name or path';
+      if Scene <> nil then FSearch.TextHint := 'Find symbols by name';
+      if Scene <> nil then FSearch.Text := '' else FSearch.Text := FView.Search;
+    finally FMuted := False end;
+    FCanvas.AccessibleName := 'Workspace structure';
+    if Scene <> nil then FCanvas.AccessibleName := 'Relationships of symbols';
+    SideResized(FInspector.Parent);
+  end;
+  if (Scene <> nil) and (FSearch.Text <> '') and Assigned(FOnFind) then begin
+    Scene.View.Search := Trim(FSearch.Text);
+    FOnFind(Scene, Scene.View.Search);
+  end;
+  if Before = Was then Was.Free;
+  if FScene = nil then begin
+    FCanvas.FIndexed := False;
+    InventoryChanged;
+    Exit;
+  end;
+  UpdateScene;
+  KeepLink(Link);
+  if Link <> '' then UpdateInspector;
+  if Whole then FCanvas.Fit(False);
+end;
+
+procedure TSpiderPane.Overlay(const Links: array of TSpiderLink; const Details: array of String);
+var I: Integer; Link: String;
+begin
+  if Structure = nil then Exit;
+  Link := LinkKey(FCanvas.FLink);
+  SetLength(FScene.Links, Min(Length(Links), SpiderLinkLimit));
+  for I := 0 to High(FScene.Links) do FScene.Links[I] := Links[I];
+  SetLength(FScene.Details, Length(Details));
+  for I := 0 to High(Details) do FScene.Details[I] := Details[I];
+  KeepLink(Link);
+  FCanvas.FHover := -1;
+  FCanvas.FIndexed := False;
+  ShowSummary;
+  UpdateInspector;
+  FCanvas.Invalidate;
 end;
 
 function TSpiderPane.IsCurrent: Boolean;
 begin
-  Result := (Scene <> nil) and (FScene.View.Layout = FView.Layout);
+  Result := (Scene <> nil) and (FScene.Semantic or (FScene.View.Layout = FView.Layout));
 end;
 
 procedure TSpiderPane.Reproject;
@@ -1178,19 +1469,14 @@ begin
   Item.Caption := '';
   if (Scene = nil) or (I < 0) then Exit;
   if FScene.View.Search <> '' then begin
-    if I <= High(FScene.Hits) then Item.Caption := FScene.Hits[I].Path;
+    if I <= High(FScene.Hits) then
+      if FScene.Semantic then Item.Caption := FScene.Hits[I].Title else Item.Caption := FScene.Hits[I].Path;
   end else if I <= High(FScene.Nodes) then Item.Caption := FScene.Nodes[I].Title;
 end;
 
-procedure TSpiderPane.UpdateScene;
-var WasEmpty: Boolean; S: String; Started: Int64;
+procedure TSpiderPane.ShowRows;
+var Started: Int64;
 begin
-  WasEmpty := FCanvas.Paints = 0;
-  FCanvas.FHover := -1;
-  FCanvas.FIndexed := False;
-  FCanvas.FEdge := -1;
-  FCanvas.FDragging := False;
-  FCanvas.MouseCapture := False;
   Started := SliceClock;
   FMuted := True;
   try
@@ -1204,6 +1490,18 @@ begin
     FMuted := False;
   end;
   FLongestFill := Math.Max(FLongestFill, SliceMs(Started));
+end;
+
+procedure TSpiderPane.ShowSummary;
+const Legend = 'Solid: validated · dashed: reported, not validated · dotted: not followed or outdated';
+var S: String;
+begin
+  if FScene.Semantic then begin
+    FCoverage.Caption := Format('Shown: symbols %d · relationships %d', [Length(FScene.Nodes), Length(FScene.Links)]) +
+      LineEnding + Legend + ' · +: not asked about yet';
+    FCoverage.Hint := '';
+    Exit;
+  end;
   S := Format('Snapshot %d · %d roots · %d files · %d paths unverified · %d omitted',
     [FScene.View.Epoch,FScene.RootCount,FScene.Files,FScene.Unverified,FScene.Omitted]);
   if FScene.Preview then S := S + ' · inventory in progress';
@@ -1211,13 +1509,32 @@ begin
   if FView.Search <> '' then S := S + Format(' · %d/%d search results', [Length(FScene.Hits),FScene.Matches]);
   FCoverage.Caption := S + LineEnding + {$IFDEF LAPIS_SPIDER_SEMANTICS}'Structural membership · reported relationships are listed below'
     {$ELSE}'Structural membership · semantic relationships unavailable'{$ENDIF};
+  if Length(FScene.Links) > 0 then FCoverage.Caption := S + LineEnding + Legend;
   if (FScene.RootCount = 0) and not FScene.Preview then
     FCoverage.Caption := FCoverage.Caption + LineEnding +
       'Open a project, a Python folder or a file to see its structure here.';
   FCoverage.Hint := Trim(FScene.Gaps);
   FCoverage.ShowHint := True;
+end;
+
+procedure TSpiderPane.UpdateScene;
+var WasEmpty: Boolean;
+begin
+  WasEmpty := FCanvas.Paints = 0;
+  FCanvas.FHover := -1;
+  FCanvas.FIndexed := False;
+  FCanvas.FEdge := -1;
+  FCanvas.FLink := -1;
+  FCanvas.FDragging := False;
+  FCanvas.MouseCapture := False;
+  ShowRows;
+  ShowSummary;
   UpdateInspector;
   KeepAnchor;
+  if FScene.Semantic then begin
+    FCanvas.Invalidate;
+    Exit;
+  end;
   if WasEmpty then FCanvas.Fit(False);
   // The first paint does not wait for the annotation service.
   if not FScene.Preview then NameControls;
@@ -1227,6 +1544,7 @@ begin
   end;
   if FLocatePending and IsCurrent and not FScene.Preview then LocateInScene;
   FCanvas.Invalidate;
+  if Assigned(FOnStructure) and (Structure <> nil) then FOnStructure(Self);
 end;
 
 // Select a file node requested from Source in the settled scene. A node
@@ -1253,6 +1571,7 @@ end;
 procedure TSpiderPane.Locate(const Source: String);
 begin
   if Source = '' then Exit;
+  if FSemantic <> nil then Act(saLeave);
   FView.Target := Source;
   FLocatePending := True;
   Reproject;
@@ -1317,13 +1636,15 @@ var V: TSpiderVisual; I: Integer;
 begin
   if not Selection(V) then Exit(FCanvas.AccessibleName + '. Nothing selected');
   I := Selected;
+  if SelectedLink >= 0 then
+    Exit(StringReplace(FScene.Links[SelectedLink].Title, LineEnding, ', ', [rfReplaceAll]));
   if FCanvas.FEdge > 0 then
     Exit(FScene.Nodes[FScene.Nodes[FCanvas.FEdge].Parent].Title + ' contains ' + V.Title);
   Result := V.Title + ', ' + LowerCase(V.Kind);
   if I < 0 then Result := Result + ', not shown in the graph'
   else if FScene.Nodes[I].Parent >= 0 then
     Result := Result + ' in ' + FScene.Nodes[FScene.Nodes[I].Parent].Title;
-  if V.State = spNone then
+  if (V.State = spNone) and not FScene.Semantic then
     if V.Children = 1 then Result := Result + ', 1 member'
     else Result := Result + Format(', %d members', [V.Children]);
   if (I >= 0) and (PinIndex(V.Key) >= 0) then Result := Result + ', pinned';
@@ -1363,15 +1684,33 @@ begin
   FOpen.Enabled := False;
   FExplore.Enabled := False;
   FExplore.Caption := 'Explore group';
+  FOpen.Caption := 'Open file';
+  if FSemantic <> nil then begin
+    FExplore.Caption := 'Expand / collapse';
+    FOpen.Caption := 'Go to source';
+  end;
   if not Selection(V) then begin
     FInspector.Caption := 'Select a file or group to inspect its membership.';
+    if FSemantic <> nil then FInspector.Caption := 'Select a symbol or a link to inspect it.';
+    Exit;
+  end;
+  if SelectedLink >= 0 then begin
+    FOpen.Enabled := True;
+    FOpen.Caption := 'Go to source';
+    FInspector.Caption := FScene.Links[SelectedLink].Title;
     Exit;
   end;
   FInspector.Caption := V.Kind + ' · ' + V.Title;
   if FCanvas.FEdge > 0 then
     FInspector.Caption := FScene.Nodes[FScene.Nodes[FCanvas.FEdge].Parent].Title +
       ' contains ' + V.Title + LineEnding + V.Kind;
-  if V.State = spNone then begin
+  if FScene.Semantic then begin
+    FOpen.Enabled := True;
+    FExplore.Enabled := True;
+    if (Selected >= 0) and (Selected <= High(FScene.Details)) then
+      FInspector.Caption := FInspector.Caption + LineEnding + FScene.Details[Selected]
+    else FInspector.Caption := FInspector.Caption + LineEnding + V.Path + LineEnding + 'Not shown in the graph.';
+  end else if V.State = spNone then begin
     FExplore.Enabled := V.Children > 0;
     FInspector.Caption := FInspector.Caption + Format('%s%d direct members', [LineEnding,V.Children]);
     if V.Hidden > 0 then
@@ -1386,6 +1725,8 @@ begin
     FInspector.Caption := FInspector.Caption + LineEnding + V.Path;
     if V.State = spUnverified then
       FInspector.Caption := FInspector.Caption + LineEnding + 'Disk path checked when opened.';
+    if (Selected >= 0) and (Selected <= High(FScene.Details)) and (FScene.Details[Selected] <> '') then
+      FInspector.Caption := FInspector.Caption + LineEnding + FScene.Details[Selected];
   end;
   if (Selected >= 0) and (PinIndex(V.Key) >= 0) then begin
     FInspector.Caption := FInspector.Caption + LineEnding + 'Pinned';
@@ -1397,6 +1738,7 @@ end;
 procedure TSpiderPane.SelectIndex(Index: Integer; Scroll: Boolean);
 begin
   FCanvas.FEdge := -1;
+  FCanvas.FLink := -1;
   if (Scene <> nil) and (Index >= 0) and (Index <= High(FScene.Nodes)) then
     FSelection := FScene.Nodes[Index].Key
   else begin
@@ -1404,7 +1746,7 @@ begin
     if FHits.ItemIndex >= 0 then FHits.ClearSelection;
   end;
   if FScene <> nil then KeepAnchor;
-  UpdateInspector;
+  SelectionChanged;
   // Pointer selection never pans under the cursor.
   if Scroll and (FSelection <> '') then FCanvas.Reveal(Index);
   FCanvas.Invalidate;
@@ -1528,6 +1870,12 @@ end;
 procedure TSpiderPane.History(Delta: Integer);
 var Target: Integer;
 begin
+  if FSemantic <> nil then begin
+    if Delta < 0 then Act(saBack) else Act(saForward);
+    Exit;
+  end;
+  // Behind the last view of the structure are those of the relationships.
+  if (Delta > 0) and (FHistoryPos+1 >= FHistoryCount) and Act(saForward) then Exit;
   if Delta < 0 then begin
     if (FHistoryPos < 0) or (FHistoryPos >= FHistoryCount) then Exit;
     if (FHistoryPos = FHistoryCount-1) and not OnHistoryEntry then begin
@@ -1561,14 +1909,16 @@ begin
   case TComponent(Sender).Tag of
     FitAll: FCanvas.Fit(False);
     FitSelected: FCanvas.Fit(True);
-    Explore: if Selection(V) then begin
+    Explore: if FSemantic <> nil then Act(saExpand)
+    else if Selection(V) then begin
       if V.State = spNone then begin
         RecordView;
         FView.Scope := V.Key;
         Reproject;
       end else if Selected < 0 then ShowInGroup(V);
     end;
-    Workspace: if FView.Scope <> '' then begin
+    Workspace: if FSemantic <> nil then Act(saLeave)
+    else if FView.Scope <> '' then begin
       RecordView;
       FView.Scope := '';
       Reproject;
@@ -1599,6 +1949,13 @@ end;
 procedure TSpiderPane.SearchChanged(Sender: TObject);
 begin
   if FMuted then Exit;
+  if FSemantic <> nil then begin
+    FSemantic.View.Search := Trim(FSearch.Text);
+    FSemantic.Hits := nil;
+    if (FSemantic.View.Search <> '') and Assigned(FOnFind) then FOnFind(FSemantic, FSemantic.View.Search);
+    ShowRows;
+    Exit;
+  end;
   FView.Search := Trim(FSearch.Text);
   Reproject;
 end;
@@ -1618,11 +1975,12 @@ begin
   if FMuted or not IsCurrent then Exit;
   if not SelectedNow or (Item = nil) then Exit;
   FCanvas.FEdge := -1;
+  FCanvas.FLink := -1;
   I := Item.Index;
-  if FView.Search = '' then SelectIndex(I)
+  if FScene.View.Search = '' then SelectIndex(I)
   else if (I >= 0) and (I <= High(FScene.Hits)) then begin
     FSelection := FScene.Hits[I].Key;
-    UpdateInspector;
+    SelectionChanged;
     FCanvas.Reveal(Selected);
     FCanvas.Invalidate;
   end;
@@ -1651,7 +2009,8 @@ end;
 procedure TSpiderPane.Navigate;
 var V: TSpiderVisual;
 begin
-  if Selection(V) and (V.State in [spUnverified,spUntitled]) then FOnNavigate(V);
+  if (FSemantic <> nil) or (SelectedLink >= 0) then Act(saOpen)
+  else if Selection(V) and (V.State in [spUnverified,spUntitled]) then FOnNavigate(V);
 end;
 
 procedure TSpiderPane.FocusCanvas;

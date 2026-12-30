@@ -94,6 +94,16 @@ type
     Sites: array[TGrade] of Integer; // unique sites by strongest witness
   end;
 
+  // What a view needs of one observation. No texts, so thousands are read in a moment.
+  TWebSketch = record
+    Src, Dst, First, Limit: Integer;
+    Kind: TRelation;
+    Support: TSupport;
+    SiteState, TargetState, InputState, IndexState: TFreshness;
+    Applies: TApplicability;
+    Proven, Outdated: Boolean; // Proven: it has a proof with its own fence
+  end;
+
   TWebStamp = record
     Instance: Int64;
     Version, Fence: QWord;
@@ -174,6 +184,7 @@ type
     function Observation(Id: Integer): TWebFact;
     // Without a copy, for a pass over everything. Gives the origin.
     function Glance(Id: Integer; out Kind: TRelation; out Outdated: Boolean): String;
+    procedure Sketch(Id: Integer; out S: TWebSketch);
     function Evidence(EdgeId, Offset: Integer; out Grade: TGrade): TWebFact;
     function First(Id: Integer; Reverse: Boolean): Integer;
     function AfterLast(Id: Integer; Reverse: Boolean): Integer;
@@ -1291,6 +1302,21 @@ begin
   Kind := FFacts[Id].Kind;
   Outdated := (FFacts[Id].Fence<FFence) or (FFacts[Id].SiteState=wfStale);
   Result := FFacts[Id].Origin;
+end;
+
+procedure TWebGraph.Sketch(Id: Integer; out S: TWebSketch);
+var F: ^TWebFact;
+begin
+  if (Id<0) or (Id>=FCount) then raise ERangeError.Create('Unknown observation');
+  F := @FFacts[Id];
+  S.Src := F^.Src; S.Dst := F^.Dst;
+  S.First := F^.Site.First; S.Limit := F^.Site.Limit;
+  S.Kind := F^.Kind; S.Support := F^.Support;
+  S.SiteState := F^.SiteState; S.TargetState := F^.TargetState;
+  S.InputState := F^.InputState; S.IndexState := F^.IndexState;
+  S.Applies := F^.Applies;
+  S.Proven := (F^.Proof<>'') and (F^.ProofFence<>0);
+  S.Outdated := (F^.Fence<FFence) or (F^.SiteState=wfStale);
 end;
 
 function TWebGraph.Evidence(EdgeId, Offset: Integer; out Grade: TGrade): TWebFact;

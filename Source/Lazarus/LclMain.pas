@@ -9,7 +9,7 @@ interface
 
 uses Classes, SysUtils, Forms, Controls, ComCtrls, ExtCtrls, StdCtrls, Menus,
   Graphics, Dialogs, Contnrs, Windows, LclSearch, LclTheme, LclEditor, LclBuild, CompilerProfile, LclLanguage, LclResultList, DevProject, LclFind, LclGit, LclDebug, LclOptions, LclMessages, LclHistory, LclCodeIns, PythonProject, PythonFolderWatch, LclShortcuts, LclFilePicker, LclExternalTools, LclFileProperties, LclTodo, LclTerminal, LclPythonDebug, LclPythonPackages, ConPtySession, TerminalScreen, TerminalKeys, LclSpiderHost, LclSpiderweb, SpiderStructure
-  {$IFDEF LAPIS_SPIDER_SEMANTICS}, SpiderDiscovery, LclSpiderReports, EditorPositions{$ENDIF}
+  {$IFDEF LAPIS_SPIDER_SEMANTICS}, SpiderDiscovery, LclSpiderReports, LclSpiderExplore, EditorPositions{$ENDIF}
   {$IFDEF SPIDER_MEMORY_AUDIT}, LMessages{$ENDIF};
 
 type
@@ -94,6 +94,7 @@ type
     // does not even contain these units.
     FDiscovery: TSpiderDiscovery;
     FSpiderReports: TSpiderReports;
+    FSpiderExplorer: TSpiderExplorer;
     {$ENDIF}
     FPanelSizes: TPoint; // saved ProjectWidth and OutputHeight, 0 when not saved
     FTemplates: TCodeTemplates;
@@ -1818,6 +1819,11 @@ begin
         FSpiderReports.OnReveal := ReportsShown;
         FSpiderReports.OnAnalyze := AnalyzeSymbol;
         FSpiderReports.OnNavigate := OpenReport;
+        FSpiderExplorer := TSpiderExplorer.Create(Self, FSpiderHost.Surface, FDiscovery, FSpiderPane, FSpiderReports,
+          FSpiderPane.ControlsShown);
+        FSpiderExplorer.OnReveal := ReportsShown;
+        FSpiderExplorer.OnControls := ThemeSpiderPart;
+        FSpiderExplorer.OnNavigate := OpenReport;
       end;
       {$ENDIF}
     end;
@@ -1887,6 +1893,7 @@ begin
   if FSpiderPane <> nil then TraceSpiderMemory('tab_detaching');
   {$ENDIF}
   {$IFDEF LAPIS_SPIDER_SEMANTICS}
+  FreeAndNil(FSpiderExplorer);
   FreeAndNil(FSpiderReports);
   FreeAndNil(FDiscovery);
   {$ENDIF}
@@ -1934,7 +1941,7 @@ begin
     P := Editor.Text.LogicalCaretXY;
     Why := FDiscovery.Analyze(Editor.FileName, P.Y, P.X);
   end;
-  if Why <> '' then FSpiderReports.Say(Why);
+  if Why <> '' then FSpiderReports.Say(Why) else FSpiderExplorer.Follow;
 end;
 
 procedure TMainForm.OpenReport(const Path: String; Line, Column: Integer; Encoding: TLspEncoding);
