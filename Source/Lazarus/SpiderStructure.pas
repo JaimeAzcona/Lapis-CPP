@@ -104,6 +104,7 @@ type
   TSpiderLink = record
     Source, Target: Integer;
     Style: TSpiderLinkStyle;
+    Kinds: TRelations;
     Title: String; // in words
   end;
 
@@ -112,7 +113,7 @@ type
     View: TSpiderView;
     Preview: Boolean;
     // Symbols and their relationships instead of membership. No node has a parent.
-    Semantic: Boolean;
+    Semantic, FileWalk: Boolean;
     Links: array of TSpiderLink;
     Details: array of String; // more about each node, or nothing
     Summary: String;

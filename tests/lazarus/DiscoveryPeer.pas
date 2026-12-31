@@ -151,6 +151,23 @@ begin
     Name := UTF8Decode(Params.GetPath('item.name').AsString);
   end else begin
     Uri := Params.GetPath('textDocument.uri').AsString;
+    if Method = 'textDocument/documentLink' then begin
+      if Pos('unit.cpp', Uri) > 0 then begin
+        List.Add(TJSONObject.Create(['target', 'file:///Z:/sdk/api.h',
+          'range', Span(8, 9, 8, 17)]));
+        List.Add(TJSONObject.Create(['target', StringReplace(Uri, 'unit.cpp', 'API.h', []),
+          'range', Span(9, 9, 9, 16)]));
+        for I := 0 to 5 do
+          if I <> 3 then
+            List.Add(TJSONObject.Create(['target', StringReplace(Uri, 'unit.cpp', 'api.h', []),
+              'range', Span(I, 9, I, 16 - 2 * Ord(I = 5))]));
+        List.Add(TJSONObject.Create(['target', StringReplace(Uri, 'unit.cpp', 'alt/api.h', []),
+          'range', Span(1, 9, 1, 16)]));
+      end else if Pos('api.h', Uri) > 0 then
+        List.Add(TJSONObject.Create(['target', StringReplace(Uri, 'api.h', 'base.h', []),
+          'range', Span(0, 9, 0, 17)]));
+      Exit;
+    end;
     if Method = 'textDocument/documentSymbol' then begin
       for F in Functions do
         if F.Uri = Uri then
@@ -275,7 +292,7 @@ begin
     else if Method = 'initialize' then
       Send(TJSONObject.Create(['jsonrpc', '2.0', 'id', Id, 'result', TJSONObject.Create(['capabilities', TJSONObject.Create([
         'definitionProvider', True, 'referencesProvider', True, 'documentSymbolProvider', True, 'callHierarchyProvider', True,
-        'astProvider', True, 'documentHighlightProvider', True,
+        'documentLinkProvider', True, 'astProvider', True, 'documentHighlightProvider', True,
         'textDocumentSync', TJSONObject.Create(['openClose', True, 'change', 1, 'save', True])])])]))
     else if (Id <> 0) and (P <> nil) and ((P.Find('textDocument') <> nil) or (P.Find('item') <> nil)) then begin
       Note(Method);

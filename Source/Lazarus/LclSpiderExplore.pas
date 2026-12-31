@@ -56,7 +56,7 @@ type
     FReady: TReadyCheck;
     FTimer: TTimer;
     FTools: TFlowPanel;
-    FMode, FIn, FOut, FDepth, FDirection: TComboBox;
+    FMode, FIn, FOut, FDepth, FDirection, FFiles: TComboBox;
     FUnverified: TCheckBox;
     FFrom, FTo, FHere, FImpact, FFurther, FMore: TButton;
     FInLabel, FOutLabel, FDepthLabel: TStaticText;
@@ -258,8 +258,10 @@ begin
   FOut := Box('SpiderwebOutDepth', ['0', '1', '2', '3', '4', '5', '6'], 1, 44, 'How far to go to what the symbol uses');
   FDepthLabel := Text('Impact, steps');
   FDepth := Box('SpiderwebImpactDepth', ['1', '2', '3', '4', '5', '6'], 1, 44, 'How far to go to those that depend on the symbol');
-  FDirection := Box('SpiderwebDirection', ['Along the uses', 'Against the uses', 'Any connection'], 0, 130,
-    'Along: the start uses the end, through others. Against: the end uses the start.');
+  FDirection := Box('SpiderwebDirection', ['Forward', 'Reverse', 'Any connection'], 0, 130,
+    'Follow dependencies forward or backward, or connect in either direction.');
+  FFiles := Box('SpiderwebFileView', ['File symbols', 'Includes'], 0, 116,
+    'Show the symbols inside a file or its incoming and outgoing include links');
   FUnverified := TCheckBox.Create(Self);
   FUnverified.Name := 'SpiderwebUnverified';
   FUnverified.Parent := FTools;
@@ -369,6 +371,7 @@ begin
   Result := L >= 0;
   if not Result then Exit;
   S := FPane.Scene;
+  Filter.Kinds := S.Links[L].Kinds;
   if FView <> nil then begin
     Filter.Source := S.Nodes[S.Links[L].Source].Key;
     Filter.Target := S.Nodes[S.Links[L].Target].Key;
@@ -385,6 +388,7 @@ var Filter: TReportFilter; Focus, Subject: TSpiderFocus; Encoding: Integer;
 begin
   if not LinkFilter(Filter) then
     if Pointed(Focus, Encoding) and not (FDiscovery.SubjectFocus(Subject) and (Subject.Key = Focus.Key)) then begin
+      if (FView <> nil) and FView.FileWalk then Filter.Kinds := FQuery.Kinds;
       Filter.Source := Focus.Key;
       Filter.Either := True;
     end;
@@ -398,7 +402,7 @@ begin
   if not Assigned(FOnNavigate) then Exit;
   if LinkFilter(Filter) then begin
     R := FDiscovery.Reports(Filter, 1, Left);
-    if R <> nil then FOnNavigate(R[0].Path, R[0].Line, R[0].Column, R[0].Encoding)
+    if (R <> nil) and not R[0].Outdated and FDiscovery.Current(FDiscovery.Epoch) then FOnNavigate(R[0].Path, R[0].Line, R[0].Column, R[0].Encoding)
     else Say('The place of this relationship is not known any more.');
   end else if Pointed(Focus, Encoding) then
     FOnNavigate(Focus.Path, Focus.Line + 1, Focus.Column + 1, TLspEncoding(Encoding));
@@ -541,7 +545,7 @@ end;
 procedure TSpiderExplorer.SetEnd(Finish: Boolean);
 var Focus: TSpiderFocus; Encoding: Integer; Q: TExploreQuery;
 begin
-  if not Pointed(Focus, Encoding) or Focus.IsFile then Exit;
+  if not Pointed(Focus, Encoding) then Exit;
   Q := ExploreQuery(emTrace);
   if FQuery.Mode = emTrace then Q := FQuery
   else begin
@@ -557,7 +561,10 @@ begin
       else Say('A route begins at ' + Focus.Name + '. Select where it ends and press Trace to here.');
       Exit;
     end;
-  end else FHalf := hNone;
+  end else begin
+    FHalf := hNone;
+    FReports.Say(FDiscovery.Status);
+  end;
   Enter(Q);
   if (Q.Start.Path = '') or (Q.Finish.Path = '') then Exit;
   FQueue := nil;
@@ -713,14 +720,15 @@ begin
 end;
 
 procedure TSpiderExplorer.Take;
-var V: TExploreView; Selection, Problem: String; Whole, Untouched: Boolean; C: TSpiderCamera;
+var V: TExploreView; Selection, Problem: String; Whole, Untouched: Boolean; C: TSpiderCamera; Epoch: Int64;
 begin
   if (FMaker = nil) or not FMaker.Ready then Exit;
+  Epoch := FMaker.FSketch.Epoch;
   V := FMaker.View;
   FMaker.View := nil;
   Problem := FMaker.Problem;
   FreeAndNil(FMaker);
-  if FMakerSerial <> FSerial then begin
+  if (FMakerSerial <> FSerial) or not FDiscovery.Current(Epoch) then begin
     // The user wants something else by now.
     V.Free;
     FMade := '';
@@ -813,14 +821,17 @@ begin
           Continue;
         end;
         if A = B then begin
-          Details[A] := 'Uses inside of the file: ' + Counts(L);
+          if Details[A] <> '' then Details[A] := Details[A] + LineEnding;
+          Details[A] := Details[A] + IfThen(wrIncludes in L.Kinds, 'Includes itself: ', 'Uses inside of the file: ') + Counts(L);
           Continue;
         end;
         if Count = SpiderLinkLimit then begin Inc(Hidden); Continue end;
         Links[Count].Source := A;
         Links[Count].Target := B;
         Links[Count].Style := Style;
-        Links[Count].Title := S.Nodes[A].Title + ' uses ' + S.Nodes[B].Title + LineEnding + Counts(L);
+        Links[Count].Kinds := L.Kinds;
+        Links[Count].Title := S.Nodes[A].Title + IfThen(wrIncludes in L.Kinds, ' includes ', ' uses ') +
+          S.Nodes[B].Title + LineEnding + Counts(L);
         Inc(Count);
       end;
   finally Places.Free end;
@@ -869,7 +880,7 @@ end;
 { Controls }
 
 procedure TSpiderExplorer.UpdateControls;
-var Focus: TSpiderFocus; Encoding: Integer; Symbol, Any, Other: Boolean;
+var Focus: TSpiderFocus; Encoding: Integer; Any, Other: Boolean;
 
   procedure Show(Control: TControl; Value: Boolean);
   begin
@@ -885,7 +896,6 @@ var Focus: TSpiderFocus; Encoding: Integer; Symbol, Any, Other: Boolean;
 
 begin
   Any := Pointed(Focus, Encoding);
-  Symbol := Any and not Focus.IsFile;
   Other := False;
   FTools.DisableAutoSizing;
   FMuted := True;
@@ -903,13 +913,15 @@ begin
     Show(FDepthLabel, FQuery.Mode = emImpact);
     Show(FDepth, FQuery.Mode = emImpact);
     Show(FDirection, FQuery.Mode = emTrace);
+    Show(FFiles, (FQuery.Mode = emExplore) and FQuery.Center.IsFile);
+    FFiles.ItemIndex := Ord(not FQuery.FileSymbols);
     Show(FUnverified, FQuery.Mode <> emMap);
     Show(FFurther, FQuery.Mode <> emMap);
     Show(FMore, FQuery.Mode <> emMap);
     Enable(FHere, Any);
-    Enable(FImpact, Symbol);
-    Enable(FFrom, Symbol);
-    Enable(FTo, Symbol);
+    Enable(FImpact, Any);
+    Enable(FFrom, Any);
+    Enable(FTo, Any);
     Enable(FFurther, (FView <> nil) and (FView.Frontier <> nil));
     Enable(FMore, (FView <> nil) and (FView.Omitted > 0) and not FQuery.More);
   finally
@@ -928,7 +940,7 @@ begin
     if FMode.ItemIndex = Ord(emMap) then begin Leave; Exit end;
     Q := ExploreQuery(TExploreMode(FMode.ItemIndex));
     // The same symbol in another light. A symbol that is selected comes first.
-    if Pointed(Focus, Encoding) and (not Focus.IsFile or (Q.Mode = emExplore)) then Q.Center := Focus
+    if Pointed(Focus, Encoding) then Q.Center := Focus
     else if FQuery.Mode in [emExplore, emImpact] then Q.Center := FQuery.Center
     else if FDiscovery.SubjectFocus(Focus) then Q.Center := Focus;
     if Q.Mode = emTrace then begin
@@ -936,10 +948,16 @@ begin
       Q.Finish := FQuery.Finish;
       if FHalf = hStart then Q.Start := FHalfAt;
       if FHalf = hFinish then Q.Finish := FHalfAt;
-      if (Q.Start.Path = '') and (Q.Finish.Path = '') and not Q.Center.IsFile then Q.Start := Q.Center;
+      if (Q.Start.Path = '') and (Q.Finish.Path = '') then Q.Start := Q.Center;
       Q.Center := Default(TSpiderFocus);
     end;
     Enter(Q);
+    Exit;
+  end;
+  if Sender = FFiles then begin
+    FQuery.FileSymbols := FFiles.ItemIndex = 0;
+    FQuery.Expanded := nil;
+    Changed(True);
     Exit;
   end;
   if Sender = FIn then FQuery.InDepth := FIn.ItemIndex

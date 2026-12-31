@@ -81,6 +81,7 @@ type
   // Keys as PlaceKey gives them. A key that ends with | is a whole file.
   TReportFilter = record
     Source, Target: String;
+    Kinds: TRelations; // empty for the whole selection
     Either: Boolean; // Source alone, at any end
   end;
 
@@ -125,7 +126,7 @@ type
     // qkSite, qkTarget, qkSyntax (C++) and qkMarks (Python): for a check. qkVerdict: asks
     // nobody, it compares the answers.
     TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget,
-      qkSyntax, qkMarks, qkVerdict);
+      qkSyntax, qkMarks, qkVerdict, qkLinks);
     TQuestion = class
       Kind: TQuestionKind;
       Explicit: Boolean;
@@ -148,6 +149,7 @@ type
       Revision: Int64;
       Outlined: Int64; // the epoch of the outline, 0 for none
       Declined: Int64; // the last epoch in which none came
+      LinkWitness: Boolean;
       Edited: Boolean; // since it was opened
       Outline: TArray<TOutlineSymbol>;
       Seek: Boolean; // its names are still to be read
@@ -186,6 +188,12 @@ type
       Count, Top, FactCount, UseCount, Mapped, UseMapped, Own, Placeless, Lost, Src, Dst: Integer;
       Checks: Integer; // how many there were before this answer
       Cut: Boolean;
+      Headers: TArray<TIncludeSite>;
+      Refusal: String;
+      Links: array[0..IncludeLimit - 1] of record
+        Path: String;
+        Line, First, Limit, Answers: Integer;
+      end;
     end;
   private
     FServers: TLspManager;
@@ -222,6 +230,7 @@ type
     FDenied: Integer; // uses that were checked and stay reports
     FDenial: String; // the first of them, and why
     FNextLook: QWord;
+    FLinkProofs: Boolean;
     FProof: TCText; // of FText, or the next one
     FPyProof: TPyText;
     FRenew: String; // a file that the server has to read again first
@@ -270,6 +279,7 @@ type
     function StoreStep(Question: TQuestion): Boolean; // True when all is stored
     function OutlineStep(Question: TQuestion): Boolean;
     procedure FindName(var S: TOutlineSymbol);
+    function LinksStep(Question: TQuestion): Boolean;
     function DefinitionStep(Question: TQuestion): Boolean;
     function ReferencesStep(Question: TQuestion): Boolean;
     function PrepareStep(Question: TQuestion): Boolean;
@@ -351,6 +361,7 @@ type
     property Enabled: Boolean read FEnabled write SetEnabled;
     property State: TAnalysisState read FState;
     property Subject: String read FSeed.Name;
+    function Current(EvidenceEpoch: Int64): Boolean;
     property Epoch: Int64 read FEpoch; // changes when all that is known becomes outdated
     property Done: Integer read FDone;
     property Graph: TWebGraph read FGraph;
@@ -368,6 +379,7 @@ type
   end;
 
 const
+  LinksMethod = 'textDocument/documentLink';
   OutlineMethod = 'textDocument/documentSymbol';
   DefinitionMethod = 'textDocument/definition';
   ReferencesMethod = 'textDocument/references';
@@ -400,16 +412,16 @@ const
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
   MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
     (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod,
-     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod);
+     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod, LinksMethod);
   FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
     (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy,
-     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition);
+     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition, lfDocumentLink);
   RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
     (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences,
-     wrReferences, wrReferences);
+     wrReferences, wrReferences, wrIncludes);
   TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
     ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls',
-     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use');
+     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use', 'includes');
 
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
 begin
@@ -417,7 +429,7 @@ begin
     (SameText(Session.ServerName, 'clangd') or SameText(Session.ServerName, 'Pyright')) and
     ((Method = OutlineMethod) or (Method = DefinitionMethod) or (Method = ReferencesMethod) or
      (Method = PrepareMethod) or (Method = IncomingMethod) or (Method = OutgoingMethod) or
-     (Method = SyntaxMethod) or (Method = MarksMethod));
+     (Method = SyntaxMethod) or (Method = MarksMethod) or ((Method = LinksMethod) and (Session.ServerName = 'clangd')));
 end;
 
 { Text }
@@ -849,12 +861,15 @@ begin
   Now := Leases;
   if (LspMutations = FStamp) and (Now = FLeases) then Exit;
   Content := LspMutations - LspOpenings;
-  Outdated := LostServer or (Content <> FContent);
+  // An opening can also push an endpoint past the enrollment limit.
+  Outdated := LostServer or (Content <> FContent) or (FOpen.Count = DiscoveryFileLimit);
   Happened := Content - FContent;
   FContent := Content;
   FLeases := Now;
   if Outdated then begin
     Inc(FEpoch);
+    FLinkProofs := False;
+    for F in FOpen do F.LinkWitness := False;
     FStoring.Clear;
     FProgress := Default(TProgress);
     DropLines;
@@ -935,6 +950,11 @@ begin
   Inc(FWork, Ended - Began);
 end;
 
+function TSpiderDiscovery.Current(EvidenceEpoch: Int64): Boolean;
+begin
+  Result := (EvidenceEpoch = FEpoch) and (FStamp = LspMutations) and (FLeases = Leases);
+end;
+
 procedure TSpiderDiscovery.Tick;
 var Began: Int64;
 begin
@@ -943,7 +963,7 @@ begin
   QueryPerformanceCounter(Began);
   try
     Refresh;
-    if (FValidated > 0) or (FKept <> nil) then LookAgain;
+    if FLinkProofs or (FValidated > 0) or (FKept <> nil) then LookAgain;
     Digest;
     if FRenew <> '' then Renew;
     if FVisible then begin
@@ -1274,7 +1294,7 @@ begin
     if Question.Kind = qkSyntax then
       I.Params := I.Params + ',"range":{"start":' + Position(Question.Line, Question.Column) +
         ',"end":' + Position(Question.Line, Question.Column + Question.Size) + '}'
-    else if Question.Kind <> qkOutline then I.Params := I.Params + ',"position":' + Position(Question.Line, Question.Column);
+    else if not (Question.Kind in [qkOutline, qkLinks]) then I.Params := I.Params + ',"position":' + Position(Question.Line, Question.Column);
     if Question.Kind = qkReferences then I.Params := I.Params + ',"context":{"includeDeclaration":false}';
     I.Params := I.Params + '}';
   end;
@@ -1487,6 +1507,7 @@ function TSpiderDiscovery.StoreStep(Question: TQuestion): Boolean;
 begin
   case Question.Kind of
     qkOutline: Result := OutlineStep(Question);
+    qkLinks: Result := LinksStep(Question);
     qkDefinition: Result := DefinitionStep(Question);
     qkReferences: Result := ReferencesStep(Question);
     qkPrepare: Result := PrepareStep(Question);
@@ -1904,6 +1925,14 @@ begin
   Seen := TDictionary<String, Boolean>.Create;
   try
     ReadLines(F.Path);
+    // A cheap scheduling hint only. The lexer checks actual directives at delivery.
+    if (FSession.ServerName = 'clangd') and (Pos('include', FText) > 0) and (Pos('#', FText) > 0) then begin
+      Q := TQuestion.Create;
+      Q.Kind := qkLinks;
+      Q.Path := F.Path;
+      Q.Epoch := FEpoch;
+      FPassive.Add(Q);
+    end;
     Names := CalledNames(FText, SameText(FSession.ServerName, 'Pyright'));
     Added := 0;
     for I := 0 to High(Names) do begin
@@ -1946,6 +1975,139 @@ begin
   finally
     Seen.Free;
     DropLines;
+  end;
+end;
+
+// File links come from the current main document of clangd, never from searching
+// the workspace by basename. Do not open, stat or index a target here.
+function LocalLink(const Uri, Root: String): String;
+var Path, Part, Device: String; I: Integer;
+begin
+  Result := '';
+  if (Length(Uri) > 3072) or not StartsText('file:///', Uri) then Exit;
+  Path := UriToPath(Uri);
+  if (Length(Path) < 4) or (Length(Path) > 1024) or not (Path[1] in ['a'..'z', 'A'..'Z']) or
+     (Copy(Path, 2, 2) <> ':\') then Exit;
+  Path[1] := UpCase(Path[1]);
+  if not StartsStr(IncludeTrailingPathDelimiter(Root), Path) or
+     (Pos('\..\', Path) > 0) or (Pos('\.\', Path) > 0) or (Pos('\\', Path) > 0) then Exit;
+  for I := 3 to Length(Path) do
+    if (Path[I] < ' ') or (Path[I] in ['?', '*', '|', '<', '>', '"', ':']) then Exit;
+  for Part in Copy(Path, 4, MaxInt).Split(['\']) do begin
+    if (Part = '') or (Part[Length(Part)] in ['.', ' ']) then Exit;
+    Device := UpperCase(Trim(Copy(Part, 1, Pos('.', Part + '.') - 1)));
+    if MatchStr(Device, ['CON', 'NUL', 'PRN', 'AUX', 'CONIN$', 'CONOUT$']) or
+       ((Length(Device) = 4) and MatchStr(Copy(Device, 1, 3), ['COM', 'LPT'])) then Exit;
+  end;
+  Result := Path;
+end;
+
+function FirstLookup(const Source, Literal, Target: String): Boolean;
+var Name: String;
+begin
+  Result := False;
+  if Literal[1] <> '"' then Exit;
+  Name := StringReplace(Copy(Literal, 2, Length(Literal) - 2), '/', '\', [rfReplaceAll]);
+  // A child directory may be a junction outside the watched root.
+  Result := (Pos('\', Name) = 0) and (ExtractFilePath(Source) + Name = Target);
+end;
+
+function TSpiderDiscovery.LinksStep(Question: TQuestion): Boolean;
+var I, L, C, E, D, A, B: Integer; Item: TJSONData; F, T: TFile; Proof: TCText;
+  Site: TIncludeSite; Fact: TWebFact; Why: String;
+begin
+  Result := False;
+  F := FileOf(Question.Path);
+  if (F = nil) or (FSession.DocumentSnapshotBytes(F.Path) > LongestText) then begin
+    Gap(Question, anUnavailable, 'the current source could not be checked');
+    Exit(True);
+  end;
+  ReadLines(F.Path);
+  with FProgress do begin
+    if Phase = 0 then begin
+      Proof := TCText.Create(FText, ExtractFileExt(F.Path) <> '.c', True);
+      try
+        Headers := Proof.Includes;
+        Lost := Proof.Directives;
+        Cut := Proof.Unclear or (Proof.Directives > IncludeLimit) or (Question.Skipped > 0);
+      finally Proof.Free end;
+      SetLength(Facts, Length(Headers));
+      Phase := 1;
+      Exit;
+    end;
+    // Finish matching the whole answer before admitting even the first witness.
+    if (Phase = 1) and (Next < Length(Question.Items)) then begin
+      Item := ParseItem(Question.Items[Next]);
+      Inc(Next);
+      try
+        if not ReadRange(Item, 'range', L, C, E, D) or (L <> E) or
+           not Offset(L, C, A) or not Offset(E, D, B) then begin Cut := True; Exit end;
+        for I := 0 to High(Headers) do
+          if (Headers[I].First = A) and (Headers[I].Limit = B) then begin
+            Inc(Links[I].Answers);
+            Links[I].Path := LocalLink(TJSONObject(Item).Get('target', ''), FRoot);
+            Links[I].Line := L;
+            Links[I].First := C;
+            Links[I].Limit := D;
+            Exit;
+          end;
+      finally Item.Free end;
+      Exit;
+    end;
+    if Phase = 1 then begin
+      Phase := 2;
+      Next := 0;
+      Src := FileNode(F.Path);
+      Refusal := Doubt(F.Path);
+      if (Refusal = '') and FOnUnsaved(F.Path) then Refusal := 'the source is unsaved';
+    end;
+    if Next < Length(Headers) then begin
+      I := Next;
+      Inc(Next);
+      Site := Headers[I];
+      with Links[I] do begin
+        if (Answers <> 1) or (Path = '') then Exit;
+        T := FileOf(Path);
+        if (T <> nil) and (T.Path <> Path) then Exit;
+        if not NewFact(Question, wrIncludes, Src, FileNode(Path), F.Path, Line, First, Line, Limit, Fact) then Exit;
+        Fact.Reason := 'literal include ' + Site.Literal;
+        Why := Refusal;
+        if FSession.OthersChanged(F.Path) then begin
+          Fact.SiteState := wfStale;
+          Why := 'disk inputs changed, reopen the source';
+        end else if Cut or (Question.Limits <> '') then Why := 'incomplete answer or uncertain source'
+        else if not Site.Unconditional then Why := 'conditional or complex directive'
+        else if not InContext(T) then Why := 'target not open in this workspace'
+        else if (IncludeTrailingPathDelimiter(FRoot) <> ExtractFilePath(F.Path)) or
+                not FirstLookup(F.Path, Site.Literal, Path) then Why := 'search order unknown'
+        else if (Why = '') and (FOnUnsaved(T.Path) or FOnUnsaved(F.Path)) then Why := 'unsaved endpoint';
+        if Why = '' then begin
+          F.LinkWitness := True;
+          T.LinkWitness := True;
+          FLinkProofs := True;
+          Fact.Support := wsProof;
+          Fact.Proof := 'clangd document link and first quoted lookup agree';
+          Fact.ProofFence := FGraph.Fence;
+          Fact.InputState := wfMatched;
+          SetLength(Fact.Inputs, 2);
+          Fact.Inputs[0].Key := F.Path;
+          Fact.Inputs[0].Fingerprint := Fact.Site.Incarnation;
+          Fact.Inputs[1].Key := T.Path;
+          Fact.Inputs[1].Fingerprint := 'r' + IntToStr(T.Revision);
+        end else Fact.Reason := Fact.Reason + ' (' + Why + ')';
+        Facts[Mapped] := Fact;
+        Inc(Mapped);
+        Dec(Lost);
+      end;
+      Exit;
+    end;
+    SetLength(Facts, Mapped);
+    if Lost > 0 then Lacks(Question, ExtractFileName(F.Path) + ': ' +
+      Several(Lost, 'directive without a unique local link', 'directives without unique local links') +
+      ' (missing, conditional, macro, ambiguous or external)');
+    if Cut then Lacks(Question, 'the source or answer could not be checked completely');
+    Store(Question, wrIncludes, ScopeOf(Question), Facts, Question.Seen, Mapped, Question.Skipped > 0);
+    Result := True;
   end;
 end;
 
@@ -2380,10 +2542,19 @@ end;
 
 // Not every change of a file that could be included is counted as one.
 procedure TSpiderDiscovery.LookAgain;
-var C: TCheck; Last, Why, P: String; I: Integer;
+var C: TCheck; Last, Why, P: String; I: Integer; F: TFile;
 begin
   if GetTickCount64 < FNextLook then Exit;
   FNextLook := GetTickCount64 + 250;
+  // A buffer can become dirty without a language-server notification.
+  if FLinkProofs then
+    for F in FOpen do
+      if F.LinkWitness and (not Assigned(FOnUnsaved) or FOnUnsaved(F.Path)) then begin
+        FStamp := -1;
+        FContent := -1;
+        Refresh;
+        Exit;
+      end;
   Last := '';
   Why := '';
   for I := High(FKept) downto 0 do
@@ -2911,7 +3082,7 @@ begin
   for Old := False to True do
   for I := 0 to FGraph.FactCount - 1 do begin
     Origin := FGraph.Glance(I, Kind, Outdated);
-    if (Kind = wrContains) or (Outdated <> Old) then Continue;
+    if (Kind = wrContains) or (Outdated <> Old) or ((Filter.Kinds <> []) and not (Kind in Filter.Kinds)) then Continue;
     if AnalysisOnly then begin
       // Those of one answer share their text.
       if Pointer(Origin) <> Pointer(Last) then Wanted := FScopes.ContainsKey(Origin);
@@ -2939,12 +3110,14 @@ begin
     R.Encoding := EncodingOf(F.Session);
     R.Outdated := Outdated;
     R.Validated := not R.Outdated and (F.Support = wsProof) and (F.Grade = wgValidated);
-    if R.Outdated then R.Reason := 'from before the last change'
+    if R.Outdated and (F.Kind = wrIncludes) then R.Reason := 'outdated include, reopen the source to refresh clangd'
+    else if R.Outdated then R.Reason := 'from before the last change'
     else if FileOld(R.Path) or FileOld(R.TargetPath) then begin
       R.Outdated := True;
       R.Validated := False;
       R.Reason := 'its closed file has changed, open it for the new place';
     end
+    else if F.Kind = wrIncludes then R.Reason := F.Reason
     else if R.Validated then R.Reason := 'direct use'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'
@@ -2970,7 +3143,7 @@ begin
     Result := Result + ['check of a use: ' + Several(FDenied, 'use stays a report', 'uses stay reports') + ', such as ' + FDenial];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
-    if not C.Gap or ((FState <> asNone) and not FScopes.ContainsKey(C.Scope)) then Continue;
+    if not C.Gap or ((FState <> asNone) and (C.Kind <> wrIncludes) and not FScopes.ContainsKey(C.Scope)) then Continue;
     // Uses are stored with the calls of the same answer, which has the same limits.
     if StartsStr('uses|', C.Scope) and (C.AdmissionLoss = alNone) then Continue;
     if Length(Result) >= Limit then begin Inc(Left); Continue end;

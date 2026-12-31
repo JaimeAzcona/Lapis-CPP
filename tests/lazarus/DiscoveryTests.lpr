@@ -1761,7 +1761,11 @@ begin
     Check((Length(V.Nodes) <= ViewNodes) and (V.Omitted > 1000), 'a few of many');
     Check(V.Links[0].Style = slValidated, 'the best ones first');
     Q.More := True;
+    T := GetTickCount64;
     Shows('more of it', '*');
+    WriteLn('expanded view: ', Length(V.Nodes), ' nodes, ', Length(V.Links), ' links, ', V.Accounted,
+      ' bytes, ', GetTickCount64 - T, ' ms');
+    Check((V.Accounted > 0) and (V.Accounted <= ViewStore), 'large view within the presentation budget');
     Check((Length(V.Nodes) > ViewHub * 2) and (Length(V.Nodes) <= ViewNodesMore), 'more of many');
     Q.Mode := emImpact;
     Q.Reports := True;
@@ -1780,15 +1784,121 @@ begin
   finally V.Free; D.Free end;
 end;
 
+procedure TestIncludes;
+const Source = '#include "api.h"'#10'#include "api.h"'#10'#include <api.h>'#10 +
+    '#if FLAG'#10'#include "api.h"'#10'#include MACRO'#10'#endif'#10'#include "lost.h"'#10'#include <math.h>'#10'#include "API.h"'#10;
+var B: TBench; Q: TExploreQuery; V: TExploreView; R: TSpiderReport; Valid, Reports: Integer; G: String;
+  MainFile, Base: TSpiderFocus; T: TCText;
+  procedure Count;
+  begin
+    Valid := 0;
+    Reports := 0;
+    for R in B.D.Reports(False, 100) do
+      if (R.Relation = wrIncludes) and not R.Outdated then begin
+        Inc(Reports);
+        if R.Validated then begin
+          Inc(Valid);
+          Check((R.Line = 1) and (R.Column = 10), 'only the unambiguous literal is validated');
+        end;
+      end;
+  end;
+begin
+  T := TCText.Create('/*'#10'#include "lie.h"'#10'*/'#10'R"('#10'#include "lie.h"'#10')"'#10 +
+    StringOfChar(' ', 10) + '#include "ok.h"', True, True);
+  try Check((Length(T.Includes) = 1) and (T.Includes[0].Literal = '"ok.h"'), 'comments and raw strings are ignored')
+  finally T.Free end;
+  T := TCText.Create(StringOfChar(' ', 80) + StringOfChar(#10, 30) +
+    DupeString('#include "api.h"'#10, IncludeLimit + 1), True, True);
+  try Check((Length(T.Includes) = IncludeLimit) and (T.Directives > IncludeLimit), 'directive storage bounded')
+  finally T.Free end;
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\unit.cpp', Source);
+    B.Open('one\api.h', '#include "base.h"'#10);
+    B.Open('one\base.h', '#pragma once'#10);
+    B.Settle('document links');
+    Count;
+    Check((Valid = 2) and (Reports = 4), Format('local, ambiguous, angle, conditional and macro: %d of %d', [Valid, Reports]));
+    G := String.Join(' ', B.D.Gaps);
+    Check(Pos('without unique local links', G) > 0, 'macro, duplicate and missing are gaps: ' + G);
+    MainFile := B.D.FocusOn(Files + 'one\unit.cpp', 'unit.cpp', '', nkFile, 0, 0);
+    Base := B.D.FocusOn(Files + 'one\base.h', 'base.h', '', nkFile, 0, 0);
+    Q := ExploreQuery(emMap);
+    V := BuildView(B.D.Sketch, Q);
+    try Check((Length(V.FileLinks) = 2) and (V.FileLinks[0].Kinds = [wrIncludes]) and (V.Accounted > 0), 'typed map pairs are charged')
+    finally V.Free end;
+    Q := ExploreQuery(emExplore);
+    Q.Center := MainFile;
+    Q.FileSymbols := False;
+    V := BuildView(B.D.Sketch, Q);
+    try Check((Length(V.Links) = 1) and (Pos(' includes api.h', V.Links[0].Title) > 0), 'explore one step')
+    finally V.Free end;
+    Q := ExploreQuery(emTrace);
+    Q.Start := MainFile;
+    Q.Finish := Base;
+    V := BuildView(B.D.Sketch, Q);
+    try Check(V.Found and (Length(V.Links) = 2), 'nested headers require two steps: ' + V.Summary)
+    finally V.Free end;
+    Q := ExploreQuery(emImpact);
+    Q.Center := Base;
+    V := BuildView(B.D.Sketch, Q);
+    try Check((V.Direct = 1) and (V.Indirect = 1) and (Pos('safe', V.Summary) > 0), 'reverse impact: ' + V.Summary)
+    finally V.Free end;
+    Q := ExploreQuery(emTrace);
+    Q.Start := MainFile;
+    Q.Finish := Base;
+    Q.Finish.Kind := nkCallable;
+    Q.Reports := True;
+    V := BuildView(B.D.Sketch, Q);
+    try Check(not V.Found and (Length(V.Links) = 0), 'an include cannot reach a symbol')
+    finally V.Free end;
+    B.Unsaved := 'api.h';
+    B.Run(650);
+    Count;
+    Check(Valid = 0, 'dirty endpoint without server notification revokes validation');
+    B.Edit('one\api.h', '// changed'#10);
+    B.Settle('unsaved header');
+    Count;
+    Check(Valid = 0, 'no validation of unsaved targets or of the previous text');
+    B.Unsaved := '';
+    B.Manager.Find(Files + 'one\api.h').DocumentSaved(Files + 'one\api.h');
+    B.Settle('saved header');
+    Count;
+    Check(Valid = 0, 'saving a target cannot bless a stale preamble');
+    B.Reopen('one\unit.cpp');
+    B.Settle('new preamble');
+    Count;
+    Check(Valid = 1, 'reopening permits a fresh witness');
+    LspFilesChanged(Files + 'one\api.h');
+    B.Settle('external change');
+    Count;
+    Check(Reports = 0, 'external change invalidates the unchanged source');
+    B.Reopen('one\unit.cpp');
+    B.Settle('before changing flags');
+    Count;
+    Check(Valid = 1, 'the source has a proof before the configuration changes');
+    LspFilesChanged(Files + 'one\compile_commands.json');
+    B.Settle('command change');
+    Count;
+    Check(Reports = 0, 'stale preambles are not current reports');
+    B.Close('one\api.h');
+    B.Open('one\moved.h', '#pragma once'#10);
+    B.Settle('moved header');
+    Count;
+    Check(Valid = 0, 'renames never transfer a proof');
+  finally B.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..20] of TPart = (
+const Parts: array[0..21] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
   (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
   (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
   (Name: 'text'; Run: TestText), (Name: 'pytext'; Run: TestPythonText), (Name: 'validated'; Run: TestValidated),
-  (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews));
+  (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews), (Name: 'includes'; Run: TestIncludes));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

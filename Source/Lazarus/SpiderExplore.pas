@@ -35,11 +35,14 @@ type
     InDepth, OutDepth, ImpactDepth: Integer;
     Reports: Boolean;                 // also what nobody has validated
     More: Boolean;
+    FileSymbols: Boolean; // retain the M8.4 view inside a file
+    function Kinds: TRelations;
   end;
 
   // All relationships from one file to another, or inside of one.
   TFileLink = record
     Source, Target: String;
+    Kinds: TRelations;
     Sites: array[TSpiderLinkStyle] of Integer;
     function Best: TSpiderLinkStyle;
     function Total: Integer;
@@ -94,6 +97,7 @@ type
     Src, Dst: Integer;
     Sites: array[TSpiderLinkStyle] of Integer;
     Calls: Boolean;
+    Kinds: TRelations;
     Why: String; // of slApart
     function Best: TSpiderLinkStyle;
   end;
@@ -159,12 +163,22 @@ function ExploreQuery(Mode: TExploreMode): TExploreQuery;
 begin
   Result := Default(TExploreQuery);
   Result.Mode := Mode;
+  Result.FileSymbols := True;
   Result.InDepth := 1;
   Result.OutDepth := 1;
   Result.ImpactDepth := 2;
   // The surroundings are there to look around. A route or an effect is a conclusion, so
   // reports take part only when the user says so.
   Result.Reports := Mode in [emMap, emExplore];
+end;
+
+function TExploreQuery.Kinds: TRelations;
+begin
+  if Mode = emMap then Exit(Dependencies);
+  if Mode = emTrace then begin
+    if Start.IsFile or Finish.IsFile then Exit([wrIncludes]);
+  end else if Center.IsFile and ((Mode = emImpact) or not FileSymbols) then Exit([wrIncludes]);
+  Result := [wrReferences, wrCalls];
 end;
 
 function BestOf(const Sites: array of Integer): TSpiderLinkStyle;
@@ -340,6 +354,7 @@ begin
   for I := 0 to High(Sketch.Facts) do begin
     if I and 127 = 0 then Look;
     S := Sketch.Facts[I];
+    if not (S.Kind in Query.Kinds) then Continue;
     F := Default(TWebFact);
     F.Src := Ids[Numbers[S.Src]];
     F.Dst := Ids[Numbers[S.Dst]];
@@ -399,6 +414,7 @@ begin
         Inc(N);
       end;
       with Pairs[N - 1] do begin
+        Include(Kinds, E.Kind);
         Calls := Calls or (E.Kind = wrCalls);
         for K := 0 to E.Count - 1 do begin
           F := G.Evidence(I, K, Grade);
@@ -643,6 +659,7 @@ function TBuilder.TitleOf(const P: TPair): String;
 var Style: TSpiderLinkStyle; Verb: String;
 begin
   Verb := ' uses ';
+  if wrIncludes in P.Kinds then Verb := ' includes ';
   if P.Calls and (P.Sites[slValidated] = 0) then Verb := ' may call ';
   Result := V[P.Src].Focus.Name + Verb + V[P.Dst].Focus.Name;
   for Style := Low(Style) to High(Style) do
@@ -691,7 +708,9 @@ begin
   Out_ := Counts(OutOf[Vertex], Vertex);
   with V[Vertex] do begin
     Result := 'Used by: ' + In_ + LineEnding + 'Uses: ' + Out_ + LineEnding;
-    if Focus.Kind = nkFile then Result := Result + 'Code outside of functions.'
+    if (Focus.Kind = nkFile) and (Query.Kinds = [wrIncludes]) then
+      Result := 'Included by: ' + In_ + LineEnding + 'Includes: ' + Out_ + LineEnding + 'Open files only.'
+    else if Focus.Kind = nkFile then Result := Result + 'Code outside of functions.'
     else if not Open then Result := Result + 'Its file is not open. Open it to ask about this symbol.'
     else if not Known then Result := Result + 'The current outline does not have it at this place.'
     else if Asked = 0 then Result := Result + 'Not asked about yet, or to be asked again, so there may be more.'
@@ -719,6 +738,7 @@ begin
       Source := Slot[Pairs[Chosen[I]].Src];
       Target := Slot[Pairs[Chosen[I]].Dst];
       Style := Pairs[Chosen[I]].Best;
+      Kinds := Pairs[Chosen[I]].Kinds;
       Title := TitleOf(Pairs[Chosen[I]]);
     end;
   for I := 0 to Count - 1 do Inc(View.Omitted, Ord(Skipped[I] and (Layer[I] = Unplaced)));
@@ -726,6 +746,20 @@ begin
   if LinksOmitted > 0 then View.Summary := View.Summary + ' ' + Several(LinksOmitted, 'more link is', 'more links are') + ' not drawn.';
   N := Sketch.Left + Lost;
   if N > 0 then View.Summary := View.Summary + ' ' + Several(N, 'report was', 'reports were') + ' left out of this view.';
+  // Separately bound the retained presentation, including the map's file pairs.
+  // Strings are charged at every reference even when shared with discovery.
+  View.Accounted := 512 + Length(View.Summary) + View.InstanceSize + Length(View.FileLinks) * SizeOf(TFileLink) +
+    Length(View.Nodes) * (SizeOf(TSpiderVisual) + SizeOf(TSpiderFocus) + 64) +
+    Length(View.Links) * (SizeOf(TSpiderLink) + 32) + Length(View.Frontier) * SizeOf(TSpiderFocus);
+  for FileLink in View.FileLinks do Inc(View.Accounted, 64 + Length(FileLink.Source) + Length(FileLink.Target));
+  for I := 0 to High(View.Nodes) do
+    with View.Nodes[I] do Inc(View.Accounted, Length(Title) + Length(Path) + Length(Key) + Length(View.Details[I]));
+  for I := 0 to High(View.Frontier) do
+    with View.Frontier[I] do Inc(View.Accounted, 96 + Length(Name) + Length(Plain) + Length(Path));
+  for I := 0 to High(View.Focuses) do
+    with View.Focuses[I] do Inc(View.Accounted, 192 + Length(Name) + Length(Plain) + Length(Path));
+  for I := 0 to High(View.Links) do Inc(View.Accounted, Length(View.Links[I].Title));
+  if View.Accounted > ViewStore then raise Exception.Create('The view exceeds its memory limit.');
   if G.Capped then View.Summary := View.Summary + ' There was no room for all reports.';
   View.Print := QWord(14695981039346656037);
   Mix(View.Print, IntToStr(Ord(View.Mode)) + #1 + View.Summary);
@@ -734,7 +768,7 @@ begin
   for I := 0 to High(View.Links) do
     with View.Links[I] do Mix(View.Print, IntToStr(Source) + '>' + IntToStr(Target) + #1 + Title);
   for FileLink in View.FileLinks do begin
-    Mix(View.Print, FileLink.Source + '>' + FileLink.Target);
+    Mix(View.Print, FileLink.Source + '>' + FileLink.Target + IntToStr(Ord(wrIncludes in FileLink.Kinds)));
     for Style := Low(Style) to High(Style) do Mix(View.Print, IntToStr(FileLink.Sites[Style]));
   end;
 end;
@@ -821,7 +855,7 @@ begin
     N := 0;
     for I := 0 to High(Pairs) do
       with Pairs[I] do begin
-        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path);
+        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path) + IntToStr(Ord(wrIncludes in Kinds));
         if not Known.TryGetValue(Key, K) then begin
           K := N;
           Inc(N);
@@ -831,6 +865,7 @@ begin
           View.FileLinks[K].Source := V[Src].Focus.Path;
           View.FileLinks[K].Target := V[Dst].Focus.Path;
         end;
+        View.FileLinks[K].Kinds := View.FileLinks[K].Kinds + Kinds;
         for Style := Low(Style) to High(Style) do Inc(View.FileLinks[K].Sites[Style], Sites[Style]);
       end;
     SetLength(View.FileLinks, N);
@@ -899,7 +934,7 @@ begin
     View.Summary := 'Choose a symbol: put the cursor on it in the source and press Analyze symbol at cursor, or select a file and press Explore from here.';
     Exit;
   end;
-  if V[Center].Focus.IsFile then begin ExploreFile(Center); Exit end;
+  if V[Center].Focus.IsFile and Query.FileSymbols then begin ExploreFile(Center); Exit end;
   Show(Center, 0);
   Expanded := nil;
   for E in Query.Expanded do begin
@@ -926,6 +961,7 @@ begin
   O.ForwardDepth := Query.OutDepth;
   O.Candidates := Query.Reports;
   O.UnknownInputs := Query.Reports;
+  O.Kinds := Query.Kinds;
   O.Cancel := Cancel;
   R := Walk(G, [Ids[Center]], [], O);
   if R.Cancelled then raise EViewCancelled.Create('Cancelled');
@@ -940,7 +976,10 @@ begin
   View.Center := Center; // the slot, later
   View.Summary := 'Around ' + V[Center].Focus.Name + '. Used by: ' + Counts(Into[Center], Center) + '. Uses: ' + Counts(OutOf[Center], Center) + '.';
   for I in OutOf[Center] do if Pairs[I].Dst = Center then View.Summary := View.Summary + ' It also uses itself.';
-  if V[Center].Asked = 0 then View.Summary := View.Summary + ' It was not fully asked about yet.'
+  if V[Center].Focus.IsFile then
+    View.Summary := 'Around ' + V[Center].Focus.Name + '. Included by: ' + Counts(Into[Center], Center) +
+      '. Includes: ' + Counts(OutOf[Center], Center) + '. Only open files are checked.'
+  else if V[Center].Asked = 0 then View.Summary := View.Summary + ' It was not fully asked about yet.'
   else if V[Center].Gaps > 0 then View.Summary := View.Summary + ' ' + Several(V[Center].Gaps, 'question has', 'questions have') + ' no full answer, so there may be more.';
   if not Query.Reports then View.Summary := View.Summary + LeftOut(Focused, True, True);
   Capped := R.Validated.Limits + R.Incoming.Limits;
@@ -1011,10 +1050,15 @@ begin
     else View.Summary := 'To ' + V[B].Focus.Name + '. Now select where the route shall begin and press Trace from here.';
     Exit;
   end;
+  if V[A].Focus.IsFile <> V[B].Focus.IsFile then begin
+    View.Summary := 'Select two files for an include route or two symbols for a use route.';
+    Exit;
+  end;
   O := WebOptions(wmTrace);
   O.Direction := Query.Direction;
   O.Candidates := Query.Reports;
   O.UnknownInputs := Query.Reports;
+  O.Kinds := Query.Kinds;
   O.Cancel := Cancel;
   R := Walk(G, [Ids[A]], [Ids[B]], O);
   if R.Cancelled then raise EViewCancelled.Create('Cancelled');
@@ -1082,15 +1126,11 @@ begin
     View.Summary := 'Choose a symbol: put the cursor on it in the source and press Analyze symbol at cursor.';
     Exit;
   end;
-  if V[Center].Focus.IsFile then begin
-    Show(Center, 0);
-    View.Summary := 'Which files depend on another file is not known yet. Choose one of its symbols.';
-    Exit;
-  end;
   O := WebOptions(wmImpact);
   O.ReverseDepth := Query.ImpactDepth;
   O.Candidates := Query.Reports;
   O.UnknownInputs := Query.Reports;
+  O.Kinds := Query.Kinds;
   O.Cancel := Cancel;
   R := Walk(G, [Ids[Center]], [], O);
   if R.Cancelled then raise EViewCancelled.Create('Cancelled');
@@ -1105,7 +1145,7 @@ begin
       if Pass.Hits[I].Distance = 1 then Inc(View.Direct) else Inc(View.Indirect);
       K := Back[Pass.Hits[I].Node];
       Visited := Visited + [K];
-      if Files.IndexOf(ExtractFileName(V[K].Focus.Path)) < 0 then Files.Add(ExtractFileName(V[K].Focus.Path));
+      if Files.IndexOf(V[K].Focus.Path) < 0 then Files.Add(V[K].Focus.Path);
     end;
     ShowHits(Pass, -1, 1);
     // Users in files that nobody has read. They are shown, but not counted.
@@ -1123,6 +1163,13 @@ begin
     if Files.Count > 0 then begin
       Text := Text + ' in ' + Several(Files.Count, 'file', 'files') + ' (';
       Hidden := Max(0, Files.Count - 4);
+      // Show full paths for names which would otherwise be indistinguishable.
+      for I := 0 to Min(3, Files.Count - 1) do begin
+        K := 0;
+        for P := 0 to Files.Count - 1 do
+          if SameText(ExtractFileName(Files[P]), ExtractFileName(Files[I])) then Inc(K);
+        if K = 1 then Files[I] := ExtractFileName(Files[I]);
+      end;
       while Files.Count > 4 do Files.Delete(4);
       Text := Text + String.Join(', ', Files.ToStringArray);
       if Hidden > 0 then Text := Text + ' and ' + IntToStr(Hidden) + ' more';
@@ -1148,6 +1195,7 @@ begin
   for I := 0 to High(Sketch.Asked) do Asked.AddOrSetValue(Sketch.Asked[I], Sketch.AskedGaps[I]);
   View := TExploreView.Create;
   View.Semantic := True;
+  View.FileWalk := Query.Kinds = [wrIncludes];
   View.Mode := Query.Mode;
   View.Center := -1;
   ReadVertices(Numbers);
@@ -1155,7 +1203,7 @@ begin
   if Query.Mode in [emExplore, emImpact] then begin
     VertexOf(Query.Center);
     for E in Query.Expanded do VertexOf(E);
-    if Query.Center.IsFile then
+    if Query.Center.IsFile and (Query.Mode = emExplore) and Query.FileSymbols then
       for I := 0 to High(Sketch.Outlines) do
         if FileKey(Sketch.Outlines[I].Path) = Query.Center.Key then
           for K := 0 to High(Sketch.Outlines[I].Symbols) do begin
@@ -1179,6 +1227,8 @@ begin
     emTrace: Trace;
     emImpact: Impact;
   end;
+  if (Query.Kinds = [wrIncludes]) and (Query.Mode in [emTrace, emImpact]) then
+    View.Summary := View.Summary + ' Include dependencies only, between open files.';
   Center := View.Center;
   Arrange;
   if Center >= 0 then View.Center := Slot[Center];

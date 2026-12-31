@@ -200,6 +200,15 @@ begin
   for I := 0 to D.Graph.FactCount - 1 do begin
     F := D.Graph.Observation(I);
     if F.Grade <> wgValidated then Continue;
+    if F.Kind = wrIncludes then begin
+      S := D.Graph.Nodes[F.Dst].Source;
+      if (F.Method <> LinksMethod) or (Length(F.Inputs) <> 2) or
+         (ExtractFilePath(F.Site.Source) <> ExtractFilePath(S)) or
+         not Text.ContainsKey(LowerCase(S)) or
+         (Copy(Text[LowerCase(F.Site.Source)], F.Site.First + 1, F.Site.Limit - F.Site.First) <> '"' + ExtractFileName(S) + '"') then
+        Fail('incorrect include proof: ' + F.Site.Source + ' -> ' + S);
+      Continue;
+    end;
     if (F.Method <> ValidatedMethod) or (F.Kind <> wrReferences) then Fail('validated without the check: ' + F.Method);
     Claim := Default(TEdgeClaim);
     Claim.FromName := OwnName(D.Graph.Nodes[F.Src].Qualified);
@@ -268,7 +277,7 @@ var I, C: Integer; F: TWebFact; P: TPlace; Key, At: String; E: TTruthEdge; From:
 begin
   for I := 0 to D.Graph.FactCount - 1 do begin
     F := D.Graph.Observation(I);
-    if F.Method = ValidatedMethod then Continue; // see NoteValidated
+    if (F.Method = ValidatedMethod) or ((F.Kind = wrIncludes) and (F.Grade = wgValidated)) then Continue; // see NoteValidated
     if (F.Support <> wsReport) or (F.Proof <> '') then Fail('more than a report');
     if (F.Method <> Method) or (F.Fence < D.Graph.Fence) then Continue;
     P.Path := F.Site.Source;

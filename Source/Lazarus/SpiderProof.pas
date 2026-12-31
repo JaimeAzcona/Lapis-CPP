@@ -12,7 +12,14 @@ interface
 
 uses SysUtils, StrUtils, Generics.Collections;
 
+const IncludeLimit = 128;
+
 type
+  TIncludeSite = record
+    First, Limit: Integer; // 1-based bytes, including both delimiters
+    Literal: String;
+    Unconditional: Boolean;
+  end;
   // Reads the text once. All places are bytes from 1.
   TCText = class
   private type
@@ -24,13 +31,18 @@ type
     FAside: TArray<TRange>; // comments, texts and directives
     FAsides: Integer;
     FNames: TDictionary<String, Boolean>; // of macros that this text sets or removes
-    FUnclear, FCpp: Boolean;
+    FUnclear, FCpp, FCollectIncludes: Boolean;
+    FIncludes: TArray<TIncludeSite>;
+    FDirectives: Integer;
     procedure Read;
     function Conditional(At: Integer): Boolean;
     function Aside(At: Integer): Boolean;
     function AsideEnd(At: Integer): Integer; // of one that begins there, or 0
   public
-    constructor Create(const Text: String; Cpp: Boolean = False);
+    constructor Create(const Text: String; Cpp: Boolean = False; CollectIncludes: Boolean = False);
+    property Includes: TArray<TIncludeSite> read FIncludes;
+    property Directives: Integer read FDirectives;
+    property Unclear: Boolean read FUnclear;
     destructor Destroy; override;
     function NameAt(At: Integer): String;
     // Whether the place comes after the head of the function whose name is at NameAt.
@@ -85,11 +97,12 @@ implementation
 
 const Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', '$', #128..#255];
 
-constructor TCText.Create(const Text: String; Cpp: Boolean);
+constructor TCText.Create(const Text: String; Cpp: Boolean; CollectIncludes: Boolean);
 begin
   inherited Create;
   FText := Text;
   FCpp := Cpp;
+  FCollectIncludes := CollectIncludes;
   FNames := TDictionary<String, Boolean>.Create;
   Read;
 end;
@@ -188,10 +201,38 @@ var I, Size, Depth, Start: Integer; Fresh: Boolean;
     FStretches[High(FStretches)].Depth := Depth;
   end;
 
+  // Record only ordinary, single-line header names. Count the others as gaps.
+  procedure Header;
+  var J, First, N: Integer; Stop: Char;
+  begin
+    Inc(FDirectives);
+    if FDirectives > IncludeLimit then Exit;
+    J := I;
+    while (J <= Size) and (FText[J] in [' ', #9]) do Inc(J);
+    if (J > Size) or not (FText[J] in ['"', '<']) then Exit;
+    First := J;
+    if FText[J] = '<' then Stop := '>' else Stop := '"';
+    Inc(J);
+    while (J <= Size) and (FText[J] <> Stop) do begin
+      if (FText[J] < ' ') or (J - First > 512) then Exit;
+      Inc(J);
+    end;
+    if (J > Size) or (J = First + 1) then Exit;
+    N := Length(FIncludes);
+    SetLength(FIncludes, N + 1);
+    FIncludes[N].First := First;
+    FIncludes[N].Limit := J + 1;
+    FIncludes[N].Literal := Copy(FText, First, J - First + 1);
+    Inc(J);
+    while (J <= Size) and (FText[J] in [' ', #9]) do Inc(J);
+    FIncludes[N].Unconditional := (Depth = 0) and ((J > Size) or (FText[J] in [#10, #13]));
+  end;
+
   procedure Directive;
   var What, Name: String;
   begin
     What := Word;
+    if FCollectIncludes and (What = 'include') then Header;
     if (What = 'if') or (What = 'ifdef') or (What = 'ifndef') then Deeper(1)
     else if What = 'endif' then Deeper(-1)
     else if (What = 'define') or (What = 'undef') then begin

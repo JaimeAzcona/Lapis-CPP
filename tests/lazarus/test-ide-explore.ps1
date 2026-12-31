@@ -159,6 +159,40 @@ try {
     Key 0x0D
     Check (Wait-For { (File-Name) -eq 'main.cpp' -and !(Windows 'Explore from here' 'Button') }) "Enter goes to the place: $(File-Name)"
 
+    # A closed header is a boundary. Open it from the include report itself.
+    Focus-Canvas
+    for ($i = 0; $i -lt 6 -and (Spoken) -notmatch '^main.cpp includes report.h'; $i++) { Key 0x20 }
+    Check (Says '^main.cpp includes report.h.*not followed') "closed header on the map: $spoke"
+    Check (Wait-For { @(Rows)[0] -match '^main.cpp \| includes \| report.h .*not validated' }) "its directive: $((Rows) -join ' / ')"
+    [LapisIde]::SelectListViewRows((Lists)[-1], @(0))
+    Start-Sleep -Milliseconds 300
+    Press-Button 'Go to target'
+    Check (Wait-For { (File-Name) -eq 'report.h' }) 'the header is open'
+    Focus-Canvas
+    $rows = @([LapisIde]::ListViewRows((Lists)[0], 1))
+    [LapisIde]::SelectListViewRows((Lists)[0], @(0..($rows.Count - 1) | Where-Object { $rows[$_] -match '^main\.cpp' } | Select-Object -First 1))
+    Check (Wait-For { (Rows) -match 'main.cpp \| includes \| report.h .*(?<!not )validated with' } 20000) "the map has a resolved include: $((Rows) -join ' / ')"
+    Press-Button 'Explore from here'
+    Check (Sees '^main.cpp:') "file symbols remain available: $saw"
+    Choose 3 1
+    Check (Sees '^Around main.cpp.*Includes: 1 validated') "file dependencies: $saw"
+    Focus-Canvas
+    Press-Button 'Trace from here'
+    Focus-Canvas
+    Key 0x27
+    Check (Says '^report.h') "Right reaches the included header: $spoke"
+    Press-Button 'Trace to here'
+    Check (Sees '^Validated route of 1 step: main.cpp → report.h.*Include dependencies') "file route: $saw"
+    Shot 'include-trace'
+    Focus-Canvas
+    Key 0x27
+    Check (Says '^report.h') "select header: $spoke"
+    Press-Button 'Impact of this'
+    Check (Sees '^Potential dependents of report.h.*2 direct.*does not make a change safe') "file impact: $saw"
+    Shot 'include-impact'
+    Press-Button 'Workspace'
+    Check (Sees '^Relationships found') 'return to the map before analyzing a symbol'
+
     # Explore.
     Show-File 'chain.c'
     Put-Caret 2 (($chain -split "`r`n")[1].Length - 4) # at mid

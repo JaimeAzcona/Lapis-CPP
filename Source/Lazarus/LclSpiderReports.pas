@@ -24,6 +24,7 @@ type
     FAll, FRows: TArray<TSpiderReport>; // as given, and each only once
     FGaps: TArray<String>;
     FDirty: Boolean;
+    FListEpoch: Int64;
     FPlaced: TPoint; // the size that the controls inside have been placed for
     FLate: Boolean;
     FFilter: TReportFilter;
@@ -68,6 +69,7 @@ const RefreshMs = 200;
 
 function RelationText(Kind: TRelation): String;
 begin
+  if Kind = wrIncludes then Exit('includes');
   if Kind = wrCalls then Result := 'may call' else Result := 'uses';
 end;
 
@@ -170,7 +172,7 @@ end;
 
 procedure TSpiderReports.SetFilter(const Value: TReportFilter);
 begin
-  if (Value.Source = FFilter.Source) and (Value.Target = FFilter.Target) and (Value.Either = FFilter.Either) then Exit;
+  if (Value.Source = FFilter.Source) and (Value.Target = FFilter.Target) and (Value.Either = FFilter.Either) and (Value.Kinds = FFilter.Kinds) then Exit;
   FFilter := Value;
   UpdateList;
   UpdateButtons;
@@ -275,6 +277,7 @@ begin
   Gaps := FDiscovery.Gaps;
   if Left > 0 then Gaps := [Format('%d more reports are not shown', [Left])] + Gaps;
   // Most changes are only progress. Then the list is not painted again.
+  FListEpoch := FDiscovery.Epoch;
   if SameRows(All, FAll) and SameTexts(Gaps, FGaps) then Exit;
   Index := FList.ItemIndex;
   Had := (Index >= 0) and (Index <= High(FRows));
@@ -282,13 +285,16 @@ begin
   FAll := All;
   FRows := Distinct(All);
   FGaps := Gaps;
+  // LCL caches one virtual item by index, even across a change of filter.
+  // Otherwise two consecutive one-row selections show the previous evidence.
+  if FList.Items.Count > 0 then TOwnerDataListItem(FList.Items[0]).SetDataIndex(-1);
   FList.Items.Count := Length(FRows) + Length(FGaps);
   // The selection stays with its report, not with its number.
   Index := -1;
   if Had then
     for I := 0 to High(FRows) do
       if (FRows[I].Relation = Was.Relation) and (FRows[I].Line = Was.Line) and (FRows[I].Column = Was.Column) and
-         (FRows[I].Path = Was.Path) and (FRows[I].Target = Was.Target) then begin Index := I; Break end;
+         (FRows[I].Path = Was.Path) and (FRows[I].Target = Was.Target) and (FRows[I].TargetPath = Was.TargetPath) then begin Index := I; Break end;
   if FList.ItemIndex <> Index then FList.ItemIndex := Index;
   FList.Invalidate;
 end;
@@ -303,6 +309,7 @@ procedure TSpiderReports.UpdateButtons;
 var Row: Boolean;
 begin
   Row := (FList.ItemIndex >= 0) and (FList.ItemIndex <= High(FRows));
+  if Row then Row := not FRows[FList.ItemIndex].Outdated;
   Enable(FCancel, FDiscovery.State = asRunning);
   Enable(FResume, FDiscovery.CanResume);
   Enable(FOpenPlace, Row);
@@ -368,6 +375,7 @@ var R: TSpiderReport;
 begin
   if (FList.ItemIndex < 0) or (FList.ItemIndex > High(FRows)) or not Assigned(FOnNavigate) then Exit;
   R := FRows[FList.ItemIndex];
+  if R.Outdated or not FDiscovery.Current(FListEpoch) then Exit;
   if not Target then FOnNavigate(R.Path, R.Line, R.Column, R.Encoding)
   else if R.TargetPath <> '' then FOnNavigate(R.TargetPath, R.TargetLine, R.TargetColumn, R.Encoding);
 end;

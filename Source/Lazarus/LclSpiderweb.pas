@@ -6,7 +6,7 @@ unit LclSpiderweb;
 interface
 
 uses Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, StdCtrls, ComCtrls, LCLType, LMessages,
-  SpiderStructure, SpiderWorker, SpiderGeometry;
+  SpiderGraph, SpiderStructure, SpiderWorker, SpiderGeometry;
 
 const
   // Index of the last part of the controls that follow the first paint.
@@ -1369,7 +1369,7 @@ function TSpiderPane.LinkKey(Index: Integer): String;
 begin
   Result := '';
   if (Index < 0) or (FScene = nil) or (Index > High(FScene.Links)) then Exit;
-  with FScene.Links[Index] do Result := FScene.Nodes[Source].Key + #1 + FScene.Nodes[Target].Key;
+  with FScene.Links[Index] do Result := FScene.Nodes[Source].Key + #1 + FScene.Nodes[Target].Key + #1 + IntToStr(Ord(wrIncludes in Kinds));
 end;
 
 // Answers come in while the user looks at a link. It stays selected.
@@ -1413,7 +1413,7 @@ begin
       if Scene <> nil then FSearch.Text := '' else FSearch.Text := FView.Search;
     finally FMuted := False end;
     FCanvas.AccessibleName := 'Workspace structure';
-    if Scene <> nil then FCanvas.AccessibleName := 'Relationships of symbols';
+    if Scene <> nil then FCanvas.AccessibleName := 'Source relationships';
     SideResized(FInspector.Parent);
   end;
   if (Scene <> nil) and (FSearch.Text <> '') and Assigned(FOnFind) then begin
@@ -1497,7 +1497,9 @@ const Legend = 'Solid: validated · dashed: reported, not validated · dotted: n
 var S: String;
 begin
   if FScene.Semantic then begin
-    FCoverage.Caption := Format('Shown: symbols %d · relationships %d', [Length(FScene.Nodes), Length(FScene.Links)]) +
+    if FScene.FileWalk then
+      FCoverage.Caption := Format('Shown: files %d · relationships %d', [Length(FScene.Nodes), Length(FScene.Links)]) + LineEnding + Legend
+    else FCoverage.Caption := Format('Shown: symbols %d · relationships %d', [Length(FScene.Nodes), Length(FScene.Links)]) +
       LineEnding + Legend + ' · +: not asked about yet';
     FCoverage.Hint := '';
     Exit;

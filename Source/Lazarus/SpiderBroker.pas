@@ -287,7 +287,8 @@ function PassiveDecision(const Server, Method, Path, Params: String; DocumentByt
 begin
   // Hierarchy expansion and references can search the workspace. A small
   // answer does not bound their server execution.
-  if (Method <> 'textDocument/documentSymbol') and
+  if not ((Method = 'textDocument/documentLink') and (Server = 'clangd')) and
+     (Method <> 'textDocument/documentSymbol') and
      (Method <> 'textDocument/prepareCallHierarchy') and
      (Method <> 'textDocument/definition') and
      (Method <> 'textDocument/typeDefinition') then Exit(pdExplicitOnly);
