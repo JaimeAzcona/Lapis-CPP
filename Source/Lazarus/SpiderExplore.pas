@@ -173,11 +173,17 @@ begin
 end;
 
 function TExploreQuery.Kinds: TRelations;
+  function Files(const Focus: TSpiderFocus): TRelations;
+  begin
+    if MatchText(ExtractFileExt(Focus.Path), ['.py', '.pyw', '.pyi']) then Result := [wrImports]
+    else Result := [wrIncludes];
+  end;
 begin
   if Mode = emMap then Exit(Dependencies);
   if Mode = emTrace then begin
-    if Start.IsFile or Finish.IsFile then Exit([wrIncludes]);
-  end else if Center.IsFile and ((Mode = emImpact) or not FileSymbols) then Exit([wrIncludes]);
+    if Start.IsFile then Exit(Files(Start));
+    if Finish.IsFile then Exit(Files(Finish));
+  end else if Center.IsFile and ((Mode = emImpact) or not FileSymbols) then Exit(Files(Center));
   Result := [wrReferences, wrCalls];
 end;
 
@@ -660,6 +666,7 @@ var Style: TSpiderLinkStyle; Verb: String;
 begin
   Verb := ' uses ';
   if wrIncludes in P.Kinds then Verb := ' includes ';
+  if wrImports in P.Kinds then Verb := ' imports ';
   if P.Calls and (P.Sites[slValidated] = 0) then Verb := ' may call ';
   Result := V[P.Src].Focus.Name + Verb + V[P.Dst].Focus.Name;
   for Style := Low(Style) to High(Style) do
@@ -710,6 +717,8 @@ begin
     Result := 'Used by: ' + In_ + LineEnding + 'Uses: ' + Out_ + LineEnding;
     if (Focus.Kind = nkFile) and (Query.Kinds = [wrIncludes]) then
       Result := 'Included by: ' + In_ + LineEnding + 'Includes: ' + Out_ + LineEnding + 'Open files only.'
+    else if (Focus.Kind = nkFile) and (Query.Kinds = [wrImports]) then
+      Result := 'Imported by: ' + In_ + LineEnding + 'Imports: ' + Out_ + LineEnding + 'Module hints only.'
     else if Focus.Kind = nkFile then Result := Result + 'Code outside of functions.'
     else if not Open then Result := Result + 'Its file is not open. Open it to ask about this symbol.'
     else if not Known then Result := Result + 'The current outline does not have it at this place.'
@@ -768,7 +777,7 @@ begin
   for I := 0 to High(View.Links) do
     with View.Links[I] do Mix(View.Print, IntToStr(Source) + '>' + IntToStr(Target) + #1 + Title);
   for FileLink in View.FileLinks do begin
-    Mix(View.Print, FileLink.Source + '>' + FileLink.Target + IntToStr(Ord(wrIncludes in FileLink.Kinds)));
+    Mix(View.Print, FileLink.Source + '>' + FileLink.Target + IntToStr(Ord(wrIncludes in FileLink.Kinds) + 2 * Ord(wrImports in FileLink.Kinds)));
     for Style := Low(Style) to High(Style) do Mix(View.Print, IntToStr(FileLink.Sites[Style]));
   end;
 end;
@@ -855,7 +864,7 @@ begin
     N := 0;
     for I := 0 to High(Pairs) do
       with Pairs[I] do begin
-        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path) + IntToStr(Ord(wrIncludes in Kinds));
+        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path) + IntToStr(Ord(wrIncludes in Kinds) + 2 * Ord(wrImports in Kinds));
         if not Known.TryGetValue(Key, K) then begin
           K := N;
           Inc(N);
@@ -976,7 +985,10 @@ begin
   View.Center := Center; // the slot, later
   View.Summary := 'Around ' + V[Center].Focus.Name + '. Used by: ' + Counts(Into[Center], Center) + '. Uses: ' + Counts(OutOf[Center], Center) + '.';
   for I in OutOf[Center] do if Pairs[I].Dst = Center then View.Summary := View.Summary + ' It also uses itself.';
-  if V[Center].Focus.IsFile then
+  if Query.Kinds = [wrImports] then
+    View.Summary := 'Around ' + V[Center].Focus.Name + '. Imported by: ' + Counts(Into[Center], Center) +
+      '. Imports: ' + Counts(OutOf[Center], Center) + '. Module hints only. Environment unverified.'
+  else if V[Center].Focus.IsFile then
     View.Summary := 'Around ' + V[Center].Focus.Name + '. Included by: ' + Counts(Into[Center], Center) +
       '. Includes: ' + Counts(OutOf[Center], Center) + '. Only open files are checked.'
   else if V[Center].Asked = 0 then View.Summary := View.Summary + ' It was not fully asked about yet.'
@@ -1051,7 +1063,7 @@ begin
     Exit;
   end;
   if V[A].Focus.IsFile <> V[B].Focus.IsFile then begin
-    View.Summary := 'Select two files for an include route or two symbols for a use route.';
+    View.Summary := 'Select two files for a dependency route or two symbols for a use route.';
     Exit;
   end;
   O := WebOptions(wmTrace);
@@ -1195,7 +1207,7 @@ begin
   for I := 0 to High(Sketch.Asked) do Asked.AddOrSetValue(Sketch.Asked[I], Sketch.AskedGaps[I]);
   View := TExploreView.Create;
   View.Semantic := True;
-  View.FileWalk := Query.Kinds = [wrIncludes];
+  View.FileWalk := (Query.Kinds = [wrIncludes]) or (Query.Kinds = [wrImports]);
   View.Mode := Query.Mode;
   View.Center := -1;
   ReadVertices(Numbers);
@@ -1229,6 +1241,8 @@ begin
   end;
   if (Query.Kinds = [wrIncludes]) and (Query.Mode in [emTrace, emImpact]) then
     View.Summary := View.Summary + ' Include dependencies only, between open files.';
+  if (Query.Kinds = [wrImports]) and (Query.Mode in [emTrace, emImpact]) then
+    View.Summary := View.Summary + ' Import hints between open modules only. Environment and execution unknown.';
   Center := View.Center;
   Arrange;
   if Center >= 0 then View.Center := Slot[Center];

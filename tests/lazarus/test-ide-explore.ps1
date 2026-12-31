@@ -63,13 +63,14 @@ foreach ($d in $demo, $profile_) { [void][IO.Directory]::CreateDirectory($d) }
 $chain = "int low(int a) { return a; }`r`nint mid(int a) { return low(a) + low(a + 1); }`r`nint top(int a) { return mid(a); }`r`n" +
     "int pong(int a);`r`nint ping(int a) { return a ? pong(a - 1) : top(a); }`r`nint pong(int a) { return ping(a); }`r`nint alone(int a) { return a; }`r`n"
 [IO.File]::WriteAllText("$demo\chain.c", $chain)
-[IO.File]::WriteAllText("$demo\tool.py", "def leaf():`n    return 1`n`n`ndef branch():`n    return leaf()`n`n`ndef trunk():`n    return branch()`n")
+[IO.File]::WriteAllText("$demo\supplier.py", "def value():`n    return 1`n")
+[IO.File]::WriteAllText("$demo\tool.py", "def leaf():`n    return 1`n`n`ndef branch():`n    return leaf()`n`n`ndef trunk():`n    return branch()`n`nimport supplier as local`nfrom supplier import value as val`n")
 [IO.File]::WriteAllLines("$demo\Explore.dev", @('[Project]', 'Name=Explore', 'UnitCount=5', 'Type=1',
     '[Unit1]', 'FileName=main.cpp', '[Unit2]', 'FileName=report.cpp', '[Unit3]', 'FileName=shapes.cpp', '[Unit4]', 'FileName=shapes.h', '[Unit5]', 'FileName=report.h'))
 [IO.File]::WriteAllLines("$profile_\devcpp.ini", @('[Options]', 'UseClangd=1', 'UseCMake=0', "ClangdPath=$Clangd", 'Dark=1', 'Style=10',
     '[Python]', 'UsePyright=1', "NodePath=$PythonTools\node.exe", "PyrightPath=$PythonTools\package\langserver.index.js"))
 
-$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Explore.dev`" `"$demo\report.cpp`" `"$demo\shapes.cpp`" `"$demo\tool.py`" `"$demo\main.cpp`" `"$demo\chain.c`"" -WorkingDirectory $demo -PassThru
+$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Explore.dev`" `"$demo\report.cpp`" `"$demo\shapes.cpp`" `"$demo\supplier.py`" `"$demo\tool.py`" `"$demo\main.cpp`" `"$demo\chain.c`"" -WorkingDirectory $demo -PassThru
 $children = @()
 try {
     $null = $p.Handle
@@ -143,7 +144,7 @@ try {
     Check (Wait-For { Windows 'Explore from here' 'Button' } 10000) 'the explorer appears'
     $script:panel = [IdeInput]::GetParent([IdeInput]::GetParent((Windows 'Explore from here' 'Button' | Select-Object -First 1)))
     Check (Wait-For { (Status) -match '^Outlines of (\d+) of \1 open files' } 60000) "the outlines are there: $(Status)"
-    Check (Sees 'Relationships found in 5 of 5 open files.*drawn') "the map: $saw"
+    Check (Sees 'Relationships found in 6 of 6 open files.*drawn') "the map: $saw"
     Start-Sleep -Milliseconds 1500
     Shot 'map'
     $rows = @([LapisIde]::ListViewRows((Lists)[0], 1))
@@ -192,6 +193,39 @@ try {
     Shot 'include-impact'
     Press-Button 'Workspace'
     Check (Sees '^Relationships found') 'return to the map before analyzing a symbol'
+
+    # Pyright reports a module token, not the imported member.
+    function Select-MapFile([string]$name) {
+        $files = @([LapisIde]::ListViewRows((Lists)[0], 1))
+        $at = 0..($files.Count - 1) | Where-Object { $files[$_].StartsWith($name) } | Select-Object -First 1
+        if ($null -eq $at) { throw "No $name in $files" }
+        [LapisIde]::SelectListViewRows((Lists)[0], @($at))
+        Start-Sleep -Milliseconds 300
+    }
+    Select-MapFile 'tool.py'
+    Check (Wait-For { @((Rows) -match '^tool.py \| imports \| supplier.py .*not validated').Count -eq 2 } 20000) "module and from-import sites: $((Rows) -join ' / ')"
+    Press-Button 'Explore from here'
+    Check (Sees '^tool.py:') 'the Python outline remains available'
+    Choose 3 1
+    Check (Sees '^Around tool.py.*Imports: 1 reported') "Python dependencies: $saw"
+    Focus-Canvas
+    Press-Button 'Trace from here'
+    Focus-Canvas
+    Key 0x27
+    Press-Button 'Trace to here'
+    Check (Sees '^No route from tool.py to supplier.py.*unverified') "default excludes imports: $saw"
+    Press-Button 'Follow unverified reports'
+    Check (Sees '^Possible route.*tool.py → supplier.py.*Import hints') "module route: $saw"
+    Focus-Canvas
+    Key 0x27
+    Press-Button 'Impact of this'
+    Check (Sees '^Potential dependents of supplier.py.*0 direct.*unverified') "default impact: $saw"
+    Press-Button 'Follow unverified reports'
+    Check (Sees '^Potential dependents of supplier.py.*1 direct.*Import hints') "possible importers: $saw"
+    Shot 'import-impact'
+    Press-Button 'Workspace'
+    Check (Sees '^Relationships found') 'back to the map from Python'
+    Select-MapFile 'main.cpp'
 
     # Explore.
     Show-File 'chain.c'

@@ -12,9 +12,15 @@ interface
 
 uses SysUtils, StrUtils, Generics.Collections;
 
-const IncludeLimit = 128;
+const
+  IncludeLimit = 128;
+  ImportLimit = 8;
 
 type
+  TImportSite = record
+    First: Integer;
+    Name, Statement: String;
+  end;
   TIncludeSite = record
     First, Limit: Integer; // 1-based bytes, including both delimiters
     Literal: String;
@@ -88,6 +94,7 @@ type
   public
     constructor Create(const Text: String);
     // Where the names of the functions stand that are defined between two places.
+    function Imports(out Skipped: Integer): TArray<TImportSite>;
     function Functions(First, Last: Integer): TArray<Integer>;
     // Marks: where the server says that the same symbol is, in ascending order.
     function Refusal(const Caller, Target: String; CallerAt, TargetAt, Site: Integer; const Marks: TArray<Integer>): String;
@@ -435,7 +442,7 @@ end;
 // Finds the names in the code and where statements begin. Names in texts do not count,
 // but those that an f-string computes do.
 procedure TPyText.Read;
-var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
+var I, Size, Line, Pending, Nesting: Integer; Last: Char; Fresh: Boolean;
 
   // A character of code.
   procedure Seen(C: Char; At: Integer);
@@ -505,6 +512,8 @@ var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
   procedure Code(Computed: Boolean);
   var Depth, First, K: Integer; W: TWord;
   begin
+    if Nesting >= 64 then begin FUnclear := True; I := Size + 1; Exit end;
+    Inc(Nesting);
     Depth := 0;
     while I <= Size do
       case FText[I] of
@@ -544,7 +553,7 @@ var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
           Dec(Depth);
           if Depth < 0 then begin
             Inc(I);
-            if Computed and (FText[I - 1] = '}') then Exit;
+            if Computed and (FText[I - 1] = '}') then begin Dec(Nesting); Exit end;
             FUnclear := True;
             Depth := 0;
             Continue;
@@ -576,6 +585,7 @@ var I, Size, Line, Pending: Integer; Last: Char; Fresh: Boolean;
         FWords[FCount] := W;
         Inc(FCount);
       end;
+    Dec(Nesting);
     if Computed or (Depth <> 0) then FUnclear := True;
   end;
 
@@ -595,6 +605,7 @@ begin
   Size := Length(FText);
   FUnclear := Pos(#0, FText) > 0;
   Line := -1;
+  Nesting := 0;
   Pending := 0;
   Last := #0;
   Fresh := True;
@@ -627,6 +638,74 @@ function TPyText.Defined(Index: Integer): Boolean;
 begin
   Result := (Index > 0) and (FWords[Index - 1].Line = FWords[Index].Line) and (Spelled(Index - 1) = 'def') and
     (Trim(Copy(FText, FWords[Index - 1].First + 3, FWords[Index].First - FWords[Index - 1].First - 3)) = '');
+end;
+
+// Take the last component of the explicit module, never a local alias or
+// the imported member. Only simple, single-line statements are admitted.
+function TPyText.Imports(out Skipped: Integer): TArray<TImportSite>;
+var I, J, K, N, Start, Last, Module, Line: Integer; From, Relative: Boolean; Lead, Gap: String;
+
+  function SameStatement(Index: Integer): Boolean;
+  begin
+    Result := (Index < FCount) and (FWords[Index].Line = Line);
+  end;
+
+  function Between(A, B: Integer): String;
+  var At: Integer;
+  begin
+    At := FWords[A].First + FWords[A].Size;
+    Result := Trim(Copy(FText, At, FWords[B].First - At));
+  end;
+
+begin
+  Result := nil;
+  Skipped := 0;
+  if FUnclear then begin Inc(Skipped); Exit end;
+  for I := 0 to FCount - 1 do begin
+    Lead := Spelled(I);
+    if MatchStr(Lead, ['__import__', 'import_module']) then Inc(Skipped);
+    if not MatchStr(Lead, ['import', 'from']) then Continue;
+    Line := FWords[I].Line;
+    if (FStatements[Line].First <> FWords[I].First) or (FWords[I].Depth <> 0) then Continue;
+    Inc(Skipped);
+    if (Length(Result) = ImportLimit) or not SameStatement(I + 1) then Continue;
+    Start := FWords[I].First;
+    Last := Start;
+    while (Last <= Length(FText)) and not (FText[Last] in [#10, #13, '#']) and (Last - Start <= 512) do Inc(Last);
+    if Last - Start > 512 then Continue;
+    From := Lead = 'from';
+    J := I + 1;
+    Gap := Between(I, J);
+    Relative := From and (Gap <> '') and (StringReplace(Gap, '.', '', [rfReplaceAll]) = '');
+    if (Gap <> '') and not Relative then Continue;
+    if Relative and (Spelled(J) = 'import') then begin
+      // from . import x is a module hint only if Pyright resolves x to x.py or x/__init__.py.
+      if not SameStatement(J + 1) or (Between(J, J + 1) <> '') then Continue;
+      Inc(J);
+      Module := J;
+    end else begin
+      while SameStatement(J + 1) and (Between(J, J + 1) = '.') do Inc(J);
+      Module := J;
+      if From then begin
+        if not SameStatement(J + 2) or (Spelled(J + 1) <> 'import') or
+           (Between(J, J + 1) <> '') or (Between(J + 1, J + 2) <> '') then Continue;
+        Inc(J, 2);
+      end;
+    end;
+    if SameStatement(J + 1) then begin
+      if not SameStatement(J + 2) or (Spelled(J + 1) <> 'as') or
+         (Between(J, J + 1) <> '') or (Between(J + 1, J + 2) <> '') then Continue;
+      Inc(J, 2);
+    end;
+    K := FWords[J].First + FWords[J].Size;
+    if (K > Last) or (Trim(Copy(FText, K, Last - K)) <> '') then Continue;
+    N := Length(Result);
+    SetLength(Result, N + 1);
+    Result[N].First := FWords[Module].First;
+    Result[N].Name := Spelled(Module);
+    Result[N].Statement := Trim(Copy(FText, Start, Last - Start));
+    Dec(Skipped);
+  end;
 end;
 
 function TPyText.Functions(First, Last: Integer): TArray<Integer>;

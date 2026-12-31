@@ -279,6 +279,11 @@ begin
     F := D.Graph.Observation(I);
     if (F.Method = ValidatedMethod) or ((F.Kind = wrIncludes) and (F.Grade = wgValidated)) then Continue; // see NoteValidated
     if (F.Support <> wsReport) or (F.Proof <> '') then Fail('more than a report');
+    if F.Kind = wrImports then begin
+      if (F.Method <> DefinitionMethod) or not D.Graph.Nodes[F.Dst].IsFile or not D.Graph.Nodes[F.Src].IsFile then
+        Fail('invalid module report');
+      Continue; // module locations are not function definitions
+    end;
     if (F.Method <> Method) or (F.Fence < D.Graph.Fence) then Continue;
     P.Path := F.Site.Source;
     C := Pos(':', F.Site.OriginalRange);

@@ -1890,15 +1890,82 @@ begin
   finally B.Free end;
 end;
 
+procedure TestImports;
+const Source = 'import lib as local'#10'from .lib import x as y'#10'from . import lib'#10 +
+    'import lib'#10'import pkg'#10'import missing'#10'from lib import *'#10'import lib'#10;
+var Py: TPyText; A: TArray<TImportSite>; K, N: Integer; B: TBench; R: TSpiderReport; G: String;
+  V: TExploreView; Q: TExploreQuery;
+begin
+  Py := TPyText.Create('"""'#10'import ghost'#10'"""'#10'# import fake'#10'import pkg.lib as l'#10 +
+    'from ..pkg.lib import name as thing'#10'from . import sub'#10'from lib import *'#10'__import__("runtime")');
+  try
+    A := Py.Imports(K);
+    Check((Length(A) = 3) and (K = 2), 'simple module sites only, gaps for star and dynamic');
+    Check((A[0].Name = 'lib') and (A[1].Name = 'lib') and (A[2].Name = 'sub'), 'aliases and members are not module names');
+  finally Py.Free end;
+  Py := TPyText.Create(DupeString('import lib'#10, ImportLimit + 1));
+  try
+    A := Py.Imports(K);
+    Check((Length(A) = ImportLimit) and (K = 1), 'import questions are bounded');
+  finally Py.Free end;
+  B := TBench.Create(False);
+  try
+    B.Open('one\client.py', Source);
+    B.Open('one\lib.py', 'x = 2'#10);
+    // Earlier tests issue an all-files disk notification. A never-opened
+    // package is then correctly treated as potentially outdated by the peer.
+    B.Open('one\pkg\__init__.py', '# package'#10);
+    B.Settle('imports');
+    N := 0;
+    for R in B.D.Reports(False) do
+      if R.Relation = wrImports then begin
+        Inc(N);
+        Check(not R.Validated and not R.Outdated, 'only current unverified reports: ' + R.TargetPath + ' ' + R.Reason);
+        Check(R.Line in [1, 2, 5], 'no symbol, ambiguous or missing target');
+        if R.Line = 5 then Check(R.Target = '__init__.py', 'package file');
+        if R.Line = 2 then Check((R.Column = 7) and (Pos('member binding unknown', R.Reason) > 0), 'from site');
+      end;
+    Check(N = 3, 'three module reports: ' + IntToStr(N));
+    G := String.Join(' ', B.D.Gaps);
+    Check((Pos('missing', G) > 0) and (Pos('unsupported', G) > 0), G);
+    Q := ExploreQuery(emImpact);
+    Q.Center := B.D.FocusOn(Files + 'one\lib.py', 'lib.py', '', nkFile, 0, 0);
+    V := BuildView(B.D.Sketch, Q);
+    try Check(V.Direct = 0, 'no validated import inferred') finally V.Free end;
+    Q.Reports := True;
+    V := BuildView(B.D.Sketch, Q);
+    try Check((V.Direct = 1) and (Length(V.Links) = 1) and (Pos(' imports ', V.Links[0].Title) > 0), 'two sites, one importing module')
+    finally V.Free end;
+    B.Close('one\pkg\__init__.py');
+    B.Settle('closed package');
+    LspFilesChanged(Files + 'one\pkg\__init__.py');
+    B.Settle('externally changed package');
+    for R in B.D.Reports(False) do
+      if (R.Relation = wrImports) and (R.Target = '__init__.py') then Check(R.Outdated, 'changed closed package');
+    B.Reopen('one\client.py');
+    B.Settle('before environment change');
+    LspFilesChanged(Files + 'one\pyrightconfig.json');
+    B.Settle('environment change');
+    for R in B.D.Reports(False) do if R.Relation = wrImports then Check(R.Outdated, 'configuration withdraws hints');
+    B.Edit('one\client.py', '# import lib'#10);
+    B.Settle('removed import');
+    B.Close('one\lib.py');
+    B.Open('one\moved.py', 'x = 2'#10);
+    B.Settle('renamed module');
+    for R in B.D.Reports(False) do if R.Relation = wrImports then Check(R.Outdated, 'no transfer to renamed file');
+  finally B.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..21] of TPart = (
+const Parts: array[0..22] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
   (Name: 'crash'; Run: TestCrash), (Name: 'teardown'; Run: TestTeardown), (Name: 'large'; Run: TestLarge),
   (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
   (Name: 'text'; Run: TestText), (Name: 'pytext'; Run: TestPythonText), (Name: 'validated'; Run: TestValidated),
-  (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews), (Name: 'includes'; Run: TestIncludes));
+  (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews), (Name: 'includes'; Run: TestIncludes),
+  (Name: 'imports'; Run: TestImports));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

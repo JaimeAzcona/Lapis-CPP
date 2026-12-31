@@ -186,6 +186,18 @@ begin
     end;
     Line := Params.GetPath('position.line').AsInteger;
     Column := Params.GetPath('position.character').AsInteger;
+    if (Method = 'textDocument/definition') and (Pos('client.py', Uri) > 0) then begin
+      if Line = 7 then List.Add(TJSONObject.Create(['uri', StringReplace(Uri, 'client.py', 'lib.py', []),
+        'location', TJSONObject.Create(['uri', Uri, 'range', Span(0, 0, 0, 0)])]));
+      if Line in [0, 1, 2, 3] then
+        List.Add(TJSONObject.Create(['uri', StringReplace(Uri, 'client.py', 'lib.py', []),
+          'range', Span(0, 0, 0, Ord(Line = 2))]));
+      if Line = 3 then List.Add(TJSONObject.Create(['uri', StringReplace(Uri, 'client.py', 'other/lib.py', []),
+        'range', Span(0, 0, 0, 0)]));
+      if Line = 4 then List.Add(TJSONObject.Create(['uri', StringReplace(Uri, 'client.py', 'pkg/__init__.py', []),
+        'range', Span(0, 0, 0, 0)]));
+      Exit;
+    end;
     for P in Places do
       if (P.Uri = Uri) and (P.Line = Line) and (Column >= P.First) and (Column <= P.First + Length(P.Name)) then Name := P.Name;
   end;

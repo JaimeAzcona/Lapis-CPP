@@ -260,8 +260,8 @@ begin
   FDepth := Box('SpiderwebImpactDepth', ['1', '2', '3', '4', '5', '6'], 1, 44, 'How far to go to those that depend on the symbol');
   FDirection := Box('SpiderwebDirection', ['Forward', 'Reverse', 'Any connection'], 0, 130,
     'Follow dependencies forward or backward, or connect in either direction.');
-  FFiles := Box('SpiderwebFileView', ['File symbols', 'Includes'], 0, 116,
-    'Show the symbols inside a file or its incoming and outgoing include links');
+  FFiles := Box('SpiderwebFileView', ['File symbols', 'Dependencies'], 0, 128,
+    'Show the symbols inside a file or its incoming and outgoing includes or imports');
   FUnverified := TCheckBox.Create(Self);
   FUnverified.Name := 'SpiderwebUnverified';
   FUnverified.Parent := FTools;
@@ -822,7 +822,7 @@ begin
         end;
         if A = B then begin
           if Details[A] <> '' then Details[A] := Details[A] + LineEnding;
-          Details[A] := Details[A] + IfThen(wrIncludes in L.Kinds, 'Includes itself: ', 'Uses inside of the file: ') + Counts(L);
+          Details[A] := Details[A] + IfThen(wrImports in L.Kinds, 'Imports itself: ', IfThen(wrIncludes in L.Kinds, 'Includes itself: ', 'Uses inside of the file: ')) + Counts(L);
           Continue;
         end;
         if Count = SpiderLinkLimit then begin Inc(Hidden); Continue end;
@@ -830,7 +830,7 @@ begin
         Links[Count].Target := B;
         Links[Count].Style := Style;
         Links[Count].Kinds := L.Kinds;
-        Links[Count].Title := S.Nodes[A].Title + IfThen(wrIncludes in L.Kinds, ' includes ', ' uses ') +
+        Links[Count].Title := S.Nodes[A].Title + IfThen(wrImports in L.Kinds, ' imports ', IfThen(wrIncludes in L.Kinds, ' includes ', ' uses ')) +
           S.Nodes[B].Title + LineEnding + Counts(L);
         Inc(Count);
       end;

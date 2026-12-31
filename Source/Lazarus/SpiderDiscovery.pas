@@ -126,11 +126,11 @@ type
     // qkSite, qkTarget, qkSyntax (C++) and qkMarks (Python): for a check. qkVerdict: asks
     // nobody, it compares the answers.
     TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget,
-      qkSyntax, qkMarks, qkVerdict, qkLinks);
+      qkSyntax, qkMarks, qkVerdict, qkLinks, qkImport);
     TQuestion = class
       Kind: TQuestionKind;
       Explicit: Boolean;
-      Path, Name, Scope: String;
+      Path, Name, Scope, Statement: String;
       Limits: String; // what the server leaves out, when it was asked or when it answered
       Line, Column, Size: Integer; // of the name, as the server counts
       Owner: Integer; // node around the place
@@ -153,6 +153,7 @@ type
       Edited: Boolean; // since it was opened
       Outline: TArray<TOutlineSymbol>;
       Seek: Boolean; // its names are still to be read
+      ImportGaps: Integer;
       Unasked: Integer; // names beyond the limit
     end;
     TSeed = record
@@ -279,6 +280,8 @@ type
     function StoreStep(Question: TQuestion): Boolean; // True when all is stored
     function OutlineStep(Question: TQuestion): Boolean;
     procedure FindName(var S: TOutlineSymbol);
+    procedure SeekImports(F: TFile);
+    function ImportStep(Question: TQuestion): Boolean;
     function LinksStep(Question: TQuestion): Boolean;
     function DefinitionStep(Question: TQuestion): Boolean;
     function ReferencesStep(Question: TQuestion): Boolean;
@@ -412,16 +415,16 @@ const
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
   MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
     (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod,
-     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod, LinksMethod);
+     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod, LinksMethod, DefinitionMethod);
   FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
     (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy,
-     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition, lfDocumentLink);
+     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition, lfDocumentLink, lfDefinition);
   RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
     (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences,
-     wrReferences, wrReferences, wrIncludes);
+     wrReferences, wrReferences, wrIncludes, wrImports);
   TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
     ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls',
-     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use', 'includes');
+     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use', 'includes', 'imports');
 
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
 begin
@@ -1508,6 +1511,7 @@ begin
   case Question.Kind of
     qkOutline: Result := OutlineStep(Question);
     qkLinks: Result := LinksStep(Question);
+    qkImport: Result := ImportStep(Question);
     qkDefinition: Result := DefinitionStep(Question);
     qkReferences: Result := ReferencesStep(Question);
     qkPrepare: Result := PrepareStep(Question);
@@ -1705,7 +1709,7 @@ function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
 begin
   Result := TitleOf[Question.Kind];
   if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path + '|' + SeedKey);
-  if Question.Kind in [qkSite, qkTarget, qkSyntax, qkMarks] then
+  if Question.Kind in [qkSite, qkTarget, qkSyntax, qkMarks, qkImport] then
     Result := Result + '|' + IntToStr(Ord(Question.Kind)) + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
   else if Question.Kind in [qkIncoming, qkOutgoing] then
     Result := MethodOf[Question.Kind] + '|' + Question.Name + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
@@ -1933,6 +1937,7 @@ begin
       Q.Epoch := FEpoch;
       FPassive.Add(Q);
     end;
+    if FSession.ServerName = 'Pyright' then SeekImports(F);
     Names := CalledNames(FText, SameText(FSession.ServerName, 'Pyright'));
     Added := 0;
     for I := 0 to High(Names) do begin
@@ -2000,6 +2005,70 @@ begin
        ((Length(Device) = 4) and MatchStr(Copy(Device, 1, 3), ['COM', 'LPT'])) then Exit;
   end;
   Result := Path;
+end;
+
+procedure TSpiderDiscovery.SeekImports(F: TFile);
+var Py: TPyText; Site: TImportSite; Q: TQuestion; Line, Column: Integer; Text: String;
+begin
+  F.ImportGaps := 0;
+  if Pos('import', FText) = 0 then Exit;
+  if Length(FText) > 65536 then begin Inc(F.ImportGaps); Exit end;
+  Py := TPyText.Create(FText);
+  try
+    Line := 0;
+    for Site in Py.Imports(F.ImportGaps) do begin
+      while (Line < High(FLines)) and (FLines[Line + 1] <= Site.First) do Inc(Line);
+      if not LineText(Line, Text) or not TryLspOffset(Text, Site.First - FLines[Line] + 1, Column, FSession.Encoding) then begin
+        Inc(F.ImportGaps);
+        Continue;
+      end;
+      Q := TQuestion.Create;
+      Q.Kind := qkImport;
+      Q.Path := F.Path;
+      Q.Name := Site.Name;
+      Q.Statement := Site.Statement;
+      Q.Line := Line;
+      Q.Column := Column;
+      Q.Size := Length(Site.Name); // the admitted names are ASCII
+      Q.Epoch := FEpoch;
+      FPassive.Add(Q);
+    end;
+  finally Py.Free end;
+end;
+
+// A module definition from Pyright is a location at the start of its file.
+// An ordinary symbol definition, a stub elsewhere or a list of alternatives
+// is insufficient. Even an exact answer cannot attest the environment.
+function TSpiderDiscovery.ImportStep(Question: TQuestion): Boolean;
+var L, C, E, D: Integer; Item: TJSONData; Path, Name: String; F: TWebFact; Target: TFile;
+begin
+  Result := True;
+  if (Question.Seen <> 1) or (Length(Question.Items) <> 1) or (Question.Skipped <> 0) then begin
+    Gap(Question, anUnanswered, Question.Statement + ' has no unique complete module answer');
+    Exit;
+  end;
+  Item := ParseItem(Question.Items[0]);
+  try
+    Path := '';
+    if ReadRange(Item, 'range', L, C, E, D) and (L = 0) and (C = 0) and (E = 0) and (D = 0) and
+       (TJSONObject(Item).Find('location') = nil) and (TJSONObject(Item).Find('targetUri') = nil) then
+      Path := LocalLink(TJSONObject(Item).Get('uri', ''), FRoot);
+  finally Item.Free end;
+  Name := ChangeFileExt(ExtractFileName(Path), '');
+  if Name = '__init__' then Name := ExtractFileName(ExtractFileDir(Path));
+  Target := FileOf(Path);
+  if not MatchStr(ExtractFileExt(Path), ['.py', '.pyi', '.pyw']) or (Name <> Question.Name) or
+     ((Target <> nil) and (Target.Path <> Path)) or
+     not NewFact(Question, wrImports, FileNode(Question.Path), FileNode(Path), Question.Path,
+       Question.Line, Question.Column, Question.Line, Question.Column + Question.Size, F) then begin
+    Gap(Question, anUnanswered, Question.Statement + ' has no matching local module location');
+    Exit;
+  end;
+  F.Reason := 'module in ' + Question.Statement + ' (environment and search order unverified)';
+  if StartsStr('from', Question.Statement) then
+    F.Reason := F.Reason + ', imported member binding unknown';
+  if FSession.OthersChanged(Question.Path) then F.SiteState := wfStale;
+  Store(Question, wrImports, ScopeOf(Question), [F], 1, 1, False);
 end;
 
 function FirstLookup(const Source, Literal, Target: String): Boolean;
@@ -3117,7 +3186,7 @@ begin
       R.Validated := False;
       R.Reason := 'its closed file has changed, open it for the new place';
     end
-    else if F.Kind = wrIncludes then R.Reason := F.Reason
+    else if F.Kind in [wrIncludes, wrImports] then R.Reason := F.Reason
     else if R.Validated then R.Reason := 'direct use'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'
@@ -3141,9 +3210,13 @@ begin
   if (FState <> asNone) and (FRefusal <> '') then Result := Result + ['check of a use: ' + FRefusal];
   if (FState <> asNone) and (FDenied > 0) then
     Result := Result + ['check of a use: ' + Several(FDenied, 'use stays a report', 'uses stay reports') + ', such as ' + FDenial];
+  for I := 0 to FOpen.Count - 1 do
+    if (FOpen[I].Outlined = FEpoch) and (FOpen[I].ImportGaps > 0) then
+      if Length(Result) >= Limit then Inc(Left)
+      else Result := Result + ['imports: ' + ExtractFileName(FOpen[I].Path) + ' has unsupported, dynamic or capped import sites'];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
-    if not C.Gap or ((FState <> asNone) and (C.Kind <> wrIncludes) and not FScopes.ContainsKey(C.Scope)) then Continue;
+    if not C.Gap or ((FState <> asNone) and not (C.Kind in [wrIncludes, wrImports]) and not FScopes.ContainsKey(C.Scope)) then Continue;
     // Uses are stored with the calls of the same answer, which has the same limits.
     if StartsStr('uses|', C.Scope) and (C.AdmissionLoss = alNone) then Continue;
     if Length(Result) >= Limit then begin Inc(Left); Continue end;
