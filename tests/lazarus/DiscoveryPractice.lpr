@@ -492,8 +492,27 @@ end;
 
 // Every current report names, at its place in the text of now, what it is about. An old
 // report that counts as current does not once the lines have moved.
+// What has to be written at the place of a report: the name of its target, and the file
+// for an include or the module for an import. A base can be written by another name.
+function Written(const R: TSpiderReport; const Line: String; out Name: String): String;
+begin
+  Name := WordAt(Line, R.Column);
+  Result := LastName(R.Target);
+  case R.Relation of
+    wrIncludes: begin
+      Name := Copy(Line, R.Column, Length(R.Target) + 2);
+      Result := '"' + R.Target + '"';
+    end;
+    wrImports: begin
+      Result := ChangeFileExt(R.Target, '');
+      if Result = '__init__' then Result := ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFilePath(R.TargetPath)));
+    end;
+    wrInherits: if EndsStr(' through ' + Name, Copy(R.Reason + ' (', 1, Pos(' (', R.Reason + ' (') - 1)) then Result := Name;
+  end;
+end;
+
 procedure CheckReports(const After: String);
-var R: TSpiderReport; L: TStringList; Path, S, Name: String; Count, Known, Bad: Integer; M, T: TMark; Validated: Boolean;
+var Wanted: String; R: TSpiderReport; L: TStringList; Path, S, Name: String; Count, Known, Bad: Integer; M, T: TMark; Validated: Boolean;
 begin
   Step := stCheck;
   ReadMarks;
@@ -513,18 +532,18 @@ begin
       end;
       S := '';
       if (R.Line >= 1) and (R.Line <= L.Count) then S := L[R.Line - 1];
-      Name := WordAt(S, R.Column);
+      Wanted := Written(R, S, Name);
       if Sabotage = 'validated' then Name := Name + 'x';
       if Validated then begin
         Need(R.Provider <> '', 'a validated use without a server');
-        if Name <> LastName(R.Target) then Fail(Format('%s: validated, but %s has "%s" and not %s', [After, Where(Path, R.Line), Name, R.Target]));
+        if Name <> Wanted then Fail(Format('%s: validated, but %s has "%s" and not %s', [After, Where(Path, R.Line), Name, R.Target]));
         for M in Uses_ do
           if SameFileName(M.Path, R.Path) and (M.Line = R.Line) and (M.Column = R.Column) then begin
             T := DefOf(M);
             if not SameFileName(T.Path, R.TargetPath) or (T.Line <> R.TargetLine) then
               Fail(Format('%s: validated the wrong target of %s: %s', [After, M.Id, Where(R.TargetPath, R.TargetLine)]));
           end;
-      end else if (Name <> LastName(R.Target)) and (Name <> 'surface') then begin
+      end else if (Name <> Wanted) and (Name <> 'surface') then begin
         Inc(Bad);
         if Bad <= 3 then Fail(Format('%s: %s has "%s", but the current report says %s', [After, Where(Path, R.Line) + IfThen(FindEditor(Path) = nil, ' (closed)'), Name, R.Target]));
       end;

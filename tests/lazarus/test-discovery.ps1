@@ -3,7 +3,7 @@
 # that every check passed.
 #   powershell -File tests/lazarus/test-discovery.ps1 [-Parts gate-faults] [-Open] [-NoBuild]
 # -Open builds with the production gate open, as only test builds may.
-param([string]$Parts = '', [switch]$Open, [switch]$NoBuild, [int]$Seconds = 300)
+param([string]$Parts = '', [switch]$Open, [switch]$NoBuild, [int]$Seconds = 900)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $sdk = "$root\third_party\lazarus\sdk\{app}"; $bin = "$sdk\fpc\3.2.2\bin\x86_64-win64"

@@ -68,7 +68,7 @@ type
     procedure Tick;
     procedure Run(Ms: Integer);
     function Await(States: array of TAnalysisState; Ms: Integer = 30000): Boolean;
-    procedure Settle(const What: String); // until nothing is asked by itself any more
+    procedure Settle(const What: String; Ms: Integer = 30000); // until nothing is asked by itself any more
     procedure Start(const Name: String; Line, Column: Integer);
     // 'kind source target file line column', sorted, one in each line
     function Found(AnalysisOnly: Boolean; Outdated: Boolean = False): String;
@@ -251,10 +251,10 @@ begin
   Result := False;
 end;
 
-procedure TBench.Settle(const What: String);
+procedure TBench.Settle(const What: String; Ms: Integer);
 var T: QWord; Quiet: Integer;
 begin
-  T := GetTickCount64 + 30000;
+  T := GetTickCount64 + QWord(Ms);
   Quiet := 0;
   repeat
     Tick;
@@ -2033,14 +2033,14 @@ procedure TestBaseText;
     T := TCText.Create(Text, True);
     try
       T.BaseClauses(All, N);
-      for H in All do Result := Result + IfThen(H.Alias, '=') + H.Name + IfThen(H.Doubt <> '', '!') + ' ';
+      for H in All do Result := Result + IfThen(H.Alias, '=') + H.Name + IfThen(H.Alias, '(' + H.Means + ')') + IfThen(H.Doubt <> '', '!') + ' ';
     finally T.Free end;
   end;
 
 var I, Skipped: Integer; S: String; T: QWord;
 begin
   Is_('struct A {}; struct B : A {};', 'B:A');
-  Is_('class B final : public virtual ns::A, private ::C { int x; };', 'B:A,C');
+  Is_('namespace ns {} class B final : public virtual ns::A, private ::C { int x; };', 'B:A,C');
   Is_('class [[nodiscard]] alignas(8) __declspec(dllexport) B : protected A {};', 'B:A');
   Is_('struct final : A {};', 'final:A');
   Is_('struct Out::In : A {};', 'In:A');
@@ -2068,9 +2068,26 @@ begin
   S := 'template <class T> struct B : public A<T>, C { struct I : B {}; using Q = A<int>; typedef struct { int x; } R; };';
   for I := 1 to Length(S) do Written(Copy(S, 1, I), Skipped);
   Check(Heads('struct A {}; using B = A; typedef A C; typedef struct { int i; } D; using N::E; using namespace M; struct F;' +
-    ' template <class T> using G = T; union U {}; enum class X { a };') = 'A =B =C =D =E =G! U ', 'other names: ' +
+    ' template <class T> using G = T; union U {}; enum class X { a };') = 'A =B(A) =C(A) =D() =E() =G(T)! U ', 'other names: ' +
     Heads('struct A {}; using B = A; typedef A C; typedef struct { int i; } D; using N::E; using namespace M; struct F;' +
     ' template <class T> using G = T; union U {}; enum class X { a };'));
+  Check(Heads('namespace ns {} namespace a {} using A = ns::B; using C = D<int>; using E = const F; using G = typename H::I; typedef ns::J K; typedef J *L; typedef struct M N;' +
+    ' using O = decltype(p); using a::Q, a::R;') = '=A(B) =C() =E() =G() =K(J) =L() =N(M) =O() =Q(Q) ', 'what they stand for: ' +
+    Heads('namespace ns {} namespace a {} using A = ns::B; using C = D<int>; using E = const F; using G = typename H::I; typedef ns::J K; typedef J *L; typedef struct M N;' +
+    ' using O = decltype(p); using a::Q, a::R;'));
+  Check(Heads('using A ='#10'#ifdef X'#10'B'#10'#else'#10'C'#10'#endif'#10';'#10'using D = E;') = '=A()! =D(E) ', 'a directive inside: ' +
+    Heads('using A ='#10'#ifdef X'#10'B'#10'#else'#10'C'#10'#endif'#10';'#10'using D = E;'));
+  Check(Heads('typedef'#10'#ifdef X'#10'B'#10'#else'#10'C'#10'#endif'#10'A;') = '=A(C)! ', 'and in a typedef');
+  // Which namespace is meant must not depend on anything.
+  Is_('#if X'#10'using namespace a;'#10'#endif'#10'struct B : A {};', 'B!:A');
+  Is_('#if X'#10'namespace z = a;'#10'#else'#10'namespace z = b;'#10'#endif'#10'struct B : z::A {};', 'B!:A');
+  Is_('#define N a'#10'using namespace N;'#10'struct B : A {};', 'B!:A');
+  Is_('using namespace a; namespace z = a::b; namespace c { struct B : A {}; } #10'.Replace('#10', #10), 'B:A');
+  // A name before :: that this text does not declare can be a macro of a header.
+  Is_('namespace a { struct A {}; } struct B : a::A {}; struct C : N::A {}; struct D : ::a::A {}; struct E : a::N::A {};', 'B:A C:A? D:A E:A?');
+  Is_('namespace a::b { struct A { struct I {}; }; } namespace c = a::b; struct B : a::b::A {}; struct C : c::A {}; struct D : a::b::A::I {};', 'B:A C:A D:I');
+  Check(Heads('namespace a { struct A {}; } using B = a::A; using C = N::A; typedef a::A D; typedef N::A E; using N::F; using a::G;') = 'A =B(A) =C() =D(A) =E() =F() =G(G) ', 'and in what a name stands for: ' +
+    Heads('namespace a { struct A {}; } using B = a::A; using C = N::A; typedef a::A D; typedef N::A E; using N::F; using a::G;'));
   // Limits.
   Is_(DupeString('struct B : A {};'#10, BaseClauseLimit + 3), Trim(DupeString('B:A ', BaseClauseLimit)), 3);
   S := DupeString('struct B : A {};'#10, BaseClauseLimit + 3);
@@ -2078,12 +2095,18 @@ begin
   S := 'struct B : A0';
   for I := 1 to 40 do S := S + ', A' + IntToStr(I);
   Is_(S + ' {};', 'B:A0,A1,A2,A3,A4,A5,A6,A7');
-  Is_(DupeString('struct B {};'#10, ClassLimit + 9) + 'struct C : B {};', 'C:B');
+  Is_(DupeString('struct B {};'#10, ClassLimit + 9) + 'struct C : B {};', 'C!:B');
   T := GetTickCount64;
   Written(DupeString('struct B<', 30000), Skipped);
   Written(DupeString('struct B : A<(', 20000), Skipped);
   Written(DupeString('{ template < struct ', 15000), Skipped);
   Check(GetTickCount64 - T < 1500, Format('text that never closes: %d ms', [GetTickCount64 - T]));
+  // Conditions, names and words without end: what the review found to be slow.
+  T := GetTickCount64;
+  Written(DupeString('#if X'#10'#endif'#10, 10000) + DupeString('struct B {};', 8000), Skipped);
+  Written(DupeString('#if X'#10'#endif'#10, 10000) + 'struct B : ' + DupeString('A,', 40000) + 'A {};', Skipped);
+  Written('struct B : ' + DupeString('public ', 35000) + 'A {};', Skipped);
+  Check(GetTickCount64 - T < 400, Format('many conditions and names: %d ms', [GetTickCount64 - T]));
 end;
 
 // The direct bases of classes, from the hierarchy, the text and the definitions together.
@@ -2105,7 +2128,7 @@ const Source =
     'struct Six : Base {};'#10 +                   // 14
     '#endif'#10;
   Proved = 'Deep>One 7 V'#10'Five>Fwd 10 V'#10'Held>Base 12 V'#10'One>Base 3 V'#10'Six>Base 14'#10'Three>Base 6 V'#10'Two>Base 4 V'#10'Two>Other 4 V'#10;
-var B: TBench; S, G, W: String; I: Integer; Q: TExploreQuery; V: TExploreView; F: TWebFact; R: TSpiderReport; L: TFileLink;
+var B: TBench; S, G, W: String; I: Integer; Q: TExploreQuery; T: QWord; V: TExploreView; F: TWebFact; R: TSpiderReport; L: TFileLink;
 
   // 'derived>base line V|old', sorted
   function Bases(const Path: String = ''): String;
@@ -2371,6 +2394,75 @@ begin
     Check(Pos(Format('C%d>Base %d V', [BaseClauseLimit + 3, BaseClauseLimit + 4]), Bases) > 0, 'and finds it');
   finally B.Free end;
 
+  // What a name stands for must not depend on a condition, at no step on the way.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\types.cpp', 'struct Base {};'#10'struct Other {};'#10'#ifdef X'#10'using Mid = Base;'#10'#else'#10'using Mid = Other;'#10'#endif'#10 +
+      'using End_ = Mid;'#10'struct One : End_ {};'#10'using Plain = Base;'#10'using Again = Plain;'#10'struct Two : Again {};'#10 +
+      'struct Three : Hidden {};'#10'struct Hidden {};'#10'namespace n {'#10'#ifdef X'#10'  struct Hidden {};'#10'#endif'#10'}'#10);
+    B.Settle('names of names');
+    Is_('only the clear one', 'One>Base 9'#10'Three>Hidden 13'#10'Two>Base 12 V'#10);
+    Check((Pos('condition', Reason('One', 'Base')) > 0) and (Pos('another Hidden', Reason('Three', 'Hidden')) > 0), 'and why: ' + Reason('One', 'Base') + ', ' + Reason('Three', 'Hidden'));
+  finally B.Free end;
+  // A name like that of the class, that stands for what a macro of a header says.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\types.cpp', 'struct Base {};'#10'using Straight = Base;'#10'struct Two : Straight {};'#10'namespace n {'#10'  using Base = PICK;'#10'}'#10);
+    B.Settle('a name like the class');
+    Is_('not through a name that could be another', 'Two>Base 3'#10);
+    Check(Pos('not clear', Reason('Two', 'Base')) > 0, 'and why: ' + Reason('Two', 'Base'));
+  finally B.Free end;
+
+  // The user asks about a class that is validated, and something comes between.
+  for I := 0 to 1 do begin
+    B := TBench.Create(False);
+    try
+      B.D.OnUnsaved := B.IsUnsaved;
+      B.Open('one\types.cpp', 'struct Base {};'#10'struct One : Base {};'#10'struct Two : Base {};'#10);
+      B.Open('one\main.cpp', Main);
+      B.Settle('two classes');
+      Is_('both', 'One>Base 2 V'#10'Two>Base 3 V'#10);
+      Command(ClassMethod + '|delay|500');
+      B.Start('one\types.cpp', 2, 8);
+      B.Run(100);
+      if I = 0 then B.D.Cancel else B.Start('one\main.cpp', 1, 5);
+      Is_('what was known is still there', 'One>Base 2 V'#10'Two>Base 3 V'#10);
+      B.Unsaved := 'main.cpp';
+      B.Run(1200);
+      Is_('and is still watched', 'One>Base 2'#10'Two>Base 3'#10);
+      B.Unsaved := '';
+      Command('');
+      B.Start('one\types.cpp', 2, 8);
+      Check(B.Await([asComplete, asIncomplete]), 'asked again');
+      S := Bases;
+      Check(Pos('One>Base 2 V', S) > 0, 'it is validated again: ' + S);
+    finally B.Free end;
+  end;
+
+  // Too large to be read.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\types.cpp', 'struct Base {};'#10'struct One : Base {};'#10'/*'#10 + DupeString(StringOfChar('x', 99) + #10, 3000) + '*/'#10);
+    B.Start('one\types.cpp', 2, 8);
+    Check(B.Await([asComplete, asIncomplete]), 'a large file');
+    Check((B.D.State = asIncomplete) and (Pos('types.cpp is too large to be read', String.Join(' ', B.D.Gaps)) > 0) and (Bases = ''), 'it says so: ' + B.D.Status + String.Join(' ', B.D.Gaps));
+  finally B.Free end;
+
+  // What a large file with classes costs the thread of the user.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    W := 'struct Base {};'#10;
+    for I := 1 to 1400 do W := W + Format('struct C%d : Base {}; // %s'#10, [I, StringOfChar('x', 140)]);
+    B.Open('one\types.cpp', W);
+    B.Settle('a large file with classes');
+    WriteLn(Format('  %d bytes with classes, longest part on the UI thread %.1f ms, %s', [Length(W), B.D.LongestUs / 1000, B.D.LongestKind]));
+    Check(B.D.LongestUs < 50000, 'no part takes 50 ms');
+  finally B.Free end;
+
   // Many classes in many files do not take the questions that the uses need.
   B := TBench.Create(False);
   try
@@ -2380,7 +2472,17 @@ begin
     for I := 1 to 7 do B.Open('one\types' + IntToStr(I) + '.cpp', W);
     B.Open('one\main.cpp', Main);
     B.Open('one\other.cpp', Other);
-    B.Settle('many files with classes');
+    B.Open('one\unit.cpp', '#include "api.h"'#10);
+    B.Settle('many files with classes', 90000); // all questions there are, four in a second
+    SysUtils.DeleteFile(Control + '.log');
+    B.Edit('one\other.cpp', Other + '//'#10);
+    T := GetTickCount64;
+    while ((Asked(LinksMethod) = 0) or (Pos('use other leaf other.cpp 3 3', B.Found(False)) = 0)) and (GetTickCount64 - T < 60000) do B.Tick;
+    I := Asked(ClassMethod);
+    Check((Asked(LinksMethod) > 0) and (Pos('use other leaf other.cpp 3 3', B.Found(False)) > 0), 'includes and uses are there again after an edit');
+    WriteLn(Format('  %d classes were asked about before that', [I]));
+    Check(I <= 12, 'they do not wait for all classes: ' + IntToStr(I));
+    B.Settle('again after an edit', 90000);
     Check((Pos('use middle leaf main.cpp 6 3', B.Found(False)) > 0) and (Pos('use other leaf other.cpp 3 3', B.Found(False)) > 0), 'the uses are there: ' + B.Found(False));
     Check(Pos('not fully asked about, there are too many questions', String.Join(' ', B.D.Gaps)) > 0, 'and what was not asked is a gap: ' + String.Join(' ', B.D.Gaps));
     I := Length(Bases('*').Split([#10])) - 1;

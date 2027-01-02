@@ -167,6 +167,7 @@ type
       SeekBases: Boolean;
       Heads: TArray<TClassHead>; // classes and other names of types, in the order of the text
       BaseGaps: Integer; // classes beyond the limit, or without a name
+      BaseLarge: Boolean; // the file is too large to be read for classes
       Unasked: Integer; // names beyond the limit
     end;
     TSeed = record
@@ -323,6 +324,7 @@ type
     procedure AskClass(Check: TClassCheck; Kind: TQuestionKind; Line, Column, Size: Integer; const Item: String = ''; Base: Integer = 0);
     function ClassStep(Question: TQuestion): Boolean;
     procedure StoreBases(Check: TClassCheck; Explicit: Boolean);
+    procedure DropEarlier(Check: TClassCheck);
     function BaseRefusal(Check: TClassCheck; F: TFile; Base: Integer): String;
     function OutlinedType(F: TFile; const Name: String; Line, Column: Integer): Boolean;
     function ValidBases: Integer; // of the class that the analysis is about
@@ -1192,7 +1194,7 @@ begin
 end;
 
 procedure TSpiderDiscovery.BeginAnalysis;
-var F: TFile; Session: TLspSession; Place_: Integer;
+var F: TFile; Session: TLspSession; Place_: Integer; Line: String;
 
   procedure Add(Kind: TQuestionKind; const Path: String);
   var Q: TQuestion;
@@ -1236,6 +1238,8 @@ begin
   if (F <> nil) and UseContext(F.Path) then begin
     ReadLines(F.Path);
     if Offset(FSeed.Line, FSeed.Column, Place_) then SeekBases(F, Place_);
+    // Whether it is a class is not known yet. Its line tells enough.
+    if F.BaseLarge and LineText(FSeed.Line, Line) and (ContainsStr(Line, 'class ') or ContainsStr(Line, 'struct ')) then Inc(FGaps);
     DropLines;
   end;
   Changed;
@@ -1431,7 +1435,7 @@ begin
 end;
 
 procedure TSpiderDiscovery.PumpPassive;
-var Later: Boolean; I, N: Integer; Q: TQuestion; Next: TQuestions; F: TFile;
+var I, N, Turn: Integer; Q: TQuestion; Next: TQuestions; F: TFile;
 begin
   if not FEnabled then Exit;
   // The analysis comes first, but not while all of it waits for a server that does not
@@ -1450,10 +1454,20 @@ begin
   for Q in FAsked do if not Q.Explicit then Exit;
   Next := TQuestions.Create(False);
   try
-    // Many classes do not take the place of everything else. What has begun is finished.
-    for Later := False to True do
-      for Q in FPassive do
-        if (Next.Count < 4) and (Clock >= Q.NotBefore) and (((Q.Kind = qkClass) and (FBaseCount >= BaseQuestions)) = Later) then Next.Add(Q);
+    // Many classes do not take the place of everything else: half of a batch while others
+    // wait, and after a number of questions no new class. What has begun is finished.
+    N := 0;
+    for Turn := 0 to 2 do
+      for Q in FPassive do begin
+        if Next.Count = 4 then Break;
+        if (Clock < Q.NotBefore) or (Next.IndexOf(Q) >= 0) then Continue;
+        if (Turn < 2) and (Q.Kind = qkClass) and (FBaseCount >= BaseQuestions) then Continue;
+        if Q.Kind in [qkClass, qkBases, qkBaseName, qkBaseType] then begin
+          if (Turn = 0) and (N = 2) then Continue;
+          Inc(N);
+        end;
+        Next.Add(Q);
+      end;
     if Next.Count = 0 then Exit;
     N := Next.Count;
     FBroker.BeginBatch(N);
@@ -2296,8 +2310,9 @@ var Text: TCText; C: TBaseClause; K: TClassCheck; I, N, Skipped: Integer; Known:
 
 begin
   if Only = 0 then begin F.SeekBases := False; F.BaseGaps := 0 end;
-  if not UseContext(F.Path) or (FSession.ServerName <> 'clangd') or (ExtractFileExt(F.Path) = '.c') or
-     (FSession.DocumentSnapshotBytes(F.Path) > LongestText) then Exit;
+  if not UseContext(F.Path) or (FSession.ServerName <> 'clangd') or (ExtractFileExt(F.Path) = '.c') then Exit;
+  F.BaseLarge := FSession.DocumentSnapshotBytes(F.Path) > LongestText;
+  if F.BaseLarge then Exit;
   ReadLines(F.Path);
   Text := nil;
   try
@@ -2314,7 +2329,9 @@ begin
             Known := True;
             // No text has changed, so the answers stay. But the file of a base can be open now.
             if FClasses[I].Shut then StoreBases(FClasses[I], False);
-          end else FClasses.Delete(I);
+          end;
+          // The analysis asks again. What is known stays, and is watched, until its answer
+          // is there: see ClassStep.
       if Known then begin K.Free; Continue end;
       Inc(FClassNumber);
       K.Id := FClassNumber;
@@ -2335,10 +2352,10 @@ begin
       FClasses.Add(K);
       if K.Explicit then AskClass(K, qkClass, K.Line, K.Column, K.Size)
       else begin
-        // In the order of the text, before the names, and after the outlines of all files.
+        // In the order of the text, before the names, and after what each file is asked once.
         AskClass(K, qkClass, K.Line, K.Column, K.Size);
         I := 0;
-        while (I < FPassive.Count) and (FPassive[I].Kind in [qkOutline, qkClass]) and (FPassive[I].Check <> K.Id) do Inc(I);
+        while (I < FPassive.Count) and (FPassive[I].Kind in [qkOutline, qkLinks, qkImport, qkClass]) and (FPassive[I].Check <> K.Id) do Inc(I);
         FPassive.Move(FPassive.Count - 1, I);
       end;
       Inc(N);
@@ -2477,7 +2494,17 @@ begin
         if C.Left = 0 then StoreBases(C, C.Explicit);
       end;
     end;
+    if C.Done then DropEarlier(C);
   finally V.Free end;
+end;
+
+// What was known about the same class has been replaced.
+procedure TSpiderDiscovery.DropEarlier(Check: TClassCheck);
+var I: Integer;
+begin
+  for I := FClasses.Count - 1 downto 0 do
+    if (FClasses[I] <> Check) and FClasses[I].Done and (FClasses[I].Line = Check.Line) and (FClasses[I].Column = Check.Column) and
+       (FClasses[I].Path = Check.Path) then FClasses.Delete(I);
 end;
 
 function TSpiderDiscovery.OutlinedType(F: TFile; const Name: String; Line, Column: Integer): Boolean;
@@ -2490,7 +2517,7 @@ end;
 
 // Why this base is only reported, or ''.
 function TSpiderDiscovery.BaseRefusal(Check: TClassCheck; F: TFile; Base: Integer): String;
-var At: Integer; Target: TClassHead;
+var At, Steps, Same: Integer; Target: TClassHead; Word, Means: String;
 
   function Find(Line, Column: Integer; const Name: String; Alias: Boolean; out Head: TClassHead): Boolean;
   var Low_, High_, Middle: Integer;
@@ -2522,7 +2549,31 @@ begin
       if not Found or not SameFileName(Path, Check.Path) or not Find(DefLine, DefColumn, Name, True, Target) then
         Exit('what ' + Name + ' stands for is not clear in this file');
       if Target.Doubt <> '' then Exit(Target.Doubt);
+      // clangd says what it stands for now. The text must not make that depend on anything.
+      Word := Target.Means;
+      Steps := 0;
+      while (Word = '') or (Word <> Check.Supers[Super].Name) do begin
+        Inc(Steps);
+        Same := 0;
+        for Target in F.Heads do
+          if (Word <> '') and (Target.Name = Word) then begin
+            if Target.Doubt <> '' then Exit(Target.Doubt);
+            Inc(Same);
+            Means := '';
+            if Target.Alias then Means := Target.Means;
+          end;
+        if (Same <> 1) or (Means = '') or (Steps = 8) then Exit('what ' + Name + ' stands for is not clear in this file');
+        Word := Means;
+      end;
+      // Another name can be written like the class itself, and stand for something else.
+      for Target in F.Heads do
+        if Target.Alias and (Target.Name = Word) and ((Target.Doubt <> '') or (Target.Means <> Word)) then
+          Exit('what ' + Name + ' stands for is not clear in this file');
     end;
+  // Another one of this name that is there in some programs can hide the one that is meant.
+  for Target in F.Heads do
+    if Target.Conditional and ((Target.Name = Check.Bases[Base].Name) or (Target.Name = Check.Supers[Check.Bases[Base].Super].Name)) then
+      Exit('another ' + Target.Name + ' depends on a condition of the preprocessor');
   with Check.Supers[Check.Bases[Base].Super] do
     if not OutlinedType(F, Check.Name, Check.Line, Check.Column) or not OutlinedType(F, Name, Line, Column) then
       Exit('the outline does not have both classes clearly');
@@ -3027,7 +3078,7 @@ end;
 
 // Not every change of a file that could be included is counted as one.
 procedure TSpiderDiscovery.LookAgain;
-var C: TCheck; Last, Why, P: String; I: Integer; F: TFile; K: TClassCheck;
+var C: TCheck; Last, Why, P: String; I: Integer; F: TFile; K: TClassCheck; Stored: Boolean;
 begin
   if GetTickCount64 < FNextLook then Exit;
   FNextLook := GetTickCount64 + 250;
@@ -3044,6 +3095,7 @@ begin
   Why := '';
   if FBaseProofs then begin
     FBaseProofs := False;
+    Stored := False;
     for K in FClasses do begin
       if K.Good = 0 then Continue;
       if K.Path <> Last then Why := Doubt(K.Path);
@@ -3052,10 +3104,10 @@ begin
       else if UseContext(K.Path) then begin
         // Everything was answered. Only the files around it are in doubt now.
         StoreBases(K, False);
-        DropLines;
-        Changed;
+        Stored := True;
       end;
     end;
+    if Stored then begin DropLines; Changed end;
   end;
   Last := '';
   Why := '';
@@ -3654,6 +3706,10 @@ begin
       if Length(Result) >= Limit then Inc(Left)
       else Result := Result + ['base classes: ' + ExtractFileName(FOpen[I].Path) + ' has ' +
         Several(FOpen[I].BaseGaps, 'base clause', 'base clauses') + ' without a name or beyond the limit'];
+  for I := 0 to FOpen.Count - 1 do
+    if (FOpen[I].Outlined = FEpoch) and FOpen[I].BaseLarge then
+      if Length(Result) >= Limit then Inc(Left)
+      else Result := Result + ['base classes: ' + ExtractFileName(FOpen[I].Path) + ' is too large to be read for them'];
   // The questions without the user are used up.
   Waiting := 0;
   if FPassiveCount >= DiscoveryQuestions then

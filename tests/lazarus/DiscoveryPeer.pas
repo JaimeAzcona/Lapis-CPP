@@ -173,9 +173,10 @@ end;
 
 // The place of another name in its file, and what it stands for.
 function OtherName(const Uri, Name: String; var Line: Integer; var Means_: String): Boolean;
-var Lines: TStringList; S: String; I: Integer;
+var Lines: TStringList; S: String; I, I_: Integer;
 begin
   Result := False;
+  I_ := 0;
   Lines := TStringList.Create;
   try
     Lines.Text := Texts[Uri];
@@ -184,6 +185,7 @@ begin
       if not StartsStr('using ' + Name + ' = ', S) then Continue;
       Line := I;
       Means_ := Copy(S, Pos('= ', S) + 2, Pos(';', S) - Pos('= ', S) - 2);
+      if Means_ <> Name then OtherName(Uri, Means_, I_, Means_); // a name of a name
       Exit(True);
     end;
   finally Lines.Free end;

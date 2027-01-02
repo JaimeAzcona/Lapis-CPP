@@ -28,16 +28,35 @@ clangd 23.1.7 agreed on the wrong function. Opening a separate program's definit
 
 ## Python import checkpoint · 2026-12-30
 
-**Includes and Python import hints are implemented. C++ inheritance is pending.** The definition of inheritance above is a contract for that trial only. No cross-file function-use promotion.
-
 - **Use** the Workspace Map or choose **Explore from here → Dependencies** on a file. **File symbols** still shows its contents. File Trace and Impact select imports for Python and includes for C/C++. Imports require **Follow unverified reports** in Trace and Impact. A file link never supplies a function step. Two import sites can have one dependent.
 - **Discovery** uses the Python lexer, up to eight simple sites per open file within the 64 KiB passive bound and existing 256-question budget. It asks the existing Pyright for a definition at the final module component, never the alias. It accepts only one local file URI with a zero-width range at file start and matching module name or package initializer. No code runs. This is a report in Pyright's current context. Interpreter, order of roots, shadowing and re-exports are not independently verified. A from-import identifies the supplier only. For `from . import x` only an answer naming module x qualifies.
 - **Limits** include complex, starred, multiline and multiple imports, dynamic code, non-ASCII identifiers, unsupported aliases and external modules. Missing, ambiguous, malformed and capped sites are gaps. A closed target is never followed. Disk changes can require reopening the source. Module hints cannot certify runtime loading.
 - **Evidence** from Pyright 1.1.414 stdio included sibling and relative module locations at 0:0 and empty results on missing or out-of-context paths. The native demo checks `import supplier as local` and `from supplier import value as val`, typed evidence, one opt-in route and one potential importer. Independent review found that nested location data could be confused with an outer URI. Only a single flat Location is accepted now, with a scripted regression. Oversized sources receive a gap.
 - **Scripted tests** passed 13,997 checks including 35 include and 34 import checks. An earlier full run caught an ordering dependency on a global disk change from the validation tests. The positive package case now opens its initializer and separately checks a closed, externally changed package. Large discovery tick 24.1 ms. The 6,012-relationship expanded view took 266 ms in the worker, 161 nodes, 149 links and 134,070 estimated bytes.
 - **Final test build** `third_party/out/IDE-semantics/devcpp.exe` SHA-256 `31381bc618928d55cb0b1ee362079c5b2ae396d167a75ed38a5d40f02861ccaf`. `test-ide-explore.ps1` passed twice, including the final stricter reader. Screenshots in `third_party/out/ide-explore-17e0117e864a4c92be460837324fe07b`. Final exit with suspended clangd took 165 ms and left no server. `test-discovery-live.ps1` passed c/cpp/py with zero differences just before the stricter response shape check. The first standalone Pyright probe shut down too early and was repeated waiting for all replies.
-- **Remaining verification** includes native large symbol rendering, the item 9 comparison, targeted latency under added traffic, the broader IDE, editor and attack suites and final integrated review. No acceptance thresholds changed. The ordinary build and Core were checked at the include checkpoint. The map can have overlapping arrows for projected uses and direct dependencies, selectable separately with Space. Some generic no-route counts still use the word “symbol” for files.
+- **Wording:** some generic no-route counts still say “symbol” for files. The map can show a projected use and a direct dependency as two overlapping arrows, which Space selects one after the other.
+
+## C++ inheritance · 2027-01-02
+
+**What is asked.** For each class with a base clause in an open C++ file: `prepareTypeHierarchy` at its name, `typeHierarchy/supertypes`, and a definition at every written base. For a base written by another name, `prepareTypeHierarchy` at that place as well. All through the existing broker, queue, epochs and graph, with clangd only. C has no such classes, and Pyright has no such request.
+
+**What is validated.** Only a base in the same open `.cpp`, `.cc`, `.cxx` or `.c++` file as the class, when all of this agrees:
+
+- clangd names it as a direct parent in the current syntax tree, at the same place as the definition of the written name
+- the base clause in the text has it as a plain name, outside of conditions, macros and templates
+- the current outline has both classes, and no open file is in doubt (unsaved, changed on the disk)
+- names before `::` are declared in this file, since a header macro could be one of them
+- no class or name of the same name depends on a condition, and neither does a `using namespace` or a namespace alias
+- another name for the base leads to it in plain steps, all in this file
+
+Everything else is a **report** with its reason (headers, bases in other files, templates, conditions) or a **gap** (no agreement, limits, files over 256 KiB).
+
+**Known quirk of clangd 23.1.7.** When two open programs have a class of the same name, `supertypes` can name the class of the wrong file. The definition then disagrees, and the result is a gap.
+
+**Limits.** 16 classes per file and 8 bases per class without the user, and 2,048 class names per file. Classes start at most 96 of the 256 questions, take half of a batch while others wait, and come after includes and imports. Explicit analysis of one class has no such share.
+
+**In the IDE.** Choose **Inheritance** beside **Uses** in Explore, Trace and Analyze Impact. Edges say “derives from”. A walk stays in its family, so inheritance never supplies a step of a use, and the view says so when the other family has something. The map and the file view list both kinds separately. Overriding, containment and dynamic dispatch are not shown and not implied.
 
 ## Next action
 
-Probe the pinned clangd against multiple and aliased bases using `textDocument/prepareTypeHierarchy` and `typeHierarchy/supertypes`. Inspect the opaque item, directness and binding evidence before enabling any new method. Implement the C++ inheritance trial behind the same gate, finish integrated verification and review, and stop before M8.6. M8.5 is incomplete. The M8.3b ordinary-use week and production approval remain outstanding.
+Includes, imports and inheritance are implemented, and the independent review of all three is corrected. Still to do: the broader IDE and editor suites, item 9, latency under the added questions, and the closing report. Stop before M8.6. The M8.3b week of ordinary use and production approval remain outstanding.

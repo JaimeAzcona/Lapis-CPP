@@ -34,11 +34,14 @@ type
   TClassHead = record
     At: Integer; // of its name
     Name, Doubt: String;
-    Alias: Boolean;
+    Alias, Conditional: Boolean;
+    Means: String; // of another name: the last name of what it stands for, '' if that is no plain name
+    Under: String; // and the names before that one, each with a space behind it
   end;
   TWrittenBase = record
     At: Integer; // of the last name in it, 0 for none
     Name, Words: String; // Words: such as 'public virtual'
+    Under: String; // the names before it, each with a space behind it
     Plain: Boolean; // only names and ::
   end;
   TBaseClause = record
@@ -364,11 +367,16 @@ begin
 end;
 
 function TCText.Conditional(At: Integer): Boolean;
-var S: TStretch;
+var Low, High, Middle: Integer;
 begin
-  Result := False;
-  for S in FStretches do
-    if S.First <= At then Result := S.Depth <> 0 else Break;
+  Low := 0;
+  High := Length(FStretches);
+  // The last one that begins before the place.
+  while Low < High do begin
+    Middle := (Low + High) div 2;
+    if FStretches[Middle].First <= At then Low := Middle + 1 else High := Middle;
+  end;
+  Result := (Low > 0) and (FStretches[Low - 1].Depth <> 0);
 end;
 
 function TCText.NameAt(At: Integer): String;
@@ -391,17 +399,31 @@ end;
 
 function TCText.BaseClauses(out Heads: TArray<TClassHead>; out Skipped: Integer; Only: Integer): TArray<TBaseClause>;
 var
-  Next, At, NextAside, Count, Clauses, Depth, TypedefDepth, LastAt: Integer;
+  Next, At, NextAside, Count, Clauses, Depth, TypedefDepth, LastAt, First: Integer;
+  Named, Under: String;
   Kind: Char;         // #0: the end, n: a name, 0: a number, q: ::, else the character
-  Tok, Last: String;  // Last: the name directly before, or ''
+  Tok, Last, Prior: String; // Last: the name directly before, or '', and Prior the one before that
+  Fluid: Boolean;     // what a name means depends on a condition anywhere in the file
+  Lost: Boolean;      // there are more classes than the limit
+  I, K: Integer;
   Odd: Boolean;       // a directive or a text was passed
   Template: Boolean;  // what follows belongs to one
   Inside: TArray<Boolean>; // of each open brace, whether it is in a template
   List: TArray<TBaseClause>;
+  Known: TDictionary<String, Boolean>; // the namespaces and classes of this text
+
+  // Another name could be a macro of a header, and mean another namespace each time.
+  function AllKnown(const Names: String): Boolean;
+  var S: String;
+  begin
+    Result := True;
+    for S in Names.Split([' ']) do if (S <> '') and not Known.ContainsKey(S) then Exit(False);
+  end;
 
   procedure Step;
   var First: Integer;
   begin
+    Prior := Last;
     Last := '';
     if Kind = 'n' then begin Last := Tok; LastAt := At end;
     Tok := '';
@@ -463,16 +485,22 @@ var
     Result.Name := AName;
     Result.At := APlace;
     Result.Alias := AAlias;
+    Result.Means := '';
+    Result.Under := '';
+    Result.Doubt := 'the file has too many classes';
+    Result.Conditional := False;
+    if Count >= ClassLimit then begin Lost := True; Exit end;
     Result.Doubt := '';
+    Result.Conditional := Conditional(APlace);
     if FUnclear then Result.Doubt := 'the text is not understood well enough'
-    else if Conditional(APlace) then Result.Doubt := 'it depends on a condition of the preprocessor'
+    else if Result.Conditional then Result.Doubt := 'it depends on a condition of the preprocessor'
     else if FNames.ContainsKey(AName) then Result.Doubt := 'the name is also a macro'
     else if Special or Template or ((Depth > 0) and Inside[Depth - 1]) then Result.Doubt := 'it belongs to a template'
-    else if Odd and not AAlias then Result.Doubt := 'a directive or a text is in its head';
-    if Count >= ClassLimit then Exit;
+    else if Odd then Result.Doubt := 'a directive or a text is in its head';
     if Count = Length(Heads) then SetLength(Heads, Count * 2 + 32);
     Heads[Count] := Result;
     Inc(Count);
+    Known.AddOrSetValue(AName, True);
   end;
 
   // Behind the colon. False if this is no base clause, as with a field of some bits.
@@ -488,7 +516,9 @@ var
       while not (Kind in [',', '{']) do
         case Kind of
           'n': begin
-            if MatchStr(Tok, ['public', 'protected', 'private', 'virtual']) then B.Words := Trim(B.Words + ' ' + Tok)
+            if MatchStr(Tok, ['public', 'protected', 'private', 'virtual']) then begin
+              if Length(B.Words) < 40 then B.Words := Trim(B.Words + ' ' + Tok);
+            end
             else if MatchStr(Tok, ['class', 'struct', 'typename', 'template']) then B.Plain := False
             else begin
               if Last <> '' then B.Plain := B.Plain and MatchStr(Last, ['public', 'protected', 'private', 'virtual']);
@@ -498,7 +528,12 @@ var
             end;
             Step;
           end;
-          'q': Step;
+          'q': begin
+            Named := '';
+            if B.At > 0 then Named := B.Name;
+            if Length(B.Under) > 200 then B.Plain := False else if Named <> '' then B.Under := B.Under + Named + ' ';
+            Step;
+          end;
           '<': begin B.Plain := False; SkipAngles end;
           '(', '[': begin B.Plain := False; SkipRound end;
           '.': begin B.Plain := False; Step end; // all bases of a pack
@@ -562,6 +597,9 @@ begin
   Clauses := 0;
   Depth := 0;
   TypedefDepth := -1;
+  Prior := '';
+  Fluid := False;
+  Lost := False;
   NextAside := 0;
   Next := 1;
   At := 0;
@@ -571,6 +609,8 @@ begin
   Tok := '';
   Odd := False;
   Template := False;
+  Known := TDictionary<String, Boolean>.Create;
+  try
   Step;
   while Kind <> #0 do
     case Kind of
@@ -586,7 +626,10 @@ begin
         Step;
       end;
       ';': begin
-        if (TypedefDepth = Depth) and (Last <> '') then Head(Last, LastAt, True, False);
+        if (TypedefDepth = Depth) and (Last <> '') then begin
+          Head(Last, LastAt, True, False);
+          if not Lost then begin Heads[Count - 1].Means := Prior; Heads[Count - 1].Under := Under end;
+        end;
         if TypedefDepth >= Depth then TypedefDepth := -1;
         Template := False;
         Step;
@@ -602,15 +645,78 @@ begin
         end else if (Tok = 'class') or (Tok = 'struct') or (Tok = 'union') then ClassHead
         else if Tok = 'typedef' then begin
           TypedefDepth := Depth;
+          Odd := False;
+          Under := '';
           Step;
+          // The names before :: of what it stands for, if it is only that.
+          while (Kind = 'n') and not MatchStr(Tok, ['class', 'struct', 'union', 'enum', 'typename']) or (Kind = 'q') do begin
+            if (Kind = 'q') and (Last <> '') and (Length(Under) <= 200) then Under := Under + Last + ' ';
+            Step;
+          end;
         end else if Tok = 'using' then begin
+          Odd := False;
+          First := At;
           Step;
-          if Tok = 'namespace' then Continue;
-          while (Kind = 'q') or ((Kind = 'n') and (Tok <> 'class') and (Tok <> 'struct')) do Step;
-          if (Kind in ['=', ';', ',']) and (Last <> '') then Head(Last, LastAt, True, False);
+          if Tok = 'namespace' then begin
+            Fluid := Fluid or Conditional(First);
+            while Kind in ['n', 'q'] do begin Fluid := Fluid or ((Kind = 'n') and FNames.ContainsKey(Tok)); Step end;
+            Fluid := Fluid or Odd;
+            Continue;
+          end;
+          Under := '';
+          while (Kind = 'q') or ((Kind = 'n') and (Tok <> 'class') and (Tok <> 'struct')) do begin
+            if (Kind = 'q') and (Last <> '') and (Length(Under) <= 200) then Under := Under + Last + ' ';
+            Step;
+          end;
+          if not (Kind in ['=', ';', ',']) or (Last = '') then Continue;
+          Head(Last, LastAt, True, False);
+          Named := Last;
+          if Kind = '=' then begin
+            Named := '';
+            Under := '';
+            Step;
+            // Two names side by side are more than a name.
+            while (Kind = 'q') or ((Kind = 'n') and (Last = '') and not MatchStr(Tok, ['class', 'struct', 'union', 'enum', 'typename', 'decltype'])) do begin
+              if Kind = 'n' then Named := Tok
+              else if Length(Under) > 200 then begin Named := ''; Break end
+              else if Named <> '' then Under := Under + Named + ' ';
+              Step;
+            end;
+            if Kind <> ';' then Named := '';
+          end;
+          if Lost then Continue;
+          Heads[Count - 1].Means := Named;
+          Heads[Count - 1].Under := Under;
+          if Odd and (Heads[Count - 1].Doubt = '') then Heads[Count - 1].Doubt := 'a directive or a text is in what it stands for';
+        end else if Tok = 'namespace' then begin
+          // Another name for one. "namespace a {" has nothing to do with it.
+          Odd := False;
+          First := At;
+          Step;
+          if Kind <> 'n' then Continue;
+          Named := Tok;
+          Known.AddOrSetValue(Named, True);
+          Step;
+          while Kind = 'q' do begin
+            Step;
+            if Kind = 'n' then begin Known.AddOrSetValue(Tok, True); Step end;
+          end;
+          if Kind <> '=' then Continue;
+          Fluid := Fluid or Conditional(First) or FNames.ContainsKey(Named);
+          while not (Kind in [';', '{', '}', #0]) do begin Fluid := Fluid or ((Kind = 'n') and FNames.ContainsKey(Tok)); Step end;
+          Fluid := Fluid or Odd;
         end else Step;
     else Step end;
   SetLength(Heads, Count);
+  for I := 0 to High(Heads) do if not AllKnown(Heads[I].Under) then Heads[I].Means := '';
+  for I := 0 to High(List) do
+    for K := 0 to High(List[I].Bases) do
+      if not AllKnown(List[I].Bases[K].Under) then List[I].Bases[K].Plain := False;
+  finally Known.Free end;
+  if Fluid or Lost then begin
+    for I := 0 to High(Heads) do if Heads[I].Doubt = '' then Heads[I].Doubt := IfThen(Lost, 'the file has too many classes', 'which namespace is meant depends on a condition or a macro');
+    for I := 0 to High(List) do if List[I].Head.Doubt = '' then List[I].Head.Doubt := IfThen(Lost, 'the file has too many classes', 'which namespace is meant depends on a condition or a macro');
+  end;
   Result := List;
 end;
 

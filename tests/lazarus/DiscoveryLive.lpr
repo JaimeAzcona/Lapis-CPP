@@ -429,6 +429,7 @@ begin
     end;
     WriteLn(Format('  bases, %s: %d validated, %d reported, %d gaps with two programs of one name', [When_, Good, Reported, Gaps_]));
     if not Withdrawn and (Good = 0) then Fail('no base is validated');
+    if Reported = 0 then Fail('no base is reported');
   finally Shown_.Free; Wanted.Free; L.Free end;
 end;
 

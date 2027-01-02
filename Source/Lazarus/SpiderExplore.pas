@@ -728,6 +728,7 @@ begin
     else if Focus.Kind = nkFile then Result := Result + 'Code outside of functions.'
     else if not Open then Result := Result + 'Its file is not open. Open it to ask about this symbol.'
     else if not Known then Result := Result + 'The current outline does not have it at this place.'
+    else if Query.Kinds = [wrInherits] then Result := Result + 'Base clauses are read without an analysis.'
     else if Asked = 0 then Result := Result + 'Not asked about yet, or to be asked again, so there may be more.'
     else if Gaps > 0 then Result := Result + 'Asked, ' + Several(Gaps, 'question has', 'questions have') + ' no full answer.'
     else Result := Result + 'Asked, every question was answered.';
@@ -1011,7 +1012,7 @@ begin
   else if V[Center].Focus.IsFile then
     View.Summary := 'Around ' + V[Center].Focus.Name + '. Included by: ' + Counts(Into[Center], Center) +
       '. Includes: ' + Counts(OutOf[Center], Center) + '. Only open files are checked.'
-  else if V[Center].Asked = 0 then View.Summary := View.Summary + ' It was not fully asked about yet.'
+  else if (V[Center].Asked = 0) and (Query.Kinds <> [wrInherits]) then View.Summary := View.Summary + ' It was not fully asked about yet.'
   else if V[Center].Gaps > 0 then View.Summary := View.Summary + ' ' + Several(V[Center].Gaps, 'question has', 'questions have') + ' no full answer, so there may be more.';
   View.Summary := View.Summary + Apart;
   if not Query.Reports then View.Summary := View.Summary + LeftOut(Focused, True, True);
