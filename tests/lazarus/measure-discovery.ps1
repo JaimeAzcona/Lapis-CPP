@@ -6,8 +6,9 @@
 # Only item 9, the window: -Natural 0 -Forced 0. If the report asks for 20 more rounds, run
 # it again, then: python tests/lazarus/report_discovery.py <first folder> <second folder>
 # -Fault tick or paint puts a stall into each round, which the report must find.
+# The largest views of symbols: -Kinds cpp -Fault view -Rounds 0 -Natural 0 -Forced 0
 param([string[]]$Kinds = @('c','cpp','py'), [int]$Natural = 100, [int]$Forced = 30, [int]$Rounds = 20, [int]$Seed = 1,
-    [ValidateSet('', 'tick', 'paint')][string]$Fault = '',
+    [ValidateSet('', 'tick', 'paint', 'view')][string]$Fault = '',
     [string]$OutputDir, [string]$Clangd, [string]$PythonTools, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

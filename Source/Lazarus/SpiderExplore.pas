@@ -22,6 +22,7 @@ const
   ViewHub = 16;         // neighbours of one symbol in one direction, and after "Show more"
   ViewHubMore = 80;
   ViewStore = 16 * 1024 * 1024;
+  LinkVerbs: array[TLinkFamily] of String = ('uses', 'includes', 'imports', 'derives from');
 
 type
   TExploreMode = (emMap, emExplore, emTrace, emImpact);
@@ -36,6 +37,7 @@ type
     Reports: Boolean;                 // also what nobody has validated
     More: Boolean;
     FileSymbols: Boolean; // retain the M8.4 view inside a file
+    Inheritance: Boolean; // of symbols: which class derives from which, in place of the uses
     function Kinds: TRelations;
   end;
 
@@ -120,6 +122,7 @@ type
     Slot: TArray<Integer>;  // vertex to node of the view
     Chosen: TArray<Integer>; // pairs
     LinksOmitted: Integer;
+    Derivations: Integer; // at the centre, in a view that does not show them
     Skipped: TArray<Boolean>; // vertices that had no room, unless they are shown for another reason
     View: TExploreView;
     destructor Destroy; override;
@@ -145,6 +148,7 @@ type
     function LimitText(const Pass: TWebPass): String;
     function Counts(const List: TArray<Integer>; Self_: Integer): String;
     function Incomplete(const Vertices: TArray<Integer>): String;
+    function Apart: String;
     function LeftOut(const Vertices: TArray<Integer>; Reverse, Forwards: Boolean): String;
     procedure Map;
     procedure ExploreFile(Center: Integer);
@@ -184,6 +188,7 @@ begin
     if Start.IsFile then Exit(Files(Start));
     if Finish.IsFile then Exit(Files(Finish));
   end else if Center.IsFile and ((Mode = emImpact) or not FileSymbols) then Exit(Files(Center));
+  if Inheritance then Exit([wrInherits]);
   Result := [wrReferences, wrCalls];
 end;
 
@@ -411,8 +416,9 @@ begin
     for I := 0 to G.EdgeCount - 1 do begin
       if I and 63 = 0 then Look;
       E := G.Edges[I];
-      // Edges are sorted by their ends.
-      if (N = 0) or (Pairs[N - 1].Src <> Back[E.Src]) or (Pairs[N - 1].Dst <> Back[E.Dst]) then begin
+      // Edges are sorted by their ends, and then by their kinds.
+      if (N = 0) or (Pairs[N - 1].Src <> Back[E.Src]) or (Pairs[N - 1].Dst <> Back[E.Dst]) or
+         (FamilyOf(Pairs[N - 1].Kinds) <> FamilyOf([E.Kind])) then begin
         CountPlaces;
         Pairs[N] := Default(TPair);
         Pairs[N].Src := Back[E.Src];
@@ -664,9 +670,7 @@ end;
 function TBuilder.TitleOf(const P: TPair): String;
 var Style: TSpiderLinkStyle; Verb: String;
 begin
-  Verb := ' uses ';
-  if wrIncludes in P.Kinds then Verb := ' includes ';
-  if wrImports in P.Kinds then Verb := ' imports ';
+  Verb := ' ' + LinkVerbs[FamilyOf(P.Kinds)] + ' ';
   if P.Calls and (P.Sites[slValidated] = 0) then Verb := ' may call ';
   Result := V[P.Src].Focus.Name + Verb + V[P.Dst].Focus.Name;
   for Style := Low(Style) to High(Style) do
@@ -715,6 +719,8 @@ begin
   Out_ := Counts(OutOf[Vertex], Vertex);
   with V[Vertex] do begin
     Result := 'Used by: ' + In_ + LineEnding + 'Uses: ' + Out_ + LineEnding;
+    if Query.Kinds = [wrInherits] then
+      Result := 'Derived classes: ' + In_ + LineEnding + 'Base classes: ' + Out_ + LineEnding;
     if (Focus.Kind = nkFile) and (Query.Kinds = [wrIncludes]) then
       Result := 'Included by: ' + In_ + LineEnding + 'Includes: ' + Out_ + LineEnding + 'Open files only.'
     else if (Focus.Kind = nkFile) and (Query.Kinds = [wrImports]) then
@@ -777,7 +783,7 @@ begin
   for I := 0 to High(View.Links) do
     with View.Links[I] do Mix(View.Print, IntToStr(Source) + '>' + IntToStr(Target) + #1 + Title);
   for FileLink in View.FileLinks do begin
-    Mix(View.Print, FileLink.Source + '>' + FileLink.Target + IntToStr(Ord(wrIncludes in FileLink.Kinds) + 2 * Ord(wrImports in FileLink.Kinds)));
+    Mix(View.Print, FileLink.Source + '>' + FileLink.Target + IntToStr(Ord(FamilyOf(FileLink.Kinds))));
     for Style := Low(Style) to High(Style) do Mix(View.Print, IntToStr(FileLink.Sites[Style]));
   end;
 end;
@@ -786,6 +792,8 @@ end;
 procedure TBuilder.Seek(const Vertices: TArray<Integer>);
 var I: Integer;
 begin
+  // Base clauses are read without the user, and no question finds more derived classes.
+  if Query.Kinds = [wrInherits] then Exit;
   for I in Vertices do
     if V[I].Known and V[I].Open and (V[I].Asked = 0) and (V[I].Focus.Kind in [nkCallable, nkType, nkMember, nkVariable]) then
       View.Frontier := View.Frontier + [V[I].Focus];
@@ -821,6 +829,13 @@ begin
   Result := '';
   if wlDepth in Pass.Limits then Result := Result + ' It goes on beyond the chosen depth.';
   if Pass.Limits * [wlNodes, wlEdges, wlTime] <> [] then Result := Result + ' The search was stopped at its limit.';
+end;
+
+// So that nobody takes the uses of a class for everything.
+function TBuilder.Apart: String;
+begin
+  Result := '';
+  if Derivations > 0 then Result := ' ' + Several(Derivations, 'relationship', 'relationships') + ' to base or derived classes: choose Inheritance.';
 end;
 
 // Relationships at these symbols that were not followed.
@@ -864,7 +879,7 @@ begin
     N := 0;
     for I := 0 to High(Pairs) do
       with Pairs[I] do begin
-        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path) + IntToStr(Ord(wrIncludes in Kinds) + 2 * Ord(wrImports in Kinds));
+        Key := FileKey(V[Src].Focus.Path) + FileKey(V[Dst].Focus.Path) + IntToStr(Ord(FamilyOf(Kinds)));
         if not Known.TryGetValue(Key, K) then begin
           K := N;
           Inc(N);
@@ -904,7 +919,8 @@ begin
   SetLength(Depth, Count);
   Members := nil;
   for I := 0 to Count - 1 do
-    if V[I].Known and (V[I].Focus.Kind in [nkCallable, nkType, nkMember, nkVariable]) and (FileKey(V[I].Focus.Path) = Path) then begin
+    if V[I].Known and ((V[I].Focus.Kind = nkType) or
+         (not Query.Inheritance and (V[I].Focus.Kind in [nkCallable, nkMember, nkVariable]))) and (FileKey(V[I].Focus.Path) = Path) then begin
       Inside[I] := True;
       Members := Members + [I];
     end;
@@ -929,7 +945,8 @@ begin
   end;
   LinkShown([]);
   View.Center := -1;
-  View.Summary := ExtractFileName(V[Center].Focus.Path) + ': ' + Several(Length(Members), 'symbol', 'symbols') + '.';
+  View.Summary := ExtractFileName(V[Center].Focus.Path) + ': ' + IfThen(Query.Inheritance, Several(Length(Members), 'class or other type', 'classes and other types'),
+    Several(Length(Members), 'symbol', 'symbols')) + '.';
   if Members = nil then View.Summary := View.Summary + ' Its outline is not known. The file must be open.';
   if Outside > 0 then View.Summary := View.Summary + ' ' + Several(Outside, 'relationship leads', 'relationships lead') + ' to other files.';
   Seek(Members);
@@ -984,6 +1001,9 @@ begin
   LinkShown(Focused);
   View.Center := Center; // the slot, later
   View.Summary := 'Around ' + V[Center].Focus.Name + '. Used by: ' + Counts(Into[Center], Center) + '. Uses: ' + Counts(OutOf[Center], Center) + '.';
+  if Query.Kinds = [wrInherits] then
+    View.Summary := 'Around ' + V[Center].Focus.Name + '. Derived classes: ' + Counts(Into[Center], Center) +
+      '. Base classes: ' + Counts(OutOf[Center], Center) + '. Classes that derive from it elsewhere are not searched for.';
   for I in OutOf[Center] do if Pairs[I].Dst = Center then View.Summary := View.Summary + ' It also uses itself.';
   if Query.Kinds = [wrImports] then
     View.Summary := 'Around ' + V[Center].Focus.Name + '. Imported by: ' + Counts(Into[Center], Center) +
@@ -993,6 +1013,7 @@ begin
       '. Includes: ' + Counts(OutOf[Center], Center) + '. Only open files are checked.'
   else if V[Center].Asked = 0 then View.Summary := View.Summary + ' It was not fully asked about yet.'
   else if V[Center].Gaps > 0 then View.Summary := View.Summary + ' ' + Several(V[Center].Gaps, 'question has', 'questions have') + ' no full answer, so there may be more.';
+  View.Summary := View.Summary + Apart;
   if not Query.Reports then View.Summary := View.Summary + LeftOut(Focused, True, True);
   Capped := R.Validated.Limits + R.Incoming.Limits;
   if Query.Reports then Capped := Capped + R.Mixed.Limits + R.MixedIncoming.Limits;
@@ -1063,7 +1084,7 @@ begin
     Exit;
   end;
   if V[A].Focus.IsFile <> V[B].Focus.IsFile then begin
-    View.Summary := 'Select two files for a dependency route or two symbols for a use route.';
+    View.Summary := 'Select two files for a dependency route, or two symbols.';
     Exit;
   end;
   O := WebOptions(wmTrace);
@@ -1097,7 +1118,8 @@ begin
         Text := Text + RouteText(R.Mixed, 'Possible route through unverified reports');
       end;
     end;
-    Text := Text + ' It follows the source text. That a program ever runs this way is not known.';
+    if Query.Kinds = [wrInherits] then Text := Text + ' Each step is a base clause. It says nothing about calls or overriding.'
+    else Text := Text + ' It follows the source text. That a program ever runs this way is not known.';
     if Query.Direction = wdConnection then Text := Text + ' Steps can point either way, so this is a connection and no dependency.';
   end else begin
     // What was looked at shows where the user can ask further.
@@ -1188,7 +1210,11 @@ begin
       Text := Text + ')';
     end;
     Text := Text + '.' + LimitText(Pass);
-    if Unknown > 0 then Text := Text + ' ' + Several(Unknown, 'more use is', 'more uses are') + ' shown but not counted.';
+    if Unknown > 0 then
+      if Query.Inheritance then Text := Text + ' ' + Several(Unknown, 'more class is', 'more classes are') + ' shown but not counted.'
+      else Text := Text + ' ' + Several(Unknown, 'more use is', 'more uses are') + ' shown but not counted.';
+    Text := Text + Apart;
+    if Query.Kinds = [wrInherits] then Text := Text + ' Only derived classes, not the code that uses them or the functions that they override.';
     Text := Text + LeftOut(Visited, True, False);
     Seek(WithUnproven(Visited, True, False));
     if View.Frontier <> nil then Text := Text + ' ' + Several(Length(View.Frontier), 'symbol here was', 'symbols here were') + ' never asked about.';
@@ -1233,6 +1259,12 @@ begin
   SetLength(Layer, Count);
   SetLength(Skipped, Count);
   for I := 0 to Count - 1 do Layer[I] := Unplaced;
+  if (Query.Mode in [emExplore, emImpact]) and (Query.Kinds * [wrReferences] <> []) and not Query.Center.IsFile then begin
+    Center := VertexOf(Query.Center);
+    for I := 0 to High(Sketch.Facts) do
+      with Sketch.Facts[I] do
+        if (Kind = wrInherits) and not Outdated and ((Numbers[Src] = Center) or (Numbers[Dst] = Center)) then Inc(Derivations);
+  end;
   case Query.Mode of
     emMap: Map;
     emExplore: Explore;

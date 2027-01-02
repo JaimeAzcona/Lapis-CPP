@@ -1784,6 +1784,47 @@ begin
   finally V.Free; D.Free end;
 end;
 
+// What the largest views really take, against what they are charged for. The heap of this
+// thread stands for that of the worker.
+procedure TestMemory;
+var D: TDraft; Q: TExploreQuery; V: TExploreView; I: Integer; Mode: TExploreMode; Before, After: TFPCHeapStatus; Path: String; Peak: PtrUInt;
+begin
+  Path := StringOfChar('p', 90) + '.cpp:' + StringOfChar('n', 60);
+  D := TDraft.Create;
+  V := nil;
+  try
+    Before := GetFPCHeapStatus;
+    for I := 1 to SketchFacts div 2 do begin
+      D.Link(Path + IntToStr(I), Path + 'hub', I mod 3 = 0);
+      D.Link(Path + 'v' + IntToStr(I mod 97), Path + IntToStr(I));
+    end;
+    After := GetFPCHeapStatus;
+    WriteLn(Format('memory: a sketch of %d relationships and %d symbols takes %d KB', [Length(D.S.Facts), Length(D.S.Nodes), (After.CurrHeapUsed - Before.CurrHeapUsed) div 1024]));
+    for Mode := High(TExploreMode) downto Low(TExploreMode) do begin
+      Q := ExploreQuery(Mode);
+      Q.Center := D.Focus(Path + 'hub');
+      Q.Start := D.Focus(Path + 'v1');
+      Q.Finish := Q.Center;
+      Q.InDepth := 6;
+      Q.ImpactDepth := 6;
+      Q.Reports := True;
+      Q.More := True;
+      Before := GetFPCHeapStatus;
+      V := D.View(Q);
+      After := GetFPCHeapStatus;
+      Check(V <> nil, 'the view is there');
+      // The highest use so far. It counts what was there before, so the first one is exact.
+      Peak := After.MaxHeapUsed - Before.CurrHeapUsed;
+      WriteLn(Format('memory: view %d keeps %d KB, is charged %d KB, and its making took up to %d KB', [Ord(Mode),
+        (After.CurrHeapUsed - Before.CurrHeapUsed) div 1024, V.Accounted div 1024, Peak div 1024]));
+      Check(After.CurrHeapUsed - Before.CurrHeapUsed <= V.Accounted + 4096, 'no view takes more than it is charged for');
+      Check(Peak < 4 * ViewStore, 'what its making takes is bounded, too');
+      FreeAndNil(V);
+      Check(GetFPCHeapStatus.CurrHeapUsed <= Before.CurrHeapUsed + 4096, 'and all of it is given back');
+    end;
+  finally V.Free; D.Free end;
+end;
+
 procedure TestIncludes;
 const Source = '#include "api.h"'#10'#include "api.h"'#10'#include <api.h>'#10 +
     '#if FLAG'#10'#include "api.h"'#10'#include MACRO'#10'#endif'#10'#include "lost.h"'#10'#include <math.h>'#10'#include "API.h"'#10;
@@ -1956,8 +1997,409 @@ begin
   finally B.Free end;
 end;
 
+// What is written about classes, without any server.
+procedure TestBaseText;
+
+  // 'Derived:Base Base,...' with ? after what is not plain, and (why) after a doubtful head.
+  function Written(const Text: String; out Skipped: Integer; Only: Integer = 0): String;
+  var T: TCText; C: TBaseClause; W: TWrittenBase; Heads: TArray<TClassHead>;
+  begin
+    Result := '';
+    T := TCText.Create(Text, True);
+    try
+      for C in T.BaseClauses(Heads, Skipped, Only) do begin
+        if Result <> '' then Result := Result + ' ';
+        Result := Result + C.Head.Name + IfThen(C.Head.Doubt <> '', '!') + ':';
+        for W in C.Bases do begin
+          Check((W.At = 0) or (Copy(Text, W.At, Length(W.Name)) = W.Name), 'the place of ' + W.Name);
+          Result := Result + IfThen(Result[Length(Result)] <> ':', ',') + W.Name + IfThen(not W.Plain, '?');
+        end;
+        Check(Copy(Text, C.Head.At, Length(C.Head.Name)) = C.Head.Name, 'the place of ' + C.Head.Name);
+      end;
+    finally T.Free end;
+  end;
+
+  procedure Is_(const Text, Wanted: String; WantedSkipped: Integer = 0);
+  var Got: String; Skipped: Integer;
+  begin
+    Got := Written(Text, Skipped);
+    Check((Got = Wanted) and (Skipped = WantedSkipped), Format('%s: %s, %d', [Copy(Text, 1, 200), Got, Skipped]));
+  end;
+
+  function Heads(const Text: String): String;
+  var T: TCText; H: TClassHead; All: TArray<TClassHead>; N: Integer;
+  begin
+    Result := '';
+    T := TCText.Create(Text, True);
+    try
+      T.BaseClauses(All, N);
+      for H in All do Result := Result + IfThen(H.Alias, '=') + H.Name + IfThen(H.Doubt <> '', '!') + ' ';
+    finally T.Free end;
+  end;
+
+var I, Skipped: Integer; S: String; T: QWord;
+begin
+  Is_('struct A {}; struct B : A {};', 'B:A');
+  Is_('class B final : public virtual ns::A, private ::C { int x; };', 'B:A,C');
+  Is_('class [[nodiscard]] alignas(8) __declspec(dllexport) B : protected A {};', 'B:A');
+  Is_('struct final : A {};', 'final:A');
+  Is_('struct Out::In : A {};', 'In:A');
+  Is_('struct O { struct I : A {}; struct J : I {}; };', 'I:A J:I');
+  Is_('struct B : A<int>, C<(1 > 2)>::D, decltype(x) {};', 'B:A?,D?,decltype?');
+  Is_('template <class... T> struct B : T... {};', 'B!:T?');
+  Is_('template <class T = struct X> class B : public Box<T> {};', 'B!:Box?');
+  Is_('template <> struct B<int> : A {};', 'B!:A');
+  Is_('template <class T> struct O { struct I : A {}; }; struct P : A {};', 'I!:A P:A');
+  Is_('struct B : typename T::U {};', 'B:U?');
+  // None of these is a base clause.
+  Is_('struct S { struct T t : 3; enum class E : int { a }; enum F : char { b }; struct G : 4; };', '');
+  Is_('void f() { for (struct P p : all) { g(); } x ? a : b; } class Fwd; struct Use* p;', '');
+  Is_('/* struct B : A {}; */ // struct C : A {};'#10'const char* s = "struct D : A {};"; auto r = R"x(struct E : A {};)x";', '');
+  Is_('struct B /* : X */ : /* Y */ A // Z'#10'{};', 'B:A');
+  // The preprocessor makes it doubtful.
+  Is_('#if X'#10'struct B : A {};'#10'#endif'#10'struct C : A {};', 'B!:A? C:A');
+  Is_('struct B :'#10'#if X'#10' A'#10'#else'#10' C'#10'#endif'#10'{};', 'B!:C?');
+  Is_('#define A Other'#10'struct B : A {};', 'B:A?');
+  Is_('#define B Other'#10'struct B : A {};', 'B!:A');
+  Is_('struct EXPORT B : A {};', 'B:A');
+  Is_('struct B : WRAP(A) {};', 'B:WRAP?');
+  Is_('struct : A {} x;', '', 1);
+  // Cut off anywhere, it ends.
+  S := 'template <class T> struct B : public A<T>, C { struct I : B {}; using Q = A<int>; typedef struct { int x; } R; };';
+  for I := 1 to Length(S) do Written(Copy(S, 1, I), Skipped);
+  Check(Heads('struct A {}; using B = A; typedef A C; typedef struct { int i; } D; using N::E; using namespace M; struct F;' +
+    ' template <class T> using G = T; union U {}; enum class X { a };') = 'A =B =C =D =E =G! U ', 'other names: ' +
+    Heads('struct A {}; using B = A; typedef A C; typedef struct { int i; } D; using N::E; using namespace M; struct F;' +
+    ' template <class T> using G = T; union U {}; enum class X { a };'));
+  // Limits.
+  Is_(DupeString('struct B : A {};'#10, BaseClauseLimit + 3), Trim(DupeString('B:A ', BaseClauseLimit)), 3);
+  S := DupeString('struct B : A {};'#10, BaseClauseLimit + 3);
+  Check(Written(S, Skipped, Length(S) - 17 + 8) = 'B:A', 'the one that is asked for is beyond no limit');
+  S := 'struct B : A0';
+  for I := 1 to 40 do S := S + ', A' + IntToStr(I);
+  Is_(S + ' {};', 'B:A0,A1,A2,A3,A4,A5,A6,A7');
+  Is_(DupeString('struct B {};'#10, ClassLimit + 9) + 'struct C : B {};', 'C:B');
+  T := GetTickCount64;
+  Written(DupeString('struct B<', 30000), Skipped);
+  Written(DupeString('struct B : A<(', 20000), Skipped);
+  Written(DupeString('{ template < struct ', 15000), Skipped);
+  Check(GetTickCount64 - T < 1500, Format('text that never closes: %d ms', [GetTickCount64 - T]));
+end;
+
+// The direct bases of classes, from the hierarchy, the text and the definitions together.
+procedure TestBases;
+const Source =
+    'struct Base {};'#10 +                         // 1
+    'struct Other {};'#10 +                        // 2
+    'struct One : public Base {};'#10 +            // 3
+    'struct Two : public Base, virtual Other {};'#10 + // 4
+    'using Alias = Base;'#10 +                     // 5
+    'struct Three : Alias {};'#10 +                // 6
+    'struct Deep : One {};'#10 +                   // 7
+    'struct Fwd;'#10 +                             // 8
+    'struct Fwd {};'#10 +                          // 9
+    'struct Five : Fwd {};'#10 +                   // 10
+    'struct Lost : Missing {};'#10 +               // 11
+    'struct Held : Base, Box<int> {};'#10 +        // 12
+    '#if FLAG'#10 +                                // 13
+    'struct Six : Base {};'#10 +                   // 14
+    '#endif'#10;
+  Proved = 'Deep>One 7 V'#10'Five>Fwd 10 V'#10'Held>Base 12 V'#10'One>Base 3 V'#10'Six>Base 14'#10'Three>Base 6 V'#10'Two>Base 4 V'#10'Two>Other 4 V'#10;
+var B: TBench; S, G, W: String; I: Integer; Q: TExploreQuery; V: TExploreView; F: TWebFact; R: TSpiderReport; L: TFileLink;
+
+  // 'derived>base line V|old', sorted
+  function Bases(const Path: String = ''): String;
+  var R: TSpiderReport; L: TStringList; I, Facts, Seen: Integer; F: TWebFact;
+  begin
+    L := TStringList.Create;
+    try
+      L.Sorted := True;
+      L.Duplicates := dupError; // in one file nothing is there twice
+      if Path = '*' then L.Duplicates := dupAccept;
+      L.LineBreak := #10;
+      Facts := 0;
+      Seen := 0;
+      for R in B.D.Reports(False, 1000) do
+        if R.Relation = wrInherits then begin
+          Inc(Seen, Ord(R.Validated));
+          if (Path <> '') and (Path <> '*') and (ExtractFileName(R.Path) <> Path) then Continue;
+          L.Add(Format('%s>%s %d%s', [R.Source, R.Target, R.Line, IfThen(R.Validated, ' V') + IfThen(R.Outdated, ' old')]));
+          Check(not (R.Validated and R.Outdated), 'nothing outdated is validated');
+        end;
+      for I := 0 to B.D.Graph.FactCount - 1 do begin
+        F := B.D.Graph.Observation(I);
+        if F.Grade <> wgValidated then Continue;
+        Check((F.Kind = wrInherits) and (F.Support = wsProof) and (F.Proof <> '') and (F.ProofFence = B.D.Graph.Fence), 'only proofs of the current text');
+        Check(SameFileName(B.D.Graph.Nodes[F.Src].Source, B.D.Graph.Nodes[F.Dst].Source), 'and both in one file');
+        Inc(Facts);
+      end;
+      Check(Facts = Seen, 'the user sees what is stored');
+      Result := L.Text;
+    finally L.Free end;
+  end;
+
+  procedure Is_(const What, Wanted: String; const Path: String = '');
+  begin
+    S := Bases(Path);
+    Check(S = Wanted, What + ': ' + StringReplace(S, #10, ', ', [rfReplaceAll]) + '/ ' + String.Join(' | ', B.D.Gaps));
+  end;
+
+  function Reason(const Source, Target: String): String;
+  var R: TSpiderReport;
+  begin
+    Result := '';
+    for R in B.D.Reports(False, 1000) do
+      if (R.Relation = wrInherits) and (R.Source = Source) and (R.Target = Target) then Result := Result + R.Reason;
+  end;
+
+  procedure Again(const Commands, What: String);
+  begin
+    Command(Commands);
+    B.Edit('one\types.cpp', Source + '// ' + What + #10);
+    B.Settle(What);
+  end;
+
+  function Focus(const Name: String; Line: Integer): TSpiderFocus;
+  begin Result := B.D.FocusOn(Files + 'one\types.cpp', Name, Name, nkType, Line - 1, 7) end;
+
+  procedure Show;
+  begin
+    V.Free;
+    V := BuildView(B.D.Sketch, Q);
+  end;
+
+  function Titles: String;
+  var L: TStringList; I: Integer;
+  begin
+    L := TStringList.Create;
+    try
+      L.Sorted := True;
+      L.LineBreak := ';';
+      for I := 0 to High(V.Links) do L.Add(Copy(V.Links[I].Title, 1, Pos(#10, StringReplace(V.Links[I].Title, #13, #10, [rfReplaceAll]) + #10) - 1));
+      Result := L.Text;
+    finally L.Free end;
+  end;
+
+begin
+  V := nil;
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\types.cpp', Source);
+    B.Open('one\main.cpp', Main);
+    B.Settle('bases');
+    Is_('all kinds of classes', Proved);
+    G := String.Join(' | ', B.D.Gaps);
+    Check((Pos('Lost: ', G) > 0) and (Pos('Held: not confirmed as a direct base: Box', G) > 0), 'what is unknown is a gap: ' + G);
+    Check(Reason('Two', 'Other') = 'virtual base', 'virtual: ' + Reason('Two', 'Other'));
+    Check(Reason('Three', 'Base') = 'base through Alias', 'alias: ' + Reason('Three', 'Base'));
+    Check(Pos('condition of the preprocessor', Reason('Six', 'Base')) > 0, 'condition: ' + Reason('Six', 'Base'));
+    Check((Asked('typeHierarchy/subtypes') = 0) and (Asked(BasesMethod) = 7), 'one question for each class that has known bases: ' + IntToStr(Asked(BasesMethod)));
+    for I := 0 to B.D.Graph.FactCount - 1 do begin
+      F := B.D.Graph.Observation(I);
+      if F.Kind = wrInherits then Check((F.Site.Source = Files + 'one\types.cpp') and (F.Site.Limit > F.Site.First), 'each has its place in the base clause');
+    end;
+
+    // The views. Uses and derivations never come into one picture of symbols.
+    Q := ExploreQuery(emMap);
+    Show;
+    Check(Length(V.FileLinks) = 2, 'only inside of each file');
+    for L in V.FileLinks do
+      Check((L.Source = L.Target) and ((Pos('types', L.Source) > 0) = (L.Kinds = [wrInherits])), 'and each with its own family');
+    Q := ExploreQuery(emExplore);
+    Q.Center := Focus('One', 3);
+    Show;
+    Check((Length(V.Links) = 0) and (Pos('2 relationships to base or derived classes', V.Summary) > 0), 'the uses say that there is more: ' + V.Summary);
+    Q.Inheritance := True;
+    Show;
+    Check(Titles = 'Deep derives from One;One derives from Base;', 'one step: ' + Titles);
+    Check((Pos('Derived classes: 1 validated', V.Summary) > 0) and (Pos('Base classes: 1 validated', V.Summary) > 0), V.Summary);
+    Q.Center := B.D.FocusOn(Files + 'one\types.cpp', 'types.cpp', '', nkFile, 0, 0);
+    Q.FileSymbols := True;
+    Show;
+    Check((Length(V.Links) = 8) and (Pos('11 classes', V.Summary) > 0), 'all of the file: ' + V.Summary + Titles);
+    Q := ExploreQuery(emTrace);
+    Q.Start := Focus('Deep', 7);
+    Q.Finish := Focus('Base', 1);
+    Show;
+    Check(not V.Found, 'no use leads there');
+    Q.Inheritance := True;
+    Show;
+    Check(V.Found and (Titles = 'Deep derives from One;One derives from Base;') and (Pos('nothing about calls or overriding', V.Summary) > 0), 'route: ' + V.Summary);
+    Q.Start := Focus('Base', 1);
+    Q.Finish := Focus('Deep', 7);
+    Show;
+    Check(not V.Found, 'a base does not derive from the class');
+    Q.Direction := wdConnection;
+    Show;
+    Check(V.Found and (Pos('no dependency', V.Summary) > 0), 'but they are connected: ' + V.Summary);
+    Q := ExploreQuery(emImpact);
+    Q.Center := Focus('Base', 1);
+    Show;
+    Check((V.Direct = 0) and (Pos('choose Inheritance', V.Summary) > 0), 'no uses: ' + V.Summary);
+    Q.Inheritance := True;
+    Q.Reports := False;
+    Show;
+    Check((V.Direct = 4) and (V.Indirect = 1) and (Pos('Only derived classes', V.Summary) > 0), 'impact: ' + V.Summary);
+    Q.Reports := True;
+    Show;
+    Check((V.Direct = 5) and (Pos('Six', Titles) > 0) and (V.Frontier = nil), 'with the reports: ' + V.Summary);
+
+    // Answers that do not fit together.
+    Again(DefinitionMethod + '|around', 'a name that the server does not know in its place');
+    S := Bases;
+    Check((Pos('V', S) = 0) and (Pos('One>Base 3', S) > 0) and (Pos('not clear', Reason('One', 'Base')) > 0), 'two of three witnesses are a report: ' + S);
+    Again(DefinitionMethod + '|around'#10 + ClassMethod + '|around', 'names that stand for the class around them');
+    Is_('no name is confirmed', '');
+    Again(DefinitionMethod + '|shift|Base'#10, 'a definition in another line');
+    S := Bases;
+    Check(Pos('V', S) > 0, 'others stay');
+    Check((Pos('One>Base 3 V', S) = 0) and (Pos('Two>Base 4 V', S) = 0), 'one that is somewhere else is not validated: ' + S);
+    Again(BasesMethod + '|indirect', 'bases of the bases');
+    S := Bases;
+    Check(Pos('Deep>', S) = 0, 'an answer with another class than its parents is not used: ' + S);
+    Again(BasesMethod + '|twice', 'every base two times');
+    Is_('nothing of it is used', '');
+    Again(BasesMethod + '|broken', 'one base with no place');
+    Is_('not used either', '');
+    Again(BasesMethod + '|partial', 'one base less');
+    Is_('the others are right', 'Two>Base 4 V'#10);
+    Again(ClassMethod + '|orphan', 'no parents');
+    Is_('without them nothing is known', '');
+    Again(ClassMethod + '|number|One', 'a class of another number');
+    Check(Pos('V', Bases) > 0, 'its own number is nowhere used');
+    Again(ClassMethod + '|twice', 'two classes at one place');
+    Is_('which one is not known', '');
+    Again(BasesMethod + '|error', 'no answer');
+    Is_('an error is no base', '');
+    Check(Pos('base classes', String.Join(' ', B.D.Gaps)) > 0, 'but a gap');
+    Again(BasesMethod + '|huge', 'too much');
+    Is_('nor is too much', '');
+    Again('', 'as before');
+    Is_('as before', Proved);
+
+    // Another file.
+    B.Unsaved := 'main.cpp';
+    B.Run(700);
+    S := Bases;
+    Check(Pos('V', S) = 0, 'an unsaved other file withdraws it at once: ' + S);
+    Check((Pos('One>Base 3', S) > 0) and (Pos('main.cpp is not saved', Reason('One', 'Base')) > 0), 'and the report says why: ' + Reason('One', 'Base'));
+    B.Unsaved := 'types.cpp';
+    B.Edit('one\types.cpp', Source);
+    B.Settle('the file itself is not saved');
+    Is_('its own text is what the server reads', Proved);
+    B.Unsaved := '';
+    Q := ExploreQuery(emExplore);
+    Q.Center := Focus('One', 3);
+    Q.Inheritance := True;
+
+    // An edit: nothing that was there counts any more.
+    B.Edit('one\types.cpp', StringReplace(Source, 'One : public Base', 'One : public Other', []));
+    B.Tick;
+    S := Bases;
+    Check(Pos('V', S) = 0, 'outdated at once: ' + S);
+    Show;
+    Check(Pos('1 validated', V.Summary) = 0, 'in the view, too: ' + V.Summary);
+    B.Settle('another base');
+    S := Bases;
+    Check((Pos('One>Other 3 V', S) > 0) and (Pos('One>Base', S) = 0), 'the new base only: ' + S);
+    B.Edit('one\types.cpp', 'struct Base {};'#10);
+    B.Settle('no class derives any more');
+    for R in B.D.Reports(False) do Check((R.Relation <> wrInherits) or R.Outdated, 'nothing is left');
+  finally V.Free; B.Free end;
+
+  // Two programs with a class of the same name, and bases in other files.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    B.Open('one\types.cpp', 'struct Base {};'#10'struct One : Base {};'#10'struct Two : Far {};'#10);
+    B.Open('one\othertypes.cpp', #10#10'struct Base {};'#10'struct One : Base {};'#10);
+    B.Open('one\typesfar.h', 'struct Far {};'#10'struct Near : Far {};'#10);
+    B.Settle('two programs');
+    Is_('each has its own', 'One>Base 2 V'#10'Two>Far 3'#10, 'types.cpp');
+    Is_('and the other, too', 'One>Base 4 V'#10, 'othertypes.cpp');
+    Is_('a header is never validated', 'Near>Far 2'#10, 'typesfar.h');
+    Check((Pos('another file', Reason('Two', 'Far')) > 0) and (Pos('header', Reason('Near', 'Far')) > 0), 'and both say why');
+    Q := ExploreQuery(emMap);
+    V := BuildView(B.D.Sketch, Q);
+    try
+      I := 0;
+      for L in V.FileLinks do begin
+        Check(L.Kinds = [wrInherits], 'nothing else is here');
+        if L.Source = L.Target then Continue;
+        Inc(I);
+        Check((ExtractFileName(L.Source) = 'types.cpp') and (ExtractFileName(L.Target) = 'typesfar.h') and (L.Sites[slValidated] = 0), 'a report between files');
+      end;
+      Check(I = 1, 'one pair of files in the map');
+    finally V.Free end;
+    Command(BasesMethod + '|elsewhere');
+    B.Edit('one\types.cpp', 'struct Base {};'#10'struct One : Base {};'#10'struct Two : Far {};'#10'//'#10);
+    B.Settle('the base of the other program');
+    Is_('not one place of the two is believed', 'Two>Far 3'#10, 'types.cpp');
+    Check(Pos('One: not confirmed as a direct base: Base', String.Join(' ', B.D.Gaps)) > 0, 'it is a gap');
+    Command('');
+    B.Close('one\typesfar.h');
+    B.Settle('the file of a base is closed');
+    for R in B.D.Reports(False) do
+      if (R.Relation = wrInherits) and (R.Target = 'Far') then Check(not R.Validated, 'a closed file proves nothing');
+  finally B.Free end;
+
+  // The analysis asks about one class itself, also beyond the limit.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    W := 'struct Base {};'#10;
+    for I := 1 to BaseClauseLimit + 4 do W := W + 'struct C' + IntToStr(I) + ' : Base {};'#10;
+    B.Open('one\types.cpp', W);
+    B.Settle('many classes');
+    Check(Length(Bases.Split([#10])) - 1 = BaseClauseLimit, 'as many as the limit');
+    Check(Pos('4 base clauses', String.Join(' ', B.D.Gaps)) > 0, 'the others are a gap: ' + String.Join(' ', B.D.Gaps));
+    B.Start('one\types.cpp', BaseClauseLimit + 5, 9);
+    Check(B.Await([asComplete, asIncomplete]), 'it ends');
+    S := Bases;
+    Check(Pos(Format('C%d>Base %d V', [BaseClauseLimit + 4, BaseClauseLimit + 5]), S) > 0, 'the one that the user asks about: ' + S);
+    Check(Pos('1 direct base is validated', B.D.Status) > 0, B.D.Status);
+    Command(BasesMethod + '|delay|400');
+    B.Start('one\types.cpp', BaseClauseLimit + 4, 9);
+    B.Run(150);
+    B.D.Cancel;
+    B.Run(700);
+    Check((B.D.State = asCancelled) and (Pos(Format('C%d>', [BaseClauseLimit + 3]), Bases) = 0), 'cancelled, nothing comes later');
+    Command('');
+    B.D.Resume;
+    Check(B.Await([asComplete, asIncomplete]), 'it goes on');
+    Check(Pos(Format('C%d>Base %d V', [BaseClauseLimit + 3, BaseClauseLimit + 4]), Bases) > 0, 'and finds it');
+  finally B.Free end;
+
+  // Many classes in many files do not take the questions that the uses need.
+  B := TBench.Create(False);
+  try
+    B.D.OnUnsaved := B.IsUnsaved;
+    W := 'struct Base {};'#10;
+    for I := 1 to BaseClauseLimit do W := W + 'struct C' + IntToStr(I) + ' : Base {};'#10;
+    for I := 1 to 7 do B.Open('one\types' + IntToStr(I) + '.cpp', W);
+    B.Open('one\main.cpp', Main);
+    B.Open('one\other.cpp', Other);
+    B.Settle('many files with classes');
+    Check((Pos('use middle leaf main.cpp 6 3', B.Found(False)) > 0) and (Pos('use other leaf other.cpp 3 3', B.Found(False)) > 0), 'the uses are there: ' + B.Found(False));
+    Check(Pos('not fully asked about, there are too many questions', String.Join(' ', B.D.Gaps)) > 0, 'and what was not asked is a gap: ' + String.Join(' ', B.D.Gaps));
+    I := Length(Bases('*').Split([#10])) - 1;
+    Check((I > BaseQuestions div 4) and (I < 7 * BaseClauseLimit), 'some classes, not all: ' + IntToStr(I));
+  finally B.Free end;
+
+  // Python has no such question, and C has no such classes.
+  B := TBench.Create(False);
+  try
+    B.Open('one\types.py', 'class A: pass'#10'class B(A): pass'#10);
+    B.Open('one\types.c', 'struct Base {};'#10'struct One : Base {};'#10);
+    I := Asked(ClassMethod);
+    B.Settle('other languages');
+    Check((Asked(ClassMethod) = I) and (Bases = ''), 'nothing is asked');
+  finally B.Free end;
+end;
+
 type TPart = record Name: String; Run: procedure end;
-const Parts: array[0..22] of TPart = (
+const Parts: array[0..25] of TPart = (
   (Name: 'gate'; Run: TestGate), (Name: 'names'; Run: TestNames), (Name: 'passive'; Run: TestPassive),
   (Name: 'analysis'; Run: TestAnalysis), (Name: 'interrupted'; Run: TestInterrupted), (Name: 'cancel'; Run: TestCancel),
   (Name: 'edit'; Run: TestEdit), (Name: 'faults'; Run: TestFaults), (Name: 'stuck'; Run: TestStuck),
@@ -1965,7 +2407,7 @@ const Parts: array[0..22] of TPart = (
   (Name: 'symbols'; Run: TestTwoSymbols), (Name: 'honest'; Run: TestHonest), (Name: 'many'; Run: TestManyFiles),
   (Name: 'text'; Run: TestText), (Name: 'pytext'; Run: TestPythonText), (Name: 'validated'; Run: TestValidated),
   (Name: 'python'; Run: TestPython), (Name: 'kept'; Run: TestKept), (Name: 'views'; Run: TestViews), (Name: 'includes'; Run: TestIncludes),
-  (Name: 'imports'; Run: TestImports));
+  (Name: 'imports'; Run: TestImports), (Name: 'memory'; Run: TestMemory), (Name: 'basetext'; Run: TestBaseText), (Name: 'bases'; Run: TestBases));
 
 var I, Before: Integer; Only: String; T: QWord; Failed: Boolean;
 begin

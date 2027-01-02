@@ -71,6 +71,7 @@ function RelationText(Kind: TRelation): String;
 begin
   if Kind = wrIncludes then Exit('includes');
   if Kind = wrImports then Exit('imports');
+  if Kind = wrInherits then Exit('derives from');
   if Kind = wrCalls then Result := 'may call' else Result := 'uses';
 end;
 

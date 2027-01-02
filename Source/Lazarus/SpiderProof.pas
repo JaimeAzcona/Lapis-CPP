@@ -15,6 +15,9 @@ uses SysUtils, StrUtils, Generics.Collections;
 const
   IncludeLimit = 128;
   ImportLimit = 8;
+  ClassLimit = 2048;     // heads of classes and other names of types, in one file
+  BaseClauseLimit = 16;  // classes of one file that are asked about by themselves
+  WrittenBaseLimit = 8;  // bases of one class
 
 type
   TImportSite = record
@@ -26,6 +29,24 @@ type
     Literal: String;
     Unconditional: Boolean;
   end;
+  // A class with a body, or another name for a type: what a name in a base clause can
+  // stand for. Doubt: why nothing about it is validated, or ''.
+  TClassHead = record
+    At: Integer; // of its name
+    Name, Doubt: String;
+    Alias: Boolean;
+  end;
+  TWrittenBase = record
+    At: Integer; // of the last name in it, 0 for none
+    Name, Words: String; // Words: such as 'public virtual'
+    Plain: Boolean; // only names and ::
+  end;
+  TBaseClause = record
+    Head: TClassHead;
+    Bases: TArray<TWrittenBase>;
+    Skipped: Integer; // bases beyond the limit
+  end;
+
   // Reads the text once. All places are bytes from 1.
   TCText = class
   private type
@@ -51,6 +72,10 @@ type
     property Unclear: Boolean read FUnclear;
     destructor Destroy; override;
     function NameAt(At: Integer): String;
+    // What is written about classes. It says nothing about what a name means. Skipped:
+    // clauses beyond the limit or without a name. Only: no other clause than that of the
+    // class whose name is there.
+    function BaseClauses(out Heads: TArray<TClassHead>; out Skipped: Integer; Only: Integer = 0): TArray<TBaseClause>;
     // Whether the place comes after the head of the function whose name is at NameAt.
     function InBody(const Name: String; At, Site: Integer): Boolean;
     // Why the use of Target at Site in Caller is not shown as validated, or ''.
@@ -362,6 +387,231 @@ begin
   Result := 0;
   for K := 0 to FAsides - 1 do
     if FAside[K].First = At then Exit(FAside[K].Last) else if FAside[K].First > At then Exit;
+end;
+
+function TCText.BaseClauses(out Heads: TArray<TClassHead>; out Skipped: Integer; Only: Integer): TArray<TBaseClause>;
+var
+  Next, At, NextAside, Count, Clauses, Depth, TypedefDepth, LastAt: Integer;
+  Kind: Char;         // #0: the end, n: a name, 0: a number, q: ::, else the character
+  Tok, Last: String;  // Last: the name directly before, or ''
+  Odd: Boolean;       // a directive or a text was passed
+  Template: Boolean;  // what follows belongs to one
+  Inside: TArray<Boolean>; // of each open brace, whether it is in a template
+  List: TArray<TBaseClause>;
+
+  procedure Step;
+  var First: Integer;
+  begin
+    Last := '';
+    if Kind = 'n' then begin Last := Tok; LastAt := At end;
+    Tok := '';
+    Kind := #0;
+    while Next <= Length(FText) do begin
+      while (NextAside < FAsides) and (FAside[NextAside].Last < Next) do Inc(NextAside);
+      if (NextAside < FAsides) and (FAside[NextAside].First <= Next) then begin
+        Odd := Odd or (FText[FAside[NextAside].First] <> '/');
+        Next := FAside[NextAside].Last + 1;
+      end else if FText[Next] <= ' ' then Inc(Next)
+      else Break;
+    end;
+    At := Next;
+    if Next > Length(FText) then Exit;
+    Kind := FText[Next];
+    First := Next;
+    Inc(Next);
+    if Kind in ['0'..'9'] then begin
+      while (Next <= Length(FText)) and ((FText[Next] in Letters + ['.']) or
+        ((FText[Next] = '''') and (Next < Length(FText)) and (FText[Next + 1] in Letters))) do Inc(Next);
+      Kind := '0';
+    end else if Kind in Letters then begin
+      while (Next <= Length(FText)) and (FText[Next] in Letters) do Inc(Next);
+      Kind := 'n';
+      Tok := Copy(FText, First, Next - First);
+    end else if (Kind = ':') and (Next <= Length(FText)) and (FText[Next] = ':') then begin
+      Inc(Next);
+      Kind := 'q';
+    end;
+  end;
+
+  procedure SkipRound; // behind the bracket that closes this one
+  var Open: Integer;
+  begin
+    Open := 0;
+    repeat
+      if Kind in ['(', '[', '{'] then Inc(Open) else if Kind in [')', ']', '}'] then Dec(Open);
+      Step;
+    until (Open <= 0) or (Kind = #0);
+  end;
+
+  procedure SkipAngles; // stays at what cannot be in there
+  var Open: Integer;
+  begin
+    Open := 0;
+    repeat
+      case Kind of
+        '(', '[', '{': begin SkipRound; Continue end;
+        '<': Inc(Open);
+        '>': Dec(Open);
+        ';', ')', '}': Exit;
+      end;
+      Step;
+    until (Open <= 0) or (Kind = #0);
+  end;
+
+  function Head(const AName: String; APlace: Integer; AAlias, Special: Boolean): TClassHead;
+  begin
+    Result.Name := AName;
+    Result.At := APlace;
+    Result.Alias := AAlias;
+    Result.Doubt := '';
+    if FUnclear then Result.Doubt := 'the text is not understood well enough'
+    else if Conditional(APlace) then Result.Doubt := 'it depends on a condition of the preprocessor'
+    else if FNames.ContainsKey(AName) then Result.Doubt := 'the name is also a macro'
+    else if Special or Template or ((Depth > 0) and Inside[Depth - 1]) then Result.Doubt := 'it belongs to a template'
+    else if Odd and not AAlias then Result.Doubt := 'a directive or a text is in its head';
+    if Count >= ClassLimit then Exit;
+    if Count = Length(Heads) then SetLength(Heads, Count * 2 + 32);
+    Heads[Count] := Result;
+    Inc(Count);
+  end;
+
+  // Behind the colon. False if this is no base clause, as with a field of some bits.
+  function Written(var C: TBaseClause): Boolean;
+  var B: TWrittenBase; Number: Integer;
+  begin
+    Number := 0;
+    Result := False;
+    repeat
+      Step;
+      B := Default(TWrittenBase);
+      B.Plain := True;
+      while not (Kind in [',', '{']) do
+        case Kind of
+          'n': begin
+            if MatchStr(Tok, ['public', 'protected', 'private', 'virtual']) then B.Words := Trim(B.Words + ' ' + Tok)
+            else if MatchStr(Tok, ['class', 'struct', 'typename', 'template']) then B.Plain := False
+            else begin
+              if Last <> '' then B.Plain := B.Plain and MatchStr(Last, ['public', 'protected', 'private', 'virtual']);
+              B.Name := Tok;
+              B.At := At;
+              B.Plain := B.Plain and not FNames.ContainsKey(Tok) and not Conditional(At);
+            end;
+            Step;
+          end;
+          'q': Step;
+          '<': begin B.Plain := False; SkipAngles end;
+          '(', '[': begin B.Plain := False; SkipRound end;
+          '.': begin B.Plain := False; Step end; // all bases of a pack
+        else Exit end;
+      if Number < WrittenBaseLimit then C.Bases := C.Bases + [B] else Inc(C.Skipped);
+      Inc(Number);
+    until Kind = '{';
+    Result := True;
+  end;
+
+  procedure ClassHead;
+  var Name: String; Place: Integer; Special, Good: Boolean; C: TBaseClause;
+  begin
+    Name := '';
+    Place := 0;
+    Special := False;
+    Odd := False;
+    Step;
+    repeat
+      case Kind of
+        'n':
+          if MatchStr(Tok, ['alignas', '__declspec', '__attribute__', '__attribute']) then begin
+            Step;
+            if Kind = '(' then SkipRound;
+          end else begin
+            if (Tok <> 'final') or (Name = '') then begin Name := Tok; Place := At end;
+            Step;
+          end;
+        'q': Step;
+        '[': SkipRound;
+        '<': begin
+          if Name = '' then Exit;
+          SkipAngles;
+          Special := True;
+        end;
+        ':', '{': begin
+          C := Default(TBaseClause);
+          Good := Kind = '{';
+          if not Good then begin
+            if not Written(C) then Exit;
+            if (Only = 0) and ((Name = '') or (Clauses >= BaseClauseLimit)) then Inc(Skipped)
+            else Good := (Name <> '') and ((Only = 0) or (Place = Only));
+          end;
+          if Name <> '' then begin
+            C.Head := Head(Name, Place, False, Special);
+            if Good and (C.Bases <> nil) then begin List := List + [C]; Inc(Clauses) end;
+          end;
+          Template := Template or Special; // for what is in its body
+          Exit;
+        end;
+      else Exit end;
+    until False;
+  end;
+
+begin
+  Heads := nil;
+  List := nil;
+  Inside := nil;
+  Skipped := 0;
+  Count := 0;
+  Clauses := 0;
+  Depth := 0;
+  TypedefDepth := -1;
+  NextAside := 0;
+  Next := 1;
+  At := 0;
+  LastAt := 0;
+  Kind := #0;
+  Last := '';
+  Tok := '';
+  Odd := False;
+  Template := False;
+  Step;
+  while Kind <> #0 do
+    case Kind of
+      '{': begin
+        if Depth = Length(Inside) then SetLength(Inside, Depth * 2 + 32);
+        Inside[Depth] := Template or ((Depth > 0) and Inside[Depth - 1]);
+        Inc(Depth);
+        Template := False;
+        Step;
+      end;
+      '}': begin
+        if Depth > 0 then Dec(Depth);
+        Step;
+      end;
+      ';': begin
+        if (TypedefDepth = Depth) and (Last <> '') then Head(Last, LastAt, True, False);
+        if TypedefDepth >= Depth then TypedefDepth := -1;
+        Template := False;
+        Step;
+      end;
+      'n':
+        if Tok = 'template' then begin
+          Template := True;
+          Step;
+          if Kind = '<' then SkipAngles;
+        end else if Tok = 'enum' then begin
+          Step;
+          if (Tok = 'class') or (Tok = 'struct') then Step;
+        end else if (Tok = 'class') or (Tok = 'struct') or (Tok = 'union') then ClassHead
+        else if Tok = 'typedef' then begin
+          TypedefDepth := Depth;
+          Step;
+        end else if Tok = 'using' then begin
+          Step;
+          if Tok = 'namespace' then Continue;
+          while (Kind = 'q') or ((Kind = 'n') and (Tok <> 'class') and (Tok <> 'struct')) do Step;
+          if (Kind in ['=', ';', ',']) and (Last <> '') then Head(Last, LastAt, True, False);
+        end else Step;
+    else Step end;
+  SetLength(Heads, Count);
+  Result := List;
 end;
 
 // Braces are also in default arguments, in values of members, and in types.

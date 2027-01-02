@@ -1,11 +1,11 @@
 # Builds and runs DiscoveryLive: what Spiderweb learns from the real clangd and Pyright,
 # against the hand-written truths in tests/lazarus/semantics. Shows no window and writes
 # only below third_party/out/DiscoveryLive. Exit code 0 means that every check passed.
-#   powershell -File tests/lazarus/test-discovery-live.ps1 [-Only c,cpp,py] [-NoBuild]
-# c, cpp and py take about three minutes, as they run side by side. The others
+#   powershell -File tests/lazarus/test-discovery-live.ps1 [-Only bases,c,cpp,py] [-NoBuild]
+# bases, c, cpp and py take about three minutes, as they run side by side. The others
 # (c-attack, cpp-attack, py-attack, c-blind, cpp-blind, py-blind) were never used to
 # correct the engine. What a server gets wrong in them is printed and is no failure.
-param([string[]]$Only = @('c','cpp','py'), [string]$Clangd, [string]$PythonTools, [switch]$NoBuild, [int]$Seconds = 900)
+param([string[]]$Only = @('bases','c','cpp','py'), [string]$Clangd, [string]$PythonTools, [switch]$NoBuild, [int]$Seconds = 900)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot | Split-Path -Parent
 $sdk = "$root\third_party\lazarus\sdk\{app}"; $bin = "$sdk\fpc\3.2.2\bin\x86_64-win64"

@@ -286,8 +286,10 @@ uses fpjson, FpcJsonAccess, LspDocuments;
 function PassiveDecision(const Server, Method, Path, Params: String; DocumentBytes: Integer; Unsent: Boolean): TPassiveDecision;
 begin
   // Hierarchy expansion and references can search the workspace. A small
-  // answer does not bound their server execution.
-  if not ((Method = 'textDocument/documentLink') and (Server = 'clangd')) and
+  // answer does not bound their server execution. The direct bases of a class are an
+  // exception in clangd: the syntax tree names them, and it only looks up these few.
+  if not ((Server = 'clangd') and ((Method = 'textDocument/documentLink') or
+       (Method = 'textDocument/prepareTypeHierarchy') or (Method = 'typeHierarchy/supertypes'))) and
      (Method <> 'textDocument/documentSymbol') and
      (Method <> 'textDocument/prepareCallHierarchy') and
      (Method <> 'textDocument/definition') and

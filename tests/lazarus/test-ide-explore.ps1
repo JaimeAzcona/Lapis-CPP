@@ -1,5 +1,5 @@
 ﻿# Exploring relationships in the real IDE with the real clangd and Pyright: the map of the
-# files, the surroundings of a symbol, routes, impact, navigation, history, edits, cancelling
+# files, the surroundings of a symbol, routes, impact, base classes, navigation, history, edits, cancelling
 # and exit. The IDE runs on its own hidden desktop, so nothing appears on the user's screen.
 #   powershell -File tests/lazarus/test-ide-explore.ps1 [-Exe <IDE built with LAPIS_SPIDER_SEMANTICS>]
 # Without -Exe it builds one in third_party/out/IDE-semantics. The ordinary program has no
@@ -42,7 +42,11 @@ Add-Type -Namespace Lapis -Name Pause -MemberDefinition '
 [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);'
 $script:failed = 0
 function Check([bool]$ok, [string]$what) {
-    if ($ok) { "PASS $what" } else { $script:failed++; "FAIL $what" }
+    if ($ok) { "PASS $what"; return }
+    $script:failed++
+    "FAIL $what"
+    # What the window showed then, for a failure that does not come again.
+    try { "  status: $(Status)"; "  view: $(Summary)"; Shot "failed-$script:failed" } catch { "  no picture: $_" }
 }
 function Wait-For([scriptblock]$test, [int]$ms = 5000) {
     $end = [DateTime]::UtcNow.AddMilliseconds($ms)
@@ -63,14 +67,20 @@ foreach ($d in $demo, $profile_) { [void][IO.Directory]::CreateDirectory($d) }
 $chain = "int low(int a) { return a; }`r`nint mid(int a) { return low(a) + low(a + 1); }`r`nint top(int a) { return mid(a); }`r`n" +
     "int pong(int a);`r`nint ping(int a) { return a ? pong(a - 1) : top(a); }`r`nint pong(int a) { return ping(a); }`r`nint alone(int a) { return a; }`r`n"
 [IO.File]::WriteAllText("$demo\chain.c", $chain)
+# A hierarchy of classes: two bases, one of them virtual, another name, and a base in a header.
+$animals = "#include `"living.h`"`r`nstruct Animal { virtual int legs() { return 4; } };`r`nstruct Swimmer { int depth; };`r`n" +
+    "struct Bird : public Animal { int legs() override { return 2; } };`r`nstruct Duck : Bird, virtual Swimmer {};`r`n" +
+    "using Pet = Animal;`r`nstruct Dog : Pet {};`r`nstruct Moss : Living {};`r`nint count(Duck *d) { return d->legs(); }`r`n"
+[IO.File]::WriteAllText("$demo\animals.cpp", $animals)
+[IO.File]::WriteAllText("$demo\living.h", "#pragma once`r`nstruct Living { int age; };`r`n")
 [IO.File]::WriteAllText("$demo\supplier.py", "def value():`n    return 1`n")
 [IO.File]::WriteAllText("$demo\tool.py", "def leaf():`n    return 1`n`n`ndef branch():`n    return leaf()`n`n`ndef trunk():`n    return branch()`n`nimport supplier as local`nfrom supplier import value as val`n")
-[IO.File]::WriteAllLines("$demo\Explore.dev", @('[Project]', 'Name=Explore', 'UnitCount=5', 'Type=1',
-    '[Unit1]', 'FileName=main.cpp', '[Unit2]', 'FileName=report.cpp', '[Unit3]', 'FileName=shapes.cpp', '[Unit4]', 'FileName=shapes.h', '[Unit5]', 'FileName=report.h'))
+[IO.File]::WriteAllLines("$demo\Explore.dev", @('[Project]', 'Name=Explore', 'UnitCount=7', 'Type=1',
+    '[Unit1]', 'FileName=main.cpp', '[Unit2]', 'FileName=report.cpp', '[Unit3]', 'FileName=shapes.cpp', '[Unit4]', 'FileName=shapes.h', '[Unit5]', 'FileName=report.h', '[Unit6]', 'FileName=animals.cpp', '[Unit7]', 'FileName=living.h'))
 [IO.File]::WriteAllLines("$profile_\devcpp.ini", @('[Options]', 'UseClangd=1', 'UseCMake=0', "ClangdPath=$Clangd", 'Dark=1', 'Style=10',
     '[Python]', 'UsePyright=1', "NodePath=$PythonTools\node.exe", "PyrightPath=$PythonTools\package\langserver.index.js"))
 
-$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Explore.dev`" `"$demo\report.cpp`" `"$demo\shapes.cpp`" `"$demo\supplier.py`" `"$demo\tool.py`" `"$demo\main.cpp`" `"$demo\chain.c`"" -WorkingDirectory $demo -PassThru
+$p = Start-Process $Exe -ArgumentList "-c `"$profile_`" `"$demo\Explore.dev`" `"$demo\report.cpp`" `"$demo\shapes.cpp`" `"$demo\animals.cpp`" `"$demo\supplier.py`" `"$demo\tool.py`" `"$demo\main.cpp`" `"$demo\chain.c`"" -WorkingDirectory $demo -PassThru
 $children = @()
 try {
     $null = $p.Handle
@@ -94,7 +104,7 @@ try {
     function Status { $s = Windows '*' | Where-Object { [IdeInput]::Title($_) -match '^(Outlines of|Asking about|Cancelled:|No language server)|every question was answered|is incomplete|no name at the cursor' } | Select-Object -First 1
         if ($s) { [IdeInput]::Title($s) } else { '' } }
     # The text that tells what the view shows.
-    function Summary { $s = Windows '*' | Where-Object { [IdeInput]::Title($_) -match '^(Around |Relationships found|No route|Validated route|Possible route|Potential dependents|Choose a symbol|From |To |Select a symbol|Both ends|The text has changed|The relationships of|[\w.]+: \d+ symbol)' -and [IdeInput]::Class($_) -match 'Static' } | Select-Object -First 1
+    function Summary { $s = Windows '*' | Where-Object { [IdeInput]::Title($_) -match '^(Around |Relationships found|No route|Validated route|Possible route|Potential dependents|Choose a symbol|From |To |Select a symbol|Both ends|The text has changed|The relationships of|[\w.]+: \d+ (symbol|class))' -and [IdeInput]::Class($_) -match 'Static' } | Select-Object -First 1
         if ($s) { [IdeInput]::Title($s) } else { '' } }
     function Sees([string]$pattern, [int]$ms = 15000) { Wait-For { $script:saw = Summary; $script:saw -match $pattern } $ms }
     function Lists { @([IdeInput]::Children($main) | Where-Object { [IdeInput]::Class($_) -eq 'SysListView32' -and [IdeInput]::IsWindowVisible($_) } | Sort-Object { [IdeInput]::Bounds($_).T }) }
@@ -126,6 +136,13 @@ try {
     }
     function File-Name { ([IdeInput]::Title($main) -replace ' - Lapis\+\+.*$', '' | Split-Path -Leaf) }
     function Quiet { Wait-For { $script:said = Status; $said -match 'every question was answered|is incomplete' } 60000 | Out-Null; Start-Sleep -Milliseconds 700 }
+    # Each symbol on the way takes some questions, and only a few are sent in a second. The
+    # number of tries says nothing then, so it is the time that is limited.
+    function Ask-Until([string]$pattern) {
+        $watch = [Diagnostics.Stopwatch]::StartNew(); $times = 0
+        while (!(Sees $pattern 1500) -and $watch.ElapsedMilliseconds -lt 60000) { Press-Button 'Ask further'; $times++; Quiet }
+        "  asked further $times times, $($watch.ElapsedMilliseconds) ms"
+    }
     function Put-Caret([int]$line, [int]$back) {
         [IdeInput]::Key($main, 0x24, $true, $false, $false)
         for ($i = 1; $i -lt $line; $i++) { [IdeInput]::Key($main, 0x28, $false, $false, $false) }
@@ -144,7 +161,7 @@ try {
     Check (Wait-For { Windows 'Explore from here' 'Button' } 10000) 'the explorer appears'
     $script:panel = [IdeInput]::GetParent([IdeInput]::GetParent((Windows 'Explore from here' 'Button' | Select-Object -First 1)))
     Check (Wait-For { (Status) -match '^Outlines of (\d+) of \1 open files' } 60000) "the outlines are there: $(Status)"
-    Check (Sees 'Relationships found in 6 of 6 open files.*drawn') "the map: $saw"
+    Check (Sees 'Relationships found in 7 of 7 open files.*drawn') "the map: $saw"
     Start-Sleep -Milliseconds 1500
     Shot 'map'
     $rows = @([LapisIde]::ListViewRows((Lists)[0], 1))
@@ -284,7 +301,7 @@ try {
     Press-Button 'Trace to here'
     Check (Sees 'route') "a route is looked for: $saw"
     Quiet
-    for ($i = 0; $i -lt 6 -and !(Sees '^Validated route' 1500); $i++) { Press-Button 'Ask further'; Quiet }
+    Ask-Until '^Validated route'
     Check (Sees '^Validated route of 3 steps: ping → top → mid → low\..*not known' 3000) "found through a cycle: $saw"
     Shot 'trace'
     Choose 1 1
@@ -297,7 +314,7 @@ try {
     Check (Sees '^No route from main to scale.*unverified') "reports are not followed by themselves: $saw"
     Shot 'trace-none'
     Press-Button 'Follow unverified reports'
-    for ($i = 0; $i -lt 6 -and !(Sees '^Possible route' 1500); $i++) { Press-Button 'Ask further'; Quiet }
+    Ask-Until '^Possible route'
     Check (Sees '^Possible route through unverified reports of 4 steps: main → print_all → summary → area → scale' 3000) "only when the user wants it: $saw"
     Shot 'trace-reports'
 
@@ -307,7 +324,7 @@ try {
     Check (Sees '^Potential dependents of low.*: 1 direct, 1 indirect in 1 file \(chain\.c\)') "impact by validated uses: $saw"
     Check ($saw -match 'beyond the chosen depth' -and $saw -match 'does not make a change safe') 'and what it does not know'
     Choose 1 5
-    for ($i = 0; $i -lt 6 -and !(Sees '1 direct, 3 indirect' 1500); $i++) { Press-Button 'Ask further'; Quiet }
+    Ask-Until '1 direct, 3 indirect'
     Check (Sees '1 direct, 3 indirect' 3000) "deeper, and the cycle ends: $saw"
     Shot 'impact'
     Pick 'alone'
@@ -319,9 +336,73 @@ try {
     Check (Sees 'dependents of scale.*unverified') "another file: $saw"
     Press-Button 'Follow unverified reports'
     Choose 1 5
-    for ($i = 0; $i -lt 6 -and !(Sees '1 direct, 3 indirect in 3 files' 1500); $i++) { Press-Button 'Ask further'; Quiet }
+    Ask-Until '1 direct, 3 indirect in 3 files'
     Check (Sees '1 direct, 3 indirect in 3 files' 3000) "across files with reports: $saw"
     Shot 'impact-reports'
+
+    # Base classes. They are known without any analysis, and the uses never show them.
+    Pick 'Duck'
+    Press-Button 'Explore from here'
+    Check (Sees '^Around Duck.*Used by:.*2 relationships to base or derived classes: choose Inheritance') "the uses of a class say that there is more: $saw"
+    Quiet
+    Choose 3 1
+    Check (Sees '^Around Duck\. Derived classes: none.*Base classes: 2 validated') "two bases: $saw"
+    Focus-Canvas
+    Key 0x27
+    Check (Says '^(\+ )?(Bird|Swimmer) ') "Right goes to a base: $spoke"
+    Key 0x20
+    Check (Says '^Duck derives from (Bird|Swimmer), validated') "and Space to the base clause: $spoke"
+    Start-Sleep -Milliseconds 400
+    Check ([bool]((Rows) -match '^Duck \| derives from \| (Bird|Swimmer) \| animals\.cpp:5.*validated with')) "with its place: $((Rows) -join ' / ')"
+    Shot 'bases'
+    Key 0x1B
+    Pick 'Dog'
+    Press-Button 'Explore from here'
+    Check (Sees '^Around Dog.*Base classes: 1 validated') "through another name, and still inheritance: $saw"
+    Pick 'Moss'
+    Press-Button 'Explore from here'
+    Check (Sees '^Around Moss.*Base classes: 1 (reported|not followed)') "a base in a header is not validated: $saw"
+    Pick 'Duck'
+    Press-Button 'Trace from here'
+    Pick 'Animal'
+    Press-Button 'Trace to here'
+    Check (Sees '^Validated route of 2 steps: Duck → Bird → Animal\..*nothing about calls or overriding') "a route of base clauses: $saw"
+    Shot 'bases-trace'
+    Choose 2 0
+    Check (Sees '^No route from Duck to Animal') "which is no route of uses: $saw"
+    Choose 2 1
+    Pick 'Animal'
+    Press-Button 'Impact of this'
+    Check (Sees '^Potential dependents of Animal.*: 2 direct, 1 indirect in 1 file \(animals\.cpp\).*Only derived classes') "what derives from it: $saw"
+    Shot 'bases-impact'
+    Press-Button 'Workspace'
+    Check (Sees '^Relationships found') 'the map once more'
+    Select-MapFile 'animals.cpp'
+    Press-Button 'Explore from here'
+    Check (Sees '^animals\.cpp: ') "the file: $saw"
+    Press-Button 'Workspace'
+    Select-MapFile 'main.cpp' # the map keeps this one for the end
+    Press-Button 'Forward'
+    Check (Sees '^animals\.cpp: ') "and back to it: $saw"
+    Choose 4 1
+    Check (Sees '^animals\.cpp: \d+ classes') "only its classes: $saw"
+    Shot 'bases-file'
+    Pick 'Bird'
+    Press-Button 'Explore from here'
+    Check (Sees '^Around Bird') "one of them: $saw"
+    Show-File 'animals.cpp'
+    [IdeInput]::Key($main, 0x24, $true, $false, $false)
+    [IdeInput]::Type($main, '/* new */ ')
+    [IdeInput]::Key($main, 0x0D, $false, $false, $false)
+    Focus-Canvas
+    Choose 3 1
+    Check (Wait-For { (Rows) -match '^Bird \| derives from \| Animal \| animals\.cpp:5.*(?<!not )validated with' } 60000) "after an edit it is validated again by itself, one line below: $((Rows) -join ' / ')"
+    Show-File 'animals.cpp'
+    function Dirty { [bool]([IdeInput]::Children($main) | Where-Object { [IdeInput]::Class($_) -eq 'SysTabControl32' -and @([LapisIde]::TabCaptions($_)) -contains 'animals.cpp *' }) }
+    for ($i = 0; $i -lt 40 -and (Dirty); $i++) { [IdeInput]::Key($main, 0x5A, $true, $false, $false); Start-Sleep -Milliseconds 60 }
+    Check (!(Dirty)) 'that edit is undone'
+    Focus-Canvas
+    Start-Sleep -Milliseconds 2500 # the outlines are read again
 
     # An edit.
     Pick 'mid'

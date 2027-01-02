@@ -1369,7 +1369,7 @@ function TSpiderPane.LinkKey(Index: Integer): String;
 begin
   Result := '';
   if (Index < 0) or (FScene = nil) or (Index > High(FScene.Links)) then Exit;
-  with FScene.Links[Index] do Result := FScene.Nodes[Source].Key + #1 + FScene.Nodes[Target].Key + #1 + IntToStr(Ord(wrIncludes in Kinds) + 2 * Ord(wrImports in Kinds));
+  with FScene.Links[Index] do Result := FScene.Nodes[Source].Key + #1 + FScene.Nodes[Target].Key + #1 + IntToStr(Ord(FamilyOf(Kinds)));
 end;
 
 // Answers come in while the user looks at a link. It stays selected.

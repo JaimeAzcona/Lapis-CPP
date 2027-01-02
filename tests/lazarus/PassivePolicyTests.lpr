@@ -30,6 +30,11 @@ begin
   Check(PassiveDecision('clangd', 'textDocument/definition', 'a', '{}', 262145) = pdWorkload, 'large C++');
   Check(PassiveDecision('Pyright', 'textDocument/definition', 'a', '{}', 65537) = pdWorkload, 'large Python');
   Check(PassiveDecision('Pyright', 'textDocument/typeDefinition', 'a', '{}', 1024) = pdWorkload, 'Python type definition');
+  Check(PassiveDecision('clangd', 'textDocument/prepareTypeHierarchy', 'a', '{}', 1024) = pdEligible, 'C++ class');
+  Check(PassiveDecision('clangd', 'typeHierarchy/supertypes', 'a', '{}', 1024) = pdEligible, 'direct bases');
+  Check(PassiveDecision('clangd', 'typeHierarchy/supertypes', 'a', StringOfChar('x', 4097), 1024) = pdWorkload, 'a class with a large hierarchy');
+  Check(PassiveDecision('clangd', 'typeHierarchy/subtypes', 'a', '{}', 1024) = pdExplicitOnly, 'derived classes');
+  Check(PassiveDecision('Pyright', 'typeHierarchy/supertypes', 'a', '{}', 1024) <> pdEligible, 'no Python classes');
   Check(PassiveDecision('unknown', 'textDocument/definition', 'a', '{}', 1024) = pdUnknownServer, 'unknown server');
   Check(PassiveDecision('clangd', 'workspace/symbol', 'a', '{}', 1024) = pdExplicitOnly, 'unknown method');
   WriteLn('Passive policy checks: ', Checks);

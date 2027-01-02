@@ -12,6 +12,11 @@
 // have the name of a function there, too, and in Python no place of the file may bind the
 // name again. It never says that a call happens.
 //
+// The direct bases of a C++ class are validated in the same way, and without the user: the
+// type hierarchy, a name in the base clause and what it is defined as must agree. The
+// hierarchy alone is not enough. With two programs in one folder clangd names the base
+// that has the same name in the other one.
+//
 // An analysis that the user started ends when it is done or when the user cancels it.
 // The editor, typing and a hidden graph only make it wait. A change of any text makes
 // all earlier reports outdated, and the analysis then asks again from its beginning.
@@ -35,6 +40,7 @@ const
   DiscoveryFileLimit = 64;   // open files looked at, the active one first
   DiscoveryNames = 64;       // definitions asked for one file
   DiscoveryQuestions = 256;  // without the user, until a text changes
+  BaseQuestions = 96;        // of them before those about names, for the bases of classes
   AnalysisQuestions = 512;   // for one analysis, repeated ones included
   AnalysisItems = 4;         // symbols followed when a place has several
   AnalysisSites = 500;       // stored for one answer
@@ -126,7 +132,10 @@ type
     // qkSite, qkTarget, qkSyntax (C++) and qkMarks (Python): for a check. qkVerdict: asks
     // nobody, it compares the answers.
     TQuestionKind = (qkOutline, qkDefinition, qkReferences, qkPrepare, qkIncoming, qkOutgoing, qkSite, qkTarget,
-      qkSyntax, qkMarks, qkVerdict, qkLinks, qkImport);
+      qkSyntax, qkMarks, qkVerdict, qkLinks, qkImport,
+      // The class, its direct bases, and for each name in its base clause where that is
+      // defined and, if that is no class, which one it stands for.
+      qkClass, qkBases, qkBaseName, qkBaseType);
     TQuestion = class
       Kind: TQuestionKind;
       Explicit: Boolean;
@@ -137,6 +146,7 @@ type
       Item: String; // of the call hierarchy, as the server wrote it
       Epoch: Int64; // when it was thought of
       Attempts, Waits: Integer;
+      Check, Base: Integer; // the number of a TClassCheck, and which of its bases
       NotBefore: QWord;
       Ticket: Int64;
       // The answer, until it is stored.
@@ -154,6 +164,9 @@ type
       Outline: TArray<TOutlineSymbol>;
       Seek: Boolean; // its names are still to be read
       ImportGaps: Integer;
+      SeekBases: Boolean;
+      Heads: TArray<TClassHead>; // classes and other names of types, in the order of the text
+      BaseGaps: Integer; // classes beyond the limit, or without a name
       Unasked: Integer; // names beyond the limit
     end;
     TSeed = record
@@ -178,6 +191,25 @@ type
       Definition, Present, Third: TWitness; // Third: qkSyntax or qkMarks, C needs none
       Marks: TArray<TPoint>; // the places of the target in this file, X is the column
       Judged, Good: Boolean;
+    end;
+    // What is asked about the base clause of one class. All of it belongs to one epoch.
+    TClassCheck = class
+      Id: Integer;
+      Explicit, Done, Shut: Boolean; // Shut: a base is in a file that is not open
+      Path, Name, Doubt, Lacks: String;
+      Line, Column, Size, Good: Integer; // Good: validated ones
+      Left: Integer; // names without an answer
+      Parents: TArray<String>; // symbols of the direct bases, by the syntax tree
+      Supers: array of record
+        Name, Symbol, Path: String;
+        Line, Column: Integer;
+      end;
+      Bases: array of record
+        Name, Words, Path: String; // Path and place: of the definition of the name
+        Plain, Found: Boolean;
+        Line, Column, Size, DefLine, DefColumn: Integer;
+        Super: Integer; // in Supers, or -1
+      end;
     end;
     // How far the first of FStoring has come.
     TProgress = record
@@ -210,7 +242,7 @@ type
     FStamp, FContent, FLeases, FEpoch: Int64;
     FHeld: TArray<Int64>; // connections seen at the last look
     FSequence: QWord;
-    FPassiveCount, FQuestionCount, FDone, FGaps: Integer;
+    FPassiveCount, FBaseCount, FQuestionCount, FDone, FGaps: Integer;
     FSeed: TSeed;
     FState: TAnalysisState;
     FProblem: String;
@@ -232,6 +264,9 @@ type
     FDenial: String; // the first of them, and why
     FNextLook: QWord;
     FLinkProofs: Boolean;
+    FClasses: TObjectList<TClassCheck>;
+    FClassNumber: Integer;
+    FBaseProofs: Boolean;
     FProof: TCText; // of FText, or the next one
     FPyProof: TPyText;
     FRenew: String; // a file that the server has to read again first
@@ -273,6 +308,7 @@ type
     function Ask(Question: TQuestion): Boolean;
     procedure PumpAnalysis;
     procedure PumpPassive;
+    procedure CountPassive(Question: TQuestion; By: Integer);
     procedure Receive(Ticket: Int64; Outcome: TGraphOutcome; Reply: TGraphReply);
     procedure Failed(Question: TQuestion; Outcome: TGraphOutcome; const Error: String);
     // Storing the largest answer takes some 40 ms, so each tick does a small part of it.
@@ -283,6 +319,13 @@ type
     procedure SeekImports(F: TFile);
     function ImportStep(Question: TQuestion): Boolean;
     function LinksStep(Question: TQuestion): Boolean;
+    procedure SeekBases(F: TFile; Only: Integer = 0);
+    procedure AskClass(Check: TClassCheck; Kind: TQuestionKind; Line, Column, Size: Integer; const Item: String = ''; Base: Integer = 0);
+    function ClassStep(Question: TQuestion): Boolean;
+    procedure StoreBases(Check: TClassCheck; Explicit: Boolean);
+    function BaseRefusal(Check: TClassCheck; F: TFile; Base: Integer): String;
+    function OutlinedType(F: TFile; const Name: String; Line, Column: Integer): Boolean;
+    function ValidBases: Integer; // of the class that the analysis is about
     function DefinitionStep(Question: TQuestion): Boolean;
     function ReferencesStep(Question: TQuestion): Boolean;
     function PrepareStep(Question: TQuestion): Boolean;
@@ -391,6 +434,8 @@ const
   OutgoingMethod = 'callHierarchy/outgoingCalls';
   SyntaxMethod = 'textDocument/ast'; // of clangd
   MarksMethod = 'textDocument/documentHighlight';
+  ClassMethod = 'textDocument/prepareTypeHierarchy';
+  BasesMethod = 'typeHierarchy/supertypes';
   ValidatedMethod = 'direct use'; // of a validated fact, in place of a request
 
 // Which methods the graph may use with which server. Nothing while the gate is closed.
@@ -415,16 +460,20 @@ const
   Letters = ['A'..'Z', 'a'..'z', '0'..'9', '_', #128..#255];
   MethodOf: array[TSpiderDiscovery.TQuestionKind] of String =
     (OutlineMethod, DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod,
-     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod, LinksMethod, DefinitionMethod);
+     DefinitionMethod, PrepareMethod, SyntaxMethod, MarksMethod, ValidatedMethod, LinksMethod, DefinitionMethod,
+     ClassMethod, BasesMethod, DefinitionMethod, ClassMethod);
   FeatureOf: array[TSpiderDiscovery.TQuestionKind] of TLspFeature =
     (lfDocumentSymbol, lfDefinition, lfReferences, lfCallHierarchy, lfCallHierarchy, lfCallHierarchy,
-     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition, lfDocumentLink, lfDefinition);
+     lfDefinition, lfCallHierarchy, lfSyntaxTree, lfHighlight, lfDefinition, lfDocumentLink, lfDefinition,
+     lfTypeHierarchy, lfTypeHierarchy, lfDefinition, lfTypeHierarchy);
   RelationOf: array[TSpiderDiscovery.TQuestionKind] of TRelation =
     (wrContains, wrReferences, wrReferences, wrCalls, wrCalls, wrCalls, wrReferences, wrReferences, wrReferences,
-     wrReferences, wrReferences, wrIncludes, wrImports);
+     wrReferences, wrReferences, wrIncludes, wrImports, wrInherits, wrInherits, wrInherits, wrInherits);
   TitleOf: array[TSpiderDiscovery.TQuestionKind] of String =
     ('outline', 'definition', 'references', 'possible calls', 'possible callers', 'possible calls',
-     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use', 'includes', 'imports');
+     'check of a use', 'check of a use', 'check of a use', 'check of a use', 'check of a use', 'includes', 'imports',
+     'base classes', 'base classes', 'base classes', 'base classes');
+  PassiveKinds = [wrIncludes, wrImports, wrInherits]; // asked for without the user, whatever is analyzed
 
 function SemanticPermit(Session: TLspSession; const Method: String): Boolean;
 begin
@@ -432,7 +481,8 @@ begin
     (SameText(Session.ServerName, 'clangd') or SameText(Session.ServerName, 'Pyright')) and
     ((Method = OutlineMethod) or (Method = DefinitionMethod) or (Method = ReferencesMethod) or
      (Method = PrepareMethod) or (Method = IncomingMethod) or (Method = OutgoingMethod) or
-     (Method = SyntaxMethod) or (Method = MarksMethod) or ((Method = LinksMethod) and (Session.ServerName = 'clangd')));
+     (Method = SyntaxMethod) or (Method = MarksMethod) or
+     (((Method = LinksMethod) or (Method = ClassMethod) or (Method = BasesMethod)) and (Session.ServerName = 'clangd')));
 end;
 
 { Text }
@@ -726,6 +776,7 @@ begin
   FFailed := TQuestions.Create;
   FStoring := TQuestions.Create;
   FChecks := TObjectList<TCheck>.Create;
+  FClasses := TObjectList<TClassCheck>.Create;
   FScopes := TDictionary<String, Boolean>.Create;
   FAnswered := TDictionary<String, Boolean>.Create;
   FInquired := TDictionary<String, Integer>.Create;
@@ -755,6 +806,7 @@ begin
   FFailed.Free;
   FStoring.Free;
   FChecks.Free;
+  FClasses.Free;
   FProof.Free;
   FScopes.Free;
   FAnswered.Free;
@@ -848,6 +900,8 @@ procedure TSpiderDiscovery.ForgetPassive;
 var I: Integer; Tickets: TArray<Int64>; Ticket: Int64;
 begin
   FPassive.Clear;
+  for I := FClasses.Count - 1 downto 0 do
+    if not FClasses[I].Explicit and not FClasses[I].Done then FClasses.Delete(I);
   Tickets := nil;
   for I := FAsked.Count - 1 downto 0 do
     if not FAsked[I].Explicit then begin
@@ -873,12 +927,15 @@ begin
     Inc(FEpoch);
     FLinkProofs := False;
     for F in FOpen do F.LinkWitness := False;
+    FBaseProofs := False;
+    FClasses.Clear;
     FStoring.Clear;
     FProgress := Default(TProgress);
     DropLines;
     // What else depends on the change is not known, so nothing stays current.
     FGraph.Invalidate('');
     FPassiveCount := 0;
+    FBaseCount := 0;
     FAnswered.Clear;
     FInquired.Clear;
     if (FGraph.AccountedBytes > DiscoveryStore div 2) or (FGraph.CoverageCount > 8192) then begin
@@ -907,6 +964,7 @@ begin
         FRewritten.AddOrSetValue(FileKey(Path), FEpoch);
         F.Outline := nil;
         F.Outlined := 0;
+        F.Heads := nil;
       end;
       Kept.Add(F);
     end;
@@ -927,7 +985,10 @@ begin
         Q.Path := F.Path;
         Q.Epoch := FEpoch;
         FPassive.Add(Q);
-      end else F.Seek := True;
+      end else begin
+        F.Seek := True;
+        F.SeekBases := True;
+      end;
   if Outdated then
     case FState of
       asRunning: RestartAnalysis;
@@ -966,7 +1027,7 @@ begin
   QueryPerformanceCounter(Began);
   try
     Refresh;
-    if FLinkProofs or (FValidated > 0) or (FKept <> nil) then LookAgain;
+    if FLinkProofs or FBaseProofs or (FValidated > 0) or (FKept <> nil) then LookAgain;
     Digest;
     if FRenew <> '' then Renew;
     if FVisible then begin
@@ -1131,7 +1192,7 @@ begin
 end;
 
 procedure TSpiderDiscovery.BeginAnalysis;
-var F: TFile; Session: TLspSession;
+var F: TFile; Session: TLspSession; Place_: Integer;
 
   procedure Add(Kind: TQuestionKind; const Path: String);
   var Q: TQuestion;
@@ -1171,6 +1232,12 @@ begin
   Add(qkDefinition, FSeed.Path);
   Add(qkReferences, FSeed.Path);
   Add(qkPrepare, FSeed.Path);
+  F := FileOf(FSeed.Path);
+  if (F <> nil) and UseContext(F.Path) then begin
+    ReadLines(F.Path);
+    if Offset(FSeed.Line, FSeed.Column, Place_) then SeekBases(F, Place_);
+    DropLines;
+  end;
   Changed;
 end;
 
@@ -1195,6 +1262,12 @@ begin
     end;
   FFrontier.Clear;
   FFailed.Clear;
+  for I := FClasses.Count - 1 downto 0 do
+    if FClasses[I].Explicit and not FClasses[I].Done then begin
+      // It took the place of the question that is asked without the user.
+      if FileOf(FClasses[I].Path) <> nil then FileOf(FClasses[I].Path).SeekBases := FEnabled;
+      FClasses.Delete(I);
+    end;
   FChecks.Clear;
   FUnchecked := 0;
   FValidated := 0;
@@ -1351,8 +1424,14 @@ begin
   Conclude;
 end;
 
+procedure TSpiderDiscovery.CountPassive(Question: TQuestion; By: Integer);
+begin
+  Inc(FPassiveCount, By);
+  if Question.Kind in [qkClass, qkBases, qkBaseName, qkBaseType] then Inc(FBaseCount, By);
+end;
+
 procedure TSpiderDiscovery.PumpPassive;
-var I, N: Integer; Q: TQuestion; Next: TQuestions; F: TFile;
+var Later: Boolean; I, N: Integer; Q: TQuestion; Next: TQuestions; F: TFile;
 begin
   if not FEnabled then Exit;
   // The analysis comes first, but not while all of it waits for a server that does not
@@ -1363,21 +1442,24 @@ begin
   end;
   // One file for each tick. A long one takes some ms.
   for F in FOpen do
-    if F.Seek then begin SeekNames(F); Exit end;
+    if F.Seek then begin SeekNames(F); Exit end
+    else if F.SeekBases and (F.Outlined = FEpoch) then begin SeekBases(F); Exit end;
   if (FPassive.Count = 0) or (FPassiveCount >= DiscoveryQuestions) then Exit;
   // A batch only opens when it can be used at once.
   if Clock < LspActivity + QWord(FBroker.Limits.QuietMs) then Exit;
   for Q in FAsked do if not Q.Explicit then Exit;
   Next := TQuestions.Create(False);
   try
-    for Q in FPassive do
-      if (Next.Count < 4) and (Clock >= Q.NotBefore) then Next.Add(Q);
+    // Many classes do not take the place of everything else. What has begun is finished.
+    for Later := False to True do
+      for Q in FPassive do
+        if (Next.Count < 4) and (Clock >= Q.NotBefore) and (((Q.Kind = qkClass) and (FBaseCount >= BaseQuestions)) = Later) then Next.Add(Q);
     if Next.Count = 0 then Exit;
     N := Next.Count;
     FBroker.BeginBatch(N);
     for I := 0 to N - 1 do begin
       Q := FPassive.Extract(Next[I]);
-      Inc(FPassiveCount);
+      CountPassive(Q, 1);
       if not Ask(Q) then Failed(Q, goOverloaded, '');
     end;
   finally Next.Free end;
@@ -1413,7 +1495,7 @@ begin
     // changed, Refresh has thrown the question away or does so in the next tick.
     goPreempted, goStale, goCancelled:
       if Q.Explicit then FFrontier.Insert(0, Q)
-      else begin FPassive.Insert(0, Q); Dec(FPassiveCount) end;
+      else begin FPassive.Insert(0, Q); CountPassive(Q, -1) end;
   else
     Error := '';
     if Reply <> nil then Error := Reply.Error;
@@ -1439,7 +1521,7 @@ begin
     // Nothing was sent. The server owes an older answer or is not connected.
     goUnavailable, goDisconnected: begin
       Inc(Question.Waits);
-      if not Question.Explicit then Dec(FPassiveCount);
+      if not Question.Explicit then CountPassive(Question, -1);
       if not Question.Explicit or (Question.Waits < AnalysisWaits) then begin Again(5000); Exit end;
       Answer := anUnavailable;
       Reason := 'the language server does not answer';
@@ -1453,7 +1535,11 @@ begin
       Answer := anUnsupported;
       Reason := 'the language server does not offer it, or it cannot be stopped safely';
     end;
-    goDeferred: begin Answer := anUnrequested; Reason := 'the file is too large to ask without you' end;
+    goDeferred: begin
+      Answer := anUnrequested;
+      Reason := 'the file is too large to ask without you';
+      if Question.Kind = qkBases then Reason := 'the bases of the bases are too many to ask without you';
+    end;
     goOversized: Reason := 'the answer was too large';
     goInvalid: Reason := 'the answer could not be read';
     goError: begin
@@ -1517,6 +1603,7 @@ begin
     qkPrepare: Result := PrepareStep(Question);
     qkSite, qkTarget, qkSyntax, qkMarks: Result := WitnessStep(Question);
     qkVerdict: Result := VerdictStep(Question);
+    qkClass, qkBases, qkBaseName, qkBaseType: Result := ClassStep(Question);
   else Result := CallsStep(Question) end;
 end;
 
@@ -1694,7 +1781,7 @@ begin
   if Fact.Site.Limit <= Fact.Site.First then Fact.Site.Limit := Fact.Site.First + 1;
   Fact.Site.OriginalRange := Format('%d:%d-%d:%d', [Line, Column, EndLine, EndColumn]);
   Fact.Provider := FSession.ServerName;
-  if Question.Explicit and (Fact.Provider = 'clangd') and not SameFileName(FGraph.Nodes[Dst].Source, Path) then FAcross := True;
+  if Question.Explicit and (Relation <> wrInherits) and (Fact.Provider = 'clangd') and not SameFileName(FGraph.Nodes[Dst].Source, Path) then FAcross := True;
   Fact.Method := MethodOf[Question.Kind];
   Fact.Session := QWord(FSession.Lease);
   Fact.Support := wsReport;
@@ -1706,9 +1793,15 @@ begin
 end;
 
 function TSpiderDiscovery.ScopeOf(Question: TQuestion): String;
+var C: TClassCheck;
 begin
   Result := TitleOf[Question.Kind];
   if Question.Kind = qkVerdict then Exit(ValidatedMethod + '|' + FConfig + '|' + FRoot + '|' + Question.Path + '|' + SeedKey);
+  // All of one class under one name, so that its result takes the place of a gap.
+  if Question.Kind in [qkClass, qkBases, qkBaseName, qkBaseType] then
+    for C in FClasses do
+      if C.Id = Question.Check then
+        Exit(Result + '|' + IntToStr(C.Line) + ':' + IntToStr(C.Column) + '|' + FConfig + '|' + FRoot + '|' + C.Path);
   if Question.Kind in [qkSite, qkTarget, qkSyntax, qkMarks, qkImport] then
     Result := Result + '|' + IntToStr(Ord(Question.Kind)) + '|' + IntToStr(Question.Line) + ':' + IntToStr(Question.Column)
   else if Question.Kind in [qkIncoming, qkOutgoing] then
@@ -1914,6 +2007,7 @@ begin
   for I := FPassive.Count - 1 downto 0 do
     if (FPassive[I].Kind = qkOutline) and SameFileName(FPassive[I].Path, F.Path) then FPassive.Delete(I);
   F.Seek := FEnabled;
+  F.SeekBases := FEnabled;
   Result := True;
 end;
 
@@ -2178,6 +2272,328 @@ begin
     Store(Question, wrIncludes, ScopeOf(Question), Facts, Question.Seen, Mapped, Question.Skipped > 0);
     Result := True;
   end;
+end;
+
+{ Base classes }
+
+// Thinks of the classes to ask about: those with a base clause. Only: the class of the
+// analysis, by the place of its name.
+procedure TSpiderDiscovery.SeekBases(F: TFile; Only: Integer);
+var Text: TCText; C: TBaseClause; K: TClassCheck; I, N, Skipped: Integer; Known: Boolean;
+
+  function Place(At: Integer; const Name: String; out Line, Column, Size: Integer): Boolean;
+  var S: String; Low_, High_: Integer;
+  begin
+    Low_ := 0;
+    High_ := High(FLines);
+    while Low_ < High_ do
+      if FLines[(Low_ + High_ + 1) div 2] <= At then Low_ := (Low_ + High_ + 1) div 2 else High_ := (Low_ + High_ + 1) div 2 - 1;
+    Line := Low_;
+    Result := LineText(Line, S) and TryLspOffset(S, At - FLines[Line] + 1, Column, FSession.Encoding) and
+      TryLspOffset(S, At - FLines[Line] + 1 + Length(Name), Size, FSession.Encoding);
+    if Result then Dec(Size, Column);
+  end;
+
+begin
+  if Only = 0 then begin F.SeekBases := False; F.BaseGaps := 0 end;
+  if not UseContext(F.Path) or (FSession.ServerName <> 'clangd') or (ExtractFileExt(F.Path) = '.c') or
+     (FSession.DocumentSnapshotBytes(F.Path) > LongestText) then Exit;
+  ReadLines(F.Path);
+  Text := nil;
+  try
+    if (Pos(':', FText) = 0) or ((Pos('class', FText) = 0) and (Pos('struct', FText) = 0)) then Exit;
+    Text := TCText.Create(FText, True);
+    N := 0;
+    for C in Text.BaseClauses(F.Heads, Skipped, Only) do begin
+      K := TClassCheck.Create;
+      if not Place(C.Head.At, C.Head.Name, K.Line, K.Column, K.Size) then begin K.Free; Inc(Skipped); Continue end;
+      Known := False;
+      for I := FClasses.Count - 1 downto 0 do
+        if (FClasses[I].Path = F.Path) and (FClasses[I].Line = K.Line) and (FClasses[I].Column = K.Column) then
+          if Only = 0 then begin
+            Known := True;
+            // No text has changed, so the answers stay. But the file of a base can be open now.
+            if FClasses[I].Shut then StoreBases(FClasses[I], False);
+          end else FClasses.Delete(I);
+      if Known then begin K.Free; Continue end;
+      Inc(FClassNumber);
+      K.Id := FClassNumber;
+      K.Explicit := Only > 0;
+      K.Path := F.Path;
+      K.Name := C.Head.Name;
+      K.Doubt := C.Head.Doubt;
+      if C.Skipped > 0 then K.Lacks := Several(C.Skipped, 'base is', 'bases are') + ' beyond the limit; ';
+      SetLength(K.Bases, Length(C.Bases));
+      for I := 0 to High(C.Bases) do
+        with K.Bases[I] do begin
+          Name := C.Bases[I].Name;
+          Words := C.Bases[I].Words;
+          Plain := C.Bases[I].Plain;
+          Super := -1;
+          if (Name = '') or not Place(C.Bases[I].At, Name, Line, Column, Size) then Size := 0;
+        end;
+      FClasses.Add(K);
+      if K.Explicit then AskClass(K, qkClass, K.Line, K.Column, K.Size)
+      else begin
+        // In the order of the text, before the names, and after the outlines of all files.
+        AskClass(K, qkClass, K.Line, K.Column, K.Size);
+        I := 0;
+        while (I < FPassive.Count) and (FPassive[I].Kind in [qkOutline, qkClass]) and (FPassive[I].Check <> K.Id) do Inc(I);
+        FPassive.Move(FPassive.Count - 1, I);
+      end;
+      Inc(N);
+    end;
+    if Only = 0 then F.BaseGaps := Skipped;
+  finally
+    Text.Free;
+    DropLines;
+  end;
+end;
+
+procedure TSpiderDiscovery.AskClass(Check: TClassCheck; Kind: TQuestionKind; Line, Column, Size: Integer; const Item: String; Base: Integer);
+var Q: TQuestion;
+begin
+  Q := TQuestion.Create;
+  Q.Kind := Kind;
+  Q.Explicit := Check.Explicit;
+  Q.Path := Check.Path;
+  Q.Name := Check.Name;
+  Q.Line := Line;
+  Q.Column := Column;
+  Q.Size := Size;
+  Q.Owner := -1;
+  Q.Item := Item;
+  Q.Check := Check.Id;
+  Q.Base := Base;
+  Q.Epoch := FEpoch;
+  if Check.Explicit then FFrontier.Add(Q)
+  else if Kind = qkClass then FPassive.Add(Q)
+  else FPassive.Insert(0, Q); // what has begun is finished first
+end;
+
+function TSpiderDiscovery.ClassStep(Question: TQuestion): Boolean;
+const SuperLimit = 64;
+var C: TClassCheck; V, P: TJSONData; Place: TReportedPlace; I, N: Integer; Whole: Boolean;
+
+  // One answer, and all of it.
+  function One: Boolean;
+  begin
+    Result := False;
+    if (Question.Seen <> 1) or (Question.Skipped <> 0) or (Length(Question.Items) <> 1) then Exit;
+    V := ParseItem(Question.Items[0]);
+    Result := ReadPlace(V, '', Place);
+  end;
+
+  function SymbolOf(Value: TJSONData): String;
+  var S: TJSONData;
+  begin
+    Result := '';
+    if Value = nil then Exit;
+    S := Value.FindPath('data.symbolID');
+    if S is TJSONString then Result := S.AsString;
+  end;
+
+  procedure GiveUp(const Why: String);
+  begin
+    C.Lacks := C.Lacks + Why + '; ';
+    SetLength(C.Supers, 0);
+    StoreBases(C, C.Explicit);
+  end;
+
+begin
+  Result := True;
+  C := nil;
+  for I := 0 to FClasses.Count - 1 do if FClasses[I].Id = Question.Check then C := FClasses[I];
+  if (C = nil) or C.Done then Exit; // asked anew in the meantime
+  V := nil;
+  try
+    case Question.Kind of
+      qkClass: begin
+        // On another name clangd answers with the class around it.
+        if not One or not SameFileName(Place.Path, C.Path) or (Place.NameLine <> C.Line) or (Place.NameColumn <> C.Column) or
+           (KindOf(Place.Kind) <> nkType) then begin
+          GiveUp('the language server does not know this class');
+          Exit;
+        end;
+        P := V.FindPath('data.parents');
+        if not (P is TJSONArray) or (SymbolOf(V) = '') then begin
+          GiveUp('the language server does not say what its direct bases are');
+          Exit;
+        end;
+        for I := 0 to P.Count - 1 do
+          if (P.Items[I] is TJSONObject) and (TJSONObject(P.Items[I]).Find('symbolID') is TJSONString) then
+            C.Parents := C.Parents + [TJSONObject(P.Items[I]).Find('symbolID').AsString];
+        if P.Count = 0 then begin GiveUp('the language server knows no direct base of it'); Exit end;
+        if C.Explicit then WantFresh(C.Path);
+        AskClass(C, qkBases, C.Line, C.Column, C.Size, Question.Items[0]);
+      end;
+      qkBases: begin
+        Whole := (Question.Skipped = 0) and (Length(Question.Items) = Question.Seen) and (Question.Seen <= SuperLimit);
+        for I := 0 to High(Question.Items) do begin
+          if not Whole then Break;
+          FreeAndNil(V);
+          V := ParseItem(Question.Items[I]);
+          Whole := ReadPlace(V, '', Place) and (Place.Name <> '') and (KindOf(Place.Kind) = nkType) and MatchStr(SymbolOf(V), C.Parents);
+          for N := 0 to High(C.Supers) do Whole := Whole and (C.Supers[N].Symbol <> SymbolOf(V));
+          if not Whole then Break;
+          SetLength(C.Supers, I + 1);
+          C.Supers[I].Name := PlainName(Place.Name);
+          C.Supers[I].Symbol := SymbolOf(V);
+          C.Supers[I].Path := Place.Path;
+          C.Supers[I].Line := Place.NameLine;
+          C.Supers[I].Column := Place.NameColumn;
+        end;
+        if not Whole then begin GiveUp('the answer about its direct bases does not fit together'); Exit end;
+        // Each only names a symbol that it has found.
+        if Length(C.Supers) < Length(C.Parents) then C.Lacks := C.Lacks + 'the language server does not find all of its bases; ';
+        if C.Supers = nil then begin StoreBases(C, C.Explicit); Exit end;
+        for I := 0 to High(C.Bases) do if C.Bases[I].Size > 0 then Inc(C.Left);
+        for I := High(C.Bases) downto 0 do
+          if C.Bases[I].Size > 0 then AskClass(C, qkBaseName, C.Bases[I].Line, C.Bases[I].Column, C.Bases[I].Size, '', I);
+        if C.Left = 0 then StoreBases(C, C.Explicit);
+      end;
+      qkBaseName, qkBaseType: begin
+        N := -1;
+        with C.Bases[Question.Base] do begin
+          if One then begin
+            for I := 0 to High(C.Supers) do
+              if SameFileName(C.Supers[I].Path, Place.Path) and (C.Supers[I].Line = Place.NameLine) and (C.Supers[I].Column = Place.NameColumn) and
+                 (((Question.Kind = qkBaseName) and (C.Supers[I].Name = Name)) or
+                  ((Question.Kind = qkBaseType) and (C.Supers[I].Symbol = SymbolOf(V)))) then N := I;
+            if Question.Kind = qkBaseName then begin
+              Found := True;
+              Path := Place.Path;
+              DefLine := Place.NameLine;
+              DefColumn := Place.NameColumn;
+            end;
+          end;
+          Super := N;
+          if (N < 0) and (Question.Kind = qkBaseName) then begin
+            AskClass(C, qkBaseType, Line, Column, Size, '', Question.Base);
+            Exit;
+          end;
+        end;
+        Dec(C.Left);
+        if C.Left = 0 then StoreBases(C, C.Explicit);
+      end;
+    end;
+  finally V.Free end;
+end;
+
+function TSpiderDiscovery.OutlinedType(F: TFile; const Name: String; Line, Column: Integer): Boolean;
+var S: TOutlineSymbol;
+begin
+  Result := False;
+  for S in F.Outline do
+    if (S.NameLine = Line) and (S.NameColumn = Column) and (S.Plain = Name) and (S.Kind = nkType) then Exit(True);
+end;
+
+// Why this base is only reported, or ''.
+function TSpiderDiscovery.BaseRefusal(Check: TClassCheck; F: TFile; Base: Integer): String;
+var At: Integer; Target: TClassHead;
+
+  function Find(Line, Column: Integer; const Name: String; Alias: Boolean; out Head: TClassHead): Boolean;
+  var Low_, High_, Middle: Integer;
+  begin
+    Result := False;
+    if not Offset(Line, Column, At) then Exit;
+    Low_ := 0;
+    High_ := High(F.Heads);
+    while Low_ <= High_ do begin
+      Middle := (Low_ + High_) div 2;
+      Head := F.Heads[Middle];
+      if Head.At = At then Exit((Head.Name = Name) and (Head.Alias = Alias));
+      if Head.At < At then Low_ := Middle + 1 else High_ := Middle - 1;
+    end;
+  end;
+
+begin
+  if Check.Doubt <> '' then Exit(Check.Doubt);
+  with Check.Bases[Base], Check.Supers[Check.Bases[Base].Super] do begin
+    if not Check.Bases[Base].Plain then Exit('it is no plain name there');
+    if CheckedLanguage(FSession, Check.Path) <> clCpp then Exit('a header can mean something else in each program');
+    if not SameFileName(Path, Check.Path) then Exit('it is in another file');
+    if (F = nil) or (F.Outlined <> FEpoch) or not InContext(F) then Exit('the file has no current outline');
+    if not Find(Line, Column, Name, False, Target) then Exit('the text has no class at its place');
+    if Target.Doubt <> '' then Exit(Target.Doubt);
+  end;
+  with Check.Bases[Base] do
+    if (DefLine <> Check.Supers[Super].Line) or (DefColumn <> Check.Supers[Super].Column) or (Name <> Check.Supers[Super].Name) then begin
+      if not Found or not SameFileName(Path, Check.Path) or not Find(DefLine, DefColumn, Name, True, Target) then
+        Exit('what ' + Name + ' stands for is not clear in this file');
+      if Target.Doubt <> '' then Exit(Target.Doubt);
+    end;
+  with Check.Supers[Check.Bases[Base].Super] do
+    if not OutlinedType(F, Check.Name, Check.Line, Check.Column) or not OutlinedType(F, Name, Line, Column) then
+      Exit('the outline does not have both classes clearly');
+  Result := Doubt(Check.Path);
+end;
+
+// Everything that is known about one base clause, in place of what was stored before.
+procedure TSpiderDiscovery.StoreBases(Check: TClassCheck; Explicit: Boolean);
+var Q: TQuestion; Facts: TArray<TWebFact>; F: TFile; Src, I, K, Count: Integer; Why, Missing: String; Twice: Boolean;
+begin
+  Check.Done := True;
+  Check.Good := 0;
+  Check.Shut := False;
+  F := FileOf(Check.Path);
+  Facts := nil;
+  SetLength(Facts, Length(Check.Bases));
+  Count := 0;
+  Missing := '';
+  ReadLines(Check.Path);
+  Q := TQuestion.Create;
+  try
+    Q.Kind := qkBases;
+    Q.Explicit := Explicit;
+    Q.Path := Check.Path;
+    Q.Check := Check.Id;
+    Q.Epoch := FEpoch;
+    Src := NodeAt(Check.Path, Check.Name, nkType, Check.Line, Check.Column);
+    for I := 0 to High(Check.Bases) do
+      with Check.Bases[I] do begin
+        Twice := False;
+        for K := 0 to High(Check.Bases) do Twice := Twice or ((K <> I) and (Super >= 0) and (Check.Bases[K].Super = Super));
+        if (Check.Supers = nil) or (Super < 0) or Twice or
+           not NewFact(Q, wrInherits, Src, NodeAt(Check.Supers[Super].Path, Check.Supers[Super].Name, nkType,
+             Check.Supers[Super].Line, Check.Supers[Super].Column), Check.Path, Line, Column, Line, Column + Size, Facts[Count]) then begin
+          if Missing <> '' then Missing := Missing + ', ';
+          if Name = '' then Missing := Missing + '(no name)' else Missing := Missing + Name;
+          Continue;
+        end;
+        Check.Shut := Check.Shut or (FileOf(Check.Supers[Super].Path) = nil);
+        Facts[Count].Reason := Trim(Words + ' base');
+        if Name <> Check.Supers[Super].Name then Facts[Count].Reason := Facts[Count].Reason + ' through ' + Name;
+        Why := BaseRefusal(Check, F, I);
+        if Why = '' then begin
+          Facts[Count].Support := wsProof;
+          Facts[Count].Proof := 'hierarchy, base clause and definition agree in the current text';
+          Facts[Count].ProofFence := FGraph.Fence;
+          Facts[Count].InputState := wfMatched;
+          SetLength(Facts[Count].Inputs, 1);
+          Facts[Count].Inputs[0].Key := Check.Path;
+          Facts[Count].Inputs[0].Fingerprint := Facts[Count].Site.Incarnation;
+          Inc(Check.Good);
+        end else Facts[Count].Reason := Facts[Count].Reason + ' (' + Why + ')';
+        Inc(Count);
+      end;
+    SetLength(Facts, Count);
+    if (Missing <> '') or (Check.Lacks <> '') then begin
+      Why := Check.Name + ': ' + Check.Lacks;
+      if Missing <> '' then Lacks(Q, Why + 'not confirmed as a direct base: ' + Missing)
+      else Lacks(Q, Copy(Why, 1, Length(Why) - 2));
+    end;
+    Store(Q, wrInherits, ScopeOf(Q), Facts, Length(Check.Bases), Count, False);
+  finally Q.Free end;
+  FBaseProofs := FBaseProofs or (Check.Good > 0);
+end;
+
+function TSpiderDiscovery.ValidBases: Integer;
+var C: TClassCheck;
+begin
+  Result := 0;
+  for C in FClasses do
+    if C.Done and (C.Line = FSeed.Line) and (C.Column = FSeed.Column) and SameFileName(C.Path, FSeed.Path) then Result := C.Good;
 end;
 
 function TSpiderDiscovery.DefinitionStep(Question: TQuestion): Boolean;
@@ -2611,7 +3027,7 @@ end;
 
 // Not every change of a file that could be included is counted as one.
 procedure TSpiderDiscovery.LookAgain;
-var C: TCheck; Last, Why, P: String; I: Integer; F: TFile;
+var C: TCheck; Last, Why, P: String; I: Integer; F: TFile; K: TClassCheck;
 begin
   if GetTickCount64 < FNextLook then Exit;
   FNextLook := GetTickCount64 + 250;
@@ -2624,6 +3040,23 @@ begin
         Refresh;
         Exit;
       end;
+  Last := '';
+  Why := '';
+  if FBaseProofs then begin
+    FBaseProofs := False;
+    for K in FClasses do begin
+      if K.Good = 0 then Continue;
+      if K.Path <> Last then Why := Doubt(K.Path);
+      Last := K.Path;
+      if Why = '' then FBaseProofs := True
+      else if UseContext(K.Path) then begin
+        // Everything was answered. Only the files around it are in doubt now.
+        StoreBases(K, False);
+        DropLines;
+        Changed;
+      end;
+    end;
+  end;
   Last := '';
   Why := '';
   for I := High(FKept) downto 0 do
@@ -2850,8 +3283,10 @@ begin
     asComplete: begin
       Result := FSeed.Name + ': every question was answered. These are reports of the language server, ' +
         'which may not know all files. ';
-      if FValidated = 0 then Exit(Result + 'Nothing here is validated.');
-      Result := Result + Several(FValidated, 'use is', 'uses are') + ' validated.';
+      if FValidated + ValidBases = 0 then Exit(Result + 'Nothing here is validated.');
+      if FValidated > 0 then Result := Result + Several(FValidated, 'use is', 'uses are') + ' validated.'
+      else Result := Result + Several(ValidBases, 'direct base is', 'direct bases are') + ' validated.';
+      if (FValidated > 0) and (ValidBases > 0) then Result := Result + ' ' + Several(ValidBases, 'direct base', 'direct bases') + ' too.';
       if CheckedLanguage(FServers.Find(FSeed.Path), FSeed.Path) = clPython then
         Result := Result + ' What a program replaces at run time is not looked at.';
       Exit;
@@ -2870,7 +3305,7 @@ begin
   Seeks := False;
   for F in FOpen do begin
     Inc(Unasked, F.Unasked);
-    Seeks := Seeks or (F.Seek and (F.Outlined = FEpoch));
+    Seeks := Seeks or ((F.Seek or F.SeekBases) and (F.Outlined = FEpoch));
   end;
   Result := Format('Outlines of %d of %s.', [Outlined, Several(FOpen.Count + FSkipped, 'open file', 'open files')]);
   // What was sent is not known yet either.
@@ -3186,7 +3621,7 @@ begin
       R.Validated := False;
       R.Reason := 'its closed file has changed, open it for the new place';
     end
-    else if F.Kind in [wrIncludes, wrImports] then R.Reason := F.Reason
+    else if F.Kind in PassiveKinds then R.Reason := F.Reason
     else if R.Validated then R.Reason := 'direct use'
     else if F.SiteState <> wfMatched then R.Reason := 'in a file that was not read'
     else if F.Kind = wrCalls then R.Reason := 'possible call'
@@ -3199,7 +3634,7 @@ begin
 end;
 
 function TSpiderDiscovery.Gaps(Limit: Integer): TArray<String>;
-var I, Left: Integer; C: TCoverage; S, What: String; K: TQuestionKind;
+var I, Left, Waiting: Integer; C: TCoverage; S, What: String; K: TQuestionKind; K_: TClassCheck;
 begin
   Result := nil;
   Left := 0;
@@ -3214,9 +3649,21 @@ begin
     if (FOpen[I].Outlined = FEpoch) and (FOpen[I].ImportGaps > 0) then
       if Length(Result) >= Limit then Inc(Left)
       else Result := Result + ['imports: ' + ExtractFileName(FOpen[I].Path) + ' has unsupported, dynamic or capped import sites'];
+  for I := 0 to FOpen.Count - 1 do
+    if (FOpen[I].Outlined = FEpoch) and (FOpen[I].BaseGaps > 0) then
+      if Length(Result) >= Limit then Inc(Left)
+      else Result := Result + ['base classes: ' + ExtractFileName(FOpen[I].Path) + ' has ' +
+        Several(FOpen[I].BaseGaps, 'base clause', 'base clauses') + ' without a name or beyond the limit'];
+  // The questions without the user are used up.
+  Waiting := 0;
+  if FPassiveCount >= DiscoveryQuestions then
+    for K_ in FClasses do Inc(Waiting, Ord(not K_.Done));
+  if Waiting > 0 then
+    if Length(Result) >= Limit then Inc(Left)
+    else Result := Result + ['base classes: ' + Several(Waiting, 'class was', 'classes were') + ' not fully asked about, there are too many questions'];
   for I := 0 to FGraph.CoverageCount - 1 do begin
     C := FGraph.Coverage[I];
-    if not C.Gap or ((FState <> asNone) and not (C.Kind in [wrIncludes, wrImports]) and not FScopes.ContainsKey(C.Scope)) then Continue;
+    if not C.Gap or ((FState <> asNone) and not (C.Kind in PassiveKinds) and not FScopes.ContainsKey(C.Scope)) then Continue;
     // Uses are stored with the calls of the same answer, which has the same limits.
     if StartsStr('uses|', C.Scope) and (C.AdmissionLoss = alNone) then Continue;
     if Length(Result) >= Limit then begin Inc(Left); Continue end;

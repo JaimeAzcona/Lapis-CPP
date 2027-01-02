@@ -2,9 +2,10 @@
 // What semantic discovery costs the editor: the real main form, editor, engine and
 // language servers. Both arms run in one process with the same files and servers. In
 // graph-off Spiderweb is open in the same way, but discovery is switched off.
-//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced attempts> <seed> <window rounds> [tick|paint]
+//   DiscoveryBench <c|cpp|py> -c <profile> <work folder> <csv> <natural pairs> <forced attempts> <seed> <window rounds> [tick|paint|view]
 // The last one puts a fault of 60 ms into each round with discovery, to prove that it is
-// found: into the engine, or into painting the list of reports.
+// found: into the engine, or into painting the list of reports. "view" measures the largest
+// views of symbols instead, in the real window: see LargeViews.
 // Natural: the user edits, looks at the graph, asks about a symbol, goes back after a
 // random time and gives a command. Forced: discovery goes on behind the source, which the
 // product never does, and the command is given right after a request of the named method was sent. See docs/milestones/M8_ACCEPTANCE.md, items 7 to 9.
@@ -17,7 +18,8 @@ program DiscoveryBench;
 
 uses
   Interfaces, Windows, SysUtils, StrUtils, Classes, Math, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Menus, LCLType, SynEditKeyCmds,
-  LclMain, LclEditor, LclLanguage, LspSession, LspLifecycle, SpiderBroker, SpiderDiscovery, LclSpiderReports;
+  LclMain, LclEditor, LclLanguage, LspSession, LspLifecycle, SpiderBroker, SpiderDiscovery, SpiderExplore, LclSpiderweb, LclSpiderReports,
+  LclSpiderExplore;
 
 type
   TArm = (arOff, arOn);
@@ -37,13 +39,15 @@ const
   ArmName: array[TArm] of String = ('off', 'on');
   ActionName: array[TActionKind] of String = ('definition', 'completion', 'diagnostics');
   Functions = 150;
+  Kinds = 12; // classes with bases in each file of C++
+  Dense = 320; // functions of the largest view
   TimeoutMs = 10000;
   FaultMs = 60;
   LookMs = 3000;
 
 var
   Frequency, Began: Int64;
-  Kind, Root, MainFile, OtherFile: String;
+  Kind, Root, MainFile, OtherFile, DenseFile: String;
   Phase: PAnsiChar; // arm, step and round. Replaced as a whole, because the other thread reads it
   Round: Integer; // of the window steps, from 1. 0: none of them
   Csv: TStringList;
@@ -61,7 +65,7 @@ var
   Pane: TSpiderReports;
   Fault: String;
   FaultDue: Boolean;
-  Refresh, Change: TNotifyEvent; // of the product
+  Refresh, Change, Explore: TNotifyEvent; // of the product
 
 function QueryThreadCycleTime(Thread: THandle; out Cycles: QWord): LongBool; stdcall; external 'kernel32.dll';
 
@@ -150,6 +154,7 @@ type
   THandlers = class
     class procedure Refreshed(Sender: TObject);
     class procedure Changed(Sender: TObject);
+    class procedure Explored(Sender: TObject);
   end;
 
 procedure TCountedPane.AlignControls(Control: TControl; var Space: TRect);
@@ -195,6 +200,10 @@ begin Enter(P); try inherited finally Leave(P, 'list showing') end end;
 class procedure THandlers.Refreshed(Sender: TObject);
 var P: TPart;
 begin Enter(P); try Refresh(Sender) finally Leave(P, 'refresh') end end;
+
+class procedure THandlers.Explored(Sender: TObject);
+var P: TPart;
+begin Enter(P); try Explore(Sender) finally Leave(P, 'explorer') end end;
 
 class procedure THandlers.Changed(Sender: TObject);
 begin
@@ -308,7 +317,19 @@ begin
       B := B + Format('int shape_%d(int a, int b) {'#10'    if (a > b)'#10'        return a + b;'#10'    return a * %d;'#10'}'#10#10, [I, I]);
       A := A + Format('int use_%d(int value) {'#10'    int total = shape_%d(value, 1) + shape_%d(value, 2);'#10'    return total + common(value);'#10'}'#10#10, [I, I, (I * 7) mod Functions]);
     end;
+    // Each class is asked about without the user.
+    if Kind = 'cpp' then
+      for I := 0 to Kinds - 1 do begin
+        A := A + Format('struct Left_%d { int l; };'#10'struct Right_%d { int r; };'#10'struct Kid_%d : Left_%d, virtual Right_%d { int k; };'#10, [I, I, I, I, I]);
+        B := B + Format('struct Root_%d { int l; };'#10'struct Leaf_%d : public Root_%d { int k; };'#10, [I, I, I]);
+      end;
     Save(Root + 'shapes.h', Head);
+    DenseFile := Root + 'dense.' + Kind;
+    Head := 'int hub(int value) { return value; }'#10;
+    for I := 0 to Dense - 1 do
+      if I = 0 then Head := Head + 'int node_0(int value) { return hub(value); }'#10
+      else Head := Head + Format('int node_%d(int value) { return hub(value) + node_%d(value); }'#10, [I, I div 2]);
+    Save(DenseFile, Head);
   end;
   Save(MainFile, A);
   Save(OtherFile, B);
@@ -405,6 +426,14 @@ begin
   end;
 end;
 
+function Explorer: TSpiderExplorer;
+var I: Integer;
+begin
+  Result := nil;
+  for I := 0 to MainForm.ComponentCount - 1 do if MainForm.Components[I] is TSpiderExplorer then Result := TSpiderExplorer(MainForm.Components[I]);
+  Need(Result <> nil, 'there is no explorer');
+end;
+
 procedure CountPane;
 var I: Integer; T: QWord; Timer: TTimer;
 begin
@@ -427,6 +456,13 @@ begin
   MainForm.Discovery.OnChange := THandlers.Changed;
   Hook(Pane.Handle, 0);
   EnumChildWindows(Pane.Handle, @Hook, 0);
+  // What the explorer does in its timer: looking, giving out work and showing its result.
+  Timer := nil;
+  with Explorer do
+    for I := 0 to ComponentCount - 1 do if Components[I] is TTimer then Timer := TTimer(Components[I]);
+  Need(Timer <> nil, 'the explorer has no timer');
+  Explore := Timer.OnTimer;
+  Timer.OnTimer := THandlers.Explored;
 end;
 
 procedure NeedCounted;
@@ -552,6 +588,7 @@ begin
   Spin;
   SetPhase(Arm, 'graph');
   Target := Point(Editor.Text.LogicalCaretXY.X, Line + 1);
+  if MatchStr(Method, [ClassMethod, BasesMethod]) then Target := Point(9, LineWith('struct Kid_' + IntToStr(Symbol mod Kinds) + ' ') + 1);
   if (Arm = arOn) and not Forced then begin
     Why := Analyze(Target.Y, Target.X);
     Need(Why = '', 'the analysis does not begin: ' + Why);
@@ -592,7 +629,8 @@ end;
 procedure Forced(Count: Integer);
 var I, Met: Integer; Before: Int64; Method: String;
 begin
-  for Method in TArray<String>.Create(DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod) do begin
+  for Method in TArray<String>.Create(DefinitionMethod, ReferencesMethod, PrepareMethod, IncomingMethod, OutgoingMethod, ClassMethod, BasesMethod) do begin
+    if MatchStr(Method, [ClassMethod, BasesMethod]) and (Kind <> 'cpp') then Continue;
     if not SemanticPermit(Session, Method) or not Session.SideAllowed(Method) then begin WriteLn('not asked: ', Method); Continue end;
     I := 0;
     Met := 0;
@@ -681,7 +719,129 @@ begin
   Csv.Add(Format('round,%s,%d,%d,%.0f', [ArmName[Arm], Round, Before, Busy]));
 end;
 
-var I: Integer; T: QWord;
+// The largest views of symbols: a function that hundreds use, and the file with all of them.
+// Each is painted, panned, zoomed and resized while the other thread asks for answers.
+procedure LargeViews;
+var Canvas: TSpiderCanvas; I, K, Turn: Integer; T: QWord; Start: Int64; Times: array of Double; Name: String; B: TButton;
+
+  function FindCanvas(Parent: TWinControl): TSpiderCanvas;
+  var I: Integer;
+  begin
+    Result := nil;
+    for I := 0 to Parent.ControlCount - 1 do begin
+      if Parent.Controls[I] is TSpiderCanvas then Exit(TSpiderCanvas(Parent.Controls[I]));
+      if Parent.Controls[I] is TWinControl then Result := FindCanvas(TWinControl(Parent.Controls[I]));
+      if Result <> nil then Exit;
+    end;
+  end;
+
+  // Until the view has not changed for a while.
+  procedure Rest;
+  var T, Same: QWord; Print: QWord;
+  begin
+    T := GetTickCount64 + 60000;
+    Same := GetTickCount64;
+    Print := 0;
+    repeat
+      Spin;
+      if (Explorer.View = nil) or (Explorer.View.Print <> Print) or (MainForm.Discovery.State = asRunning) then Same := GetTickCount64;
+      if Explorer.View <> nil then Print := Explorer.View.Print;
+    until (GetTickCount64 - Same > 1500) or (GetTickCount64 > T);
+    Need(GetTickCount64 <= T, 'the view does not come to rest: ' + MainForm.Discovery.Status);
+  end;
+
+  procedure Press(const Title: String);
+  begin
+    B := FindButton(MainForm, Title);
+    Need(B <> nil, 'no button ' + Title);
+    Need(B.Enabled, 'the button is off: ' + Title);
+    B.Click;
+  end;
+
+begin
+  Choose(arOn);
+  MainForm.OpenFile(DenseFile);
+  MainForm.Editor.Text.LogicalCaretXY := Point(6, 1);
+  // The map of the files for comparison, which has three.
+  ShowGraph;
+  Pause(1500);
+  SetPhase(arOn, 'large none resize');
+  for I := 1 to 10 do begin MainForm.SetBounds(0, 0, 1200 - 20 * (I and 1), 800 - 20 * (I and 1)); Pause(60) end;
+  ShowSource;
+  for Turn := 0 to 1 do begin
+    Name := IfThen(Turn = 0, 'large hub', 'large file');
+    SetPhase(arOn, Name + ' making');
+    if Turn = 0 then MenuItem('View|Analyze Symbol in Spiderweb').Click
+    else begin
+      MenuItem('View|Show File in Spiderweb').Click;
+      T := GetTickCount64 + 20000;
+      while (Explorer.View <> nil) and (GetTickCount64 < T) do Spin;
+      Pause(1500);
+      Press('Explore from here');
+    end;
+    Rest;
+    B := FindButton(MainForm, 'Show more');
+    if (B <> nil) and B.Enabled then begin B.Click; Rest end;
+    Canvas := FindCanvas(MainForm);
+    Need((Canvas <> nil) and (Explorer.View <> nil), 'no view');
+    SetPhase(arOn, Name + ' painting');
+    Times := nil;
+    SetLength(Times, 200);
+    for I := 0 to High(Times) do begin
+      Start := Counter;
+      Canvas.Repaint;
+      Times[I] := Ms(Counter - Start);
+      Spin;
+    end;
+    for I := 0 to High(Times) do
+      for K := I + 1 to High(Times) do
+        if Times[K] < Times[I] then begin Start := PInt64(@Times[I])^; Times[I] := Times[K]; PInt64(@Times[K])^ := Start end;
+    WriteLn(Format('%s: %d symbols, %d relationships, %d more not shown, one picture takes %.1f ms, 95%% within %.1f, at most %.1f',
+      [Name, Length(Explorer.View.Nodes), Length(Explorer.View.Links), Explorer.View.Omitted, Times[100], Times[189], Times[199]]));
+    SetPhase(arOn, Name + ' pan and zoom');
+    for I := 1 to 60 do
+      for K in TArray<Integer>.Create(VK_LEFT, VK_DOWN, VK_ADD, VK_SUBTRACT, VK_RIGHT, VK_UP) do begin
+        PostMessage(Canvas.Handle, WM_KEYDOWN, K, 1);
+        PostMessage(Canvas.Handle, WM_KEYUP, K, LPARAM($C0000001));
+        Pause(8);
+      end;
+    SetPhase(arOn, Name + ' resize');
+    for I := 1 to 10 do begin MainForm.SetBounds(0, 0, 1200 - 20 * (I and 1), 800 - 20 * (I and 1)); Pause(60) end;
+    SetPhase(arOn, Name + ' switch');
+    for I := 1 to 10 do begin ShowSource; Pause(80); ShowGraph; Pause(80) end;
+    SetPhase(arOn, 'between');
+  end;
+  Sent := MainForm.Discovery.Broker.Stats.Started;
+end;
+
+// Of each step: how often the UI thread was asked nothing for more than 3, 16 and 50 ms.
+procedure Waits;
+var Steps: TStringList; Line: String; Parts: TStringArray; I: Integer; Took, Most: Double; Over16, Over50: Integer;
+begin
+  Steps := TStringList.Create;
+  try
+    for Line in Csv do begin
+      Parts := Line.Split([',']);
+      if (Parts[0] = 'wait') and StartsStr('large', Parts[2]) and (Steps.IndexOf(Parts[2]) < 0) then Steps.Add(Parts[2]);
+    end;
+    for I := 0 to Steps.Count - 1 do begin
+      Most := 0;
+      Over16 := 0;
+      Over50 := 0;
+      for Line in Csv do begin
+        Parts := Line.Split([',']);
+        if (Parts[0] <> 'wait') or (Parts[2] <> Steps[I]) then Continue;
+        Took := StrToFloat(Parts[5]);
+        Most := Max(Most, Took);
+        Inc(Over16, Ord(Took > 16));
+        Inc(Over50, Ord(Took > 50));
+      end;
+      WriteLn(Format('  %s: longest wait %.1f ms, over 16 ms %d, over 50 ms %d', [Steps[I], Most, Over16, Over50]));
+    end;
+  finally Steps.Free end;
+end;
+
+var I: Integer; T: QWord; View: Boolean;
 begin
   Kind := ParamStr(1);
   QueryPerformanceFrequency(Frequency);
@@ -691,6 +851,8 @@ begin
   ForceDirectories(Root);
   RandSeed := StrToInt(ParamStr(8));
   Fault := ParamStr(10);
+  View := Fault = 'view';
+  if View then Fault := '';
   WriteFiles;
   Calibrate;
   Application.Initialize;
@@ -722,12 +884,14 @@ begin
       Window(TArm(Ord((I and 3) in [0, 3])));
     end;
     Round := 0;
+    if View then LargeViews;
     Natural(StrToInt(ParamStr(6)));
     Forced(StrToInt(ParamStr(7)));
     Watch.Terminate;
     while not Watch.Finished do Spin; // it may wait for an answer of this thread
     Watch.WaitFor;
     Csv.AddStrings(Watch.Csv);
+    if View then Waits;
     NeedCounted;
     Need(Sent > 0, 'graph-on sent no request');
     Need(GraphWork > 0, 'the time of the graph is not counted');

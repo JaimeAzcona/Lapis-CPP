@@ -99,6 +99,9 @@ type
 
   // How well a relationship is known. Each one is drawn in its own way.
   TSpiderLinkStyle = (slValidated, slReported, slApart, slOutdated);
+  // What a relationship says. No walk goes from one family to another, and two nodes can
+  // be linked in each of them.
+  TLinkFamily = (lkUses, lkIncludes, lkImports, lkInherits);
   // A relationship between two nodes, apart from membership. The arrow goes from the one
   // that uses to the one that is used. The structure alone has none.
   TSpiderLink = record
@@ -159,6 +162,8 @@ function SpiderPathState(const Path: String; Check: TSpiderPathCheck;
   FileAttributes: TSpiderFileAttributes = nil): TSpiderPathState;
 function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
 
+function FamilyOf(Kinds: TRelations): TLinkFamily;
+
 implementation
 
 uses Windows, Math, StrUtils, Generics.Collections, LazUTF8;
@@ -170,6 +175,14 @@ const
   VirtualLink = 'Virtual grouping';
   PhysicalLink = 'Physical grouping';
   RootLink = 'Workspace membership';
+
+function FamilyOf(Kinds: TRelations): TLinkFamily;
+begin
+  if wrIncludes in Kinds then Result := lkIncludes
+  else if wrImports in Kinds then Result := lkImports
+  else if wrInherits in Kinds then Result := lkInherits
+  else Result := lkUses;
+end;
 
 function SpiderFitsReservation(Active, Candidate: Int64): Boolean;
 begin

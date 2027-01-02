@@ -10,7 +10,7 @@ uses fpjson;
 type
   TLspFeature = (lfDefinition, lfDeclaration, lfCompletion, lfSignatureHelp,
     lfReferences, lfRename, lfHover, lfDocumentSymbol, lfWorkspaceSymbol, lfCodeAction,
-    lfCallHierarchy, lfHighlight, lfSyntaxTree, lfDocumentLink);
+    lfCallHierarchy, lfHighlight, lfSyntaxTree, lfDocumentLink, lfTypeHierarchy);
   TLspFeatures = set of TLspFeature;
 
 // Snapshot the static providers in an initialize result. The JSON is borrowed
@@ -24,7 +24,8 @@ const
   Providers: array[TLspFeature] of String = ('definitionProvider', 'declarationProvider',
     'completionProvider', 'signatureHelpProvider', 'referencesProvider', 'renameProvider', 'hoverProvider',
     'documentSymbolProvider', 'workspaceSymbolProvider', 'codeActionProvider',
-    'callHierarchyProvider', 'documentHighlightProvider', 'astProvider', 'documentLinkProvider');
+    'callHierarchyProvider', 'documentHighlightProvider', 'astProvider', 'documentLinkProvider',
+    'typeHierarchyProvider');
 var
   Capabilities, Provider: TJSONData;
   Feature: TLspFeature;

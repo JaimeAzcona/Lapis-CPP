@@ -10,6 +10,13 @@
 // too low), both only for one name if it stands in place of the number, outside (one more call at a place that the text does not have), broken (one more
 // item with a number that is none), dependent (the syntax tree has no function at the
 // place), bound (one mark binds the name), unmarked (a mark is missing) and crash (once, then the line is ignored).
+//
+// In a file with "types" in its name "struct Name : Base, Base {" in the first column is a
+// class, and "using Name = Class;" another name for one. As with clangd a class that is
+// not known leaves no trace in the answer about the bases. More words: elsewhere (a base is
+// taken for the class of the same name in another file), around (a name in a base clause
+// stands for the class itself), indirect (also the bases of the bases), orphan (no parents
+// are named) and partial (one base less than the parents).
 unit DiscoveryPeer;
 
 {$mode delphi}{$H+}
@@ -24,11 +31,13 @@ uses Windows, Classes, SysUtils, StrUtils, Generics.Collections, fpjson, jsonpar
 
 type
   TFunction = record Uri: String; Name: UnicodeString; Line, Last, LastSize: Integer end;
+  TClassType = record Uri, Name: String; Line: Integer; Bases: TStringArray end;
   TPlace = record Uri: String; Line, First: Integer; Name: UnicodeString; Owner: Integer; Declared: Boolean end;
 
 var
   Input, Output: THandle;
   Nowhere, Alias, Closed, Outside, Dependent, Bound, Unmarked: Boolean;
+  Elsewhere, Around, Indirect, Orphan, Partial: Boolean;
   Number, Shift: String; // a name, or * for all
   Texts: TDictionary<String, String>;
   Functions: TArray<TFunction>;
@@ -135,12 +144,142 @@ begin
     'selectionRange', Span(F.Line, 4, F.Line, 4 + Length(F.Name)), 'data', 'opaque-' + IntToStr(F.Line)]);
 end;
 
+function Classes: TArray<TClassType>;
+var Uri, S: String; Lines: TStringList; L, I: Integer; T: TClassType;
+begin
+  Result := nil;
+  Lines := TStringList.Create;
+  try
+    for Uri in Texts.Keys do begin
+      if Pos('types', Uri) = 0 then Continue;
+      Lines.Text := Texts[Uri];
+      for L := 0 to Lines.Count - 1 do begin
+        S := Lines[L];
+        if not StartsStr('struct ', S) or (Pos('{', S) = 0) then Continue;
+        T := Default(TClassType);
+        T.Uri := Uri;
+        T.Line := L;
+        S := Trim(Copy(S, 8, Pos('{', S) - 8));
+        T.Name := Trim(Copy(S, 1, Pos(':', S + ':') - 1));
+        if Pos(':', S) > 0 then begin
+          T.Bases := Copy(S, Pos(':', S) + 1, MaxInt).Split([',']);
+          for I := 0 to High(T.Bases) do T.Bases[I] := Copy(T.Bases[I], LastDelimiter(' ', T.Bases[I]) + 1, MaxInt);
+        end;
+        Result := Result + [T];
+      end;
+    end;
+  finally Lines.Free end;
+end;
+
+// The place of another name in its file, and what it stands for.
+function OtherName(const Uri, Name: String; var Line: Integer; var Means_: String): Boolean;
+var Lines: TStringList; S: String; I: Integer;
+begin
+  Result := False;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Texts[Uri];
+    for I := 0 to Lines.Count - 1 do begin
+      S := Lines[I];
+      if not StartsStr('using ' + Name + ' = ', S) then Continue;
+      Line := I;
+      Means_ := Copy(S, Pos('= ', S) + 2, Pos(';', S) - Pos('= ', S) - 2);
+      Exit(True);
+    end;
+  finally Lines.Free end;
+end;
+
+function FindClass(const All: TArray<TClassType>; const Uri, Name: String; out T: TClassType): Boolean;
+var Turn: Integer; X: TClassType;
+begin
+  for Turn := 0 to 1 do
+    for X in All do
+      if (X.Name = Name) and ((X.Uri = Uri) = (Turn = 0)) then begin T := X; Exit(True) end;
+  Result := False;
+end;
+
+function ClassItem(const All: TArray<TClassType>; const T: TClassType; Depth: Integer): TJSONObject;
+var Parents: TJSONArray; B, Real_: String; X: TClassType; Line: Integer; Data: TJSONObject;
+begin
+  Parents := TJSONArray.Create;
+  for B in T.Bases do begin
+    Real_ := B;
+    OtherName(T.Uri, B, Line, Real_);
+    if (Depth < 4) and FindClass(All, T.Uri, Real_, X) then Parents.Add(TJSONObject.Create(['symbolID', 'S-' + X.Name, 'parents', TJSONArray.Create]));
+  end;
+  Data := TJSONObject.Create(['symbolID', IfThen(Number = T.Name, 'S-another', 'S-' + T.Name)]);
+  if Orphan then Parents.Free else Data.Add('parents', Parents);
+  Result := TJSONObject.Create(['name', T.Name, 'kind', 23, 'uri', T.Uri, 'range', Span(T.Line, 0, T.Line, 7 + Length(T.Name)),
+    'selectionRange', Span(T.Line, 7, T.Line, 7 + Length(T.Name)), 'data', Data]);
+end;
+
+// Nil: nothing of this is about a class.
+function ClassAnswer(const Method: String; Params: TJSONObject): TJSONArray;
+var All: TArray<TClassType>; T, X: TClassType; Uri, S, Name, Real_, B: String; Line, Column, First, At: Integer; Lines: TStringList;
+begin
+  Result := nil;
+  All := Classes;
+  if Method = 'typeHierarchy/supertypes' then begin
+    Result := TJSONArray.Create;
+    Uri := Params.GetPath('item.uri').AsString;
+    if Params.FindPath('item.data.symbolID') = nil then Halt(8);
+    if not FindClass(All, Uri, Params.GetPath('item.name').AsString, T) then Exit;
+    for B in T.Bases do begin
+      Real_ := B;
+      OtherName(T.Uri, B, Line, Real_);
+      if not FindClass(All, Uri, Real_, X) then Continue;
+      if Elsewhere then for T in All do if (T.Name = X.Name) and (T.Uri <> Uri) then X := T;
+      Result.Insert(0, ClassItem(All, X, 0)); // not in the order of the text
+      if Indirect then for S in X.Bases do if FindClass(All, Uri, S, T) then Result.Add(ClassItem(All, T, 0));
+    end;
+    if Partial and (Result.Count > 0) then Result.Delete(0);
+    Exit;
+  end;
+  if not MatchStr(Method, ['textDocument/definition', 'textDocument/prepareTypeHierarchy', 'textDocument/documentSymbol']) then Exit;
+  Uri := Params.GetPath('textDocument.uri').AsString;
+  if Pos('types', Uri) = 0 then Exit;
+  Result := TJSONArray.Create;
+  if Method = 'textDocument/documentSymbol' then begin
+    for T in All do
+      if T.Uri = Uri then Result.Add(TJSONObject.Create(['name', T.Name, 'kind', 5,
+        'location', TJSONObject.Create(['uri', Uri, 'range', Span(T.Line, 0, T.Line, 9 + Length(T.Name))])]));
+    Exit;
+  end;
+  Line := Params.GetPath('position.line').AsInteger;
+  Column := Params.GetPath('position.character').AsInteger;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Texts[Uri];
+    if Line >= Lines.Count then Exit;
+    S := Lines[Line];
+  finally Lines.Free end;
+  First := Column + 1;
+  while (First > 1) and (S[First - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Dec(First);
+  At := First;
+  while (At <= Length(S)) and (S[At] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(At);
+  Name := Copy(S, First, At - First);
+  if Around and (First > 8) then begin
+    for T in All do if (T.Uri = Uri) and (T.Line = Line) then Name := T.Name;
+  end;
+  if Method = 'textDocument/definition' then begin
+    if OtherName(Uri, Name, Line, Real_) then
+      Result.Add(TJSONObject.Create(['uri', Uri, 'range', Span(Line, 6, Line, 6 + Length(Name))]))
+    else if FindClass(All, Uri, Name, T) then
+      Result.Add(TJSONObject.Create(['uri', T.Uri, 'range', Span(T.Line + Ord(Shift = Name), 7, T.Line + Ord(Shift = Name), 7 + Length(Name))]));
+  end else begin
+    if OtherName(Uri, Name, Line, Real_) then Name := Real_;
+    if FindClass(All, Uri, Name, T) then Result.Add(ClassItem(All, T, 0));
+  end;
+end;
+
 function Means(const Word: String; const Name: UnicodeString): Boolean;
 begin Result := (Word = '*') or ((Word <> '') and (Word = UTF8Encode(Name))) end;
 
 function Answer(const Method: String; Params: TJSONObject): TJSONData;
 var List, Ranges: TJSONArray; F: TFunction; P: TPlace; Name: UnicodeString; Uri: String; I, Line, Column: Integer;
 begin
+  List := ClassAnswer(Method, Params);
+  if List <> nil then Exit(List);
   Scan;
   List := TJSONArray.Create;
   Result := List;
@@ -305,6 +444,7 @@ begin
       Send(TJSONObject.Create(['jsonrpc', '2.0', 'id', Id, 'result', TJSONObject.Create(['capabilities', TJSONObject.Create([
         'definitionProvider', True, 'referencesProvider', True, 'documentSymbolProvider', True, 'callHierarchyProvider', True,
         'documentLinkProvider', True, 'astProvider', True, 'documentHighlightProvider', True,
+        'typeHierarchyProvider', True,
         'textDocumentSync', TJSONObject.Create(['openClose', True, 'change', 1, 'save', True])])])]))
     else if (Id <> 0) and (P <> nil) and ((P.Find('textDocument') <> nil) or (P.Find('item') <> nil)) then begin
       Note(Method);
@@ -317,6 +457,11 @@ begin
       Dependent := False;
       Bound := False;
       Unmarked := False;
+      Elsewhere := False;
+      Around := False;
+      Indirect := False;
+      Orphan := False;
+      Partial := False;
       Number := '';
       Shift := '';
       Broken := False;
@@ -334,6 +479,11 @@ begin
         else if Word = 'dependent' then Dependent := True
         else if Word = 'bound' then Bound := True
         else if Word = 'unmarked' then Unmarked := True
+        else if Word = 'elsewhere' then Elsewhere := True
+        else if Word = 'around' then Around := True
+        else if Word = 'indirect' then Indirect := True
+        else if Word = 'orphan' then Orphan := True
+        else if Word = 'partial' then Partial := True
         else if Word = 'number' then Number := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
         else if Word = 'shift' then Shift := IfThen(Parts.Count > 2, Parts[Parts.Count - 1], '*')
         else if Word = 'broken' then Broken := True

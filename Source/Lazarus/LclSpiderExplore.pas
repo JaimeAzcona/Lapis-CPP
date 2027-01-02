@@ -56,7 +56,7 @@ type
     FReady: TReadyCheck;
     FTimer: TTimer;
     FTools: TFlowPanel;
-    FMode, FIn, FOut, FDepth, FDirection, FFiles: TComboBox;
+    FMode, FIn, FOut, FDepth, FDirection, FFiles, FFamily: TComboBox;
     FUnverified: TCheckBox;
     FFrom, FTo, FHere, FImpact, FFurther, FMore: TButton;
     FInLabel, FOutLabel, FDepthLabel: TStaticText;
@@ -88,6 +88,7 @@ type
     FOutlines: TArray<TSketchOutline>; // for the search
     FMuted: Boolean;
     FMoved: String;      // the selected symbol, at its place in the new text
+    FMovedFrom: String; // what was selected then
     FFitted: TSpiderCamera; // as the last fit has left it
     FOnReveal, FOnControls: TNotifyEvent;
     FOnNavigate: TReportNavigate;
@@ -262,6 +263,8 @@ begin
     'Follow dependencies forward or backward, or connect in either direction.');
   FFiles := Box('SpiderwebFileView', ['File symbols', 'Dependencies'], 0, 128,
     'Show the symbols inside a file or its incoming and outgoing includes or imports');
+  FFamily := Box('SpiderwebFamily', ['Uses', 'Inheritance'], 0, 110,
+    'Follow what uses what, or which C++ class derives from which. The two are never mixed.');
   FUnverified := TCheckBox.Create(Self);
   FUnverified.Name := 'SpiderwebUnverified';
   FUnverified.Parent := FTools;
@@ -388,7 +391,7 @@ var Filter: TReportFilter; Focus, Subject: TSpiderFocus; Encoding: Integer;
 begin
   if not LinkFilter(Filter) then
     if Pointed(Focus, Encoding) and not (FDiscovery.SubjectFocus(Subject) and (Subject.Key = Focus.Key)) then begin
-      if (FView <> nil) and FView.FileWalk then Filter.Kinds := FQuery.Kinds;
+      if (FView <> nil) and (FView.FileWalk or FQuery.Inheritance) then Filter.Kinds := FQuery.Kinds;
       Filter.Source := Focus.Key;
       Filter.Either := True;
     end;
@@ -547,6 +550,7 @@ var Focus: TSpiderFocus; Encoding: Integer; Q: TExploreQuery;
 begin
   if not Pointed(Focus, Encoding) then Exit;
   Q := ExploreQuery(emTrace);
+  Q.Inheritance := FQuery.Inheritance;
   if FQuery.Mode = emTrace then Q := FQuery
   else begin
     if FHalf = hStart then Q.Start := FHalfAt;
@@ -670,7 +674,10 @@ begin
   Unread := '';
   Waits := False;
   if (FView <> nil) and Pointed(Selected, Encoding) and (Selected.Epoch <> FDiscovery.Epoch) then
-    if FDiscovery.FindFocus(Selected) = fsCurrent then FMoved := Selected.Key;
+    if FDiscovery.FindFocus(Selected) = fsCurrent then begin
+      FMoved := Selected.Key;
+      FMovedFrom := FPane.SelectionKey;
+    end;
   if FQuery.Mode in [emExplore, emImpact] then Look(FQuery.Center, True);
   Look(FQuery.Start, FQuery.Mode = emTrace);
   Look(FQuery.Finish, FQuery.Mode = emTrace);
@@ -754,7 +761,8 @@ begin
   FHeld := False;
   FPrint := V.Print;
   Selection := FPane.SelectionKey;
-  if FMoved <> '' then Selection := FMoved;
+  // Not if the user has chosen something else in the meantime.
+  if (FMoved <> '') and (Selection = FMovedFrom) then Selection := FMoved;
   FMoved := '';
   // While the user has not moved the picture, all of it stays in sight as it grows.
   C := FPane.Camera;
@@ -789,6 +797,7 @@ procedure TSpiderExplorer.Overlay;
 var S: TSpiderScene; Places: TDictionary<String, Integer>; I, A, B, Hidden, Count: Integer; L: TFileLink; Links: array of TSpiderLink;
   Details: array of String; Text: String; Style: TSpiderLinkStyle;
 const Names: array[TSpiderLinkStyle] of String = ('validated', 'reported, not validated', 'not followed', 'outdated');
+  Inside: array[TLinkFamily] of String = ('Uses inside of the file: ', 'Includes itself: ', 'Imports itself: ', 'Base classes inside of the file: ');
 
   function Counts(const L: TFileLink): String;
   var X: TSpiderLinkStyle;
@@ -822,7 +831,7 @@ begin
         end;
         if A = B then begin
           if Details[A] <> '' then Details[A] := Details[A] + LineEnding;
-          Details[A] := Details[A] + IfThen(wrImports in L.Kinds, 'Imports itself: ', IfThen(wrIncludes in L.Kinds, 'Includes itself: ', 'Uses inside of the file: ')) + Counts(L);
+          Details[A] := Details[A] + Inside[FamilyOf(L.Kinds)] + Counts(L);
           Continue;
         end;
         if Count = SpiderLinkLimit then begin Inc(Hidden); Continue end;
@@ -830,7 +839,7 @@ begin
         Links[Count].Target := B;
         Links[Count].Style := Style;
         Links[Count].Kinds := L.Kinds;
-        Links[Count].Title := S.Nodes[A].Title + IfThen(wrImports in L.Kinds, ' imports ', IfThen(wrIncludes in L.Kinds, ' includes ', ' uses ')) +
+        Links[Count].Title := S.Nodes[A].Title + ' ' + LinkVerbs[FamilyOf(L.Kinds)] + ' ' +
           S.Nodes[B].Title + LineEnding + Counts(L);
         Inc(Count);
       end;
@@ -915,6 +924,8 @@ begin
     Show(FDirection, FQuery.Mode = emTrace);
     Show(FFiles, (FQuery.Mode = emExplore) and FQuery.Center.IsFile);
     FFiles.ItemIndex := Ord(not FQuery.FileSymbols);
+    Show(FFamily, (FQuery.Mode <> emMap) and (FQuery.Kinds * [wrIncludes, wrImports] = []));
+    FFamily.ItemIndex := Ord(FQuery.Inheritance);
     Show(FUnverified, FQuery.Mode <> emMap);
     Show(FFurther, FQuery.Mode <> emMap);
     Show(FMore, FQuery.Mode <> emMap);
@@ -939,6 +950,7 @@ begin
     if FMode.ItemIndex = Ord(FQuery.Mode) then Exit;
     if FMode.ItemIndex = Ord(emMap) then begin Leave; Exit end;
     Q := ExploreQuery(TExploreMode(FMode.ItemIndex));
+    Q.Inheritance := FQuery.Inheritance;
     // The same symbol in another light. A symbol that is selected comes first.
     if Pointed(Focus, Encoding) then Q.Center := Focus
     else if FQuery.Mode in [emExplore, emImpact] then Q.Center := FQuery.Center
@@ -956,6 +968,12 @@ begin
   end;
   if Sender = FFiles then begin
     FQuery.FileSymbols := FFiles.ItemIndex = 0;
+    FQuery.Expanded := nil;
+    Changed(True);
+    Exit;
+  end;
+  if Sender = FFamily then begin
+    FQuery.Inheritance := FFamily.ItemIndex = 1;
     FQuery.Expanded := nil;
     Changed(True);
     Exit;
@@ -980,6 +998,8 @@ begin
   else if Pointed(Focus, Encoding) then begin
     if Sender = FHere then Q := ExploreQuery(emExplore) else Q := ExploreQuery(emImpact);
     Q.Center := Focus;
+    // From class to class the user stays with what was chosen.
+    Q.Inheritance := FQuery.Inheritance and (Focus.Kind = nkType);
     Enter(Q);
     Ask(Focus, True);
   end;
